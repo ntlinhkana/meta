@@ -92,9 +92,9 @@ public class CrashApplication extends Application {
             }
             View decor = activity.getWindow().getDecorView();
             View rootView = decor.getRootView();
-            int chromeColor = ThemeHelper.resolveColor(activity, R.attr.metaChrome,
-                activity.getColor(R.color.meta_chrome));
-            decor.setBackgroundColor(chromeColor);
+            int canvasColor = ThemeHelper.resolveColor(activity, R.attr.metaCanvas,
+                activity.getColor(R.color.meta_canvas));
+            decor.setBackgroundColor(canvasColor);
             ViewCompat.setOnApplyWindowInsetsListener(rootView, (v, insets) -> {
                 Insets barsInsets = insets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()

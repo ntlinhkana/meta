@@ -5,19 +5,13 @@ import android.app.UiModeManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.SystemClock;
 import android.util.TypedValue;
 import android.view.View;
-import android.view.ViewGroup;
-import android.widget.ImageView;
 
 import androidx.annotation.AttrRes;
 import androidx.annotation.ColorInt;
@@ -25,28 +19,39 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.graphics.ColorUtils;
 import androidx.core.graphics.drawable.DrawableCompat;
-import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.components.activities.CrashApplication;
 
-import java.lang.ref.WeakReference;
-
 /**
  * Fluent UI + Android 12+ Monet theme utilities: semantic attribute lookup,
- * smooth cross-dissolve Dark/Light/OLED mode switching, and Monet-harmonized gradient drawables
- * for focal buttons (center Random and floating Search).
+ * single-recreation Dark/Light/OLED switching without double-recreate glitches,
+ * and Monet-harmonized gradient drawables for focal controls.
  */
 public final class ThemeHelper {
     private static final String PREF_LAST_DARK_THEME = "meta_last_dark_theme";
-    private static final long SNAPSHOT_TTL_MS = 2500L;
-    private static final long CROSS_DISSOLVE_MS = 210L;
+    private static final long THEME_RECREATION_WINDOW_MS = 2000L;
 
-    @Nullable
-    private static Bitmap pendingTransitionSnapshot = null;
-    private static long pendingSnapshotTimestampMs = 0L;
+    private static volatile long themeRecreationUntilMs = 0L;
 
     private ThemeHelper() {
+    }
+
+    public static boolean needsManualRecreate(
+        boolean wasDark,
+        boolean willBeDark,
+        boolean wasBlack,
+        boolean willBeBlack
+    ) {
+        return wasDark == willBeDark && wasBlack != willBeBlack;
+    }
+
+    public static void markThemeRecreationWindow() {
+        themeRecreationUntilMs = SystemClock.uptimeMillis() + THEME_RECREATION_WINDOW_MS;
+    }
+
+    public static boolean isThemeRecreationWindowActive() {
+        return SystemClock.uptimeMillis() <= themeRecreationUntilMs;
     }
 
     @ColorInt
@@ -93,9 +98,9 @@ public final class ThemeHelper {
         String blackVal = themes[2];
 
         String themeKey = activity.getString(R.string.preference_key_theme_select);
-        String blackKey = activity.getString(R.string.preference_key_black_theme);
         String current = prefs.getString(themeKey, isDarkThemeActive(activity) ? darkVal : lightVal);
-        boolean currentlyDark = !lightVal.equals(current) && (isDarkThemeActive(activity) || blackVal.equals(current) || darkVal.equals(current));
+        boolean currentlyDark = !lightVal.equals(current)
+            && (isDarkThemeActive(activity) || blackVal.equals(current) || darkVal.equals(current));
 
         String targetTheme;
         if (currentlyDark) {
@@ -108,145 +113,40 @@ public final class ThemeHelper {
             }
         }
 
-        boolean targetBlack = blackVal.equals(targetTheme);
+        applyThemeSwitch(activity, targetTheme);
+    }
+
+    /**
+     * Commits the selected theme and triggers exactly ONE Activity recreation:
+     * delegates to Android's native night-mode recreation when Light <-> Dark changes,
+     * and calls Activity#recreate() ONLY when staying in night mode (Dark <-> True OLED Black).
+     */
+    public static void applyThemeSwitch(@NonNull Activity activity, @NonNull String targetTheme) {
+        String[] availableThemes = activity.getResources().getStringArray(R.array.theme_data);
+        String lightVal = availableThemes[0];
+        String blackVal = availableThemes[2];
+
+        boolean wasDark = isDarkThemeActive(activity);
+        boolean wasBlack = isOledBlackEnabled(activity);
+        boolean willBeDark = !lightVal.equals(targetTheme);
+        boolean willBeBlack = blackVal.equals(targetTheme);
+
+        SharedPreferences prefs = activity.getSharedPreferences("Settings", Context.MODE_PRIVATE);
         prefs.edit()
-            .putString(themeKey, targetTheme)
-            .putBoolean(blackKey, targetBlack)
+            .putString(activity.getString(R.string.preference_key_theme_select), targetTheme)
+            .putBoolean(activity.getString(R.string.preference_key_black_theme), willBeBlack)
             .commit();
 
-        captureAndSwitchTheme(activity, targetTheme);
-    }
-
-    /**
-     * Captures the current window into an in-memory snapshot, applies the new theme, and
-     * performs a single recreation with a smooth alpha cross-dissolve (no jarring blink/flash).
-     */
-    @SuppressWarnings("deprecation")
-    public static void captureAndSwitchTheme(@NonNull Activity activity, @NonNull String targetTheme) {
-        String[] availableThemes = activity.getResources().getStringArray(R.array.theme_data);
-        boolean wasDark = isDarkThemeActive(activity);
-        boolean willBeDark = !targetTheme.equals(availableThemes[0]);
-
-        captureWindowSnapshot(activity);
-        applyNightMode(activity, targetTheme);
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN, 0, 0);
-            activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE, 0, 0);
-        } else {
-            activity.overridePendingTransition(0, 0);
+        if (wasDark == willBeDark && wasBlack == willBeBlack) {
+            return;
         }
 
-        if (wasDark == willBeDark || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+        markThemeRecreationWindow();
+
+        if (wasDark != willBeDark) {
+            applyNightMode(activity, targetTheme);
+        } else if (needsManualRecreate(wasDark, willBeDark, wasBlack, willBeBlack)) {
             activity.recreate();
-        } else {
-            WeakReference<Activity> ref = new WeakReference<>(activity);
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                Activity a = ref.get();
-                if (a != null && !a.isFinishing() && !a.isDestroyed() && pendingTransitionSnapshot != null) {
-                    a.recreate();
-                }
-            }, 140L);
-        }
-    }
-
-    private static void captureWindowSnapshot(@NonNull Activity activity) {
-        clearPendingSnapshot();
-        if (!FluentMotion.animatorsEnabled()) return;
-        try {
-            View decor = activity.getWindow().getDecorView();
-            int w = decor.getWidth();
-            int h = decor.getHeight();
-            if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return;
-            Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(bmp);
-            decor.draw(canvas);
-            pendingTransitionSnapshot = bmp;
-            pendingSnapshotTimestampMs = SystemClock.uptimeMillis();
-        } catch (Throwable ignored) {
-            clearPendingSnapshot();
-        }
-    }
-
-    /**
-     * Attaches and smoothly fades out the pre-theme-switch snapshot overlay on top of the
-     * newly recreated Activity so Light <-> Dark <-> OLED transitions dissolve cleanly.
-     */
-    @SuppressWarnings("deprecation")
-    public static void consumeAndFadeTransitionOverlay(@NonNull Activity activity) {
-        Bitmap snapshot = pendingTransitionSnapshot;
-        if (snapshot == null) return;
-        pendingTransitionSnapshot = null;
-
-        if (snapshot.isRecycled() || SystemClock.uptimeMillis() - pendingSnapshotTimestampMs > SNAPSHOT_TTL_MS) {
-            if (!snapshot.isRecycled()) snapshot.recycle();
-            return;
-        }
-
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            activity.overridePendingTransition(0, 0);
-        }
-
-        View decorView = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
-        if (!(decorView instanceof ViewGroup)) {
-            snapshot.recycle();
-            return;
-        }
-        ViewGroup decor = (ViewGroup) decorView;
-
-        ImageView overlay = new ImageView(activity);
-        overlay.setLayoutParams(new ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT
-        ));
-        overlay.setScaleType(ImageView.ScaleType.FIT_XY);
-        overlay.setImageBitmap(snapshot);
-        overlay.setClickable(false);
-        overlay.setFocusable(false);
-        overlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        overlay.setElevation(1000f);
-        overlay.setAlpha(1f);
-
-        Runnable cleanup = () -> {
-            if (overlay.getParent() instanceof ViewGroup) {
-                ((ViewGroup) overlay.getParent()).removeView(overlay);
-            }
-            overlay.setImageDrawable(null);
-            if (!snapshot.isRecycled()) {
-                snapshot.recycle();
-            }
-        };
-
-        overlay.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            @Override
-            public void onViewAttachedToWindow(@NonNull View v) {
-            }
-
-            @Override
-            public void onViewDetachedFromWindow(@NonNull View v) {
-                overlay.animate().cancel();
-                overlay.setImageDrawable(null);
-                if (!snapshot.isRecycled()) {
-                    snapshot.recycle();
-                }
-            }
-        });
-
-        decor.addView(overlay);
-        overlay.post(() -> overlay.animate()
-            .alpha(0f)
-            .setDuration(CROSS_DISSOLVE_MS)
-            .setInterpolator(new FastOutSlowInInterpolator())
-            .withEndAction(cleanup)
-            .start());
-    }
-
-    private static void clearPendingSnapshot() {
-        if (pendingTransitionSnapshot != null) {
-            if (!pendingTransitionSnapshot.isRecycled()) {
-                pendingTransitionSnapshot.recycle();
-            }
-            pendingTransitionSnapshot = null;
         }
     }
 

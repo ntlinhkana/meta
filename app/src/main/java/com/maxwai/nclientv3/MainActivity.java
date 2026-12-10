@@ -82,6 +82,7 @@ public class MainActivity extends BaseActivity {
     private static boolean firstTime = true;
 
     private boolean isHostMode = false;
+    private boolean recreatedForTheme = false;
     private MainHostViewModel hostViewModel;
     private MetaBottomNavController bottomNavController;
     private int idOpenedGallery = -1;
@@ -142,8 +143,10 @@ public class MainActivity extends BaseActivity {
             firstTime = false;
         }
 
+        recreatedForTheme = savedInstanceState != null && ThemeHelper.isThemeRecreationWindowActive();
+
         if (isHostMode) {
-            setupSingleActivityHost(launchIntent, opensFavDeepLink);
+            setupSingleActivityHost(launchIntent, opensFavDeepLink, savedInstanceState == null);
         } else {
             setupSubScreenMode(launchIntent);
         }
@@ -158,18 +161,20 @@ public class MainActivity extends BaseActivity {
     }
 
 
-    private void setupSingleActivityHost(@NonNull Intent intent, boolean openFavoriteTab) {
+    private void setupSingleActivityHost(@NonNull Intent intent, boolean openFavoriteTab, boolean freshLaunch) {
         setContentView(R.layout.activity_main_host);
         masterLayout = findViewById(R.id.meta_host_root);
         hostViewModel = new ViewModelProvider(this).get(MainHostViewModel.class);
 
-        if (openFavoriteTab) {
-            hostViewModel.setActiveTab(MetaBottomNavController.Tab.FAVORITE);
-        } else if (intent.hasExtra(EXTRA_INITIAL_TAB)) {
-            int ord = intent.getIntExtra(EXTRA_INITIAL_TAB, 0);
-            MetaBottomNavController.Tab[] tabs = MetaBottomNavController.Tab.values();
-            if (ord >= 0 && ord < tabs.length) {
-                hostViewModel.setActiveTab(tabs[ord]);
+        if (freshLaunch) {
+            if (openFavoriteTab) {
+                hostViewModel.setActiveTab(MetaBottomNavController.Tab.FAVORITE);
+            } else if (intent.hasExtra(EXTRA_INITIAL_TAB)) {
+                int ord = intent.getIntExtra(EXTRA_INITIAL_TAB, 0);
+                MetaBottomNavController.Tab[] tabs = MetaBottomNavController.Tab.values();
+                if (ord >= 0 && ord < tabs.length) {
+                    hostViewModel.setActiveTab(tabs[ord]);
+                }
             }
         }
 
@@ -180,7 +185,7 @@ public class MainActivity extends BaseActivity {
             new MetaBottomNavController.OnTabSelectListener() {
                 @Override
                 public void onTabSelected(@NonNull MetaBottomNavController.Tab tab) {
-                    switchTab(tab, true);
+                    switchTab(tab, true, false);
                 }
 
                 @Override
@@ -195,7 +200,7 @@ public class MainActivity extends BaseActivity {
             }
         );
 
-        switchTab(initialTab, false);
+        switchTab(initialTab, false, true);
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
@@ -218,7 +223,7 @@ public class MainActivity extends BaseActivity {
                     }
                 }
                 if (current != MetaBottomNavController.Tab.HOME) {
-                    switchTab(MetaBottomNavController.Tab.HOME, true);
+                    switchTab(MetaBottomNavController.Tab.HOME, true, false);
                     if (bottomNavController != null) {
                         bottomNavController.setActiveTab(MetaBottomNavController.Tab.HOME, true);
                     }
@@ -269,7 +274,7 @@ public class MainActivity extends BaseActivity {
         setIntent(intent);
         if (!isHostMode || hostViewModel == null) return;
         if (opensUnifiedFavorites(intent)) {
-            switchTab(MetaBottomNavController.Tab.FAVORITE, true);
+            switchTab(MetaBottomNavController.Tab.FAVORITE, true, false);
             if (bottomNavController != null) {
                 bottomNavController.setActiveTab(MetaBottomNavController.Tab.FAVORITE, true);
             }
@@ -277,7 +282,7 @@ public class MainActivity extends BaseActivity {
             int ord = intent.getIntExtra(EXTRA_INITIAL_TAB, 0);
             MetaBottomNavController.Tab[] tabs = MetaBottomNavController.Tab.values();
             if (ord >= 0 && ord < tabs.length) {
-                switchTab(tabs[ord], true);
+                switchTab(tabs[ord], true, false);
                 if (bottomNavController != null) {
                     bottomNavController.setActiveTab(tabs[ord], true);
                 }
@@ -285,25 +290,26 @@ public class MainActivity extends BaseActivity {
         }
     }
 
-    private void switchTab(@NonNull MetaBottomNavController.Tab target, boolean animate) {
+    private void switchTab(@NonNull MetaBottomNavController.Tab target, boolean animate, boolean synchronous) {
         hostViewModel.setActiveTab(target);
         FragmentManager fm = getSupportFragmentManager();
         FragmentTransaction tx = fm.beginTransaction();
-        if (animate && FluentMotion.animatorsEnabled()) {
+        if (animate && !synchronous && FluentMotion.animatorsEnabled()) {
             tx.setCustomAnimations(R.anim.meta_tab_fade_in, R.anim.meta_tab_fade_out);
         }
 
         String targetTag = tagForTab(target);
-        for (MetaBottomNavController.Tab tab : MetaBottomNavController.Tab.values()) {
-            String tag = tagForTab(tab);
-            Fragment existing = fm.findFragmentByTag(tag);
-            if (existing != null && !tag.equals(targetTag) && !existing.isHidden()) {
-                if (existing instanceof FavoriteTabFragment) {
-                    ((FavoriteTabFragment) existing).onTabHidden();
-                } else if (existing instanceof DownloadedTabFragment) {
-                    ((DownloadedTabFragment) existing).onTabHidden();
-                } else if (existing instanceof SettingsTabFragment) {
-                    ((SettingsTabFragment) existing).onTabHidden();
+        for (Fragment existing : fm.getFragments()) {
+            if (existing == null || targetTag.equals(existing.getTag())) continue;
+            if (!existing.isHidden()) {
+                if (!synchronous) {
+                    if (existing instanceof FavoriteTabFragment) {
+                        ((FavoriteTabFragment) existing).onTabHidden();
+                    } else if (existing instanceof DownloadedTabFragment) {
+                        ((DownloadedTabFragment) existing).onTabHidden();
+                    } else if (existing instanceof SettingsTabFragment) {
+                        ((SettingsTabFragment) existing).onTabHidden();
+                    }
                 }
                 tx.hide(existing);
             }
@@ -316,16 +322,22 @@ public class MainActivity extends BaseActivity {
         } else {
             tx.show(targetFrag);
         }
-        tx.commitAllowingStateLoss();
+        if (synchronous) {
+            tx.commitNowAllowingStateLoss();
+        } else {
+            tx.commitAllowingStateLoss();
+        }
 
-        if (targetFrag instanceof HomeTabFragment) {
-            ((HomeTabFragment) targetFrag).onTabShown();
-        } else if (targetFrag instanceof FavoriteTabFragment) {
-            ((FavoriteTabFragment) targetFrag).onTabShown();
-        } else if (targetFrag instanceof DownloadedTabFragment) {
-            ((DownloadedTabFragment) targetFrag).onTabShown();
-        } else if (targetFrag instanceof SettingsTabFragment) {
-            ((SettingsTabFragment) targetFrag).onTabShown();
+        if (!synchronous) {
+            if (targetFrag instanceof HomeTabFragment) {
+                ((HomeTabFragment) targetFrag).onTabShown();
+            } else if (targetFrag instanceof FavoriteTabFragment) {
+                ((FavoriteTabFragment) targetFrag).onTabShown();
+            } else if (targetFrag instanceof DownloadedTabFragment) {
+                ((DownloadedTabFragment) targetFrag).onTabShown();
+            } else if (targetFrag instanceof SettingsTabFragment) {
+                ((SettingsTabFragment) targetFrag).onTabShown();
+            }
         }
     }
 
@@ -742,8 +754,11 @@ public class MainActivity extends BaseActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        Login.initLogin(this);
-        Login.ensureUserLoaded(this);
+        if (!recreatedForTheme && !ThemeHelper.isThemeRecreationWindowActive()) {
+            Login.initLogin(this);
+            Login.ensureUserLoaded(this);
+        }
+        recreatedForTheme = false;
 
         SharedPreferences settings = getSharedPreferences("Settings", 0);
         LocaleListCompat setLocaleList = AppCompatDelegate.getApplicationLocales();
@@ -868,7 +883,7 @@ public class MainActivity extends BaseActivity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         Global.initStorage(this);
         if (requestCode == 1 && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED && isHostMode) {
-            switchTab(MetaBottomNavController.Tab.DOWNLOADED, true);
+            switchTab(MetaBottomNavController.Tab.DOWNLOADED, true, false);
             if (bottomNavController != null) {
                 bottomNavController.setActiveTab(MetaBottomNavController.Tab.DOWNLOADED, true);
             }

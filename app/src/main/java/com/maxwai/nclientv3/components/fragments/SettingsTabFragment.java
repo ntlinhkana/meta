@@ -50,6 +50,7 @@ import com.maxwai.nclientv3.settings.SettingsSearchIndex;
 import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.ImageDownloadUtility;
 import com.maxwai.nclientv3.utility.LogUtility;
+import com.maxwai.nclientv3.utility.ThemeHelper;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -89,7 +90,14 @@ public class SettingsTabFragment extends Fragment implements GeneralPreferenceFr
     private boolean searchOpen = false;
 
     private final Login.UserListener userListener = user -> {
-        if (isAdded()) requireActivity().runOnUiThread(this::bindAccountCard);
+        if (!isAdded()) return;
+        androidx.fragment.app.FragmentActivity host = getActivity();
+        if (host == null || host.isFinishing() || host.isDestroyed() || host.isChangingConfigurations()) return;
+        host.runOnUiThread(() -> {
+            if (isAdded() && !host.isFinishing() && !host.isDestroyed()) {
+                bindAccountCard();
+            }
+        });
     };
 
     @Override
@@ -415,8 +423,10 @@ public class SettingsTabFragment extends Fragment implements GeneralPreferenceFr
 
     public void onTabShown() {
         if (!isAdded()) return;
-        Login.initLogin(requireContext());
-        Login.ensureUserLoaded(requireContext());
+        if (!ThemeHelper.isThemeRecreationWindowActive()) {
+            Login.initLogin(requireContext());
+            Login.ensureUserLoaded(requireContext());
+        }
         bindAccountCard();
     }
 

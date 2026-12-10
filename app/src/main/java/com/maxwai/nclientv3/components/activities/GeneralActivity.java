@@ -15,7 +15,6 @@ import androidx.appcompat.app.AppCompatActivity;
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.components.views.CFTokenView;
 import com.maxwai.nclientv3.settings.Global;
-import com.maxwai.nclientv3.utility.ThemeHelper;
 
 import java.lang.ref.WeakReference;
 
@@ -61,12 +60,6 @@ public abstract class GeneralActivity extends AppCompatActivity {
     }
 
     @Override
-    protected void onPostCreate(@Nullable Bundle savedInstanceState) {
-        super.onPostCreate(savedInstanceState);
-        ThemeHelper.consumeAndFadeTransitionOverlay(this);
-    }
-
-    @Override
     protected void onResume() {
         super.onResume();
         lastActivity = new WeakReference<>(this);
@@ -80,7 +73,10 @@ public abstract class GeneralActivity extends AppCompatActivity {
     public Resources.Theme getTheme() {
         Resources.Theme theme = super.getTheme();
         SharedPreferences preferences = getSharedPreferences("Settings", 0);
-        if (preferences.getBoolean(getString(R.string.preference_key_black_theme), false)) {
+        boolean isBlack = preferences.getBoolean(getString(R.string.preference_key_black_theme), false);
+        String themeVal = preferences.getString(getString(R.string.preference_key_theme_select), "");
+        String[] available = getResources().getStringArray(R.array.theme_data);
+        if (isBlack && (available.length == 0 || !available[0].equals(themeVal))) {
             theme.applyStyle(R.style.AppTheme_Black, true);
         }
         return theme;

@@ -525,12 +525,7 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
                 if (Arrays.stream(availableThemes).noneMatch(newTheme::equals)) {
                     return false;
                 }
-                boolean isBlack = newTheme.equals(availableThemes[2]);
-                act.getSharedPreferences("Settings", 0)
-                    .edit()
-                    .putBoolean(getString(R.string.preference_key_black_theme), isBlack)
-                    .commit();
-                ThemeHelper.captureAndSwitchTheme(act, newTheme);
+                ThemeHelper.applyThemeSwitch(act, newTheme);
                 return true;
             });
         }

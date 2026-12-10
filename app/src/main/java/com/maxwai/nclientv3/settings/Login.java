@@ -2,6 +2,7 @@ package com.maxwai.nclientv3.settings;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.SystemClock;
 import android.webkit.CookieManager;
 
 import androidx.annotation.NonNull;
@@ -14,12 +15,14 @@ import com.maxwai.nclientv3.components.CustomCookieJar;
 import com.maxwai.nclientv3.loginapi.LoadTags;
 import com.maxwai.nclientv3.loginapi.User;
 import com.maxwai.nclientv3.utility.LogUtility;
+import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
 
 import java.util.List;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import okhttp3.Cookie;
 import okhttp3.HttpUrl;
@@ -28,8 +31,11 @@ import org.json.JSONObject;
 
 public class Login {
     public static final String LOGIN_COOKIE = "access_token";
+    private static final long USER_FETCH_COOLDOWN_MS = 30_000L;
     public static HttpUrl BASE_HTTP_URL;
     private static final List<UserListener> userListeners = new CopyOnWriteArrayList<>();
+    private static final AtomicBoolean userFetchInFlight = new AtomicBoolean(false);
+    private static volatile long lastUserFetchAttemptMs = 0L;
     private static User user;
     private static boolean accountTag;
     private static Context applicationContext;
@@ -54,6 +60,8 @@ public class Login {
         CustomCookieJar cookieJar = (CustomCookieJar) Global.client.cookieJar();
         removeCookie(LOGIN_COOKIE);
         cookieJar.clearSession();
+        lastUserFetchAttemptMs = 0L;
+        userFetchInFlight.set(false);
         updateUser(null);
         clearOnlineTags();
         clearWebViewCookies();
@@ -159,6 +167,7 @@ public class Login {
             if (cookie != null && LOGIN_COOKIE.equals(cookie.name())) {
                 cookie = persistentAccessToken(cookie);
                 AuthStore.saveUserToken(context, cookie.value(), cookie.expiresAt());
+                lastUserFetchAttemptMs = 0L;
             }
             if (cookie != null) cookieList.add(cookie);
         }
@@ -236,9 +245,17 @@ public class Login {
      */
     public static void ensureUserLoaded(@NonNull Context context) {
         if (user != null || !hasCookie(LOGIN_COOKIE)) return;
-        User.createUser(context, loaded -> {
-            if (loaded != null) new LoadTags(context).start();
-        });
+        if (ThemeHelper.isThemeRecreationWindowActive()) return;
+        long now = SystemClock.uptimeMillis();
+        if (lastUserFetchAttemptMs > 0L && now - lastUserFetchAttemptMs < USER_FETCH_COOLDOWN_MS) {
+            return;
+        }
+        if (!userFetchInFlight.compareAndSet(false, true)) return;
+        lastUserFetchAttemptMs = now;
+        Context appCtx = context.getApplicationContext();
+        User.createUser(appCtx, loaded -> {
+            if (loaded != null) new LoadTags(appCtx).start();
+        }, () -> userFetchInFlight.set(false));
     }
 
     public static User getUser() {

@@ -139,6 +139,9 @@ public class HomeTabFragment extends Fragment {
             int id = item.getItemId();
             if (id == R.id.meta_action_theme) {
                 saveScrollPosition();
+                if (inspector != null) {
+                    inspector.cancel();
+                }
                 viewModel.invalidateHomeRequests();
                 ThemeHelper.toggleDarkLightMode(requireActivity());
                 return true;
@@ -347,8 +350,10 @@ public class HomeTabFragment extends Fragment {
             public void onFailure(Exception e) {
                 super.onFailure(e);
                 if (requestGen != viewModel.getHomeRequestGeneration() || !isAdded()) return;
+                if (ThemeHelper.isThemeRecreationWindowActive()) return;
                 requireActivity().runOnUiThread(() -> {
                     if (requestGen != viewModel.getHomeRequestGeneration() || !isAdded()) return;
+                    if (requireActivity().isChangingConfigurations() || requireActivity().isFinishing()) return;
                     showError(R.string.unable_to_connect_to_the_site, v -> loadFromNetwork(requestedPage, reset));
                 });
             }
