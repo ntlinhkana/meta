@@ -2,6 +2,13 @@ package com.maxwai.nclientv3.utility;
 
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
@@ -11,6 +18,7 @@ import android.widget.ImageView;
 import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.graphics.ColorUtils;
 
 import com.bumptech.glide.RequestBuilder;
 import com.bumptech.glide.RequestManager;
@@ -214,6 +222,105 @@ public class ImageDownloadUtility {
 
     public static void loadImage(Activity activity, @Nullable File file, ImageView imageView) {
         loadImage((Context) activity, file, imageView);
+    }
+
+    /**
+     * Loads a circular user avatar via Glide (.circleCrop()) with a Monet-tinted initial monogram
+     * fallback. Loads under both FULL and THUMBNAIL policies (only skipped on NONE).
+     */
+    public static void loadAvatar(
+        @Nullable Context context,
+        @Nullable Uri url,
+        @Nullable String username,
+        @Nullable ImageView imageView
+    ) {
+        if (context == null || imageView == null) return;
+        Drawable monogram = createMonogramDrawable(context, username);
+        if (url == null || Global.getDownloadPolicy() == Global.DataUsageType.NONE) {
+            imageView.setImageDrawable(monogram);
+            return;
+        }
+        RequestManager glide = GlideX.with(imageView);
+        if (glide == null) glide = GlideX.with(context);
+        if (glide == null) {
+            imageView.setImageDrawable(monogram);
+            return;
+        }
+        glide.load(url)
+            .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+            .circleCrop()
+            .dontAnimate()
+            .placeholder(monogram)
+            .error(monogram)
+            .into(imageView);
+    }
+
+    @NonNull
+    public static Drawable createMonogramDrawable(@NonNull Context context, @Nullable String username) {
+        String initial = "?";
+        if (username != null) {
+            String trimmed = username.trim();
+            if (!trimmed.isEmpty()) {
+                initial = trimmed.substring(0, 1).toUpperCase(java.util.Locale.US);
+            }
+        }
+        int accent = ThemeHelper.resolveColor(context,
+            androidx.appcompat.R.attr.colorPrimary, context.getColor(R.color.colorPrimary));
+        boolean dark = ThemeHelper.isDarkThemeActive(context);
+        int bgColor = ColorUtils.setAlphaComponent(accent, dark ? 52 : 34);
+        int borderColor = ColorUtils.setAlphaComponent(accent, dark ? 115 : 85);
+        int textColor = accent;
+        final String letter = initial;
+
+        return new Drawable() {
+            private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+            {
+                bgPaint.setColor(bgColor);
+                bgPaint.setStyle(Paint.Style.FILL);
+                borderPaint.setColor(borderColor);
+                borderPaint.setStyle(Paint.Style.STROKE);
+                borderPaint.setStrokeWidth(Math.max(1f, context.getResources().getDisplayMetrics().density));
+                textPaint.setColor(textColor);
+                textPaint.setTypeface(Typeface.DEFAULT_BOLD);
+                textPaint.setTextAlign(Paint.Align.CENTER);
+            }
+
+            @Override
+            public void draw(@NonNull Canvas canvas) {
+                Rect b = getBounds();
+                if (b.isEmpty()) return;
+                float cx = b.exactCenterX();
+                float cy = b.exactCenterY();
+                float r = Math.min(b.width(), b.height()) / 2f;
+                canvas.drawCircle(cx, cy, r, bgPaint);
+                canvas.drawCircle(cx, cy, Math.max(0f, r - borderPaint.getStrokeWidth() / 2f), borderPaint);
+                textPaint.setTextSize(r * 0.92f);
+                Paint.FontMetrics fm = textPaint.getFontMetrics();
+                float baseline = cy - (fm.ascent + fm.descent) / 2f;
+                canvas.drawText(letter, cx, baseline, textPaint);
+            }
+
+            @Override
+            public void setAlpha(int alpha) {
+                bgPaint.setAlpha(alpha);
+                borderPaint.setAlpha(alpha);
+                textPaint.setAlpha(alpha);
+            }
+
+            @Override
+            public void setColorFilter(@Nullable ColorFilter colorFilter) {
+                textPaint.setColorFilter(colorFilter);
+            }
+
+            @Override
+            @SuppressWarnings("deprecation")
+            public int getOpacity() {
+                return PixelFormat.TRANSLUCENT;
+            }
+        };
     }
 
     /**

@@ -31,6 +31,10 @@
         android:theme="@style/AppTheme"
         tools:ignore="UnusedAttribute">
 
+        <activity
+            android:name=".OnboardingActivity"
+            android:configChanges="orientation|screenSize"
+            android:windowSoftInputMode="adjustResize" />
         <activity android:name=".StatusManagerActivity" />
         <activity
             android:name=".PINActivity"

@@ -36,6 +36,7 @@ import com.maxwai.nclientv3.BuildConfig;
 import com.maxwai.nclientv3.CopyToClipboardActivity;
 import com.maxwai.nclientv3.ApiKeyActivity;
 import com.maxwai.nclientv3.HistoryActivity;
+import com.maxwai.nclientv3.OnboardingActivity;
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.SettingsActivity;
 import com.maxwai.nclientv3.StatusManagerActivity;
@@ -296,6 +297,46 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
                     } catch (IllegalArgumentException ignored) {
                         return false;
                     }
+                });
+            }
+            Preference runOnboarding = findPreference("meta_run_onboarding");
+            if (runOnboarding != null) {
+                runOnboarding.setOnPreferenceClickListener(preference -> {
+                    Intent i = new Intent(act, OnboardingActivity.class);
+                    i.putExtra(OnboardingActivity.EXTRA_FROM_SETTINGS, true);
+                    act.startActivity(i);
+                    FluentMotion.applyChildOpenTransition(act);
+                    return true;
+                });
+            }
+            Preference readingModePref = findPreference("meta_zoom_scroll_type");
+            if (readingModePref != null) {
+                CharSequence[] modeLabels = new CharSequence[]{
+                    getString(R.string.meta_reading_mode_paged),
+                    getString(R.string.meta_reading_mode_vertical),
+                    getString(R.string.meta_reading_mode_webtoon)
+                };
+                int currentMode = Global.getZoomScrollType(act);
+                readingModePref.setSummary(modeLabels[currentMode]);
+                readingModePref.setOnPreferenceClickListener(preference -> {
+                    int selected = Global.getZoomScrollType(act);
+                    new MaterialAlertDialogBuilder(act)
+                        .setTitle(R.string.meta_reading_mode_title)
+                        .setSingleChoiceItems(modeLabels, selected, (dialog, which) -> {
+                            Global.updateZoomScrollType(act, which);
+                            readingModePref.setSummary(modeLabels[Math.max(0, Math.min(2, which))]);
+                            dialog.dismiss();
+                        })
+                        .setNegativeButton(R.string.cancel, null)
+                        .show();
+                    return true;
+                });
+            }
+            Preference useRtlPref = findPreference(getString(R.string.preference_key_use_rtl));
+            if (useRtlPref != null) {
+                useRtlPref.setOnPreferenceChangeListener((preference, newValue) -> {
+                    Global.updateUseRtl(act, Boolean.TRUE.equals(newValue));
+                    return true;
                 });
             }
         }

@@ -450,6 +450,38 @@ public class Global {
         return useRtl;
     }
 
+    public static void updateUseRtl(@NonNull Context context, boolean rtl) {
+        context.getSharedPreferences("Settings", 0)
+            .edit()
+            .putBoolean(context.getString(R.string.preference_key_use_rtl), rtl)
+            .apply();
+        useRtl = rtl;
+    }
+
+    public static int getZoomScrollType(@NonNull Context context) {
+        int raw = context.getSharedPreferences("Settings", 0).getInt("zoomScrollType", 0);
+        return Math.max(0, Math.min(2, raw));
+    }
+
+    public static void updateZoomScrollType(@NonNull Context context, int scrollType) {
+        int clamped = Math.max(0, Math.min(2, scrollType));
+        context.getSharedPreferences("Settings", 0)
+            .edit()
+            .putInt("zoomScrollType", clamped)
+            .apply();
+    }
+
+    public static boolean isOnboardingCompleted(@NonNull Context context) {
+        return context.getSharedPreferences("Settings", 0).getBoolean("onboarding_completed", false);
+    }
+
+    public static void setOnboardingCompleted(@NonNull Context context, boolean completed) {
+        context.getSharedPreferences("Settings", 0)
+            .edit()
+            .putBoolean("onboarding_completed", completed)
+            .apply();
+    }
+
     public static boolean showTitles() {
         return showTitles;
     }

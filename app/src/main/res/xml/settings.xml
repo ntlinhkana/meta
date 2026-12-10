@@ -43,6 +43,11 @@
             android:title="@string/meta_feed_language_title"
             app:iconSpaceReserved="false"
             app:useSimpleSummaryProvider="true" />
+        <Preference
+            android:key="meta_run_onboarding"
+            android:summary="@string/meta_run_onboarding_summary"
+            android:title="@string/meta_run_onboarding_title"
+            app:iconSpaceReserved="false" />
     </PreferenceCategory>
 
     <PreferenceCategory
@@ -154,6 +159,10 @@
         <Preference
             android:key="@string/preference_key_data_screen"
             android:title="@string/data_usage_settings"
+            app:iconSpaceReserved="false" />
+        <Preference
+            android:key="meta_zoom_scroll_type"
+            android:title="@string/meta_reading_mode_title"
             app:iconSpaceReserved="false" />
         <SwitchPreferenceCompat
             android:defaultValue="false"

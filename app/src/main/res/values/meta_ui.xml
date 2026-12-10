@@ -84,4 +84,61 @@
         <item>JAPANESE</item>
         <item>CHINESE</item>
     </string-array>
+
+    <!-- Reading Mode setting (backed by int Settings["zoomScrollType"]) -->
+    <string name="meta_reading_mode_title">Reading mode</string>
+    <string name="meta_reading_mode_paged">Paged</string>
+    <string name="meta_reading_mode_paged_desc">Turn one page at a time horizontally</string>
+    <string name="meta_reading_mode_vertical">Vertical</string>
+    <string name="meta_reading_mode_vertical_desc">Swipe vertically page by page</string>
+    <string name="meta_reading_mode_webtoon">Webtoon</string>
+    <string name="meta_reading_mode_webtoon_desc">Seamless continuous vertical scroll</string>
+    <string name="meta_run_onboarding_title">Run setup wizard</string>
+    <string name="meta_run_onboarding_summary">Reconfigure account, feed defaults, tags, and reading style</string>
+
+    <!-- First-launch Onboarding Wizard -->
+    <string name="meta_onboard_skip">Skip</string>
+    <string name="meta_onboard_skip_all">Skip all</string>
+    <string name="meta_onboard_next">Next</string>
+    <string name="meta_onboard_back">Back</string>
+    <string name="meta_onboard_finish">Get Started</string>
+    <string name="meta_onboard_step_counter">%1$d / %2$d</string>
+
+    <string name="meta_onboard_account_title">Sign in to nhentai</string>
+    <string name="meta_onboard_account_sub">Optional — sync your online favorites and account blacklist across devices.</string>
+    <string name="meta_onboard_account_webview">Log in with WebView</string>
+    <string name="meta_onboard_account_apikey">Use API Key</string>
+    <string name="meta_onboard_account_skip_note">Continue without an account</string>
+    <string name="meta_onboard_account_connected">Signed in as %s</string>
+    <string name="meta_onboard_account_apikey_connected">API key configured</string>
+
+    <string name="meta_onboard_sort_title">Default home feed sort</string>
+    <string name="meta_onboard_sort_sub">Choose how the Home feed opens whenever you launch Meta.</string>
+
+    <string name="meta_onboard_lang_title">Preferred feed language</string>
+    <string name="meta_onboard_lang_sub">Filter galleries on your Home feed by language. You can change this anytime in Settings.</string>
+
+    <string name="meta_onboard_tags_title">Love &amp; avoid tags</string>
+    <string name="meta_onboard_tags_sub">Tap once to include (+), tap again to avoid (−). Starter tags work immediately while the full database syncs.</string>
+    <string name="meta_onboard_tags_search_hint">Search tags…</string>
+    <string name="meta_onboard_tags_summary">%1$d included · %2$d avoided</string>
+
+    <string name="meta_onboard_grid_title">Gallery preview grid</string>
+    <string name="meta_onboard_grid_sub">Choose how many page thumbnails appear per row when opening a gallery.</string>
+    <string name="meta_onboard_grid_1">1 Column</string>
+    <string name="meta_onboard_grid_1_sub">Large full-width single-page preview</string>
+    <string name="meta_onboard_grid_2">2 Columns</string>
+    <string name="meta_onboard_grid_2_sub">Balanced two-up preview</string>
+    <string name="meta_onboard_grid_3">3 Columns</string>
+    <string name="meta_onboard_grid_3_sub">Compact overview for fast scanning</string>
+    <string name="meta_onboard_grid_4">4 Columns</string>
+    <string name="meta_onboard_grid_4_sub">Maximum page density</string>
+
+    <string name="meta_onboard_reader_title">Reading style</string>
+    <string name="meta_onboard_reader_sub">Set your preferred reader mode once so reading stays distraction-free.</string>
+    <string name="meta_onboard_direction_label">Paged reading direction</string>
+    <string name="meta_onboard_ltr">Left to Right</string>
+    <string name="meta_onboard_ltr_sub">Western comics &amp; standard</string>
+    <string name="meta_onboard_rtl">Right to Left</string>
+    <string name="meta_onboard_rtl_sub">Traditional manga flow</string>
 </resources>

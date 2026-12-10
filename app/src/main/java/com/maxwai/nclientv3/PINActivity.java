@@ -14,6 +14,7 @@ import androidx.biometric.BiometricPrompt;
 import androidx.core.content.ContextCompat;
 
 import com.maxwai.nclientv3.components.activities.GeneralActivity;
+import com.maxwai.nclientv3.settings.Global;
 
 import java.util.concurrent.Executor;
 
@@ -80,8 +81,12 @@ public class PINActivity extends GeneralActivity {
 
     @Override
     public void finish() {
-        Intent i = new Intent(this, MainActivity.class);
-        if (!hasPin() || authSuccess) startActivity(i);
+        if (!hasPin() || authSuccess) {
+            Class<?> next = Global.isOnboardingCompleted(this)
+                ? MainActivity.class
+                : OnboardingActivity.class;
+            startActivity(new Intent(this, next));
+        }
         authSuccess = false;
         super.finish();
     }
