@@ -4,6 +4,7 @@ on:
     push:
         branches:
             - 'main'
+    workflow_dispatch:
 
 permissions:
     contents: write
@@ -12,24 +13,35 @@ jobs:
     dependency-submission:
         runs-on: ubuntu-latest
         steps:
+            -   name: Check Dependency Graph availability
+                id: dep_graph
+                env:
+                    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                run: |
+                    status=$(curl -sS -o /dev/null -w "%{http_code}" \
+                      -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+                      -H "Accept: application/vnd.github+json" \
+                      "https://api.github.com/repos/${{ github.repository }}/dependency-graph/sbom")
+                    if [ "$status" = "200" ]; then
+                      echo "enabled=true" >> "$GITHUB_OUTPUT"
+                    else
+                      echo "enabled=false" >> "$GITHUB_OUTPUT"
+                      echo "::notice::Dependency graph is disabled for ${{ github.repository }} (HTTP ${status}). Enable Settings -> Code security -> Dependency graph to activate submission."
+                    fi
+
             -   name: Checkout sources
+                if: steps.dep_graph.outputs.enabled == 'true'
                 uses: actions/checkout@v7
 
-            -   name: Setup JDK 17
+            -   name: Setup JDK 21
+                if: steps.dep_graph.outputs.enabled == 'true'
                 uses: actions/setup-java@v5.6.0
                 with:
-                    java-version: '17'
+                    java-version: '21'
                     distribution: 'temurin'
 
-            -   name: Add empty keystore.properties
-                run: |
-                    echo "storePassword=dummy" > keystore.properties
-                    echo "keyPassword=dummy" >> keystore.properties
-                    echo "keyAlias=dummy" >> keystore.properties
-                    echo "storeFile=dummy.jks" >> keystore.properties
-
             -   name: Generate and submit dependency graph
+                if: steps.dep_graph.outputs.enabled == 'true'
                 uses: gradle/actions/dependency-submission@v6
                 with:
-                    # Exclude dependencies that are only resolved in test classpaths
                     dependency-graph-exclude-configurations: '.*([aA]ndroidTest|android-test-plugin|unified-test-platform|lint|UnitTest|^test[A-Z]).*'

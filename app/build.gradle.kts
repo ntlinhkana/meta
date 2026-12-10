@@ -40,7 +40,6 @@ android {
         // M: Major, m: minor, P: Patch, b: build
         versionCode =
             "%d%d%02d%02d".format(majorVersion, minorVersion, patchVersion, buildVersion).toInt()
-        multiDexEnabled = true
         versionName = version
         vectorDrawables.useSupportLibrary = true
         proguardFiles("proguard-rules.pro")
@@ -78,6 +77,8 @@ android {
             initWith(buildTypes["release"])
             versionNameSuffix = "-relwithdebinfo"
             isDebuggable = true
+            isMinifyEnabled = false
+            isShrinkResources = false
         }
     }
     compileOptions {
@@ -162,40 +163,31 @@ androidComponents {
 
 
 dependencies {
-// Android
-    implementation("androidx.appcompat:appcompat:1.7.1")
+    implementation("androidx.appcompat:appcompat:1.8.0")
     implementation("androidx.cardview:cardview:1.0.0")
-    implementation("androidx.constraintlayout:constraintlayout:2.2.1")
-    implementation("androidx.fragment:fragment:1.8.9")
+    implementation("androidx.constraintlayout:constraintlayout:2.2.2")
+    implementation("androidx.documentfile:documentfile:1.1.0")
+    implementation("androidx.fragment:fragment:1.9.1")
     implementation("androidx.preference:preference:1.2.1")
     implementation("androidx.viewpager2:viewpager2:1.1.0")
     implementation("androidx.recyclerview:recyclerview:1.4.0")
-    implementation("androidx.work:work-runtime:2.11.2")
+    implementation("androidx.work:work-runtime:2.12.0")
     implementation("androidx.core:core-splashscreen:1.2.0")
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.2.0")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("com.google.android.material:material:1.14.0")
 
-// Other
-    // image loading and caching
     implementation("com.github.bumptech.glide:glide:5.0.7") {
         exclude(group = "com.android.support")
     }
     implementation("com.github.bumptech.glide:okhttp3-integration:5.0.7@aar")
     annotationProcessor("com.github.bumptech.glide:compiler:5.0.7")
-    // For Http Connection
     implementation("com.squareup.okhttp3:okhttp-urlconnection:5.4.0")
-    // Used to store the cookies between runs
     implementation("com.github.franmontiel:PersistentCookieJar:v1.0.1")
-    // To parse HTML
-    implementation("org.jsoup:jsoup:1.22.2")
-    // color picker
+    implementation("org.jsoup:jsoup:1.24.1")
     implementation("com.github.yukuku:ambilwarna:2.0.1")
-    // fast scroll
     implementation("me.zhanghai.android.fastscroll:library:1.3.0")
 
-// Local JVM tests. Instrumented tests stay disabled (see beforeVariants above); these cover the
-// pure logic that a compile-only CI cannot catch being wrong.
     testImplementation("junit:junit:4.13.2")
 }
 
