@@ -76,6 +76,10 @@
         <activity android:name=".HistoryActivity" />
         <activity android:name=".BookmarkActivity" />
         <activity android:name=".CommentActivity" />
+        <activity
+            android:name=".RelatedGalleriesActivity"
+            android:configChanges="orientation|screenSize"
+            android:parentActivityName=".GalleryActivity" />
         <activity android:name=".UserProfileActivity" />
         <activity android:name=".SearchActivity" />
         <activity

@@ -141,4 +141,27 @@
     <string name="meta_onboard_ltr_sub">Western comics &amp; standard</string>
     <string name="meta_onboard_rtl">Right to Left</string>
     <string name="meta_onboard_rtl_sub">Traditional manga flow</string>
+
+    <!-- Gallery Detail & Related Galleries -->
+    <string name="meta_gallery_start_reading">Start Reading · %d Pages</string>
+    <string name="meta_gallery_resume_reading">Resume · Page %1$d of %2$d</string>
+    <string name="meta_gallery_page_one_short">P.1</string>
+    <string name="meta_gallery_no_status">Status</string>
+    <string name="meta_gallery_stat_pages">Pages</string>
+    <string name="meta_gallery_stat_favorites">Favorites</string>
+    <string name="meta_gallery_stat_uploaded">Uploaded</string>
+    <string name="meta_gallery_action_download">Download</string>
+    <string name="meta_gallery_action_saved">Saved</string>
+    <string name="meta_gallery_action_related">Related</string>
+    <string name="meta_gallery_action_related_count">Related (%d)</string>
+    <string name="meta_gallery_action_comments">Comments</string>
+    <string name="meta_gallery_action_bookmark">Bookmark</string>
+    <string name="meta_gallery_action_bookmarked_page">P.%d</string>
+    <string name="meta_gallery_tags_heading">Tags</string>
+    <string name="meta_gallery_pages_heading">Pages (%d)</string>
+    <string name="meta_gallery_more_gallery">More Gallery</string>
+    <string name="meta_gallery_offline_badge">Offline</string>
+    <string name="meta_gallery_download_queued">Download queued</string>
+    <string name="meta_gallery_bookmark_cleared">Bookmark cleared</string>
+    <string name="meta_gallery_bookmarked_at">Bookmarked page %d</string>
 </resources>

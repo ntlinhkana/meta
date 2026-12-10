@@ -24,32 +24,42 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.app.ActionBar;
 import androidx.appcompat.widget.Toolbar;
 import androidx.core.content.FileProvider;
+import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
+import androidx.recyclerview.widget.RecyclerView;
+import androidx.transition.AutoTransition;
+import androidx.transition.TransitionManager;
 
-import com.google.android.material.appbar.CollapsingToolbarLayout;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.google.android.material.snackbar.Snackbar;
 import com.maxwai.nclientv3.adapters.GalleryAdapter;
 import com.maxwai.nclientv3.api.InspectorV3;
+import com.maxwai.nclientv3.api.SimpleGallery;
 import com.maxwai.nclientv3.api.components.Gallery;
 import com.maxwai.nclientv3.api.components.GenericGallery;
+import com.maxwai.nclientv3.api.local.LocalGallery;
 import com.maxwai.nclientv3.async.database.Queries;
+import com.maxwai.nclientv3.async.downloader.DownloadGalleryV2;
 import com.maxwai.nclientv3.components.activities.BaseActivity;
 import com.maxwai.nclientv3.components.status.Status;
 import com.maxwai.nclientv3.components.status.StatusManager;
 import com.maxwai.nclientv3.components.views.RangeSelector;
 import com.maxwai.nclientv3.components.widgets.CustomGridLayoutManager;
+import com.maxwai.nclientv3.files.GalleryFolder;
 import com.maxwai.nclientv3.settings.AuthRequest;
 import com.maxwai.nclientv3.settings.Favorites;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.Login;
+import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.LogUtility;
 import com.maxwai.nclientv3.utility.Utility;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import okhttp3.Call;
 import okhttp3.Callback;
@@ -57,6 +67,9 @@ import okhttp3.Response;
 import yuku.ambilwarna.AmbilWarnaDialog;
 
 public class GalleryActivity extends BaseActivity {
+    private static final int REQ_STORAGE_FULL_DOWNLOAD = 1;
+    private static final int REQ_STORAGE_RANGE_DOWNLOAD = 2;
+
     @NonNull
     private GenericGallery gallery = Gallery.emptyGallery();
     private boolean isLocal;
@@ -65,13 +78,13 @@ public class GalleryActivity extends BaseActivity {
     private boolean isLocalFavorite;
     private Toolbar toolbar;
     private String statusString;
-
     private int newStatusColor;
+    private int currentResumePage = -1;
+    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        //Global.initActivity(this);
         setContentView(R.layout.activity_gallery);
         if (Global.isLockScreen())
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -84,19 +97,16 @@ public class GalleryActivity extends BaseActivity {
         recycler = findViewById(R.id.recycler);
         refresher = findViewById(R.id.refresher);
         masterLayout = findViewById(R.id.master_layout);
-        GenericGallery gal;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            gal = getIntent().getParcelableExtra(getPackageName() + ".GALLERY", GenericGallery.class);
-        } else {
-            gal = getIntent().getParcelableExtra(getPackageName() + ".GALLERY");
-        }
+
+        GenericGallery gal = extractGallery(getIntent());
         if (gal == null && !tryLoadFromURL()) {
             finish();
             return;
         }
         if (gal != null) this.gallery = gal;
         if (gallery.getType() != GenericGallery.Type.LOCAL) {
-            Queries.HistoryTable.addGallery(((Gallery) gallery).toSimpleGallery());
+            final SimpleGallery historyEntry = ((Gallery) gallery).toSimpleGallery();
+            ioExecutor.execute(() -> Queries.HistoryTable.addGallery(historyEntry));
         }
         LogUtility.d("" + gallery);
         if (Global.useRtl()) recycler.setRotationY(180);
@@ -104,22 +114,38 @@ public class GalleryActivity extends BaseActivity {
         zoom = getIntent().getIntExtra(getPackageName() + ".ZOOM", 0);
         refresher.setEnabled(false);
         recycler.setLayoutManager(new CustomGridLayoutManager(this, Global.getColumnCount()));
+        Global.applyFastScroller(recycler);
 
-        loadGallery(gallery, zoom);//if already has gallery
+        loadGallery(gallery, zoom);
+    }
+
+    @SuppressWarnings("deprecation")
+    @Nullable
+    private GenericGallery extractGallery(@NonNull Intent intent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return intent.getParcelableExtra(getPackageName() + ".GALLERY", GenericGallery.class);
+        }
+        return intent.getParcelableExtra(getPackageName() + ".GALLERY");
+    }
+
+    @Override
+    protected void onDestroy() {
+        ioExecutor.shutdownNow();
+        super.onDestroy();
     }
 
     private boolean tryLoadFromURL() {
         Uri data = getIntent().getData();
-        if (data != null && data.getPathSegments().size() >= 2) {//if using an URL
+        if (data != null && data.getPathSegments().size() >= 2) {
             List<String> params = data.getPathSegments();
             LogUtility.d(params.size() + ": " + params);
             int id;
-            try {//if not an id return
+            try {
                 id = Integer.parseInt(params.get(1));
             } catch (NumberFormatException ignore) {
                 return false;
             }
-            if (params.size() > 2) {//check if it has a specific page
+            if (params.size() > 2) {
                 try {
                     zoom = Integer.parseInt(params.get(2));
                 } catch (NumberFormatException e) {
@@ -146,11 +172,11 @@ public class GalleryActivity extends BaseActivity {
 
     private void lookup() {
         CustomGridLayoutManager manager = (CustomGridLayoutManager) recycler.getLayoutManager();
-        GalleryAdapter adapter = (GalleryAdapter) recycler.getAdapter();
+        GalleryAdapter currentAdapter = (GalleryAdapter) recycler.getAdapter();
         Objects.requireNonNull(manager).setSpanSizeLookup(new CustomGridLayoutManager.SpanSizeLookup() {
             @Override
             public int getSpanSize(int position) {
-                return adapter == null ? 0 : (adapter.positionToType(position) == GalleryAdapter.Type.PAGE ? 1 : manager.getSpanCount());
+                return currentAdapter == null ? 0 : (currentAdapter.positionToType(position) == GalleryAdapter.Type.PAGE ? 1 : manager.getSpanCount());
             }
         });
     }
@@ -163,36 +189,162 @@ public class GalleryActivity extends BaseActivity {
         adapter = new GalleryAdapter(this, gallery, Global.getColumnCount());
         recycler.setAdapter(adapter);
         lookup();
+        refreshAsyncMetadata();
         if (zoom > 0 && Global.getDownloadPolicy() != Global.DataUsageType.NONE) {
-            Intent intent = new Intent(this, ZoomActivity.class);
-            intent.putExtra(getPackageName() + ".GALLERY", this.gallery);
-            intent.putExtra(getPackageName() + ".DIRECTORY", adapter.getDirectory());
-            intent.putExtra(getPackageName() + ".PAGE", zoom);
-            startActivity(intent);
+            startReaderAtPage(zoom);
         }
-        checkBookmark();
     }
 
-    private void checkBookmark() {
-        int page = Queries.ResumeTable.pageFromId(gallery.getId());
-        if (page < 0) return;
-        Snackbar snack = Snackbar.make(toolbar, getString(R.string.resume_from_page, page), Snackbar.LENGTH_LONG);
-        //Should be already compensated
-        snack.setAction(R.string.resume, v -> new Thread(() -> {
-            runOnUiThread(() -> recycler.scrollToPosition(page));
-            if (Global.getColumnCount() != 1) return;
-            Utility.threadSleep(500);
-            runOnUiThread(() -> recycler.scrollToPosition(page));
-        }).start());
-        snack.show();
+    /**
+     * Loads resume bookmark, reading status, and local folder availability off the UI thread.
+     */
+    private void refreshAsyncMetadata() {
+        final int galleryId = gallery.getId();
+        final boolean localFlag = gallery instanceof LocalGallery;
+        final String title = gallery.getTitle();
+        ioExecutor.execute(() -> {
+            int resumePage = galleryId > 0 ? Queries.ResumeTable.pageFromId(galleryId) : -1;
+            Status status = galleryId > 0 ? Queries.StatusMangaTable.getStatus(galleryId) : StatusManager.getByName(StatusManager.DEFAULT_STATUS);
+            GalleryFolder folder = null;
+            try {
+                if (localFlag) {
+                    folder = gallery.getGalleryFolder();
+                } else if (Global.hasStoragePermission(GalleryActivity.this)) {
+                    if (galleryId > 0) {
+                        File f = Global.findGalleryFolder(GalleryActivity.this, galleryId);
+                        if (f != null) folder = new GalleryFolder(f);
+                    } else if (title != null && !title.isEmpty()) {
+                        folder = new GalleryFolder(title);
+                    }
+                }
+            } catch (IllegalArgumentException ignore) {
+                folder = null;
+            }
+            final GalleryFolder resolvedFolder = folder;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                currentResumePage = resumePage;
+                if (adapter != null) {
+                    adapter.updateAsyncMeta(resumePage, status, resolvedFolder);
+                }
+            });
+        });
+    }
+
+    public void startReaderAtPage(int page) {
+        if (!gallery.isLocal() && Global.getDownloadPolicy() == Global.DataUsageType.NONE) {
+            Toast.makeText(this, R.string.enable_network_to_continue, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int clamped = Math.max(1, Math.min(Math.max(1, gallery.getPageCount()), page));
+        Intent intent = new Intent(this, ZoomActivity.class);
+        intent.putExtra(getPackageName() + ".GALLERY", gallery);
+        if (adapter != null) {
+            intent.putExtra(getPackageName() + ".DIRECTORY", adapter.getDirectory());
+        }
+        intent.putExtra(getPackageName() + ".PAGE", clamped);
+        startActivity(intent);
+        FluentMotion.applyChildOpenTransition(this);
+    }
+
+    public void downloadFullGallery() {
+        if (gallery.isLocal() || !(gallery instanceof Gallery)) return;
+        if (!Global.hasStoragePermission(this)) {
+            requestStorage(REQ_STORAGE_FULL_DOWNLOAD);
+            return;
+        }
+        DownloadGalleryV2.downloadGallery(this, (Gallery) gallery);
+        Toast.makeText(this, R.string.meta_gallery_download_queued, Toast.LENGTH_SHORT).show();
+    }
+
+    public void openRangeDownload() {
+        if (gallery.isLocal() || !(gallery instanceof Gallery)) return;
+        if (!Global.hasStoragePermission(this)) {
+            requestStorage(REQ_STORAGE_RANGE_DOWNLOAD);
+            return;
+        }
+        new RangeSelector(this, (Gallery) gallery).show();
+    }
+
+    public void openRelatedGalleries() {
+        if (gallery.isLocal() || !(gallery instanceof Gallery)) return;
+        Gallery online = (Gallery) gallery;
+        if (!online.isRelatedLoaded() || online.getRelated().isEmpty()) return;
+        Intent intent = RelatedGalleriesActivity.createIntent(
+            this,
+            new ArrayList<>(online.getRelated()),
+            gallery.getTitle()
+        );
+        startActivity(intent);
+        FluentMotion.applyChildOpenTransition(this);
+    }
+
+    public void openComments() {
+        if (!gallery.isValid() || gallery.getId() <= 0) return;
+        Intent i = new Intent(this, CommentActivity.class);
+        i.putExtra(getPackageName() + ".GALLERYID", gallery.getId());
+        startActivity(i);
+        FluentMotion.applyChildOpenTransition(this);
+    }
+
+    public void toggleBookmark() {
+        final int id = gallery.getId();
+        if (id <= 0) return;
+        final boolean clearing = currentResumePage > 0;
+        ioExecutor.execute(() -> {
+            if (clearing) {
+                Queries.ResumeTable.remove(id);
+            } else {
+                Queries.ResumeTable.insert(id, 1);
+            }
+            int updated = clearing ? -1 : 1;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                currentResumePage = updated;
+                if (adapter != null) adapter.updateResumePage(updated);
+                Toast.makeText(
+                    this,
+                    clearing ? getString(R.string.meta_gallery_bookmark_cleared)
+                        : getString(R.string.meta_gallery_bookmarked_at, 1),
+                    Toast.LENGTH_SHORT
+                ).show();
+            });
+        });
+    }
+
+    public void openStatusPicker() {
+        updateStatus();
+    }
+
+    public void setColumnCount(int newColCount) {
+        int clamped = Math.max(1, Math.min(4, newColCount));
+        CustomGridLayoutManager manager = (CustomGridLayoutManager) recycler.getLayoutManager();
+        if (manager == null) return;
+        if (manager.getSpanCount() == clamped && Global.getColumnCount() == clamped) return;
+
+        int pos = manager.findFirstVisibleItemPosition();
+        Global.updateColumnCount(this, clamped);
+
+        if (FluentMotion.animatorsEnabled()) {
+            AutoTransition tr = new AutoTransition();
+            tr.setDuration(190L);
+            tr.setInterpolator(new FastOutSlowInInterpolator());
+            TransitionManager.beginDelayedTransition(recycler, tr);
+        }
+
+        recycler.setLayoutManager(new CustomGridLayoutManager(this, clamped));
+        if (adapter != null) {
+            adapter.setColCount(clamped);
+            recycler.setAdapter(adapter);
+            lookup();
+            if (pos > 0) recycler.scrollToPosition(pos);
+        }
     }
 
     private void applyTitle() {
         ActionBar actionBar = getSupportActionBar();
         final String title = gallery.getTitle();
         if (actionBar == null) return;
-        // Full untruncated title is rendered inside tags_layout; keep the top bar clean
-        // at scroll top and reveal a compact title only when scrolled past the header.
         actionBar.setTitle("");
         toolbar.setOnLongClickListener(v -> {
             CopyToClipboardActivity.copyTextToClipboard(GalleryActivity.this, title);
@@ -200,9 +352,9 @@ public class GalleryActivity extends BaseActivity {
             return true;
         });
         recycler.clearOnScrollListeners();
-        recycler.addOnScrollListener(new androidx.recyclerview.widget.RecyclerView.OnScrollListener() {
+        recycler.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
-            public void onScrolled(@NonNull androidx.recyclerview.widget.RecyclerView recyclerView, int dx, int dy) {
+            public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
                 CustomGridLayoutManager lm = (CustomGridLayoutManager) recyclerView.getLayoutManager();
                 if (lm == null) return;
                 boolean scrolledPastHeader = lm.findFirstVisibleItemPosition() > 0;
@@ -221,60 +373,55 @@ public class GalleryActivity extends BaseActivity {
         return 0;
     }
 
-
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
         getMenuInflater().inflate(R.menu.gallery, menu);
         isLocalFavorite = Favorites.isFavorite(gallery);
 
-        menu.findItem(R.id.favorite_manager).setIcon(isLocalFavorite ? R.drawable.ic_favorite : R.drawable.ic_favorite_border);
+        MenuItem favItem = menu.findItem(R.id.favorite_manager);
+        if (favItem != null) {
+            favItem.setIcon(isLocalFavorite ? R.drawable.ic_favorite : R.drawable.ic_favorite_border);
+        }
         menuItemsVisible(menu);
         Utility.tintMenu(this, menu);
-        updateColumnCount(false);
         return true;
     }
 
     private void menuItemsVisible(Menu menu) {
         boolean isLogged = Login.isLogged();
         boolean isValidOnline = gallery.isValid() && !isLocal;
-        menu.findItem(R.id.favorite_manager).setVisible(isValidOnline);
-        menu.findItem(R.id.download_gallery).setVisible(isValidOnline);
-        menu.findItem(R.id.related).setVisible(isValidOnline);
-        menu.findItem(R.id.comments).setVisible(isValidOnline);
-        menu.findItem(R.id.download_torrent).setVisible(isLogged);
-
-        menu.findItem(R.id.share).setVisible(gallery.isValid());
-        menu.findItem(R.id.load_internet).setVisible(isLocal && gallery.isValid());
+        MenuItem fav = menu.findItem(R.id.favorite_manager);
+        if (fav != null) fav.setVisible(isValidOnline);
+        MenuItem torrent = menu.findItem(R.id.download_torrent);
+        if (torrent != null) torrent.setVisible(isLogged && isValidOnline);
+        MenuItem share = menu.findItem(R.id.share);
+        if (share != null) share.setVisible(gallery.isValid());
+        MenuItem online = menu.findItem(R.id.load_internet);
+        if (online != null) online.setVisible(isLocal && gallery.isValid());
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        updateColumnCount(false);
+        if (adapter != null) {
+            int savedCols = Global.getColumnCount();
+            CustomGridLayoutManager lm = (CustomGridLayoutManager) recycler.getLayoutManager();
+            if (lm != null && lm.getSpanCount() != savedCols) {
+                setColumnCount(savedCols);
+            }
+            refreshAsyncMetadata();
+        }
         supportInvalidateOptionsMenu();
     }
 
     @Override
     public boolean onOptionsItemSelected(final MenuItem item) {
         int id = item.getItemId();
-        if (id == R.id.download_gallery) {
-            if (Global.hasStoragePermission(this))
-                new RangeSelector(this, (Gallery) gallery).show();
-            else
-                requestStorage();
-        } else if (id == R.id.change_view) updateColumnCount(true);
-        else if (id == R.id.download_torrent) downloadTorrent();
+        if (id == R.id.download_torrent) downloadTorrent();
         else if (id == R.id.load_internet) toInternet();
         else if (id == R.id.manage_status) updateStatus();
         else if (id == R.id.share) Global.shareGallery(this, gallery);
-        else if (id == R.id.comments) {
-            Intent i = new Intent(this, CommentActivity.class);
-            i.putExtra(getPackageName() + ".GALLERYID", gallery.getId());
-            startActivity(i);
-        } else if (id == R.id.related) {
-            if (recycler.getAdapter() != null)
-                recycler.smoothScrollToPosition(recycler.getAdapter().getItemCount());
-        } else if (id == R.id.favorite_manager) {
+        else if (id == R.id.favorite_manager) {
             boolean targetFavorite = !isLocalFavorite;
             item.setEnabled(false);
             Favorites.setFavorite(this, (Gallery) gallery, targetFavorite, (outcome, favorite) -> {
@@ -289,7 +436,6 @@ public class GalleryActivity extends BaseActivity {
             getOnBackPressedDispatcher().onBackPressed();
             return true;
         }
-
         return super.onOptionsItemSelected(item);
     }
 
@@ -326,25 +472,41 @@ public class GalleryActivity extends BaseActivity {
     }
 
     private void updateStatus() {
-        List<String> statuses = StatusManager.getNames();
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
-        statusString = Queries.StatusMangaTable.getStatus(gallery.getId()).name;
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.select_dialog_singlechoice, statuses) {
-            @NonNull
-            @Override
-            public View getView(int position, @Nullable View convertView, @NonNull ViewGroup parent) {
-                CheckedTextView textView = (CheckedTextView) super.getView(position, convertView, parent);
-                textView.setTextColor(StatusManager.getByName(statuses.get(position)).opaqueColor());
-                return textView;
-            }
-        };
-        builder.setSingleChoiceItems(adapter, statuses.indexOf(statusString), (dialog, which) -> statusString = statuses.get(which));
-        builder
-            .setNeutralButton(R.string.add, (dialog, which) -> createNewStatusDialog())
-            .setNegativeButton(R.string.remove_status, (dialog, which) -> Queries.StatusMangaTable.remove(gallery.getId()))
-            .setPositiveButton(R.string.ok, (dialog, which) -> Queries.StatusMangaTable.insert(gallery, statusString))
-            .setTitle(R.string.change_status_title)
-            .show();
+        ioExecutor.execute(() -> {
+            List<String> statuses = StatusManager.getNames();
+            String currentName = Queries.StatusMangaTable.getStatus(gallery.getId()).name;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                statusString = currentName;
+                MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
+                ArrayAdapter<String> listAdapter = new ArrayAdapter<>(this, android.R.layout.select_dialog_singlechoice, statuses) {
+                    @NonNull
+                    @Override
+                    public View getView(int position, @Nullable View convertView, @NonNull ViewGroup parent) {
+                        CheckedTextView textView = (CheckedTextView) super.getView(position, convertView, parent);
+                        textView.setTextColor(StatusManager.getByName(statuses.get(position)).opaqueColor());
+                        return textView;
+                    }
+                };
+                builder.setSingleChoiceItems(listAdapter, statuses.indexOf(statusString), (dialog, which) -> statusString = statuses.get(which));
+                builder
+                    .setNeutralButton(R.string.add, (dialog, which) -> createNewStatusDialog())
+                    .setNegativeButton(R.string.remove_status, (dialog, which) ->
+                        ioExecutor.execute(() -> {
+                            Queries.StatusMangaTable.remove(gallery.getId());
+                            refreshAsyncMetadata();
+                        }))
+                    .setPositiveButton(R.string.ok, (dialog, which) -> {
+                        final String chosen = statusString;
+                        ioExecutor.execute(() -> {
+                            Queries.StatusMangaTable.insert(gallery, chosen);
+                            refreshAsyncMetadata();
+                        });
+                    })
+                    .setTitle(R.string.change_status_title)
+                    .show();
+            });
+        });
     }
 
     private void createNewStatusDialog() {
@@ -383,53 +545,16 @@ public class GalleryActivity extends BaseActivity {
                 Toast.makeText(this, R.string.duplicated_name, Toast.LENGTH_SHORT).show();
                 return;
             }
-            Status status = StatusManager.add(name.getText().toString(), newStatusColor);
-            Queries.StatusMangaTable.insert(gallery, status);
+            final int chosenColor = newStatusColor;
+            ioExecutor.execute(() -> {
+                Status status = StatusManager.add(newName, chosenColor);
+                Queries.StatusMangaTable.insert(gallery, status);
+                refreshAsyncMetadata();
+            });
         });
         builder.setNegativeButton(R.string.cancel, (dialog, which) -> updateStatus());
         builder.setOnCancelListener(dialog -> updateStatus());
         builder.show();
-    }
-
-    private void updateColumnCount(boolean increase) {
-        int x = Global.getColumnCount();
-        CustomGridLayoutManager manager = (CustomGridLayoutManager) recycler.getLayoutManager();
-        if (manager == null) return;
-        MenuItem item = ((Toolbar) findViewById(R.id.toolbar)).getMenu().findItem(R.id.change_view);
-        if (increase || manager.getSpanCount() != x) {
-            if (increase) x = x % 4 + 1;
-            int pos = manager.findFirstVisibleItemPosition();
-            Global.updateColumnCount(this, x);
-
-            recycler.setLayoutManager(new CustomGridLayoutManager(this, x));
-            LogUtility.d("Span count: " + manager.getSpanCount());
-            if (adapter != null) {
-                adapter.setColCount(Global.getColumnCount());
-                recycler.setAdapter(adapter);
-                lookup();
-                recycler.scrollToPosition(pos);
-
-            }
-        }
-
-        if (item != null) {
-            switch (x) {
-                case 1:
-                    item.setIcon(R.drawable.ic_view_1);
-                    break;
-                case 2:
-                    item.setIcon(R.drawable.ic_view_2);
-                    break;
-                case 3:
-                    item.setIcon(R.drawable.ic_view_3);
-                    break;
-                case 4:
-                    item.setIcon(R.drawable.ic_view_4);
-                    break;
-            }
-            Global.setTint(this, item.getIcon());
-
-        }
     }
 
     private void toInternet() {
@@ -441,20 +566,28 @@ public class GalleryActivity extends BaseActivity {
                 Intent intent = new Intent(GalleryActivity.this, GalleryActivity.class);
                 LogUtility.d(galleries.get(0).toString());
                 intent.putExtra(getPackageName() + ".GALLERY", galleries.get(0));
-                runOnUiThread(() -> startActivity(intent));
+                runOnUiThread(() -> {
+                    startActivity(intent);
+                    FluentMotion.applyChildOpenTransition(GalleryActivity.this);
+                });
             }
         }).start();
     }
 
-    private void requestStorage() {
-        requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE, Manifest.permission.READ_EXTERNAL_STORAGE}, 1);
+    private void requestStorage(int requestCode) {
+        requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE, Manifest.permission.READ_EXTERNAL_STORAGE}, requestCode);
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         Global.initStorage(this);
-        if (requestCode == 1 && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED)
-            new RangeSelector(this, (Gallery) gallery).show();
+        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            if (requestCode == REQ_STORAGE_FULL_DOWNLOAD) {
+                downloadFullGallery();
+            } else if (requestCode == REQ_STORAGE_RANGE_DOWNLOAD) {
+                openRangeDownload();
+            }
+        }
     }
 }

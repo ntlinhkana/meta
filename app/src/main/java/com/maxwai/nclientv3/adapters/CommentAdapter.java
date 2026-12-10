@@ -9,13 +9,16 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.constraintlayout.widget.ConstraintLayout;
+import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 import androidx.recyclerview.widget.RecyclerView;
+import androidx.transition.AutoTransition;
+import androidx.transition.TransitionManager;
 
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.api.comments.Comment;
 import com.maxwai.nclientv3.settings.AuthRequest;
-import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.Login;
+import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.ImageDownloadUtility;
 import com.maxwai.nclientv3.utility.Utility;
 
@@ -56,7 +59,15 @@ public class CommentAdapter extends RecyclerView.Adapter<CommentAdapter.ViewHold
     @Override
     public void onBindViewHolder(@NonNull CommentAdapter.ViewHolder holder, int pos) {
         Comment c = comments.get(pos);
-        holder.layout.setOnClickListener(v1 -> context.runOnUiThread(() -> holder.body.setMaxLines(holder.body.getMaxLines() == 7 ? 999 : 7)));
+        holder.layout.setOnClickListener(v1 -> {
+            if (FluentMotion.animatorsEnabled()) {
+                AutoTransition tr = new AutoTransition();
+                tr.setDuration(170L);
+                tr.setInterpolator(new FastOutSlowInInterpolator());
+                TransitionManager.beginDelayedTransition(holder.layout, tr);
+            }
+            holder.body.setMaxLines(holder.body.getMaxLines() == 7 ? 999 : 7);
+        });
         holder.close.setVisibility(c.getPosterId() != userId ? View.GONE : View.VISIBLE);
         holder.user.setText(c.getUsername());
         // Name and avatar both open the poster's profile, as on the website.
@@ -102,10 +113,8 @@ public class CommentAdapter extends RecyclerView.Adapter<CommentAdapter.ViewHold
                 }
             }).setMethod("POST", AuthRequest.EMPTY_BODY).start();
         });
-        if (c.getAvatarUrl() == null || Global.getDownloadPolicy() != Global.DataUsageType.FULL)
-            ImageDownloadUtility.loadImage(R.drawable.ic_person, holder.userImage);
-        else
-            ImageDownloadUtility.loadImage(context, c.getAvatarUrl(), holder.userImage);
+        // Load circular poster avatar under FULL and THUMBNAIL policies with Monet monogram fallback
+        ImageDownloadUtility.loadAvatar(context, c.getAvatarUrl(), c.getUsername(), holder.userImage);
     }
 
     @Override

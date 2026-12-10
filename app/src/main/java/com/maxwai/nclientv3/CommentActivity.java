@@ -13,7 +13,6 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.ActionBar;
 import androidx.appcompat.widget.Toolbar;
-import androidx.recyclerview.widget.DividerItemDecoration;
 
 import com.maxwai.nclientv3.adapters.CommentAdapter;
 import com.maxwai.nclientv3.api.comments.Comment;
@@ -22,7 +21,9 @@ import com.maxwai.nclientv3.api.comments.CommentsFetcher;
 import com.maxwai.nclientv3.components.activities.BaseActivity;
 import com.maxwai.nclientv3.components.views.PageSwitcher;
 import com.maxwai.nclientv3.settings.AuthRequest;
+import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.Login;
+import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
 
 import java.io.IOException;
@@ -60,6 +61,9 @@ public class CommentActivity extends BaseActivity {
         actionBar.setDisplayHomeAsUpEnabled(true);
         actionBar.setDisplayShowTitleEnabled(true);
         actionBar.setTitle(R.string.comments);
+        Global.setTint(this, toolbar.getNavigationIcon());
+        View sortStrip = findViewById(R.id.meta_sort_strip);
+        if (sortStrip != null) sortStrip.setVisibility(View.GONE);
         int id = getIntent().getIntExtra(getPackageName() + ".GALLERYID", -1);
         if (id == -1) {
             finish();
@@ -67,6 +71,15 @@ public class CommentActivity extends BaseActivity {
         }
         galleryId = id;
         pageSwitcher = findViewById(R.id.page_switcher);
+        if (pageSwitcher.getLayoutParams() instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) {
+            androidx.constraintlayout.widget.ConstraintLayout.LayoutParams lp =
+                (androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) pageSwitcher.getLayoutParams();
+            lp.bottomMargin = ThemeHelper.dp(this, 10);
+            lp.setMarginEnd(ThemeHelper.dp(this, 12));
+            pageSwitcher.setLayoutParams(lp);
+        }
+        pageSwitcher.setOnVisibilityChangedListener(() ->
+            ThemeHelper.updateFeedBottomPadding(recycler, pageSwitcher, false));
         pageSwitcher.setChanger(new PageSwitcher.DefaultPageChanger() {
             @Override
             public void pageChanged() {
@@ -124,7 +137,8 @@ public class CommentActivity extends BaseActivity {
             }).setMethod("POST", body).start();
         });
         changeLayout(getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
-        recycler.addItemDecoration(new DividerItemDecoration(this, DividerItemDecoration.VERTICAL));
+        ThemeHelper.updateFeedBottomPadding(recycler, pageSwitcher, false);
+        Global.applyFastScroller(recycler);
         refresher.setRefreshing(true);
         new CommentCountFetcher(CommentActivity.this, id).start();
         loadComments(1);

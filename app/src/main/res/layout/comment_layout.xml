@@ -1,17 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.cardview.widget.CardView xmlns:android="http://schemas.android.com/apk/res/android"
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginStart="8dp"
-    android:layout_marginLeft="8dp"
-    android:layout_marginEnd="8dp"
-    android:layout_marginRight="8dp"
-    android:minHeight="150dp"
-    android:orientation="vertical"
-    app:cardCornerRadius="2dp"
-    app:cardElevation="10dp">
+    android:layout_marginStart="10dp"
+    android:layout_marginTop="4dp"
+    android:layout_marginEnd="10dp"
+    android:layout_marginBottom="4dp"
+    app:cardBackgroundColor="?attr/metaSurface"
+    app:cardCornerRadius="12dp"
+    app:cardElevation="0dp"
+    app:strokeColor="?attr/metaBorder"
+    app:strokeWidth="1dp">
 
     <androidx.constraintlayout.widget.ConstraintLayout
         android:id="@+id/master_layout"
@@ -20,87 +21,78 @@
         android:clickable="true"
         android:focusable="true"
         android:foreground="?attr/selectableItemBackground"
-        android:minHeight="150dp">
+        android:paddingStart="12dp"
+        android:paddingTop="11dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="11dp">
 
-        <TextView
-            android:id="@+id/username"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_marginLeft="8dp"
-            android:layout_marginTop="8dp"
-            android:layout_marginEnd="8dp"
-            android:layout_marginRight="8dp"
-            android:clickable="false"
-            android:textStyle="bold"
-            app:layout_constraintEnd_toStartOf="@+id/date"
-            app:layout_constraintStart_toEndOf="@+id/propic"
-            app:layout_constraintTop_toTopOf="parent" />
-
+        <!-- Circular Poster Avatar (40dp, circle-cropped via Glide + Monet monogram fallback) -->
         <ImageButton
             android:id="@+id/propic"
-            android:layout_width="118dp"
-            android:layout_height="118dp"
-            android:layout_marginStart="8dp"
-            android:layout_marginLeft="8dp"
-            android:layout_marginTop="8dp"
-            android:layout_marginBottom="8dp"
-            android:adjustViewBounds="true"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
             android:background="@null"
-            android:clickable="false"
+            android:clickable="true"
             android:contentDescription="@string/profile_picture"
-            android:scaleType="fitCenter"
-            app:layout_constraintBottom_toBottomOf="parent"
+            android:focusable="true"
+            android:padding="0dp"
+            android:scaleType="centerCrop"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent"
             tools:srcCompat="@drawable/ic_person" />
 
         <TextView
-            android:id="@+id/body"
+            android:id="@+id/username"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_marginLeft="8dp"
-            android:layout_marginTop="8dp"
+            android:layout_marginStart="10dp"
             android:layout_marginEnd="8dp"
-            android:layout_marginRight="8dp"
-            android:clickable="false"
             android:ellipsize="end"
-            android:gravity="center|start"
-            android:maxLines="7"
-            android:minLines="6"
-            android:text=""
-            app:layout_constraintEnd_toStartOf="@+id/close"
+            android:maxLines="1"
+            android:textColor="?attr/metaTextPrimary"
+            android:textSize="13.5sp"
+            android:textStyle="bold"
+            app:layout_constraintEnd_toStartOf="@+id/date"
             app:layout_constraintStart_toEndOf="@+id/propic"
-            app:layout_constraintTop_toBottomOf="@+id/username" />
+            app:layout_constraintTop_toTopOf="@+id/propic" />
 
         <TextView
             android:id="@+id/date"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:layout_marginEnd="8dp"
-            android:layout_marginRight="8dp"
-            android:clickable="false"
-            app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintTop_toTopOf="parent" />
+            android:textColor="?attr/metaTextMuted"
+            android:textSize="11sp"
+            app:layout_constraintBaseline_toBaselineOf="@+id/username"
+            app:layout_constraintEnd_toStartOf="@+id/close" />
 
         <ImageButton
             android:id="@+id/close"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:layout_gravity="center"
-            android:layout_marginEnd="8dp"
-            android:layout_marginRight="8dp"
-            android:layout_weight="3"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:clickable="true"
-            android:contentDescription="@string/send"
+            android:contentDescription="@string/delete"
             android:focusable="true"
-            app:tint="?android:attr/colorForeground"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintTop_toTopOf="parent"
+            app:srcCompat="@drawable/ic_close"
+            app:tint="?attr/metaIconMuted" />
+
+        <TextView
+            android:id="@+id/body"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:layout_marginTop="4dp"
+            android:ellipsize="end"
+            android:lineSpacingMultiplier="1.22"
+            android:maxLines="7"
+            android:text=""
+            android:textColor="?attr/metaTextSecondary"
+            android:textSize="13sp"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintTop_toBottomOf="@+id/date"
-            app:srcCompat="@drawable/ic_close" />
+            app:layout_constraintStart_toEndOf="@+id/propic"
+            app:layout_constraintTop_toBottomOf="@+id/username" />
     </androidx.constraintlayout.widget.ConstraintLayout>
-</androidx.cardview.widget.CardView>
+</com.google.android.material.card.MaterialCardView>
