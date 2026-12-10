@@ -21,6 +21,7 @@ import com.maxwai.nclientv3.async.converters.CreatePdfOrZip;
 import com.maxwai.nclientv3.async.downloader.GalleryDownloaderV2;
 import com.maxwai.nclientv3.components.activities.BaseActivity;
 import com.maxwai.nclientv3.components.classes.MultichoiceAdapter;
+import com.maxwai.nclientv3.components.views.MetaBottomNavController;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.utility.Utility;
 import com.google.android.material.chip.ChipGroup;
@@ -55,7 +56,7 @@ public class LocalActivity extends BaseActivity {
         toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
         ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
-        actionBar.setDisplayHomeAsUpEnabled(true);
+        actionBar.setDisplayHomeAsUpEnabled(false);
         actionBar.setDisplayShowTitleEnabled(true);
         actionBar.setTitle(R.string.downloaded_manga);
         findViewById(R.id.page_switcher).setVisibility(View.GONE);
@@ -64,15 +65,21 @@ public class LocalActivity extends BaseActivity {
         refresher.setOnRefreshListener(() -> new FakeInspector(this, folder).execute(this));
         changeLayout(getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
         new FakeInspector(this, folder).execute(this);
+        MetaBottomNavController.attach(
+            this,
+            MetaBottomNavController.Tab.DOWNLOADED,
+            false,
+            () -> {
+                if (recycler != null) recycler.smoothScrollToPosition(0);
+            }
+        );
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
                 if (adapter != null && adapter.getMode() == MultichoiceAdapter.Mode.SELECTING)
                     adapter.deselectAll();
                 else {
-                    setEnabled(false);
-                    getOnBackPressedDispatcher().onBackPressed();
-                    setEnabled(true);
+                    MetaBottomNavController.navigateTo(LocalActivity.this, MetaBottomNavController.Tab.HOME);
                 }
             }
         });
@@ -158,7 +165,18 @@ public class LocalActivity extends BaseActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (idGalleryPosition != -1) {
+        MetaBottomNavController.attach(
+            this,
+            MetaBottomNavController.Tab.DOWNLOADED,
+            false,
+            () -> {
+                if (recycler != null) recycler.smoothScrollToPosition(0);
+            }
+        );
+        if (Global.MAINFOLDER != null && !Global.MAINFOLDER.equals(folder)) {
+            folder = Global.MAINFOLDER;
+            new FakeInspector(this, folder).execute(this);
+        } else if (idGalleryPosition != -1 && adapter != null) {
             adapter.updateColor(idGalleryPosition);
             idGalleryPosition = -1;
         }

@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="meta_fast_scroller_applied" type="id" />
+
+    <!-- Fork-safe Meta UI strings (isolated from Crowdin-managed strings.xml) -->
+    <string name="meta_updates_disabled">Meta is a standalone build; upstream NClientV3 auto-updates are disabled.</string>
+    <string name="meta_storage_updated">Storage path updated: %s</string>
+    <string name="meta_storage_invalid">Cannot access or create folder: %s</string>
+    <string name="meta_hide_multitasking_summary">Hides app preview in recents and blocks screenshots</string>
+
+    <!-- Bottom navigation & top bar -->
+    <string name="meta_nav_home">Home</string>
+    <string name="meta_nav_favorite">Favorite</string>
+    <string name="meta_nav_downloaded">Downloaded</string>
+    <string name="meta_nav_settings">Settings</string>
+    <string name="meta_nav_random">Random gallery</string>
+    <string name="meta_toggle_theme">Toggle dark or light mode</string>
+    <string name="meta_refresh">Refresh feed</string>
+
+    <!-- Card metadata -->
+    <string name="meta_parody_original">Original</string>
+    <string name="meta_pages_short">%dP</string>
+
+    <!-- Settings Hub & Browsing preferences -->
+    <string name="meta_default_sort_title">Default home feed sort</string>
+    <string name="meta_default_sort_summary">Applied automatically when opening Meta</string>
+    <string name="preference_key_default_sort_type" translatable="false">default_sort_type</string>
+
+    <string name="meta_feed_language_title">Feed language filter</string>
+    <string name="meta_feed_language_summary">Filter galleries shown on the Home feed</string>
+    <string name="preference_key_feed_language" translatable="false">meta_feed_language</string>
+
+    <string name="meta_hub_library_section">Library &amp; Discovery</string>
+    <string name="meta_hub_browsing_section">Browsing &amp; Feed</string>
+    <string name="meta_hub_account_guest">Not signed in</string>
+    <string name="meta_hub_account_guest_sub">Sign in or configure API key to sync favorites</string>
+    <string name="meta_hub_account_signed_sub">Connected to nhentai account</string>
+    <string name="meta_hub_profile">Profile</string>
+    <string name="meta_hub_api_key">API Key</string>
+    <string name="meta_hub_manage_tags">Manage tags</string>
+    <string name="meta_hub_manage_tags_sub">Global include &amp; blacklist filters</string>
+    <string name="meta_hub_status_viewer_sub">Browse Reading, Completed &amp; custom statuses</string>
+    <string name="meta_hub_history_sub">Recently opened galleries</string>
+
+    <!-- Reworked Search screen -->
+    <string name="meta_back">Back</string>
+    <string name="meta_clear">Clear</string>
+    <string name="meta_search_hint">Search titles, tags, or #ID…</string>
+    <string name="meta_search_filters">Filters</string>
+    <string name="meta_search_recent">Recent searches</string>
+    <string name="meta_search_clear_all">Clear all</string>
+    <string name="meta_search_tag_lookup_hint">Add tag from database…</string>
+    <string name="meta_search_tristate_hint">Tap chip: Include (+) / Exclude (−)</string>
+    <string name="meta_search_apply">Apply &amp; Search</string>
+    <string name="meta_search_apply_count">Apply &amp; Search (%d)</string>
+    <string name="meta_search_any">Any</string>
+    <string name="meta_search_min">Min</string>
+    <string name="meta_search_max">Max</string>
+
+    <string-array name="meta_sort_entries">
+        <item>@string/sort_recent</item>
+        <item>@string/sort_popular_all_time</item>
+        <item>@string/sort_popular_week</item>
+        <item>@string/sort_popular_day</item>
+        <item>@string/sort_popoular_month</item>
+    </string-array>
+    <string-array name="meta_sort_values" translatable="false">
+        <item>recent</item>
+        <item>popular</item>
+        <item>popular-week</item>
+        <item>popular-today</item>
+        <item>popular-month</item>
+    </string-array>
+
+    <string-array name="meta_feed_language_entries">
+        <item>@string/all_languages</item>
+        <item>@string/only_english</item>
+        <item>@string/only_japanese</item>
+        <item>@string/only_chinese</item>
+    </string-array>
+    <string-array name="meta_feed_language_values" translatable="false">
+        <item>ALL</item>
+        <item>ENGLISH</item>
+        <item>JAPANESE</item>
+        <item>CHINESE</item>
+    </string-array>
+</resources>

@@ -17,13 +17,16 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
+import com.google.android.material.color.DynamicColors;
 import com.maxwai.nclientv3.BuildConfig;
 import com.maxwai.nclientv3.R;
+import com.maxwai.nclientv3.ZoomActivity;
 import com.maxwai.nclientv3.async.database.DatabaseHelper;
 import com.maxwai.nclientv3.async.downloader.DownloadGalleryV2;
 import com.maxwai.nclientv3.settings.Database;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.TagV2;
+import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.network.NetworkUtil;
 
 public class CrashApplication extends Application {
@@ -43,6 +46,7 @@ public class CrashApplication extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        DynamicColors.applyToActivitiesIfAvailable(this);
         AppCompatDelegate.setCompatVectorFromResourcesEnabled(true);
         Global.initStorage(this);
         //noinspection resource
@@ -85,16 +89,27 @@ public class CrashApplication extends Application {
 
         @Override
         public void onActivityCreated(@NonNull Activity activity, @Nullable Bundle savedInstanceState) {
-            View rootView = activity.getWindow().getDecorView().getRootView();
+            if (activity instanceof ZoomActivity) {
+                return;
+            }
+            View decor = activity.getWindow().getDecorView();
+            View rootView = decor.getRootView();
+            int chromeColor = ThemeHelper.resolveColor(activity, R.attr.metaChrome,
+                activity.getColor(R.color.meta_chrome));
+            decor.setBackgroundColor(chromeColor);
             ViewCompat.setOnApplyWindowInsetsListener(rootView, (v, insets) -> {
-                Insets barsInsets = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+                Insets barsInsets = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                );
+                Insets imeInsets = insets.getInsets(WindowInsetsCompat.Type.ime());
+                int bottom = Math.max(barsInsets.bottom, imeInsets.bottom);
                 v.setPadding(
                     barsInsets.left,
                     barsInsets.top,
                     barsInsets.right,
-                    barsInsets.bottom
+                    bottom
                 );
-                return WindowInsetsCompat.CONSUMED;
+                return insets;
             });
         }
 

@@ -15,6 +15,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.ActionBar;
 import androidx.appcompat.app.AlertDialog;
@@ -27,6 +28,7 @@ import com.maxwai.nclientv3.api.components.Gallery;
 import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.async.downloader.DownloadGalleryV2;
 import com.maxwai.nclientv3.components.activities.BaseActivity;
+import com.maxwai.nclientv3.components.views.MetaBottomNavController;
 import com.maxwai.nclientv3.components.views.PageSwitcher;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.Login;
@@ -95,7 +97,7 @@ public class FavoriteActivity extends BaseActivity {
         Toolbar toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
         ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
-        actionBar.setDisplayHomeAsUpEnabled(true);
+        actionBar.setDisplayHomeAsUpEnabled(false);
         actionBar.setDisplayShowTitleEnabled(true);
         actionBar.setTitle(R.string.favorites_title);
         pageSwitcher = findViewById(R.id.page_switcher);
@@ -103,6 +105,22 @@ public class FavoriteActivity extends BaseActivity {
         refresher = findViewById(R.id.refresher);
         refresher.setRefreshing(true);
         adapter = new FavoriteAdapter(this);
+
+        MetaBottomNavController.attach(
+            this,
+            MetaBottomNavController.Tab.FAVORITE,
+            false,
+            () -> {
+                if (recycler != null) recycler.smoothScrollToPosition(0);
+            }
+        );
+
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                MetaBottomNavController.navigateTo(FavoriteActivity.this, MetaBottomNavController.Tab.HOME);
+            }
+        });
 
 
         refresher.setOnRefreshListener(adapter::forceReload);
@@ -161,6 +179,14 @@ public class FavoriteActivity extends BaseActivity {
         String query = searchView == null ? null : searchView.getQuery().toString();
         pageSwitcher.setTotalPage(calculatePages(query));
         adapter.forceReload();
+        MetaBottomNavController.attach(
+            this,
+            MetaBottomNavController.Tab.FAVORITE,
+            false,
+            () -> {
+                if (recycler != null) recycler.smoothScrollToPosition(0);
+            }
+        );
         super.onResume();
     }
 

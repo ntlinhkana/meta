@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/meta_host_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?attr/metaCanvas"
+    android:clipChildren="false"
+    android:clipToPadding="false">
+
+    <!-- Hosted Tab Fragments (Home, Favorite, Downloaded, Settings) via hide()/show() -->
+    <FrameLayout
+        android:id="@+id/meta_tab_container"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- Stationary Bottom Bar + Docked Gradient Random + Floating Gradient Search -->
+    <include
+        layout="@layout/view_meta_bottom_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom" />
+
+</FrameLayout>

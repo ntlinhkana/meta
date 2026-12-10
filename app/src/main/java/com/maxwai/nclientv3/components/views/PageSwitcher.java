@@ -24,6 +24,8 @@ public class PageSwitcher extends CardView {
     private AppCompatEditText text;
     @Nullable
     private PageChanger changer;
+    @Nullable
+    private Runnable onVisibilityChangedListener;
     private int totalPage;
     private int actualPage;
 
@@ -46,6 +48,19 @@ public class PageSwitcher extends CardView {
 
     public void setChanger(@Nullable PageChanger changer) {
         this.changer = changer;
+    }
+
+    public void setOnVisibilityChangedListener(@Nullable Runnable listener) {
+        this.onVisibilityChangedListener = listener;
+    }
+
+    @Override
+    public void setVisibility(int visibility) {
+        int prev = getVisibility();
+        super.setVisibility(visibility);
+        if (prev != visibility && onVisibilityChangedListener != null) {
+            onVisibilityChangedListener.run();
+        }
     }
 
     public void setPages(int totalPage, int actualPage) {

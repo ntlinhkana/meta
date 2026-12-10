@@ -1,5 +1,6 @@
 package com.maxwai.nclientv3.adapters;
 
+import android.annotation.SuppressLint;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -7,28 +8,38 @@ import android.widget.ImageButton;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
-import androidx.constraintlayout.widget.ConstraintLayout;
+import androidx.annotation.Nullable;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.SearchActivity;
 import com.maxwai.nclientv3.components.classes.History;
 import com.maxwai.nclientv3.settings.Global;
-import com.maxwai.nclientv3.utility.ImageDownloadUtility;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 
 public class HistoryAdapter extends RecyclerView.Adapter<HistoryAdapter.ViewHolder> {
     private final List<History> history;
     private final SearchActivity context;
-    private int remove = -1;
+    @Nullable
+    private Runnable onCountChanged;
 
     public HistoryAdapter(SearchActivity context) {
         this.context = context;
-        if (!Global.isKeepHistory())
+        if (!Global.isKeepHistory()) {
             context.getSharedPreferences("History", 0).edit().clear().apply();
-        history = Global.isKeepHistory() ? History.setToList(context.getSharedPreferences("History", 0).getStringSet("history", new HashSet<>())) : null;
+            history = new ArrayList<>();
+        } else {
+            history = History.setToList(
+                context.getSharedPreferences("History", 0).getStringSet("history", new HashSet<>())
+            );
+        }
+    }
+
+    public void setOnCountChanged(@Nullable Runnable onCountChanged) {
+        this.onCountChanged = onCountChanged;
     }
 
     @NonNull
@@ -39,68 +50,77 @@ public class HistoryAdapter extends RecyclerView.Adapter<HistoryAdapter.ViewHold
 
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
-        ImageDownloadUtility.loadImage(remove == holder.getBindingAdapterPosition() ? R.drawable.ic_close : R.drawable.ic_mode_edit, holder.imageButton);
-        String entry = history.get(holder.getBindingAdapterPosition()).getValue();
+        int pos = holder.getBindingAdapterPosition();
+        if (pos == RecyclerView.NO_POSITION || pos >= history.size()) return;
+        String entry = history.get(pos).getValue();
         holder.text.setText(entry);
         holder.master.setOnClickListener(v -> context.setQuery(entry, true));
-        holder.imageButton.setOnLongClickListener(v -> {
-            context.runOnUiThread(() -> {
-                if (remove == holder.getBindingAdapterPosition()) {
-                    remove = -1;
-                    notifyItemChanged(holder.getBindingAdapterPosition());
-                } else {
-                    if (remove != -1) {
-                        int l = remove;
-                        remove = -1;
-                        notifyItemChanged(l);
-                    }
-                    remove = holder.getBindingAdapterPosition();
-                    notifyItemChanged(holder.getBindingAdapterPosition());
-                }
-            });
-            return true;
-        });
-        holder.imageButton.setOnClickListener(v -> {
-            if (remove == holder.getBindingAdapterPosition()) {
-                removeHistory(remove);
-                remove = -1;
-            } else {
-                context.setQuery(entry, false);
+        holder.editButton.setOnClickListener(v -> context.setQuery(entry, false));
+        holder.removeButton.setOnClickListener(v -> {
+            int adapterPos = holder.getBindingAdapterPosition();
+            if (adapterPos != RecyclerView.NO_POSITION) {
+                removeHistory(adapterPos);
             }
         });
     }
 
     @Override
     public int getItemCount() {
-        return history == null ? 0 : history.size();
+        return history.size();
     }
 
     public void addHistory(String value) {
-        if (!Global.isKeepHistory()) return;
-        History history = new History(value, false);
-        int pos = this.history.indexOf(history);
-        if (pos >= 0) this.history.set(pos, history);
-        else this.history.add(history);
-        context.getSharedPreferences("History", 0).edit().putStringSet("history", History.listToSet(this.history)).apply();
+        if (!Global.isKeepHistory() || value == null || value.trim().isEmpty()) return;
+        History item = new History(value.trim(), false);
+        int pos = this.history.indexOf(item);
+        if (pos >= 0) this.history.remove(pos);
+        this.history.add(0, item);
+        persist();
     }
 
     public void removeHistory(int pos) {
         if (pos < 0 || pos >= history.size()) return;
         history.remove(pos);
-        context.getSharedPreferences("History", 0).edit().putStringSet("history", History.listToSet(this.history)).apply();
-        context.runOnUiThread(() -> notifyItemRemoved(pos));
+        persist();
+        context.runOnUiThread(() -> {
+            notifyItemRemoved(pos);
+            notifyCountChanged();
+        });
+    }
+
+    @SuppressLint("NotifyDataSetChanged")
+    public void clearAll() {
+        history.clear();
+        context.getSharedPreferences("History", 0).edit().clear().apply();
+        context.runOnUiThread(() -> {
+            notifyDataSetChanged();
+            notifyCountChanged();
+        });
+    }
+
+    private void persist() {
+        context.getSharedPreferences("History", 0)
+            .edit()
+            .putStringSet("history", History.listToSet(this.history))
+            .apply();
+    }
+
+    private void notifyCountChanged() {
+        if (onCountChanged != null) onCountChanged.run();
     }
 
     public static class ViewHolder extends RecyclerView.ViewHolder {
-        final ConstraintLayout master;
+        final View master;
         final TextView text;
-        final ImageButton imageButton;
+        final ImageButton editButton;
+        final ImageButton removeButton;
 
         public ViewHolder(@NonNull View itemView) {
             super(itemView);
             this.master = itemView.findViewById(R.id.master_layout);
             this.text = itemView.findViewById(R.id.text);
-            this.imageButton = itemView.findViewById(R.id.edit);
+            this.editButton = itemView.findViewById(R.id.edit);
+            this.removeButton = itemView.findViewById(R.id.remove);
         }
     }
 }

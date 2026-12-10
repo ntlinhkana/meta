@@ -80,6 +80,7 @@ public class GalleryActivity extends BaseActivity {
         ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
         actionBar.setDisplayHomeAsUpEnabled(true);
         actionBar.setDisplayShowTitleEnabled(true);
+        Global.setTint(this, toolbar.getNavigationIcon());
         recycler = findViewById(R.id.recycler);
         refresher = findViewById(R.id.refresher);
         masterLayout = findViewById(R.id.master_layout);
@@ -187,29 +188,27 @@ public class GalleryActivity extends BaseActivity {
     }
 
     private void applyTitle() {
-        CollapsingToolbarLayout collapsing = findViewById(R.id.collapsing);
         ActionBar actionBar = getSupportActionBar();
         final String title = gallery.getTitle();
-        if (collapsing == null || actionBar == null) return;
-        View.OnLongClickListener listener = v -> {
+        if (actionBar == null) return;
+        // Full untruncated title is rendered inside tags_layout; keep the top bar clean
+        // at scroll top and reveal a compact title only when scrolled past the header.
+        actionBar.setTitle("");
+        toolbar.setOnLongClickListener(v -> {
             CopyToClipboardActivity.copyTextToClipboard(GalleryActivity.this, title);
-            GalleryActivity.this.runOnUiThread(
-                () -> Toast.makeText(GalleryActivity.this, R.string.title_copied_to_clipboard, Toast.LENGTH_SHORT).show()
-            );
+            Toast.makeText(GalleryActivity.this, R.string.title_copied_to_clipboard, Toast.LENGTH_SHORT).show();
             return true;
-        };
-
-        collapsing.setOnLongClickListener(listener);
-        findViewById(R.id.toolbar).setOnLongClickListener(listener);
-        if (title.length() > 100) {
-            collapsing.setExpandedTitleTextAppearance(android.R.style.TextAppearance_DeviceDefault_Medium);
-            collapsing.setMaxLines(5);
-        } else {
-            collapsing.setExpandedTitleTextAppearance(android.R.style.TextAppearance_DeviceDefault_Large);
-            collapsing.setMaxLines(4);
-        }
-        actionBar.setTitle(title);
-
+        });
+        recycler.clearOnScrollListeners();
+        recycler.addOnScrollListener(new androidx.recyclerview.widget.RecyclerView.OnScrollListener() {
+            @Override
+            public void onScrolled(@NonNull androidx.recyclerview.widget.RecyclerView recyclerView, int dx, int dy) {
+                CustomGridLayoutManager lm = (CustomGridLayoutManager) recyclerView.getLayoutManager();
+                if (lm == null) return;
+                boolean scrolledPastHeader = lm.findFirstVisibleItemPosition() > 0;
+                actionBar.setTitle(scrolledPastHeader ? title : "");
+            }
+        });
     }
 
     @Override

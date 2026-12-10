@@ -15,6 +15,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.components.views.CFTokenView;
 import com.maxwai.nclientv3.settings.Global;
+import com.maxwai.nclientv3.utility.ThemeHelper;
 
 import java.lang.ref.WeakReference;
 
@@ -57,6 +58,12 @@ public abstract class GeneralActivity extends AppCompatActivity {
         if (Global.hideMultitask())
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         Global.initActivity(this);
+    }
+
+    @Override
+    protected void onPostCreate(@Nullable Bundle savedInstanceState) {
+        super.onPostCreate(savedInstanceState);
+        ThemeHelper.consumeAndFadeTransitionOverlay(this);
     }
 
     @Override

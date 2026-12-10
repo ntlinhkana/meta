@@ -9,8 +9,12 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
+import android.graphics.Color;
 import android.graphics.Point;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -21,6 +25,7 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.res.ResourcesCompat;
+import androidx.core.graphics.ColorUtils;
 import androidx.core.graphics.drawable.DrawableCompat;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -34,6 +39,7 @@ import com.maxwai.nclientv3.api.enums.TitleType;
 import com.maxwai.nclientv3.api.local.LocalSortType;
 import com.maxwai.nclientv3.components.CustomCookieJar;
 import com.maxwai.nclientv3.utility.LogUtility;
+import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
 import com.maxwai.nclientv3.utility.network.NetworkUtil;
 import com.franmontiel.persistentcookiejar.cache.SetCookieCache;
@@ -73,6 +79,9 @@ public class Global {
     private static Language onlyLanguage;
     private static TitleType titleType;
     private static SortType sortType;
+    private static SortType defaultSortType = SortType.RECENT_ALL_TIME;
+    private static volatile boolean homeSettingsDirty = false;
+    private static volatile boolean defaultSortChanged = false;
     private static LocalSortType localSortType;
     private static boolean buttonChangePage, hideMultitask, enableBeta, volumeOverride, zoomOneColumn, keepHistory, lockScreen, onlyTag, showTitles, removeAvoidedGalleries, useRtl;
     private static DataUsageType usageMobile, usageWifi;
@@ -261,7 +270,7 @@ public class Global {
         exactTagMatch = shared.getBoolean(context.getString(R.string.preference_key_exact_title_match), false);
         buttonChangePage = shared.getBoolean(context.getString(R.string.preference_key_change_page_buttons), true);
         lockScreen = shared.getBoolean(context.getString(R.string.preference_key_disable_lock), false);
-        hideMultitask = shared.getBoolean(context.getString(R.string.preference_key_hide_multitasking), true);
+        hideMultitask = shared.getBoolean(context.getString(R.string.preference_key_hide_multitasking), false);
         infiniteScrollFavorite = shared.getBoolean(context.getString(R.string.key_infinite_scroll_favo), false);
         infiniteScrollMain = shared.getBoolean(context.getString(R.string.key_infinite_scroll_main), false);
         maxId = shared.getInt(context.getString(R.string.key_max_id), 300000);
@@ -280,10 +289,21 @@ public class Global {
         colLandStat = shared.getInt(context.getString(R.string.key_column_land_stat), 4);
         zoomOneColumn = shared.getBoolean(context.getString(R.string.preference_key_zoom_one_column), false);
         int x = Math.max(0, shared.getInt(context.getString(R.string.key_only_language), Language.ALL.ordinal()));
-        sortType = SortType.values()[shared.getInt(context.getString(R.string.key_by_popular), SortType.RECENT_ALL_TIME.ordinal())];
+        String defaultSortPref = shared.getString(context.getString(R.string.preference_key_default_sort_type), null);
+        if (defaultSortPref != null) {
+            defaultSortType = SortType.fromPreferenceValue(defaultSortPref);
+        } else {
+            int legacySortOrdinal = shared.getInt(context.getString(R.string.key_by_popular), SortType.RECENT_ALL_TIME.ordinal());
+            defaultSortType = (legacySortOrdinal >= 0 && legacySortOrdinal < SortType.values().length)
+                ? SortType.values()[legacySortOrdinal]
+                : SortType.RECENT_ALL_TIME;
+        }
+        if (sortType == null || defaultSortChanged) {
+            sortType = defaultSortType;
+        }
         usageMobile = DataUsageType.values()[shared.getInt(context.getString(R.string.key_mobile_usage), DataUsageType.FULL.ordinal())];
         usageWifi = DataUsageType.values()[shared.getInt(context.getString(R.string.key_wifi_usage), DataUsageType.FULL.ordinal())];
-        if (Language.values()[x] == Language.UNKNOWN) {
+        if (x >= Language.values().length || Language.values()[x] == Language.UNKNOWN) {
             updateOnlyLanguage(context, Language.ALL);
             x = Language.ALL.ordinal();
         }
@@ -435,7 +455,39 @@ public class Global {
     }
 
     public static SortType getSortType() {
-        return sortType;
+        return sortType != null ? sortType : defaultSortType;
+    }
+
+    @NonNull
+    public static SortType getDefaultSortType() {
+        return defaultSortType != null ? defaultSortType : SortType.RECENT_ALL_TIME;
+    }
+
+    public static void updateDefaultSortType(@NonNull Context context, @NonNull SortType newDefault) {
+        context.getSharedPreferences("Settings", 0)
+            .edit()
+            .putString(context.getString(R.string.preference_key_default_sort_type), newDefault.getPreferenceValue())
+            .apply();
+        defaultSortType = newDefault;
+        sortType = newDefault;
+        defaultSortChanged = true;
+        homeSettingsDirty = true;
+    }
+
+    public static void markHomeSettingsDirty() {
+        homeSettingsDirty = true;
+    }
+
+    public static boolean consumeHomeSettingsDirty() {
+        boolean dirty = homeSettingsDirty;
+        homeSettingsDirty = false;
+        return dirty;
+    }
+
+    public static boolean consumeDefaultSortChanged() {
+        boolean changed = defaultSortChanged;
+        defaultSortChanged = false;
+        return changed;
     }
 
 
@@ -483,10 +535,10 @@ public class Global {
     public static void updateOnlyLanguage(@NonNull Context context, @NonNull Language type) {
         context.getSharedPreferences("Settings", 0).edit().putInt(context.getString((R.string.key_only_language)), type.ordinal()).apply();
         onlyLanguage = type;
+        homeSettingsDirty = true;
     }
 
     public static void updateSortType(@NonNull Context context, @NonNull SortType sortType) {
-        context.getSharedPreferences("Settings", 0).edit().putInt(context.getString((R.string.key_by_popular)), sortType.ordinal()).apply();
         Global.sortType = sortType;
     }
 
@@ -525,8 +577,8 @@ public class Global {
     }
 
     public static void setTint(Context context, Drawable drawable) {
-        if (drawable == null) return;
-        DrawableCompat.setTint(drawable, context.getColor(R.color.tint_dark));
+        if (drawable == null || context == null) return;
+        ThemeHelper.tintWithMetaIcon(context, drawable);
     }
 
     private static void loadNotificationChannel(@NonNull Context context) {
@@ -605,6 +657,8 @@ public class Global {
     public static File findGalleryFolder(Context context, int id) {
         if (id < 1) return null;
         if (context == null) return findGalleryFolder(id);
+        File activeFolder = findGalleryFolder(Global.DOWNLOADFOLDER, id);
+        if (activeFolder != null) return activeFolder;
         for (File dir : getUsableFolders(context)) {
             dir = new File(dir, MAINFOLDER_NAME);
             dir = new File(dir, DOWNLOADFOLDER_NAME);
@@ -636,9 +690,46 @@ public class Global {
 
     public static void applyFastScroller(RecyclerView recycler) {
         if (recycler == null) return;
-        Drawable drawable = ContextCompat.getDrawable(recycler.getContext(), R.drawable.thumb);
-        if (drawable == null) return;
-        new FastScrollerBuilder(recycler).setThumbDrawable(drawable).build();
+        if (Boolean.TRUE.equals(recycler.getTag(R.id.meta_fast_scroller_applied))) return;
+        recycler.setTag(R.id.meta_fast_scroller_applied, Boolean.TRUE);
+        recycler.setVerticalScrollBarEnabled(false);
+        recycler.setHorizontalScrollBarEnabled(false);
+
+        Context ctx = recycler.getContext();
+        int muted = ThemeHelper.resolveColor(ctx, R.attr.metaIconMuted, ctx.getColor(R.color.meta_icon_muted));
+        int accent = ThemeHelper.resolveColor(ctx, androidx.appcompat.R.attr.colorPrimary, ctx.getColor(R.color.colorPrimary));
+        boolean dark = ThemeHelper.isDarkThemeActive(ctx);
+
+        int insetH = ThemeHelper.dp(ctx, 2.5f);
+        int thumbW = ThemeHelper.dp(ctx, 4f);
+        int thumbH = ThemeHelper.dp(ctx, 44f);
+        float radius = ThemeHelper.dp(ctx, 99f);
+
+        GradientDrawable idleShape = new GradientDrawable();
+        idleShape.setShape(GradientDrawable.RECTANGLE);
+        idleShape.setCornerRadius(radius);
+        idleShape.setSize(thumbW, thumbH);
+        idleShape.setColor(ColorUtils.setAlphaComponent(muted, dark ? 115 : 105));
+
+        GradientDrawable pressedShape = new GradientDrawable();
+        pressedShape.setShape(GradientDrawable.RECTANGLE);
+        pressedShape.setCornerRadius(radius);
+        pressedShape.setSize(thumbW, thumbH);
+        pressedShape.setColor(accent);
+
+        StateListDrawable thumb = new StateListDrawable();
+        thumb.addState(new int[]{android.R.attr.state_pressed}, new InsetDrawable(pressedShape, insetH, 0, insetH, 0));
+        thumb.addState(new int[]{}, new InsetDrawable(idleShape, insetH, 0, insetH, 0));
+
+        GradientDrawable track = new GradientDrawable();
+        track.setShape(GradientDrawable.RECTANGLE);
+        track.setSize(thumbW + insetH * 2, thumbH);
+        track.setColor(Color.TRANSPARENT);
+
+        new FastScrollerBuilder(recycler)
+            .setTrackDrawable(track)
+            .setThumbDrawable(thumb)
+            .build();
     }
 
     @NonNull

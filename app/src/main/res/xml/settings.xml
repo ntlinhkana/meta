@@ -2,6 +2,49 @@
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
+    <!-- Consolidated Drawer Tools (No Bookmark UI; DB/backup schemas stay intact) -->
+    <PreferenceCategory
+        android:title="@string/meta_hub_library_section"
+        app:iconSpaceReserved="false">
+        <Preference
+            android:key="meta_hub_tags"
+            android:summary="@string/meta_hub_manage_tags_sub"
+            android:title="@string/meta_hub_manage_tags"
+            app:iconSpaceReserved="false" />
+        <Preference
+            android:key="meta_hub_status_viewer"
+            android:summary="@string/meta_hub_status_viewer_sub"
+            android:title="@string/status_viewer"
+            app:iconSpaceReserved="false" />
+        <Preference
+            android:key="meta_hub_history"
+            android:summary="@string/meta_hub_history_sub"
+            android:title="@string/history"
+            app:iconSpaceReserved="false" />
+    </PreferenceCategory>
+
+    <!-- Browsing & Feed: Default Home Sort + Feed Language Filter -->
+    <PreferenceCategory
+        android:title="@string/meta_hub_browsing_section"
+        app:iconSpaceReserved="false">
+        <ListPreference
+            android:defaultValue="recent"
+            android:entries="@array/meta_sort_entries"
+            android:entryValues="@array/meta_sort_values"
+            android:key="@string/preference_key_default_sort_type"
+            android:title="@string/meta_default_sort_title"
+            app:iconSpaceReserved="false"
+            app:useSimpleSummaryProvider="true" />
+        <ListPreference
+            android:defaultValue="ALL"
+            android:entries="@array/meta_feed_language_entries"
+            android:entryValues="@array/meta_feed_language_values"
+            android:key="@string/preference_key_feed_language"
+            android:title="@string/meta_feed_language_title"
+            app:iconSpaceReserved="false"
+            app:useSimpleSummaryProvider="true" />
+    </PreferenceCategory>
+
     <PreferenceCategory
         android:title="@string/global_settings"
         app:iconSpaceReserved="false">
@@ -50,8 +93,9 @@
             android:title="@string/change_title_type"
             app:iconSpaceReserved="false" />
         <SwitchPreferenceCompat
-            android:defaultValue="true"
+            android:defaultValue="false"
             android:key="@string/preference_key_hide_multitasking"
+            android:summary="@string/meta_hide_multitasking_summary"
             android:title="@string/title_hide_multitasking"
             app:iconSpaceReserved="false" />
         <ListPreference

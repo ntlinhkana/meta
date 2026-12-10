@@ -84,9 +84,9 @@ public abstract class GenericAdapter<T extends GenericGallery> extends RecyclerV
     }
 
     public static class ViewHolder extends RecyclerView.ViewHolder {
-        final ImageView imgView;
-        final View overlay;
-        final TextView title, pages, flag;
+        final ImageView imgView, flagIcon;
+        final View overlay, metaRow, statusBar, metaBody;
+        final TextView title, pages, flag, author, parodyPill;
         final View layout;
 
         ViewHolder(View v) {
@@ -97,6 +97,12 @@ public abstract class GenericAdapter<T extends GenericGallery> extends RecyclerV
             layout = v.findViewById(R.id.master_layout);
             flag = v.findViewById(R.id.flag);
             overlay = v.findViewById(R.id.overlay);
+            author = v.findViewById(R.id.author);
+            flagIcon = v.findViewById(R.id.flag_icon);
+            parodyPill = v.findViewById(R.id.parody_pill);
+            metaRow = v.findViewById(R.id.meta_row);
+            statusBar = v.findViewById(R.id.status_bar);
+            metaBody = v.findViewById(R.id.meta_body);
         }
     }
 

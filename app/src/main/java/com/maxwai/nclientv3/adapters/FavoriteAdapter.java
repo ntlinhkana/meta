@@ -1,6 +1,7 @@
 package com.maxwai.nclientv3.adapters;
 
 import android.annotation.SuppressLint;
+import android.app.Activity;
 import android.content.Intent;
 import android.database.Cursor;
 import android.text.Layout;
@@ -15,6 +16,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import com.maxwai.nclientv3.FavoriteActivity;
 import com.maxwai.nclientv3.GalleryActivity;
@@ -25,6 +27,7 @@ import com.maxwai.nclientv3.api.components.Gallery;
 import com.maxwai.nclientv3.api.components.GenericGallery;
 import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.settings.Global;
+import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.ImageDownloadUtility;
 import com.maxwai.nclientv3.utility.LogUtility;
 
@@ -40,9 +43,20 @@ import java.util.Locale;
 import java.util.Set;
 
 public class FavoriteAdapter extends RecyclerView.Adapter<GenericAdapter.ViewHolder> implements Filterable {
+    public interface FavoriteHost {
+        @NonNull
+        Activity getHostActivity();
+
+        @Nullable
+        SwipeRefreshLayout getHostRefresher();
+
+        int getActualPage();
+    }
+
     private final int perPage = FavoriteActivity.getEntryPerPage();
     private final SparseIntArray statuses = new SparseIntArray();
-    private final FavoriteActivity activity;
+    private final FavoriteHost host;
+    private final Activity activity;
     private GenericGallery[] galleries;
     private final Set<Integer> loadingGalleryIds = Collections.synchronizedSet(new HashSet<>());
     private CharSequence lastQuery;
@@ -84,7 +98,29 @@ public class FavoriteAdapter extends RecyclerView.Adapter<GenericAdapter.ViewHol
     }
 
     public FavoriteAdapter(FavoriteActivity activity) {
-        this.activity = activity;
+        this(new FavoriteHost() {
+            @NonNull
+            @Override
+            public Activity getHostActivity() {
+                return activity;
+            }
+
+            @Nullable
+            @Override
+            public SwipeRefreshLayout getHostRefresher() {
+                return activity.getRefresher();
+            }
+
+            @Override
+            public int getActualPage() {
+                return activity.getActualPage();
+            }
+        });
+    }
+
+    public FavoriteAdapter(@NonNull FavoriteHost host) {
+        this.host = host;
+        this.activity = host.getHostActivity();
         this.lastQuery = "";
         setHasStableIds(true);
     }
@@ -141,36 +177,49 @@ public class FavoriteAdapter extends RecyclerView.Adapter<GenericAdapter.ViewHol
     public void onBindViewHolder(@NonNull final GenericAdapter.ViewHolder holder, int position) {
         final GenericGallery ent = galleryFromPosition(holder.getBindingAdapterPosition());
         if (ent == null) return;
+        GalleryCardBinder.resetCardState(holder.itemView, holder.imgView);
         if (ent instanceof Gallery)
             ImageDownloadUtility.loadImage(activity, ((Gallery) ent).getThumbnail(), holder.imgView);
         else
             ImageDownloadUtility.loadImage(activity, ((SimpleGallery) ent).getThumbnail(), holder.imgView);
-        holder.pages.setText(String.format(Locale.US, "%d", ent.getPageCount()));
-        holder.title.setText(ent.getTitle());
-        holder.flag.setText(Global.getLanguageFlag(ent instanceof Gallery
-            ? ((Gallery) ent).getLanguage() : ((SimpleGallery) ent).getLanguage()));
-        holder.title.setOnClickListener(v -> {
-            Layout layout = holder.title.getLayout();
-            if (layout.getEllipsisCount(layout.getLineCount() - 1) > 0)
-                holder.title.setMaxLines(7);
-            else if (holder.title.getMaxLines() == 7) holder.title.setMaxLines(3);
-            else holder.layout.performClick();
-        });
-        holder.layout.setOnClickListener(v -> {
-            if (ent.isValid()) openGallery(ent);
-        });
-        holder.layout.setOnLongClickListener(v -> {
-            holder.title.animate().alpha(holder.title.getAlpha() == 0f ? 1f : 0f).setDuration(100).start();
-            holder.flag.animate().alpha(holder.flag.getAlpha() == 0f ? 1f : 0f).setDuration(100).start();
-            holder.pages.animate().alpha(holder.pages.getAlpha() == 0f ? 1f : 0f).setDuration(100).start();
-            return true;
-        });
         int statusColor = statuses.get(ent.getId(), 0);
         if (statusColor == 0) {
             statusColor = Queries.StatusMangaTable.getStatus(ent.getId()).color;
             statuses.put(ent.getId(), statusColor);
         }
-        holder.title.setBackgroundColor(statusColor);
+        GalleryCardBinder.bindMetadata(
+            activity,
+            ent,
+            holder.author,
+            holder.title,
+            holder.pages,
+            holder.flagIcon,
+            holder.flag,
+            holder.parodyPill,
+            holder.metaRow,
+            holder.statusBar,
+            holder.metaBody,
+            statusColor,
+            true
+        );
+        holder.title.setOnClickListener(v -> {
+            Layout layout = holder.title.getLayout();
+            if (layout != null && layout.getLineCount() > 0 && layout.getEllipsisCount(layout.getLineCount() - 1) > 0)
+                holder.title.setMaxLines(6);
+            else if (holder.title.getMaxLines() == 6) holder.title.setMaxLines(2);
+            else holder.layout.performClick();
+        });
+        holder.layout.setOnClickListener(v -> {
+            if (ent.isValid()) openGallery(ent);
+        });
+        FluentMotion.attachPressScale(holder.itemView);
+        holder.layout.setOnLongClickListener(v -> {
+            android.view.View target = holder.metaBody != null ? holder.metaBody : holder.title;
+            float nextAlpha = target.getAlpha() == 0f ? 1f : 0f;
+            target.animate().alpha(nextAlpha).setDuration(100).start();
+            holder.pages.animate().alpha(nextAlpha).setDuration(100).start();
+            return true;
+        });
     }
 
     private void openGallery(GenericGallery ent) {
@@ -230,6 +279,7 @@ public class FavoriteAdapter extends RecyclerView.Adapter<GenericAdapter.ViewHol
         intent.putExtra(activity.getPackageName() + ".GALLERY", ent);
         intent.putExtra(activity.getPackageName() + ".UNKNOWN", true);
         activity.startActivity(intent);
+        FluentMotion.applyChildOpenTransition(activity);
     }
 
     public void changePage() {
@@ -254,7 +304,7 @@ public class FavoriteAdapter extends RecyclerView.Adapter<GenericAdapter.ViewHol
                 lastQuery = constraint.toString();
                 LogUtility.d(lastQuery + "LASTQERY");
                 force = false;
-                Cursor c = Queries.FavoriteTable.getAllFavoriteGalleriesCursor(lastQuery, sortByTitle, perPage, (activity.getActualPage() - 1) * perPage);
+                Cursor c = Queries.FavoriteTable.getAllFavoriteGalleriesCursor(lastQuery, sortByTitle, perPage, (host.getActualPage() - 1) * perPage);
                 // Snapshot and diff here, on the worker thread. Infinite scroll asks for every
                 // row at once, so on a large library this is thousands of rows' worth of column
                 // reads and string building - long enough to be a visible stall if it ran in
@@ -318,7 +368,10 @@ public class FavoriteAdapter extends RecyclerView.Adapter<GenericAdapter.ViewHol
     }
 
     public void setRefresh(boolean refresh) {
-        activity.runOnUiThread(() -> activity.getRefresher().setRefreshing(refresh));
+        activity.runOnUiThread(() -> {
+            SwipeRefreshLayout r = host.getHostRefresher();
+            if (r != null) r.setRefreshing(refresh);
+        });
     }
 
     private void updateCursor(@Nullable Cursor c) {

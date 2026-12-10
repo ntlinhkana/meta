@@ -1,0 +1,235 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/meta_bottom_dock_root"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:clipChildren="false"
+    android:clipToPadding="false">
+
+    <!-- Floating Search Button (positioned above the bottom bar on the right) -->
+    <FrameLayout
+        android:id="@+id/meta_search_fab"
+        android:layout_width="52dp"
+        android:layout_height="52dp"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="14dp"
+        android:layout_marginBottom="72dp"
+        android:clickable="true"
+        android:contentDescription="@string/search"
+        android:elevation="6dp"
+        android:focusable="true"
+        android:foreground="?attr/selectableItemBackgroundBorderless">
+
+        <ImageView
+            android:id="@+id/meta_search_fab_icon"
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:layout_gravity="center"
+            android:importantForAccessibility="no"
+            app:srcCompat="@drawable/ic_search" />
+    </FrameLayout>
+
+    <!-- Bottom Chrome Container (58dp compact bar + space above for center Random button) -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="76dp"
+        android:layout_gravity="bottom"
+        android:clipChildren="false"
+        android:clipToPadding="false">
+
+        <!-- Smooth Curved Cradle Bar -->
+        <com.maxwai.nclientv3.components.views.MetaCurvedBottomBarView
+            android:id="@+id/meta_bottom_bar_bg"
+            android:layout_width="match_parent"
+            android:layout_height="58dp"
+            android:layout_gravity="bottom" />
+
+        <!-- 4 Equal Tab Slots with Center Gap for Random -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="58dp"
+            android:layout_gravity="bottom"
+            android:baselineAligned="false"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp">
+
+            <!-- Tab 1: Home -->
+            <LinearLayout
+                android:id="@+id/meta_nav_home"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <FrameLayout
+                    android:id="@+id/meta_nav_home_pill"
+                    android:layout_width="44dp"
+                    android:layout_height="26dp">
+
+                    <ImageView
+                        android:id="@+id/meta_nav_home_icon"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        app:srcCompat="@drawable/ic_meta_home" />
+                </FrameLayout>
+
+                <TextView
+                    android:id="@+id/meta_nav_home_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="@string/meta_nav_home"
+                    android:textSize="10.5sp" />
+            </LinearLayout>
+
+            <!-- Tab 2: Favorite -->
+            <LinearLayout
+                android:id="@+id/meta_nav_favorite"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <FrameLayout
+                    android:id="@+id/meta_nav_favorite_pill"
+                    android:layout_width="44dp"
+                    android:layout_height="26dp">
+
+                    <ImageView
+                        android:id="@+id/meta_nav_favorite_icon"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        app:srcCompat="@drawable/ic_favorite_border" />
+                </FrameLayout>
+
+                <TextView
+                    android:id="@+id/meta_nav_favorite_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="@string/meta_nav_favorite"
+                    android:textSize="10.5sp" />
+            </LinearLayout>
+
+            <!-- Center Cradle Spacer -->
+            <Space
+                android:layout_width="76dp"
+                android:layout_height="match_parent" />
+
+            <!-- Tab 3: Downloaded -->
+            <LinearLayout
+                android:id="@+id/meta_nav_downloaded"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <FrameLayout
+                    android:id="@+id/meta_nav_downloaded_pill"
+                    android:layout_width="44dp"
+                    android:layout_height="26dp">
+
+                    <ImageView
+                        android:id="@+id/meta_nav_downloaded_icon"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        app:srcCompat="@drawable/ic_meta_download" />
+                </FrameLayout>
+
+                <TextView
+                    android:id="@+id/meta_nav_downloaded_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="@string/meta_nav_downloaded"
+                    android:textSize="10.5sp" />
+            </LinearLayout>
+
+            <!-- Tab 4: Settings -->
+            <LinearLayout
+                android:id="@+id/meta_nav_settings"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <FrameLayout
+                    android:id="@+id/meta_nav_settings_pill"
+                    android:layout_width="44dp"
+                    android:layout_height="26dp">
+
+                    <ImageView
+                        android:id="@+id/meta_nav_settings_icon"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        app:srcCompat="@drawable/ic_settings" />
+                </FrameLayout>
+
+                <TextView
+                    android:id="@+id/meta_nav_settings_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="@string/meta_nav_settings"
+                    android:textSize="10.5sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Docked Center Circular Random Button (Monet Gradient) -->
+        <FrameLayout
+            android:id="@+id/meta_random_fab"
+            android:layout_width="52dp"
+            android:layout_height="52dp"
+            android:layout_gravity="top|center_horizontal"
+            android:layout_marginTop="0dp"
+            android:clickable="true"
+            android:contentDescription="@string/meta_nav_random"
+            android:elevation="7dp"
+            android:focusable="true"
+            android:foreground="?attr/selectableItemBackgroundBorderless">
+
+            <ImageView
+                android:id="@+id/meta_random_fab_icon"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:layout_gravity="center"
+                android:importantForAccessibility="no"
+                app:srcCompat="@drawable/ic_shuffle" />
+        </FrameLayout>
+    </FrameLayout>
+</FrameLayout>

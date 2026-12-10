@@ -2,6 +2,7 @@ package com.maxwai.nclientv3.utility;
 
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Handler;
@@ -14,11 +15,13 @@ import androidx.annotation.Nullable;
 import com.bumptech.glide.RequestBuilder;
 import com.bumptech.glide.RequestManager;
 import com.bumptech.glide.load.DataSource;
+import com.bumptech.glide.load.engine.DiskCacheStrategy;
 import com.bumptech.glide.load.engine.GlideException;
 import com.bumptech.glide.load.resource.bitmap.Rotate;
 import com.bumptech.glide.request.RequestListener;
 import com.bumptech.glide.request.target.ImageViewTarget;
 import com.bumptech.glide.request.target.Target;
+import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.api.components.Gallery;
 import com.maxwai.nclientv3.components.GlideX;
 import com.maxwai.nclientv3.settings.Global;
@@ -151,12 +154,66 @@ public class ImageDownloadUtility {
         imageView.setImageDrawable(Global.getLogo(imageView.getResources()));
     }
 
-    public static void loadImage(Activity activity, Uri url, ImageView imageView) {
-        loadImageOp(activity, imageView, null, () -> url, 0, false);
+    private static Drawable createNeutralPlaceholder(@NonNull Context context) {
+        int color = ThemeHelper.resolveColor(context, R.attr.metaSunken, context.getColor(R.color.meta_sunken));
+        return new ColorDrawable(color);
     }
 
-    public static void loadImage(Activity activity, File file, ImageView imageView) {
-        loadImage(activity, file == null ? null : Uri.fromFile(file), imageView);
+    public static void loadImage(Context context, @Nullable Uri url, ImageView imageView) {
+        if (context == null || imageView == null) return;
+        if (url == null) {
+            loadLogo(imageView);
+            return;
+        }
+        boolean isLocal = "file".equalsIgnoreCase(url.getScheme()) || "content".equalsIgnoreCase(url.getScheme());
+        if (!isLocal && Global.getDownloadPolicy() == Global.DataUsageType.NONE) {
+            loadLogo(imageView);
+            return;
+        }
+        RequestManager glide = GlideX.with(imageView);
+        if (glide == null) glide = GlideX.with(context);
+        if (glide == null) return;
+        Drawable placeholder = createNeutralPlaceholder(context);
+        Drawable logo = Global.getLogo(context.getResources());
+        RequestBuilder<Drawable> request = glide.load(url)
+            .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+            .dontAnimate()
+            .placeholder(placeholder)
+            .error(logo);
+        if (imageView.getScaleType() == ImageView.ScaleType.CENTER_CROP) {
+            request = request.centerCrop();
+        }
+        request.into(imageView);
+    }
+
+    public static void loadImage(Activity activity, @Nullable Uri url, ImageView imageView) {
+        loadImage((Context) activity, url, imageView);
+    }
+
+    public static void loadImage(Context context, @Nullable File file, ImageView imageView) {
+        if (context == null || imageView == null) return;
+        if (file == null || !file.exists()) {
+            loadLogo(imageView);
+            return;
+        }
+        RequestManager glide = GlideX.with(imageView);
+        if (glide == null) glide = GlideX.with(context);
+        if (glide == null) return;
+        Drawable placeholder = createNeutralPlaceholder(context);
+        Drawable logo = Global.getLogo(context.getResources());
+        RequestBuilder<Drawable> request = glide.load(file)
+            .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+            .dontAnimate()
+            .placeholder(placeholder)
+            .error(logo);
+        if (imageView.getScaleType() == ImageView.ScaleType.CENTER_CROP) {
+            request = request.centerCrop();
+        }
+        request.into(imageView);
+    }
+
+    public static void loadImage(Activity activity, @Nullable File file, ImageView imageView) {
+        loadImage((Context) activity, file, imageView);
     }
 
     /**

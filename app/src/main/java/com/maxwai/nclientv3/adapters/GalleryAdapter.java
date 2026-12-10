@@ -165,6 +165,16 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
 
     private void loadTagLayout(ViewHolder holder) {
         final ViewGroup vg = holder.master.findViewById(R.id.tag_master);
+        final TextView fullTitleView = holder.master.findViewById(R.id.gallery_full_title);
+        if (fullTitleView != null) {
+            final String fullTitle = gallery.getTitle();
+            fullTitleView.setText(fullTitle);
+            fullTitleView.setOnLongClickListener(v -> {
+                CopyToClipboardActivity.copyTextToClipboard(context, fullTitle);
+                Toast.makeText(context, R.string.title_copied_to_clipboard, Toast.LENGTH_SHORT).show();
+                return true;
+            });
+        }
         final TextView idContainer = holder.master.findViewById(R.id.id_num);
         initializeIdContainer(idContainer);
         if (!hasTags()) {

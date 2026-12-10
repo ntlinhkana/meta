@@ -20,6 +20,7 @@ import android.webkit.CookieManager;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
+import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.app.AppCompatDelegate;
 import androidx.appcompat.widget.AppCompatAutoCompleteTextView;
 import androidx.biometric.BiometricManager;
@@ -34,9 +35,14 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.maxwai.nclientv3.BuildConfig;
 import com.maxwai.nclientv3.CopyToClipboardActivity;
 import com.maxwai.nclientv3.ApiKeyActivity;
+import com.maxwai.nclientv3.HistoryActivity;
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.SettingsActivity;
 import com.maxwai.nclientv3.StatusManagerActivity;
+import com.maxwai.nclientv3.StatusViewerActivity;
+import com.maxwai.nclientv3.TagFilterActivity;
+import com.maxwai.nclientv3.api.enums.Language;
+import com.maxwai.nclientv3.api.enums.SortType;
 import com.maxwai.nclientv3.async.MetadataFetcher;
 import com.maxwai.nclientv3.async.VersionChecker;
 import com.maxwai.nclientv3.components.activities.CrashApplication;
@@ -45,7 +51,9 @@ import com.maxwai.nclientv3.components.launcher.LauncherReal;
 import com.maxwai.nclientv3.settings.AuthStore;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.Login;
+import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.LogUtility;
+import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
 
 import org.xmlpull.v1.XmlPullParser;
@@ -62,13 +70,71 @@ import java.util.Map;
 import java.util.Objects;
 
 public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
-    private SettingsActivity act;
+    public interface SettingsHost {
+        @NonNull
+        AppCompatActivity getHostActivity();
+
+        void importSettings();
+
+        void exportSettings();
+
+        void exportLogs();
+
+        void requestStorageManager();
+    }
+
+    private SettingsHost host;
+    private AppCompatActivity act;
+    private SettingsActivity.Type currentType = SettingsActivity.Type.MAIN;
 
     public void setAct(SettingsActivity act) {
-        this.act = act;
+        setHost(new SettingsHost() {
+            @NonNull
+            @Override
+            public AppCompatActivity getHostActivity() {
+                return act;
+            }
+
+            @Override
+            public void importSettings() {
+                act.importSettings();
+            }
+
+            @Override
+            public void exportSettings() {
+                act.exportSettings();
+            }
+
+            @Override
+            public void exportLogs() {
+                act.exportLogs();
+            }
+
+            @Override
+            public void requestStorageManager() {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    act.requestStorageManager();
+                }
+            }
+        });
+    }
+
+    public void setHost(@NonNull SettingsHost host) {
+        this.host = host;
+        this.act = host.getHostActivity();
     }
 
     public void setType(SettingsActivity.Type type) {
+        this.currentType = type;
+        if (getListView() != null) {
+            getListView().setClipToPadding(false);
+            getListView().setVerticalScrollBarEnabled(false);
+            getListView().setPadding(0, 0, 0,
+                type == SettingsActivity.Type.MAIN ? ThemeHelper.dp(requireContext(), 72) : 0);
+        }
+        if (getPreferenceScreen() != null && getPreferenceScreen().getPreferenceCount() > 0) {
+            getPreferenceScreen().removeAll();
+        }
         switch (type) {
             case MAIN:
                 mainMenu();
@@ -79,6 +145,16 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
             case DATA:
                 dataMenu();
                 break;
+        }
+    }
+
+    @Override
+    public void onViewCreated(@NonNull View view, @androidx.annotation.Nullable Bundle savedInstanceState) {
+        super.onViewCreated(view, savedInstanceState);
+        if (currentType == SettingsActivity.Type.MAIN && getListView() != null) {
+            getListView().setClipToPadding(false);
+            getListView().setVerticalScrollBarEnabled(false);
+            getListView().setPadding(0, 0, 0, ThemeHelper.dp(requireContext(), 72));
         }
     }
 
@@ -170,12 +246,86 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
 
         fillRoba();
 
+        // Library & Discovery Hub items (formerly in NavigationDrawer)
+        {
+            Preference hubTags = findPreference("meta_hub_tags");
+            if (hubTags != null) {
+                hubTags.setOnPreferenceClickListener(preference -> {
+                    Global.markHomeSettingsDirty();
+                    act.startActivity(new Intent(act, TagFilterActivity.class));
+                    return true;
+                });
+            }
+            Preference hubStatuses = findPreference("meta_hub_status_viewer");
+            if (hubStatuses != null) {
+                hubStatuses.setOnPreferenceClickListener(preference -> {
+                    act.startActivity(new Intent(act, StatusViewerActivity.class));
+                    return true;
+                });
+            }
+            Preference hubHistory = findPreference("meta_hub_history");
+            if (hubHistory != null) {
+                hubHistory.setOnPreferenceClickListener(preference -> {
+                    act.startActivity(new Intent(act, HistoryActivity.class));
+                    return true;
+                });
+            }
+        }
+
+        // Browsing & Feed: Default Home Sort + Feed Language Filter
+        {
+            ListPreference defaultSortPref = findPreference(getString(R.string.preference_key_default_sort_type));
+            if (defaultSortPref != null) {
+                defaultSortPref.setValue(Global.getDefaultSortType().getPreferenceValue());
+                defaultSortPref.setOnPreferenceChangeListener((preference, newValue) -> {
+                    SortType chosen = SortType.fromPreferenceValue(String.valueOf(newValue));
+                    Global.updateDefaultSortType(act, chosen);
+                    return true;
+                });
+            }
+            ListPreference feedLangPref = findPreference(getString(R.string.preference_key_feed_language));
+            if (feedLangPref != null) {
+                Language currentLang = Global.getOnlyLanguage();
+                if (currentLang == Language.UNKNOWN) currentLang = Language.ALL;
+                feedLangPref.setValue(currentLang.name());
+                feedLangPref.setOnPreferenceChangeListener((preference, newValue) -> {
+                    try {
+                        Language chosen = Language.valueOf(String.valueOf(newValue));
+                        Global.updateOnlyLanguage(act, chosen);
+                        return true;
+                    } catch (IllegalArgumentException ignored) {
+                        return false;
+                    }
+                });
+            }
+        }
+
+        // Ensure browsing / display preferences notify Home feed on return
+        for (int resId : new int[]{
+            R.string.preference_key_title_type,
+            R.string.preference_key_show_titles,
+            R.string.preference_key_remove_ignored,
+            R.string.key_ignore_tags,
+            R.string.preference_key_use_account_tag
+        }) {
+            Preference pref = findPreference(getString(resId));
+            if (pref != null) {
+                pref.setOnPreferenceChangeListener((preference, newValue) -> {
+                    Global.markHomeSettingsDirty();
+                    return true;
+                });
+            }
+        }
+
         {
             Preference apiKey = Objects.requireNonNull(findPreference(getString(R.string.preference_key_api_key)));
             updateApiKeySummary(apiKey);
             apiKey.setOnPreferenceClickListener(preference -> {
                 Intent i = new Intent(act, ApiKeyActivity.class);
-                act.runOnUiThread(() -> act.startActivity(i));
+                act.runOnUiThread(() -> {
+                    act.startActivity(i);
+                    FluentMotion.applyChildOpenTransition(act);
+                });
                 return true;
             });
         }
@@ -190,9 +340,13 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
         {
             Preference colScreen = Objects.requireNonNull(findPreference(getString(R.string.preference_key_col_screen)));
             colScreen.setOnPreferenceClickListener(preference -> {
+                Global.markHomeSettingsDirty();
                 Intent i = new Intent(act, SettingsActivity.class);
                 i.putExtra(act.getPackageName() + ".TYPE", SettingsActivity.Type.COLUMN.ordinal());
-                act.runOnUiThread(() -> act.startActivity(i));
+                act.runOnUiThread(() -> {
+                    act.startActivity(i);
+                    FluentMotion.applyChildOpenTransition(act);
+                });
                 return false;
             });
         }
@@ -201,7 +355,10 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
             dataScreen.setOnPreferenceClickListener(preference -> {
                 Intent i = new Intent(act, SettingsActivity.class);
                 i.putExtra(act.getPackageName() + ".TYPE", SettingsActivity.Type.DATA.ordinal());
-                act.runOnUiThread(() -> act.startActivity(i));
+                act.runOnUiThread(() -> {
+                    act.startActivity(i);
+                    FluentMotion.applyChildOpenTransition(act);
+                });
                 return false;
             });
         }
@@ -243,26 +400,29 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
                 if (Arrays.stream(availableThemes).noneMatch(newTheme::equals)) {
                     return false;
                 }
+                boolean isBlack = newTheme.equals(availableThemes[2]);
                 act.getSharedPreferences("Settings", 0)
                     .edit()
-                    .putBoolean(getString(R.string.preference_key_black_theme), newTheme.equals(availableThemes[2])) // black
-                    .apply();
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    int theme;
-                    if (newTheme.equals(availableThemes[0])) { // light
-                        theme = UiModeManager.MODE_NIGHT_NO;
-                    } else if (newTheme.equals(availableThemes[1]) || newTheme.equals(availableThemes[2])) { // dark / black
-                        theme = UiModeManager.MODE_NIGHT_YES;
-                    } else {
-                        return false;
-                    }
-                    UiModeManager uim = (UiModeManager) act.getSystemService(Context.UI_MODE_SERVICE);
-                    uim.setApplicationNightMode(theme);
-                } else {
-                    CrashApplication.setDarkLightTheme(newTheme, act);
-                }
+                    .putBoolean(getString(R.string.preference_key_black_theme), isBlack)
+                    .commit();
+                ThemeHelper.captureAndSwitchTheme(act, newTheme);
                 return true;
             });
+        }
+        {
+            Preference hideMultitask = findPreference(getString(R.string.preference_key_hide_multitasking));
+            if (hideMultitask != null) {
+                hideMultitask.setOnPreferenceChangeListener((preference, newValue) -> {
+                    boolean secure = Boolean.TRUE.equals(newValue);
+                    if (secure) {
+                        act.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                    } else {
+                        act.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                    }
+                    Global.initFromShared(act);
+                    return true;
+                });
+            }
         }
         {
             Preference keyLanguage = Objects.requireNonNull(findPreference(getString(R.string.preference_key_language)));
@@ -323,11 +483,6 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
         {
             ListPreference savePath = Objects.requireNonNull(findPreference(getString(R.string.preference_key_save_path)));
             initStoragePaths(savePath);
-            savePath.setOnPreferenceChangeListener((preference, newValue) -> {
-                if (!newValue.equals(getString(R.string.custom_path))) return true;
-                manageCustomPath();
-                return false;
-            });
         }
         {
             //clear cache if pressed
@@ -377,7 +532,7 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
         {
             Preference bug = Objects.requireNonNull(findPreference(getString(R.string.preference_key_copy_logs)));
             bug.setOnPreferenceClickListener(preference -> {
-                act.exportLogs();
+                host.exportLogs();
                 return true;
             });
         }
@@ -396,14 +551,14 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
         {
             Preference export = Objects.requireNonNull(findPreference(getString(R.string.preference_key_export)));
             export.setOnPreferenceClickListener(preference -> {
-                act.exportSettings();
+                host.exportSettings();
                 return true;
             });
         }
         {
             Preference _import = Objects.requireNonNull(findPreference(getString(R.string.preference_key_import)));
             _import.setOnPreferenceClickListener(preference -> {
-                act.importSettings();
+                host.importSettings();
                 return true;
             });
         }
@@ -442,7 +597,7 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
 
     public void manageCustomPath() {
         if (!Global.isExternalStorageManager()) {
-            act.requestStorageManager();
+            host.requestStorageManager();
             return;
         }
         final String key = getString(R.string.preference_key_save_path);
@@ -453,8 +608,20 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
         builder.setView(edit);
         builder.setTitle(R.string.insert_path);
         builder.setPositiveButton(R.string.ok, (dialog, which) -> {
-            act.getSharedPreferences("Settings", Context.MODE_PRIVATE).edit().putString(key, edit.getText().toString()).apply();
-            savePathPreference.setSummary(edit.getText().toString());
+            String rawPath = edit.getText() == null ? "" : edit.getText().toString().trim();
+            if (rawPath.isEmpty()) return;
+            File candidate = new File(rawPath);
+            boolean accessible = (candidate.exists() && candidate.isDirectory() && candidate.canRead())
+                || (!candidate.exists() && candidate.mkdirs());
+            if (!accessible) {
+                Toast.makeText(act, getString(R.string.meta_storage_invalid, rawPath), Toast.LENGTH_LONG).show();
+                return;
+            }
+            String normalizedPath = candidate.getAbsolutePath();
+            act.getSharedPreferences("Settings", Context.MODE_PRIVATE).edit().putString(key, normalizedPath).apply();
+            savePathPreference.setSummary(normalizedPath);
+            Global.initStorage(act);
+            Toast.makeText(act, getString(R.string.meta_storage_updated, normalizedPath), Toast.LENGTH_SHORT).show();
         }).setNegativeButton(R.string.cancel, null).show();
     }
 
@@ -483,7 +650,18 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
                 .getString(getString(R.string.preference_key_save_path), Global.MAINFOLDER.getParent())
         );
         storagePreference.setOnPreferenceChangeListener((preference, newValue) -> {
-            preference.setSummary(newValue.toString());
+            String selected = newValue == null ? "" : newValue.toString();
+            if (selected.equals(getString(R.string.custom_path))) {
+                manageCustomPath();
+                return false;
+            }
+            act.getSharedPreferences("Settings", Context.MODE_PRIVATE)
+                .edit()
+                .putString(getString(R.string.preference_key_save_path), selected)
+                .apply();
+            preference.setSummary(selected);
+            Global.initStorage(act);
+            Toast.makeText(act, getString(R.string.meta_storage_updated, selected), Toast.LENGTH_SHORT).show();
             return true;
         });
     }

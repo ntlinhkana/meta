@@ -26,6 +26,10 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.ActionBar;
 import androidx.appcompat.widget.Toolbar;
 import androidx.constraintlayout.widget.ConstraintLayout;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.fragment.app.Fragment;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.viewpager2.adapter.FragmentStateAdapter;
@@ -42,6 +46,7 @@ import com.maxwai.nclientv3.files.GalleryFolder;
 import com.maxwai.nclientv3.settings.DefaultDialogs;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.utility.LogUtility;
+import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
@@ -99,13 +104,10 @@ public class ZoomActivity extends GeneralActivity {
         ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
         actionBar.setDisplayHomeAsUpEnabled(true);
         actionBar.setDisplayShowTitleEnabled(true);
+        Global.setTint(this, toolbar.getNavigationIcon());
         setTitle(gallery.getTitle());
 
-        getWindow().setFlags(
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         if (Global.isLockScreen())
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
@@ -171,8 +173,8 @@ public class ZoomActivity extends GeneralActivity {
         seekBar = findViewById(R.id.seekBar);
         view = findViewById(R.id.view);
 
-        //initial setup for views
-        changeLayout(getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
+        // Apply edge-to-edge WindowInsets to overlay chrome only (keep manga canvas full-screen)
+        setupOverlayInsets();
         mViewPager.setKeepScreenOn(Global.isLockScreen());
         findViewById(R.id.prev).setOnClickListener(v -> changeClosePage(false));
         findViewById(R.id.next).setOnClickListener(v -> changeClosePage(true));
@@ -207,7 +209,7 @@ public class ZoomActivity extends GeneralActivity {
                 .setDialogs(new DefaultDialogs.CustomDialogResults() {
                     @Override
                     public void positive(int actual) {
-                        changePage(actual - 1);
+                        goToPage(actual - 1);
                     }
                 })
         ));
@@ -315,27 +317,39 @@ public class ZoomActivity extends GeneralActivity {
         }
     }
 
+    private void setupOverlayInsets() {
+        View root = findViewById(R.id.zoom_root);
+        View bottomBar = findViewById(R.id.master_layout);
+        if (root == null) return;
+        ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
+            Insets topBars = insets.getInsets(
+                WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.displayCutout()
+            );
+            Insets bottomBars = insets.getInsets(
+                WindowInsetsCompat.Type.navigationBars() | WindowInsetsCompat.Type.displayCutout()
+            );
+            if (toolbar != null) {
+                toolbar.setPadding(topBars.left, topBars.top, topBars.right, 0);
+            }
+            if (bottomBar != null) {
+                bottomBar.setPadding(bottomBars.left, 0, bottomBars.right, bottomBars.bottom);
+            }
+            if (cornerPageViewer != null && cornerPageViewer.getLayoutParams() instanceof ConstraintLayout.LayoutParams) {
+                ConstraintLayout.LayoutParams lp = (ConstraintLayout.LayoutParams) cornerPageViewer.getLayoutParams();
+                lp.topMargin = topBars.top + ThemeHelper.dp(this, 8);
+                lp.setMarginEnd(topBars.right + ThemeHelper.dp(this, 10));
+                cornerPageViewer.setLayoutParams(lp);
+            }
+            return insets;
+        });
+        ViewCompat.requestApplyInsets(root);
+    }
+
     @Override
     public void onConfigurationChanged(@NonNull Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        changeLayout(newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE);
-    }
-
-    private boolean hardwareKeys() {
-        return ViewConfiguration.get(this).hasPermanentMenuKey();
-    }
-
-    private void applyMargin(boolean landscape, View view) {
-        ConstraintLayout.LayoutParams lp = (ConstraintLayout.LayoutParams) view.getLayoutParams();
-        lp.setMargins(0, 0, landscape && !hardwareKeys() ? Global.getNavigationBarHeight(this) : 0, 0);
-        view.setLayoutParams(lp);
-    }
-
-    private void changeLayout(boolean landscape) {
-        int statusBarHeight = Global.getStatusBarHeight(this);
-        applyMargin(landscape, findViewById(R.id.master_layout));
-        applyMargin(landscape, toolbar);
-        pageSwitcher.setPadding(0, 0, 0, landscape ? 0 : statusBarHeight);
+        View root = findViewById(R.id.zoom_root);
+        if (root != null) ViewCompat.requestApplyInsets(root);
     }
 
     private void changePage(int newPage) {
@@ -633,8 +647,8 @@ public class ZoomActivity extends GeneralActivity {
         }
         cornerPageViewer.setVisibility(View.GONE);
 
-        pageSwitcher.animate().alpha(isHidden ? 0f : 0.75f).setDuration(150).setListener(adapter).start();
-        toolbar.animate().alpha(isHidden ? 0f : 0.75f).setDuration(150).setListener(adapter).start();
+        pageSwitcher.animate().alpha(isHidden ? 0f : 0.90f).setDuration(150).setListener(adapter).start();
+        toolbar.animate().alpha(isHidden ? 0f : 0.90f).setDuration(150).setListener(adapter).start();
     }
 
     private void applyVisibilityFlag() {

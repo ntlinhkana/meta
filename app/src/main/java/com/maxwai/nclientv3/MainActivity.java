@@ -1,38 +1,38 @@
 package com.maxwai.nclientv3;
 
-import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
+import android.view.Gravity;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
-import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 import androidx.appcompat.app.ActionBar;
-import androidx.appcompat.app.ActionBarDrawerToggle;
 import androidx.appcompat.app.AppCompatDelegate;
-import androidx.appcompat.widget.SearchView;
 import androidx.appcompat.widget.Toolbar;
+import androidx.core.graphics.ColorUtils;
 import androidx.core.os.LocaleListCompat;
-import androidx.core.view.GravityCompat;
-import androidx.drawerlayout.widget.DrawerLayout;
+import androidx.fragment.app.Fragment;
+import androidx.fragment.app.FragmentManager;
+import androidx.fragment.app.FragmentTransaction;
+import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.RecyclerView;
 
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.google.android.material.navigation.NavigationView;
 import com.google.android.material.snackbar.Snackbar;
 import com.maxwai.nclientv3.adapters.ListAdapter;
 import com.maxwai.nclientv3.api.InspectorV3;
@@ -41,72 +41,87 @@ import com.maxwai.nclientv3.api.components.GenericGallery;
 import com.maxwai.nclientv3.api.components.Ranges;
 import com.maxwai.nclientv3.api.components.Tag;
 import com.maxwai.nclientv3.api.enums.ApiRequestType;
-import com.maxwai.nclientv3.api.enums.Language;
 import com.maxwai.nclientv3.api.enums.SortType;
 import com.maxwai.nclientv3.api.enums.SpecialTagIds;
 import com.maxwai.nclientv3.api.enums.TagStatus;
 import com.maxwai.nclientv3.api.enums.TagType;
 import com.maxwai.nclientv3.async.ScrapeTags;
-import com.maxwai.nclientv3.async.VersionChecker;
 import com.maxwai.nclientv3.async.database.Queries;
-import com.maxwai.nclientv3.async.downloader.DownloadGalleryV2;
 import com.maxwai.nclientv3.components.activities.BaseActivity;
+import com.maxwai.nclientv3.components.fragments.DownloadedTabFragment;
+import com.maxwai.nclientv3.components.fragments.FavoriteTabFragment;
+import com.maxwai.nclientv3.components.fragments.HomeTabFragment;
+import com.maxwai.nclientv3.components.fragments.SettingsTabFragment;
+import com.maxwai.nclientv3.components.viewmodel.MainHostViewModel;
+import com.maxwai.nclientv3.components.views.MetaBottomNavController;
 import com.maxwai.nclientv3.components.views.PageSwitcher;
 import com.maxwai.nclientv3.components.widgets.CustomGridLayoutManager;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.Login;
 import com.maxwai.nclientv3.settings.TagV2;
+import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.LogUtility;
-import com.maxwai.nclientv3.utility.ImageDownloadUtility;
+import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
 
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.stream.Collectors;
 
-public class MainActivity extends BaseActivity
-    implements NavigationView.OnNavigationItemSelectedListener {
+public class MainActivity extends BaseActivity {
+    public static final String EXTRA_INITIAL_TAB = "com.meta.reader.INITIAL_TAB";
 
-    private static final int CHANGE_LANGUAGE_DELAY = 1000;
-    private static boolean firstTime = true;//true only when app starting
+    private static final String TAG_HOME = "meta_tab_home";
+    private static final String TAG_FAVORITE = "meta_tab_favorite";
+    private static final String TAG_DOWNLOADED = "meta_tab_downloaded";
+    private static final String TAG_SETTINGS = "meta_tab_settings";
+
+    private static boolean firstTime = true;
+
+    // Single-Activity Fragment Host state (NORMAL mode)
+    private boolean isHostMode = false;
+    private MainHostViewModel hostViewModel;
+    private MetaBottomNavController bottomNavController;
+    private int idOpenedGallery = -1;
+
+    // Secondary pushed sub-screen state (SEARCH / TAG / BOOKMARK / ID modes)
+    public ListAdapter adapter;
+    private InspectorV3 inspector = null;
+    private ModeType modeType = ModeType.UNKNOWN;
+    private boolean inspecting = false;
+    private Snackbar snackbar = null;
+    private PageSwitcher pageSwitcher;
+    private Toolbar toolbar;
+    private HorizontalScrollView sortStrip;
+    private LinearLayout sortChipContainer;
+    private final Map<SortType, TextView> sortChipViews = new EnumMap<>(SortType.class);
+    private SortType activeSort = SortType.RECENT_ALL_TIME;
+
     private final InspectorV3.InspectorResponse startGallery = new MainInspectorResponse() {
         @Override
         public void onSuccess(List<GenericGallery> galleries) {
             Gallery g = galleries.size() == 1 ? (Gallery) galleries.get(0) : Gallery.emptyGallery();
             Intent intent = new Intent(MainActivity.this, GalleryActivity.class);
-            LogUtility.d(g.toString());
             intent.putExtra(getPackageName() + ".GALLERY", g);
             runOnUiThread(() -> {
                 startActivity(intent);
+                FluentMotion.applyChildOpenTransition(MainActivity.this);
                 finish();
             });
-            LogUtility.d("STARTED");
         }
     };
-    private final Handler changeLanguageTimeHandler = new Handler(Objects.requireNonNull(Looper.myLooper()));
-    public ListAdapter adapter;
+
     private final InspectorV3.InspectorResponse addDataset = new MainInspectorResponse() {
         @Override
         public void onSuccess(List<GenericGallery> galleries) {
             adapter.addGalleries(galleries);
         }
     };
-    //views
-    public MenuItem loginItem, logoutItem;
-    private InspectorV3 inspector = null;
-    private NavigationView navigationView;
-    private ModeType modeType = ModeType.UNKNOWN;
-    private int idOpenedGallery = -1;//Position in the recycler of the opened gallery
-    private boolean inspecting = false, filteringTag = false;
-    private SortType temporaryType;
-    private Snackbar snackbar = null;
-    private PageSwitcher pageSwitcher;
-    private final InspectorV3.InspectorResponse
-        resetDataset = new MainInspectorResponse() {
+
+    private final InspectorV3.InspectorResponse resetDataset = new MainInspectorResponse() {
         @Override
         public void onSuccess(List<GenericGallery> galleries) {
             super.onSuccess(galleries);
@@ -115,131 +130,341 @@ public class MainActivity extends BaseActivity
             runOnUiThread(() -> recycler.smoothScrollToPosition(0));
         }
     };
-    final Runnable changeLanguageRunnable = () -> {
-        useNormalMode();
-        inspector.start();
-    };
-    private DrawerLayout drawerLayout;
-    private Toolbar toolbar;
-    private boolean setting = false;
-    /**
-     * The profile is fetched asynchronously and can land long after onResume has painted the
-     * drawer, so redraw whenever it changes instead of only reading it once.
-     */
-    private final Login.UserListener userListener = user -> runOnUiThread(this::loadStringLogin);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (opensUnifiedFavorites(getIntent())) {
-            startActivity(new Intent(this, FavoriteActivity.class));
-            finish();
-            return;
-        }
-        setContentView(R.layout.activity_main);
-        //load inspector
-        selectStartMode(getIntent(), getPackageName());
-        LogUtility.d("Main started with mode " + modeType);
-        //init views and actions
-        findUsefulViews();
-        Login.addUserListener(userListener);
-        initializeToolbar();
-        initializeNavigationView();
-        initializeRecyclerView();
-        initializePageSwitcherActions();
-        refresher.setOnRefreshListener(() -> {
-            inspector = inspector.cloneInspector(MainActivity.this, resetDataset);
-            if (Global.isInfiniteScrollMain()) inspector.setPage(1);
-            inspector.start();
-        });
 
-        manageDrawer();
-        setActivityTitle();
-        if (firstTime) checkUpdate();
-        if (inspector != null) {
-            inspector.start();
-        } else {
-            LogUtility.e(getIntent().getExtras());
+        Intent launchIntent = getIntent();
+        boolean opensFavDeepLink = opensUnifiedFavorites(launchIntent);
+        isHostMode = opensFavDeepLink || isNormalLaunchIntent(launchIntent, getPackageName());
+
+        if (firstTime) {
+            ScrapeTags.startWork(this);
+            firstTime = false;
         }
+
+        if (isHostMode) {
+            setupSingleActivityHost(launchIntent, opensFavDeepLink);
+        } else {
+            setupSubScreenMode(launchIntent);
+        }
+    }
+
+    private boolean isNormalLaunchIntent(@NonNull Intent intent, @NonNull String pkg) {
+        if (intent.getBooleanExtra(pkg + ".ISBYTAG", false)) return false;
+        if (intent.getBooleanExtra(pkg + ".SEARCHMODE", false)) return false;
+        if (intent.getBooleanExtra(pkg + ".BYBOOKMARK", false)) return false;
+        Uri data = intent.getData();
+        return data == null || data.getPathSegments().isEmpty();
+    }
+
+    // =========================================================================
+    // Single-Activity 4-Tab Fragment Host (Stationary Bottom Bar + hide/show)
+    // =========================================================================
+
+    private void setupSingleActivityHost(@NonNull Intent intent, boolean openFavoriteTab) {
+        setContentView(R.layout.activity_main_host);
+        masterLayout = findViewById(R.id.meta_host_root);
+        hostViewModel = new ViewModelProvider(this).get(MainHostViewModel.class);
+
+        if (openFavoriteTab) {
+            hostViewModel.setActiveTab(MetaBottomNavController.Tab.FAVORITE);
+        } else if (intent.hasExtra(EXTRA_INITIAL_TAB)) {
+            int ord = intent.getIntExtra(EXTRA_INITIAL_TAB, 0);
+            MetaBottomNavController.Tab[] tabs = MetaBottomNavController.Tab.values();
+            if (ord >= 0 && ord < tabs.length) {
+                hostViewModel.setActiveTab(tabs[ord]);
+            }
+        }
+
+        MetaBottomNavController.Tab initialTab = hostViewModel.getActiveTab();
+        bottomNavController = MetaBottomNavController.attachHost(
+            this,
+            initialTab,
+            new MetaBottomNavController.OnTabSelectListener() {
+                @Override
+                public void onTabSelected(@NonNull MetaBottomNavController.Tab tab) {
+                    switchTab(tab, true);
+                }
+
+                @Override
+                public void onTabReselected(@NonNull MetaBottomNavController.Tab tab) {
+                    scrollTabToTop(tab);
+                }
+            }
+        );
+
+        switchTab(initialTab, false);
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
-                if (drawerLayout.isDrawerOpen(GravityCompat.START))
-                    drawerLayout.closeDrawer(GravityCompat.START);
-                else {
-                    setEnabled(false);
-                    getOnBackPressedDispatcher().onBackPressed();
-                    setEnabled(true);
+                MetaBottomNavController.Tab current = hostViewModel.getActiveTab();
+                if (current == MetaBottomNavController.Tab.DOWNLOADED) {
+                    Fragment f = getSupportFragmentManager().findFragmentByTag(TAG_DOWNLOADED);
+                    if (f instanceof DownloadedTabFragment && ((DownloadedTabFragment) f).handleBackPressed()) {
+                        return;
+                    }
+                }
+                if (current != MetaBottomNavController.Tab.HOME) {
+                    switchTab(MetaBottomNavController.Tab.HOME, true);
+                    if (bottomNavController != null) {
+                        bottomNavController.setActiveTab(MetaBottomNavController.Tab.HOME, true);
+                    }
+                    return;
+                }
+                setEnabled(false);
+                getOnBackPressedDispatcher().onBackPressed();
+                setEnabled(true);
+            }
+        });
+    }
+
+    @Override
+    protected void onNewIntent(@NonNull Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (!isHostMode || hostViewModel == null) return;
+        if (opensUnifiedFavorites(intent)) {
+            switchTab(MetaBottomNavController.Tab.FAVORITE, true);
+            if (bottomNavController != null) {
+                bottomNavController.setActiveTab(MetaBottomNavController.Tab.FAVORITE, true);
+            }
+        } else if (intent.hasExtra(EXTRA_INITIAL_TAB)) {
+            int ord = intent.getIntExtra(EXTRA_INITIAL_TAB, 0);
+            MetaBottomNavController.Tab[] tabs = MetaBottomNavController.Tab.values();
+            if (ord >= 0 && ord < tabs.length) {
+                switchTab(tabs[ord], true);
+                if (bottomNavController != null) {
+                    bottomNavController.setActiveTab(tabs[ord], true);
                 }
             }
-        });
-    }
-
-    private void manageDrawer() {
-        if (modeType != ModeType.NORMAL) {
-            drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED);
-        } else {
-            ActionBarDrawerToggle toggle = new ActionBarDrawerToggle(this, drawerLayout, toolbar, R.string.navigation_drawer_open, R.string.navigation_drawer_close);
-            drawerLayout.addDrawerListener(toggle);
-            toggle.syncState();
         }
     }
 
-    private void setActivityTitle() {
-        ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
-        switch (modeType) {
-            case FAVORITE:
-                actionBar.setTitle(R.string.favorite_online_manga);
-                break;
-            case SEARCH:
-                actionBar.setTitle(inspector.getSearchTitle());
-                break;
-            case TAG:
-                actionBar.setTitle(inspector.getTag().getName());
-                break;
-            case NORMAL:
-                actionBar.setTitle(R.string.app_name);
-                break;
-            default:
-                actionBar.setTitle("WTF");
-                break;
+    private void switchTab(@NonNull MetaBottomNavController.Tab target, boolean animate) {
+        hostViewModel.setActiveTab(target);
+        FragmentManager fm = getSupportFragmentManager();
+        FragmentTransaction tx = fm.beginTransaction();
+        if (animate && FluentMotion.animatorsEnabled()) {
+            tx.setCustomAnimations(R.anim.meta_tab_fade_in, R.anim.meta_tab_fade_out);
         }
-    }
 
-    private void initializeToolbar() {
-        setSupportActionBar(toolbar);
-        ActionBar bar = getSupportActionBar();
-        assert bar != null;
-        bar.setDisplayShowTitleEnabled(true);
-        bar.setTitle(R.string.app_name);
-    }
-
-    private void initializePageSwitcherActions() {
-        pageSwitcher.setChanger(new PageSwitcher.DefaultPageChanger() {
-            @Override
-            public void pageChanged() {
-                inspector = inspector.cloneInspector(MainActivity.this, resetDataset);
-                inspector.setPage(pageSwitcher.getActualPage());
-                inspector.start();
+        String targetTag = tagForTab(target);
+        for (MetaBottomNavController.Tab tab : MetaBottomNavController.Tab.values()) {
+            String tag = tagForTab(tab);
+            Fragment existing = fm.findFragmentByTag(tag);
+            if (existing != null && !tag.equals(targetTag) && !existing.isHidden()) {
+                tx.hide(existing);
             }
-        });
+        }
+
+        Fragment targetFrag = fm.findFragmentByTag(targetTag);
+        if (targetFrag == null) {
+            targetFrag = createFragmentForTab(target);
+            tx.add(R.id.meta_tab_container, targetFrag, targetTag);
+        } else {
+            tx.show(targetFrag);
+        }
+        tx.commitAllowingStateLoss();
+
+        if (targetFrag instanceof HomeTabFragment) {
+            ((HomeTabFragment) targetFrag).onTabShown();
+        } else if (targetFrag instanceof FavoriteTabFragment) {
+            ((FavoriteTabFragment) targetFrag).onTabShown();
+        } else if (targetFrag instanceof DownloadedTabFragment) {
+            ((DownloadedTabFragment) targetFrag).onTabShown();
+        } else if (targetFrag instanceof SettingsTabFragment) {
+            ((SettingsTabFragment) targetFrag).onTabShown();
+        }
     }
 
-    private void initializeRecyclerView() {
+    private void scrollTabToTop(@NonNull MetaBottomNavController.Tab tab) {
+        Fragment f = getSupportFragmentManager().findFragmentByTag(tagForTab(tab));
+        if (f instanceof HomeTabFragment) {
+            ((HomeTabFragment) f).scrollToTop();
+        } else if (f instanceof FavoriteTabFragment) {
+            ((FavoriteTabFragment) f).scrollToTop();
+        } else if (f instanceof DownloadedTabFragment) {
+            ((DownloadedTabFragment) f).scrollToTop();
+        }
+    }
+
+    @NonNull
+    private static String tagForTab(@NonNull MetaBottomNavController.Tab tab) {
+        switch (tab) {
+            case FAVORITE:
+                return TAG_FAVORITE;
+            case DOWNLOADED:
+                return TAG_DOWNLOADED;
+            case SETTINGS:
+                return TAG_SETTINGS;
+            case HOME:
+            default:
+                return TAG_HOME;
+        }
+    }
+
+    @NonNull
+    private static Fragment createFragmentForTab(@NonNull MetaBottomNavController.Tab tab) {
+        switch (tab) {
+            case FAVORITE:
+                return new FavoriteTabFragment();
+            case DOWNLOADED:
+                return new DownloadedTabFragment();
+            case SETTINGS:
+                return new SettingsTabFragment();
+            case HOME:
+            default:
+                return new HomeTabFragment();
+        }
+    }
+
+    // =========================================================================
+    // Secondary Pushed Sub-Screen Mode (Search Results / Tag Feed / Deep Links)
+    // =========================================================================
+
+    private void setupSubScreenMode(@NonNull Intent intent) {
+        setContentView(R.layout.activity_main);
+        activeSort = Global.getSortType();
+        selectStartMode(intent, getPackageName());
+        LogUtility.d("Main sub-screen started with mode " + modeType);
+
+        masterLayout = findViewById(R.id.master_layout);
+        toolbar = findViewById(R.id.toolbar);
+        recycler = findViewById(R.id.recycler);
+        refresher = findViewById(R.id.refresher);
+        pageSwitcher = findViewById(R.id.page_switcher);
+        sortStrip = findViewById(R.id.meta_sort_strip);
+        sortChipContainer = findViewById(R.id.meta_sort_chip_container);
+
+        setSupportActionBar(toolbar);
+        ActionBar bar = Objects.requireNonNull(getSupportActionBar());
+        bar.setDisplayShowTitleEnabled(true);
+        bar.setDisplayHomeAsUpEnabled(true);
+        toolbar.setNavigationIcon(R.drawable.ic_arrow_back);
+        Global.setTint(this, toolbar.getNavigationIcon());
+        toolbar.setNavigationOnClickListener(v -> finish());
+
+        // Hide bottom bar completely on pushed sub-screens
+        View bottomDock = findViewById(R.id.meta_bottom_dock_root);
+        if (bottomDock != null) bottomDock.setVisibility(View.GONE);
+        if (recycler != null) {
+            int side = ThemeHelper.dp(this, 6);
+            recycler.setPadding(side, ThemeHelper.dp(this, 4), side, ThemeHelper.dp(this, 16));
+        }
+        if (pageSwitcher != null) {
+            if (pageSwitcher.getLayoutParams() instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) {
+                androidx.constraintlayout.widget.ConstraintLayout.LayoutParams lp =
+                    (androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) pageSwitcher.getLayoutParams();
+                lp.bottomMargin = ThemeHelper.dp(this, 12);
+                lp.setMarginEnd(ThemeHelper.dp(this, 12));
+                pageSwitcher.setLayoutParams(lp);
+            }
+            pageSwitcher.setOnVisibilityChangedListener(() ->
+                ThemeHelper.updateFeedBottomPadding(recycler, pageSwitcher, false));
+            ThemeHelper.updateFeedBottomPadding(recycler, pageSwitcher, false);
+        }
+
+        initializeSubSortChips();
+        initializeSubRecyclerView();
+        initializeSubPageSwitcher();
+        refresher.setOnRefreshListener(this::refreshSubFeed);
+        setSubActivityTitle();
+
+        if (inspector != null) {
+            inspector.start();
+        }
+    }
+
+    private void initializeSubSortChips() {
+        if (sortStrip == null || sortChipContainer == null) return;
+        boolean showSortStrip = (modeType == ModeType.SEARCH || modeType == ModeType.TAG);
+        sortStrip.setVisibility(showSortStrip ? View.VISIBLE : View.GONE);
+        if (!showSortStrip) return;
+
+        if (inspector != null && inspector.getSortType() != null) {
+            activeSort = inspector.getSortType();
+        }
+        sortChipContainer.removeAllViews();
+        sortChipViews.clear();
+        int padH = ThemeHelper.dp(this, 13);
+        int height = ThemeHelper.dp(this, 32);
+        int gap = ThemeHelper.dp(this, 7);
+
+        SortType[] ordered = SortType.values();
+        for (int i = 0; i < ordered.length; i++) {
+            final SortType sort = ordered[i];
+            TextView chip = new TextView(this);
+            chip.setText(getString(sort.getNameId()));
+            chip.setTextSize(12.2f);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(padH, 0, padH, 0);
+            chip.setSingleLine(true);
+            chip.setClickable(true);
+            chip.setFocusable(true);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, height);
+            if (i < ordered.length - 1) lp.setMarginEnd(gap);
+            chip.setLayoutParams(lp);
+            FluentMotion.attachPressScale(chip, 0.95f);
+            chip.setOnClickListener(v -> {
+                if (sort == activeSort || inspector == null) return;
+                activeSort = sort;
+                updateSubSortChipStyles(true);
+                inspector = inspector.cloneInspector(this, resetDataset);
+                inspector.setPage(1);
+                inspector.setSortType(sort);
+                inspector.start();
+            });
+            sortChipContainer.addView(chip);
+            sortChipViews.put(sort, chip);
+        }
+        updateSubSortChipStyles(false);
+    }
+
+    private void updateSubSortChipStyles(boolean scroll) {
+        int accent = ThemeHelper.resolveColor(this,
+            androidx.appcompat.R.attr.colorPrimary, getColor(R.color.colorPrimary));
+        int surface = ThemeHelper.resolveColor(this, R.attr.metaSurface, getColor(R.color.meta_surface));
+        int border = ThemeHelper.resolveColor(this, R.attr.metaBorder, getColor(R.color.meta_border));
+        int textSec = ThemeHelper.resolveColor(this, R.attr.metaTextSecondary, getColor(R.color.meta_text_secondary));
+        int strokePx = Math.max(1, ThemeHelper.dp(this, 1));
+        float radius = ThemeHelper.dp(this, 16);
+        boolean dark = ThemeHelper.isDarkThemeActive(this);
+
+        for (Map.Entry<SortType, TextView> entry : sortChipViews.entrySet()) {
+            boolean selected = entry.getKey() == activeSort;
+            TextView tv = entry.getValue();
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.RECTANGLE);
+            bg.setCornerRadius(radius);
+            if (selected) {
+                bg.setColor(ColorUtils.setAlphaComponent(accent, dark ? 44 : 30));
+                bg.setStroke(strokePx, ColorUtils.setAlphaComponent(accent, dark ? 120 : 96));
+                tv.setTextColor(accent);
+                tv.setTypeface(null, Typeface.BOLD);
+                if (scroll) FluentMotion.scrollChipIntoCenter(sortStrip, tv);
+            } else {
+                bg.setColor(surface);
+                bg.setStroke(strokePx, border);
+                tv.setTextColor(textSec);
+                tv.setTypeface(null, Typeface.NORMAL);
+            }
+            tv.setBackground(bg);
+        }
+    }
+
+    private void initializeSubRecyclerView() {
         adapter = new ListAdapter(this);
         recycler.setAdapter(adapter);
-        recycler.setHasFixedSize(true);
-        //recycler.setItemViewCacheSize(24);
         recycler.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
-                if (inspecting) return;
-                if (!Global.isInfiniteScrollMain()) return;
-                if (refresher.isRefreshing()) return;
-
+                if (inspecting || !Global.isInfiniteScrollMain() || refresher.isRefreshing() || inspector == null) return;
                 CustomGridLayoutManager manager = (CustomGridLayoutManager) recycler.getLayoutManager();
-                assert manager != null;
+                if (manager == null) return;
                 if (!pageSwitcher.lastPageReached() && lastGalleryReached(manager)) {
                     inspecting = true;
                     inspector = inspector.cloneInspector(MainActivity.this, addDataset);
@@ -251,58 +476,55 @@ public class MainActivity extends BaseActivity
         changeLayout(getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
     }
 
-    /**
-     * Check if the last gallery has been shown
-     **/
-    private boolean lastGalleryReached(CustomGridLayoutManager manager) {
-        return recycler.getAdapter() != null && manager.findLastVisibleItemPosition() >= (recycler.getAdapter().getItemCount() - 1 - manager.getSpanCount());
+    private void initializeSubPageSwitcher() {
+        pageSwitcher.setChanger(new PageSwitcher.DefaultPageChanger() {
+            @Override
+            public void pageChanged() {
+                if (inspector == null) return;
+                inspector = inspector.cloneInspector(MainActivity.this, resetDataset);
+                inspector.setPage(pageSwitcher.getActualPage());
+                inspector.start();
+            }
+        });
     }
 
-    private void initializeNavigationView() {
-        toolbar.setNavigationIcon(R.drawable.ic_arrow_back);
-        toolbar.setNavigationOnClickListener(v -> finish());
-        navigationView.setNavigationItemSelectedListener(this);
+    private void refreshSubFeed() {
+        if (inspector == null) {
+            refresher.setRefreshing(false);
+            return;
+        }
+        inspector = inspector.cloneInspector(this, resetDataset);
+        if (Global.isInfiniteScrollMain()) inspector.setPage(1);
+        inspector.start();
+    }
+
+    private void setSubActivityTitle() {
+        ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
+        switch (modeType) {
+            case SEARCH:
+                actionBar.setTitle(inspector != null ? inspector.getSearchTitle() : getString(R.string.search));
+                break;
+            case TAG:
+                actionBar.setTitle(inspector != null && inspector.getTag() != null
+                    ? inspector.getTag().getName()
+                    : getString(R.string.app_name));
+                break;
+            default:
+                actionBar.setTitle(R.string.app_name);
+                break;
+        }
+    }
+
+    private boolean lastGalleryReached(CustomGridLayoutManager manager) {
+        return recycler.getAdapter() != null
+            && manager.findLastVisibleItemPosition() >= (recycler.getAdapter().getItemCount() - 1 - manager.getSpanCount());
     }
 
     public void setIdOpenedGallery(int idOpenedGallery) {
         this.idOpenedGallery = idOpenedGallery;
     }
 
-    private void findUsefulViews() {
-        masterLayout = findViewById(R.id.master_layout);
-        toolbar = findViewById(R.id.toolbar);
-        navigationView = findViewById(R.id.nav_view);
-        recycler = findViewById(R.id.recycler);
-        refresher = findViewById(R.id.refresher);
-        pageSwitcher = findViewById(R.id.page_switcher);
-        drawerLayout = findViewById(R.id.drawer_layout);
-        loginItem = navigationView.getMenu().findItem(R.id.action_login);
-        logoutItem = navigationView.getMenu().findItem(R.id.action_logout);
-    }
-
-    public void loadStringLogin() {
-        if (loginItem == null) return;
-        com.maxwai.nclientv3.loginapi.User user = com.maxwai.nclientv3.settings.Login.getUser();
-        View headerView = navigationView.getHeaderView(0);
-        android.widget.ImageView navAvatar = headerView.findViewById(R.id.imageView);
-        android.widget.TextView navUsername = headerView.findViewById(R.id.textView3);
-        if (user != null) {
-            loginItem.setVisible(false);
-            logoutItem.setVisible(true);
-            navUsername.setText(user.getUsername());
-            if (user.getAvatarUrl() != null)
-                ImageDownloadUtility.loadImage(this, android.net.Uri.parse(user.getAvatarUrl()), navAvatar);
-        } else {
-            loginItem.setVisible(true);
-            loginItem.setTitle(R.string.login);
-            logoutItem.setVisible(false);
-            navUsername.setText(R.string.app_name);
-            navAvatar.setImageResource(R.drawable.ic_logo);
-        }
-    }
-
     private void hideError() {
-        //errorText.setVisibility(View.GONE);
         runOnUiThread(() -> {
             if (snackbar != null && snackbar.isShown()) {
                 snackbar.dismiss();
@@ -311,11 +533,8 @@ public class MainActivity extends BaseActivity
         });
     }
 
-    private void showError(@Nullable String text, @Nullable View.OnClickListener listener) {
-        if (text == null) {
-            hideError();
-            return;
-        }
+    private void showError(@StringRes int text, @Nullable View.OnClickListener listener) {
+        if (masterLayout == null) return;
         if (listener == null) {
             snackbar = Snackbar.make(masterLayout, text, Snackbar.LENGTH_SHORT);
         } else {
@@ -323,17 +542,6 @@ public class MainActivity extends BaseActivity
             snackbar.setAction(R.string.retry, listener);
         }
         snackbar.show();
-    }
-
-    private void showError(@StringRes int text, View.OnClickListener listener) {
-        showError(getString(text), listener);
-    }
-
-    private void checkUpdate() {
-        if (Global.shouldCheckForUpdates(this))
-            new VersionChecker(this, true);
-        ScrapeTags.startWork(this);
-        firstTime = false;
     }
 
     private void selectStartMode(Intent intent, String packageName) {
@@ -345,12 +553,6 @@ public class MainActivity extends BaseActivity
         else if (intent.getBooleanExtra(packageName + ".BYBOOKMARK", false))
             useBookmarkMode(intent, packageName);
         else if (data != null) manageDataStart(data);
-        else useNormalMode();
-    }
-
-    private void useNormalMode() {
-        inspector = InspectorV3.basicInspector(this, 1, resetDataset);
-        modeType = ModeType.NORMAL;
     }
 
     private boolean opensUnifiedFavorites(Intent intent) {
@@ -364,7 +566,9 @@ public class MainActivity extends BaseActivity
             bookmarkInspector = intent.getParcelableExtra(
                 getPackageName() + ".INSPECTOR", InspectorV3.class);
         } else {
-            bookmarkInspector = intent.getParcelableExtra(getPackageName() + ".INSPECTOR");
+            @SuppressWarnings("deprecation")
+            InspectorV3 legacy = intent.getParcelableExtra(getPackageName() + ".INSPECTOR");
+            bookmarkInspector = legacy;
         }
         return bookmarkInspector != null
             && bookmarkInspector.getRequestType() == ApiRequestType.FAVORITE;
@@ -374,45 +578,56 @@ public class MainActivity extends BaseActivity
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             inspector = intent.getParcelableExtra(packageName + ".INSPECTOR", InspectorV3.class);
         } else {
-            inspector = intent.getParcelableExtra(packageName + ".INSPECTOR");
+            @SuppressWarnings("deprecation")
+            InspectorV3 legacy = intent.getParcelableExtra(packageName + ".INSPECTOR");
+            inspector = legacy;
         }
         assert inspector != null;
         inspector.initialize(this, resetDataset);
         modeType = ModeType.BOOKMARK;
         ApiRequestType type = inspector.getRequestType();
         if (type == ApiRequestType.BYTAG) modeType = ModeType.TAG;
-        else if (type == ApiRequestType.BYALL) modeType = ModeType.NORMAL;
         else if (type == ApiRequestType.BYSEARCH) modeType = ModeType.SEARCH;
     }
 
     private void useSearchMode(Intent intent, String packageName) {
         String query = intent.getStringExtra(packageName + ".QUERY");
-        boolean ok = tryOpenId(query);
-        if (!ok) createSearchInspector(intent, packageName, query);
+        if (!tryOpenId(query)) {
+            createSearchInspector(intent, packageName, query == null ? "" : query);
+        }
     }
 
     private void createSearchInspector(Intent intent, String packageName, String query) {
         boolean advanced = intent.getBooleanExtra(packageName + ".ADVANCED", false);
-        ArrayList<Tag> tagArrayList = intent.getParcelableArrayListExtra(packageName + ".TAGS");
+        ArrayList<Tag> tagArrayList;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            tagArrayList = intent.getParcelableArrayListExtra(packageName + ".TAGS", Tag.class);
+        } else {
+            @SuppressWarnings("deprecation")
+            ArrayList<Tag> legacy = intent.getParcelableArrayListExtra(packageName + ".TAGS");
+            tagArrayList = legacy;
+        }
         Ranges ranges;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ranges = intent.getParcelableExtra(getPackageName() + ".RANGES", Ranges.class);
         } else {
-            ranges = intent.getParcelableExtra(getPackageName() + ".RANGES");
+            @SuppressWarnings("deprecation")
+            Ranges legacyRanges = intent.getParcelableExtra(getPackageName() + ".RANGES");
+            ranges = legacyRanges;
         }
         HashSet<Tag> tags = null;
         query = query.trim();
-        if (advanced) {
-            assert tagArrayList != null;//tags is always not null when advanced is set
+        if (advanced && tagArrayList != null) {
             tags = new HashSet<>(tagArrayList);
         }
         inspector = InspectorV3.searchInspector(this, query, tags, 1, Global.getSortType(), ranges, resetDataset);
         modeType = ModeType.SEARCH;
     }
 
-    private boolean tryOpenId(String query) {
+    private boolean tryOpenId(@Nullable String query) {
+        if (query == null) return false;
         try {
-            int id = Integer.parseInt(query);
+            int id = Integer.parseInt(query.trim());
             inspector = InspectorV3.galleryInspector(this, id, startGallery);
             modeType = ModeType.ID;
             return true;
@@ -426,25 +641,18 @@ public class MainActivity extends BaseActivity
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             t = intent.getParcelableExtra(packageName + ".TAG", Tag.class);
         } else {
-            t = intent.getParcelableExtra(packageName + ".TAG");
+            @SuppressWarnings("deprecation")
+            Tag legacyTag = intent.getParcelableExtra(packageName + ".TAG");
+            t = legacyTag;
         }
         inspector = InspectorV3.tagInspector(this, t, 1, Global.getSortType(), resetDataset);
         modeType = ModeType.TAG;
     }
 
-    /**
-     * Load inspector from an URL, it can be either a tag or a search
-     */
     private void manageDataStart(Uri data) {
         List<String> datas = data.getPathSegments();
-        TagType dataType;
-
-        LogUtility.d("Datas: " + datas);
-        if (datas.isEmpty()) {
-            useNormalMode();
-            return;
-        }
-        dataType = TagType.typeByName(datas.get(0));
+        if (datas.isEmpty()) return;
+        TagType dataType = TagType.typeByName(datas.get(0));
         if (dataType != TagType.UNKNOWN) useDataTagMode(datas, dataType);
         else useDataSearchMode(data, datas);
     }
@@ -452,14 +660,14 @@ public class MainActivity extends BaseActivity
     private void useDataSearchMode(Uri data, List<String> datas) {
         String query = data.getQueryParameter("q");
         String pageParam = data.getQueryParameter("page");
-        boolean favorite = "favorites".equals(datas.get(0));
         SortType type = SortType.findFromAddition(data.getQueryParameter("sort"));
         int page = 1;
-
-        if (pageParam != null) page = Integer.parseInt(pageParam);
-
-        if (favorite) return;
-
+        if (pageParam != null) {
+            try {
+                page = Integer.parseInt(pageParam);
+            } catch (NumberFormatException ignored) {
+            }
+        }
         inspector = InspectorV3.searchInspector(this, query, null, page, type, null, resetDataset);
         modeType = ModeType.SEARCH;
     }
@@ -477,26 +685,12 @@ public class MainActivity extends BaseActivity
         modeType = ModeType.TAG;
     }
 
-    public void hidePageSwitcher() {
-        runOnUiThread(() -> pageSwitcher.setVisibility(View.GONE));
-    }
-
     public void showPageSwitcher(final int actualPage, final int totalPage) {
+        if (pageSwitcher == null) return;
         pageSwitcher.setPages(totalPage, actualPage);
-
-
         if (Global.isInfiniteScrollMain()) {
-            hidePageSwitcher();
+            runOnUiThread(() -> pageSwitcher.setVisibility(View.GONE));
         }
-
-    }
-    private void showLogoutForm() {
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
-        builder.setIcon(R.drawable.ic_exit_to_app).setTitle(R.string.logout).setMessage(R.string.are_you_sure);
-        builder.setPositiveButton(R.string.yes, (dialogInterface, i) -> {
-            Login.logout();
-            loadStringLogin();
-        }).setNegativeButton(R.string.no, null).show();
     }
 
     @SuppressLint("NotifyDataSetChanged")
@@ -504,229 +698,100 @@ public class MainActivity extends BaseActivity
     protected void onResume() {
         super.onResume();
         Login.initLogin(this);
-        if (idOpenedGallery != -1) {
-            adapter.updateColor(idOpenedGallery);
-            idOpenedGallery = -1;
-        }
-        loadStringLogin();
-        // Paint whatever we already know, then fill in the profile if this is a cold start (or a
-        // return from the login flow) where the credentials are present but the profile is not.
         Login.ensureUserLoaded(this);
+
         SharedPreferences settings = getSharedPreferences("Settings", 0);
         LocaleListCompat setLocaleList = AppCompatDelegate.getApplicationLocales();
         settings.edit().putString(getString(R.string.preference_key_language),
             setLocaleList.isEmpty() ? getString(R.string.key_default_value) :
                 Objects.requireNonNull(setLocaleList.get(0)).toLanguageTag()).apply();
-        if (setting) {
-            Global.initFromShared(this);//restart all settings
-            inspector = inspector.cloneInspector(this, resetDataset);
-            inspector.start();//restart inspector
-            adapter.notifyDataSetChanged();//restart adapter
-            adapter.resetStatuses();
-            showPageSwitcher(inspector.getPage(), inspector.getPageCount());//restart page switcher
-            changeLayout(getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
-            setting = false;
-        } else if (filteringTag) {
-            inspector = InspectorV3.basicInspector(this, 1, resetDataset);
-            inspector.start();
-            filteringTag = false;
-        }
-        invalidateOptionsMenu();
-    }
 
-    @Override
-    protected void onDestroy() {
-        Login.removeUserListener(userListener);
-        super.onDestroy();
+        if (isHostMode) {
+            if (idOpenedGallery != -1) {
+                Fragment home = getSupportFragmentManager().findFragmentByTag(TAG_HOME);
+                if (home instanceof HomeTabFragment) {
+                    ((HomeTabFragment) home).updateOpenedGalleryStatus(idOpenedGallery);
+                }
+                idOpenedGallery = -1;
+            }
+        } else {
+            if (idOpenedGallery != -1 && adapter != null) {
+                adapter.updateColor(idOpenedGallery);
+                idOpenedGallery = -1;
+            }
+            invalidateOptionsMenu();
+        }
     }
 
     @Override
     public void onConfigurationChanged(@NonNull Configuration newConfig) {
-        super.onConfigurationChanged(newConfig);
+        boolean landscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE;
+        if (isHostMode) {
+            // Do not call BaseActivity#changeLayout because host root has no direct recycler
+            super.onConfigurationChanged(newConfig);
+            FragmentManager fm = getSupportFragmentManager();
+            Fragment h = fm.findFragmentByTag(TAG_HOME);
+            if (h instanceof HomeTabFragment) ((HomeTabFragment) h).onOrientationChanged(landscape);
+            Fragment f = fm.findFragmentByTag(TAG_FAVORITE);
+            if (f instanceof FavoriteTabFragment) ((FavoriteTabFragment) f).onOrientationChanged(landscape);
+            Fragment d = fm.findFragmentByTag(TAG_DOWNLOADED);
+            if (d instanceof DownloadedTabFragment) ((DownloadedTabFragment) d).onOrientationChanged(landscape);
+        } else {
+            super.onConfigurationChanged(newConfig);
+        }
+    }
+
+    @Override
+    protected void changeLayout(boolean landscape) {
+        if (recycler == null) return;
+        super.changeLayout(landscape);
     }
 
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
-        getMenuInflater().inflate(R.menu.main, menu);
-        popularItemDispay(menu.findItem(R.id.by_popular));
+        if (isHostMode) return false;
+        getMenuInflater().inflate(R.menu.meta_home, menu);
 
-        showLanguageIcon(menu.findItem(R.id.only_language));
+        MenuItem themeItem = menu.findItem(R.id.meta_action_theme);
+        if (themeItem != null) {
+            themeItem.setIcon(ThemeHelper.isDarkThemeActive(this)
+                ? R.drawable.ic_meta_sun
+                : R.drawable.ic_meta_moon);
+        }
 
-        menu.findItem(R.id.only_language).setVisible(modeType == ModeType.NORMAL);
-        menu.findItem(R.id.random_favorite).setVisible(modeType == ModeType.FAVORITE);
-
-        initializeSearchItem(menu.findItem(R.id.search));
-
-
-        if (modeType == ModeType.TAG) {
-            MenuItem item = menu.findItem(R.id.tag_manager);
-            item.setVisible(inspector.getTag().getId() > 0);
-            TagStatus ts = inspector.getTag().getStatus();
-            updateTagStatus(item, ts);
+        MenuItem tagItem = menu.findItem(R.id.tag_manager);
+        if (tagItem != null) {
+            if (modeType == ModeType.TAG && inspector != null && inspector.getTag() != null && inspector.getTag().getId() > 0) {
+                tagItem.setVisible(true);
+                updateTagStatus(tagItem, inspector.getTag().getStatus());
+            } else {
+                tagItem.setVisible(false);
+            }
         }
         Utility.tintMenu(this, menu);
         return true;
     }
 
-    private void initializeSearchItem(MenuItem item) {
-        if (modeType != ModeType.FAVORITE)
-            item.setActionView(null);
-        else {
-            ((SearchView) Objects.requireNonNull(item.getActionView())).setOnQueryTextListener(new SearchView.OnQueryTextListener() {
-                @Override
-                public boolean onQueryTextSubmit(String query) {
-                    inspector = InspectorV3.favoriteInspector(MainActivity.this, query, 1, resetDataset);
-                    inspector.start();
-                    Objects.requireNonNull(getSupportActionBar()).setTitle(query);
-                    return true;
-                }
-
-                @Override
-                public boolean onQueryTextChange(String newText) {
-                    return false;
-                }
-            });
-        }
-    }
-
-    private void popularItemDispay(MenuItem item) {
-        item.setTitle(getString(R.string.sort_type_title_format, getString(Global.getSortType().getNameId())));
-        Global.setTint(this, item.getIcon());
-    }
-
-    private void showLanguageIcon(MenuItem item) {
-        switch (Global.getOnlyLanguage()) {
-            case JAPANESE:
-                item.setTitle(R.string.only_japanese);
-                item.setIcon(R.drawable.ic_jpbw);
-                break;
-            case CHINESE:
-                item.setTitle(R.string.only_chinese);
-                item.setIcon(R.drawable.ic_cnbw);
-                break;
-            case ENGLISH:
-                item.setTitle(R.string.only_english);
-                item.setIcon(R.drawable.ic_gbbw);
-                break;
-            case ALL:
-                item.setTitle(R.string.all_languages);
-                item.setIcon(R.drawable.ic_world);
-                break;
-        }
-        Global.setTint(this, item.getIcon());
-    }
-
-    @Override
-    protected int getPortraitColumnCount() {
-        return Global.getColPortMain();
-    }
-
-    @Override
-    protected int getLandscapeColumnCount() {
-        return Global.getColLandMain();
-    }
-
     @Override
     public boolean onOptionsItemSelected(MenuItem item) {
-        Intent i;
-        LogUtility.d("Pressed item: " + item.getItemId());
-        if (item.getItemId() == R.id.by_popular) {
-            updateSortType(item);
-        } else if (item.getItemId() == R.id.only_language) {
-            updateLanguageAndIcon(item);
-        } else if (item.getItemId() == R.id.search) {
-            if (modeType != ModeType.FAVORITE) {//show textbox or start search activity
-                i = new Intent(this, SearchActivity.class);
-                startActivity(i);
-            }
-        } else if (item.getItemId() == R.id.open_browser) {
-            if (inspector != null) {
-                i = new Intent(Intent.ACTION_VIEW, Uri.parse(inspector.getUrl()));
-                startActivity(i);
-            }
-        } else if (item.getItemId() == R.id.random_favorite) {
-            inspector = InspectorV3.randomInspector(this, startGallery, true);
-            inspector.start();
-        } else if (item.getItemId() == R.id.download_page) {
-            if (inspector.getGalleries() != null)
-                showDialogDownloadAll();
-        } else if (item.getItemId() == R.id.add_bookmark) {
-            Queries.BookmarkTable.addBookmark(inspector);
-        } else if (item.getItemId() == R.id.tag_manager) {
+        if (isHostMode) return super.onOptionsItemSelected(item);
+        int id = item.getItemId();
+        if (id == R.id.meta_action_theme) {
+            ThemeHelper.toggleDarkLightMode(this);
+            return true;
+        } else if (id == R.id.meta_action_refresh) {
+            refreshSubFeed();
+            return true;
+        } else if (id == R.id.tag_manager && inspector != null && inspector.getTag() != null) {
             TagStatus ts = TagV2.updateStatus(inspector.getTag());
             updateTagStatus(item, ts);
-        } else if (item.getItemId() == android.R.id.home) {
+            Global.markHomeSettingsDirty();
+            return true;
+        } else if (id == android.R.id.home) {
             finish();
+            return true;
         }
         return super.onOptionsItemSelected(item);
-    }
-
-    private void updateSortType(MenuItem item) {
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.select_dialog_singlechoice);
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
-        for (SortType type : SortType.values())
-            adapter.add(getString(type.getNameId()));
-        temporaryType = Global.getSortType();
-        builder.setIcon(R.drawable.ic_sort).setTitle(R.string.sort_select_type);
-        builder.setSingleChoiceItems(adapter, temporaryType.ordinal(), (dialog, which) -> temporaryType = SortType.values()[which]);
-        builder.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                temporaryType = SortType.values()[position];
-                parent.setSelection(position);
-            }
-
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {
-            }
-        });
-        builder.setPositiveButton(R.string.ok, (dialog, which) -> {
-            Global.updateSortType(MainActivity.this, temporaryType);
-            popularItemDispay(item);
-            inspector = inspector.cloneInspector(MainActivity.this, resetDataset);
-            inspector.setSortType(temporaryType);
-            inspector.start();
-        });
-        builder.setNegativeButton(R.string.cancel, null);
-        builder.show();
-    }
-
-    private void updateLanguageAndIcon(MenuItem item) {
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.select_dialog_singlechoice);
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
-
-        adapter.addAll(Arrays.stream(Language.getFilteredValuesArray())
-            .map(lang -> getString(lang.getNameResId()))
-            .collect(Collectors.toList())
-        );
-
-        AtomicReference<Language> selectedLanguage = new AtomicReference<>(Global.getOnlyLanguage());
-        builder.setIcon(R.drawable.ic_world)
-            .setTitle(R.string.change_language)
-            .setSingleChoiceItems(adapter, selectedLanguage.get().ordinal(),
-                (dialog, which) -> selectedLanguage.set(Language.getFilteredValuesArray()[which]))
-            .setPositiveButton(R.string.ok, (dialog, which) -> {
-                Global.updateOnlyLanguage(MainActivity.this, Language.valueOf(selectedLanguage.get().name()));
-                // wait 250ms to reduce the requests
-                changeLanguageTimeHandler.removeCallbacks(changeLanguageRunnable);
-                changeLanguageTimeHandler.postDelayed(changeLanguageRunnable, CHANGE_LANGUAGE_DELAY);
-                showLanguageIcon(item);
-            })
-            .setNegativeButton(R.string.cancel, null)
-            .show();
-    }
-
-    private void showDialogDownloadAll() {
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
-        builder
-            .setTitle(R.string.download_all_galleries_in_this_page)
-            .setIcon(R.drawable.ic_file)
-            .setNegativeButton(R.string.cancel, null)
-            .setPositiveButton(R.string.ok, (dialog, which) -> {
-                for (GenericGallery g : inspector.getGalleries())
-                    DownloadGalleryV2.downloadGallery(MainActivity.this, g);
-            });
-        builder.show();
     }
 
     private void updateTagStatus(MenuItem item, TagStatus ts) {
@@ -745,73 +810,27 @@ public class MainActivity extends BaseActivity
     }
 
     @Override
-    public boolean onNavigationItemSelected(@NonNull MenuItem item) {
-        Intent intent;
-        if (item.getItemId() == R.id.downloaded) {
-            if (Global.hasStoragePermission(this)) startLocalActivity();
-            else requestStorage();
-        } else if (item.getItemId() == R.id.bookmarks) {
-            intent = new Intent(this, BookmarkActivity.class);
-            startActivity(intent);
-        } else if (item.getItemId() == R.id.history) {
-            intent = new Intent(this, HistoryActivity.class);
-            startActivity(intent);
-
-        } else if (item.getItemId() == R.id.favorite_manager) {
-            intent = new Intent(this, FavoriteActivity.class);
-            startActivity(intent);
-        } else if (item.getItemId() == R.id.action_settings) {
-            setting = true;
-            intent = new Intent(this, SettingsActivity.class);
-            startActivity(intent);
-        } else if (item.getItemId() == R.id.action_login) {
-            intent = new Intent(this, LoginActivity.class);
-            startActivity(intent);
-        } else if (item.getItemId() == R.id.action_logout) {
-            showLogoutForm();
-        } else if (item.getItemId() == R.id.random) {
-            intent = new Intent(this, RandomActivity.class);
-            startActivity(intent);
-        } else if (item.getItemId() == R.id.tag_manager) {
-            intent = new Intent(this, TagFilterActivity.class);
-            filteringTag = true;
-            startActivity(intent);
-        } else if (item.getItemId() == R.id.status_manager) {
-            intent = new Intent(this, StatusViewerActivity.class);
-            startActivity(intent);
-        }
-        //drawerLayout.closeDrawer(GravityCompat.START);
-        return true;
+    protected int getPortraitColumnCount() {
+        return Global.getColPortMain();
     }
 
-    private void requestStorage() {
-        requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE, Manifest.permission.READ_EXTERNAL_STORAGE}, 1);
+    @Override
+    protected int getLandscapeColumnCount() {
+        return Global.getColLandMain();
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         Global.initStorage(this);
-        if (requestCode == 1 && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED)
-            startLocalActivity();
-        if (requestCode == 2 && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED)
-            new VersionChecker(this, true);
+        if (requestCode == 1 && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED && isHostMode) {
+            switchTab(MetaBottomNavController.Tab.DOWNLOADED, true);
+            if (bottomNavController != null) {
+                bottomNavController.setActiveTab(MetaBottomNavController.Tab.DOWNLOADED, true);
+            }
+        }
     }
 
-    private void startLocalActivity() {
-        Intent i = new Intent(this, LocalActivity.class);
-        startActivity(i);
-    }
-
-    /**
-     * UNKNOWN in case of error
-     * NORMAL when in main page
-     * TAG when searching for a specific tag
-     * FAVORITE when using online favorite button
-     * SEARCH when used SearchActivity
-     * BOOKMARK when loaded a bookmark
-     * ID when searched for an ID
-     */
     private enum ModeType {UNKNOWN, NORMAL, TAG, FAVORITE, SEARCH, BOOKMARK, ID}
 
     abstract class MainInspectorResponse extends InspectorV3.DefaultInspectorResponse {
@@ -819,19 +838,22 @@ public class MainActivity extends BaseActivity
         public void onSuccess(List<GenericGallery> galleries) {
             super.onSuccess(galleries);
             if (adapter != null) adapter.resetStatuses();
-            if (galleries.isEmpty())
-                showError(R.string.no_entry_found, null);
+            if (galleries.isEmpty()) showError(R.string.no_entry_found, null);
         }
 
         @Override
         public void onStart() {
-            runOnUiThread(() -> refresher.setRefreshing(true));
+            runOnUiThread(() -> {
+                if (refresher != null) refresher.setRefreshing(true);
+            });
             hideError();
         }
 
         @Override
         public void onEnd() {
-            runOnUiThread(() -> refresher.setRefreshing(false));
+            runOnUiThread(() -> {
+                if (refresher != null) refresher.setRefreshing(false);
+            });
             inspecting = false;
         }
 
@@ -839,6 +861,7 @@ public class MainActivity extends BaseActivity
         public void onFailure(Exception e) {
             super.onFailure(e);
             showError(R.string.unable_to_connect_to_the_site, v -> {
+                if (inspector == null) return;
                 inspector = inspector.cloneInspector(MainActivity.this, inspector.getResponse());
                 inspector.start();
             });
@@ -847,8 +870,6 @@ public class MainActivity extends BaseActivity
         @Override
         public boolean shouldStart(InspectorV3 inspector) {
             return true;
-            //loadWebVewUrl(inspector.getUrl());
-            //return inspector.canParseDocument();
         }
     }
 }

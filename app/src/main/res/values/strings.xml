@@ -67,7 +67,7 @@
     <string name="full_circle" translatable="false">◉</string>
     <string name="key_mobile_usage" translatable="false">mobile_usage</string>
     <string name="key_wifi_usage" translatable="false">wifi_usage</string>
-    <string name="app_version_format" formatted="true" translatable="false">NClientV3 %s</string>
+    <string name="app_version_format" formatted="true" translatable="false">Meta %s</string>
     <string name="hashtag" translatable="false">#</string>
     <string name="page_format" formatted="true" translatable="false">%d/%d</string>
     <string name="percentage_format" formatted="true" translatable="false">%d%%</string>
@@ -449,7 +449,7 @@
     <string name="send_image_error">Error creating Image to send</string>
     <string name="unlock">Unlock</string>
     <string name="auth_error">Authentication error</string>
-    <string name="auth_title">Biometric login for NClient</string>
+    <string name="auth_title">Biometric login for Meta</string>
     <string name="auth_subtitle">Log in using your biometric credential</string>
 
     <string name="user_profile">Profile</string>

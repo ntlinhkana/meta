@@ -2,25 +2,37 @@ package com.maxwai.nclientv3;
 
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
-import android.view.Menu;
-import android.view.MenuItem;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.transition.AutoTransition;
+import android.transition.TransitionManager;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.EditText;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.widget.AppCompatAutoCompleteTextView;
-import androidx.appcompat.widget.SearchView;
-import androidx.appcompat.widget.Toolbar;
-import androidx.recyclerview.widget.DividerItemDecoration;
+import androidx.core.graphics.ColorUtils;
+import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.google.android.material.button.MaterialButton;
+import com.google.android.material.chip.ChipGroup;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.maxwai.nclientv3.adapters.HistoryAdapter;
 import com.maxwai.nclientv3.api.components.Ranges;
 import com.maxwai.nclientv3.api.components.Tag;
@@ -35,53 +47,111 @@ import com.maxwai.nclientv3.components.widgets.CustomLinearLayoutManager;
 import com.maxwai.nclientv3.settings.DefaultDialogs;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.Login;
+import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.LogUtility;
-import com.maxwai.nclientv3.utility.Utility;
-import com.google.android.material.chip.Chip;
-import com.google.android.material.chip.ChipGroup;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.maxwai.nclientv3.utility.ThemeHelper;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 public class SearchActivity extends GeneralActivity {
     public static final int CUSTOM_ID_START = 100000000;
     private static int customId = CUSTOM_ID_START;
+
+    private static final TagType[] ORDERED_CATEGORIES = new TagType[]{
+        TagType.TAG,
+        TagType.PARODY,
+        TagType.CHARACTER,
+        TagType.ARTIST,
+        TagType.GROUP,
+        TagType.LANGUAGE,
+        TagType.CATEGORY
+    };
+
     private final Ranges ranges = new Ranges();
     private final ArrayList<ChipTag> tags = new ArrayList<>();
-    private final Chip[] addChip = new Chip[TagType.values.length];
+    private final Map<TagType, TextView> categoryTabViews = new HashMap<>();
     private ChipGroup[] groups;
-    private SearchView searchView;
+
+    private EditText searchInput;
+    private ImageButton clearButton;
+    private View filterToggleButton;
+    private ImageView filterToggleIcon;
+    private TextView filterBadge;
+    private View recentContainer;
+    private View recentHeader;
+    private View advancedPanel;
+    private View addTagTrigger;
+    private TextView addTagLabel;
+    private LinearLayout categoryTabsContainer;
+    private MaterialButton applyButton;
+    private Button fromPageBtn, toPageBtn, fromDateBtn, toDateBtn;
+
     private AppCompatAutoCompleteTextView autoComplete;
+    private TagType activeCategory = TagType.TAG;
     private TagType loadedTag = null;
     private HistoryAdapter adapter;
     private boolean advanced = false;
+    private boolean filterPanelOpen = false;
     private Ranges.TimeUnit temporaryUnit;
     private InputMethodManager inputMethodManager;
     private AlertDialog alertDialog;
 
+    /**
+     * Pure-logic tag collector for advanced search: retains BOTH ACCEPTED (include)
+     * and AVOIDED (exclude) tags while filtering out DEFAULT/null entries.
+     */
+    @NonNull
+    public static ArrayList<Tag> collectSelectedTags(@Nullable Collection<Tag> candidates) {
+        ArrayList<Tag> selected = new ArrayList<>();
+        if (candidates == null) return selected;
+        for (Tag tag : candidates) {
+            if (tag == null) continue;
+            TagStatus status = tag.getStatus();
+            if (status == TagStatus.ACCEPTED || status == TagStatus.AVOIDED) {
+                selected.add(tag);
+            }
+        }
+        return selected;
+    }
+
     public void setQuery(String str, boolean submit) {
-        runOnUiThread(() -> searchView.setQuery(str, submit));
+        runOnUiThread(() -> {
+            searchInput.setText(str);
+            searchInput.setSelection(searchInput.getText().length());
+            if (submit) {
+                submitSearch();
+            }
+        });
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        //Global.initActivity(this);
         setContentView(R.layout.activity_search);
-        //init toolbar
-        Toolbar toolbar = findViewById(R.id.toolbar);
-        setSupportActionBar(toolbar);
-        assert getSupportActionBar() != null;
-        getSupportActionBar().setDisplayHomeAsUpEnabled(true);
-        getSupportActionBar().setDisplayShowTitleEnabled(false);
 
         inputMethodManager = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
 
-        //find IDs
-        searchView = findViewById(R.id.search);
+        searchInput = findViewById(R.id.meta_search_input);
+        clearButton = findViewById(R.id.meta_search_clear);
+        filterToggleButton = findViewById(R.id.meta_filter_toggle);
+        filterToggleIcon = findViewById(R.id.meta_filter_toggle_icon);
+        filterBadge = findViewById(R.id.meta_filter_badge);
+        recentContainer = findViewById(R.id.meta_recent_container);
+        recentHeader = findViewById(R.id.meta_recent_header);
+        advancedPanel = findViewById(R.id.groups);
+        addTagTrigger = findViewById(R.id.meta_add_tag_trigger);
+        addTagLabel = findViewById(R.id.meta_add_tag_label);
+        categoryTabsContainer = findViewById(R.id.meta_category_tabs);
+        applyButton = findViewById(R.id.meta_search_apply);
+        MaterialButton resetButton = findViewById(R.id.meta_search_reset);
         RecyclerView recyclerView = findViewById(R.id.recycler);
+
+        findViewById(R.id.meta_search_back).setOnClickListener(v -> finish());
 
         groups = new ChipGroup[]{
             null,
@@ -93,56 +163,286 @@ public class SearchActivity extends GeneralActivity {
             findViewById(R.id.language_group),
             findViewById(R.id.category_group),
         };
-        initRanges();
-        adapter = new HistoryAdapter(this);
-        autoComplete = (AppCompatAutoCompleteTextView) getLayoutInflater().inflate(R.layout.autocomplete_entry, findViewById(R.id.appbar), false);
+
+        autoComplete = (AppCompatAutoCompleteTextView) getLayoutInflater().inflate(
+            R.layout.autocomplete_entry, findViewById(R.id.appbar), false);
         autoComplete.setOnEditorActionListener((v, actionId, event) -> {
-            if (actionId == EditorInfo.IME_ACTION_SEND) {
-                alertDialog.dismiss();
+            if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE) {
+                if (alertDialog != null) alertDialog.dismiss();
                 createChip();
                 return true;
             }
             return false;
         });
 
-        //init recyclerview
+        adapter = new HistoryAdapter(this);
+        adapter.setOnCountChanged(this::updateRecentHeaderVisibility);
         recyclerView.setLayoutManager(new CustomLinearLayoutManager(this));
         recyclerView.setAdapter(adapter);
-        recyclerView.addItemDecoration(new DividerItemDecoration(this, DividerItemDecoration.VERTICAL));
+        findViewById(R.id.meta_recent_clear_all).setOnClickListener(v -> adapter.clearAll());
+        updateRecentHeaderVisibility();
 
-
-        searchView.setOnQueryTextListener(new SearchView.OnQueryTextListener() {
+        searchInput.addTextChangedListener(new TextWatcher() {
             @Override
-            public boolean onQueryTextSubmit(String query) {
-                query = query.trim();
-                if (query.isEmpty() && !advanced) return true;
-                if (!query.isEmpty()) adapter.addHistory(query);
-                final Intent i = new Intent(SearchActivity.this, MainActivity.class);
-                i.putExtra(getPackageName() + ".SEARCHMODE", true);
-                i.putExtra(getPackageName() + ".QUERY", query);
-                i.putExtra(getPackageName() + ".ADVANCED", advanced);
-                if (advanced) {
-                    ArrayList<Tag> tt = new ArrayList<>(tags.size());
-                    for (ChipTag t : tags)
-                        if (t.getTag().getStatus() == TagStatus.ACCEPTED) tt.add(t.getTag());
-                    i.putParcelableArrayListExtra(getPackageName() + ".TAGS", tt);
-                    i.putExtra(getPackageName() + ".RANGES", ranges);
-                }
-                SearchActivity.this.runOnUiThread(() -> {
-                    startActivity(i);
-                    finish();
-                });
-                return true;
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
             }
 
             @Override
-            public boolean onQueryTextChange(String newText) {
-                return false;
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                clearButton.setVisibility(s != null && s.length() > 0 ? View.VISIBLE : View.GONE);
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
             }
         });
+        searchInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                submitSearch();
+                return true;
+            }
+            return false;
+        });
+        clearButton.setOnClickListener(v -> searchInput.setText(""));
 
+        filterToggleButton.setOnClickListener(v -> setFilterPanelOpen(!filterPanelOpen));
+        addTagTrigger.setOnClickListener(v -> loadTag(activeCategory));
+        resetButton.setOnClickListener(v -> resetFilters());
+        applyButton.setOnClickListener(v -> submitSearch());
+        FluentMotion.attachPressScale(filterToggleButton, 0.94f);
+        FluentMotion.attachPressScale(addTagTrigger, 0.97f);
+        FluentMotion.attachPressScale(resetButton);
+        FluentMotion.attachPressScale(applyButton);
+
+        initRanges();
+        buildCategoryTabs();
         populateGroup();
-        searchView.requestFocus();
+        selectCategory(TagType.TAG);
+        updateFilterIndicators();
+        setFilterPanelOpen(false);
+
+        searchInput.requestFocus();
+    }
+
+    private void updateRecentHeaderVisibility() {
+        if (recentHeader != null) {
+            recentHeader.setVisibility(adapter != null && adapter.getItemCount() > 0 ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void setFilterPanelOpen(boolean open) {
+        if (this.filterPanelOpen != open && FluentMotion.animatorsEnabled() && advancedPanel.getParent() instanceof ViewGroup) {
+            AutoTransition t = new AutoTransition();
+            t.setDuration(160L);
+            t.setInterpolator(new FastOutSlowInInterpolator());
+            TransitionManager.beginDelayedTransition((ViewGroup) advancedPanel.getParent(), t);
+        }
+        this.filterPanelOpen = open;
+        advancedPanel.setVisibility(open ? View.VISIBLE : View.GONE);
+        recentContainer.setVisibility(open ? View.GONE : View.VISIBLE);
+        filterToggleIcon.setImageResource(open ? R.drawable.ic_close : R.drawable.ic_add);
+
+        int accent = ThemeHelper.resolveColor(this, androidx.appcompat.R.attr.colorPrimary, getColor(R.color.colorPrimary));
+        int surface = ThemeHelper.resolveColor(this, R.attr.metaSurface, getColor(R.color.meta_surface));
+        int border = ThemeHelper.resolveColor(this, R.attr.metaBorder, getColor(R.color.meta_border));
+        int iconColor = ThemeHelper.resolveColor(this, R.attr.metaIcon, getColor(R.color.meta_icon));
+        boolean dark = ThemeHelper.isDarkThemeActive(this);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(ThemeHelper.dp(this, 12));
+        if (open) {
+            bg.setColor(ColorUtils.setAlphaComponent(accent, dark ? 44 : 30));
+            bg.setStroke(ThemeHelper.dp(this, 1), ColorUtils.setAlphaComponent(accent, dark ? 130 : 100));
+            filterToggleIcon.setColorFilter(accent);
+        } else {
+            bg.setColor(surface);
+            bg.setStroke(ThemeHelper.dp(this, 1), border);
+            filterToggleIcon.setColorFilter(iconColor);
+        }
+        filterToggleButton.setBackground(bg);
+
+        if (open && inputMethodManager != null) {
+            inputMethodManager.hideSoftInputFromWindow(searchInput.getWindowToken(), 0);
+        }
+    }
+
+    private void buildCategoryTabs() {
+        categoryTabsContainer.removeAllViews();
+        categoryTabViews.clear();
+        int padH = ThemeHelper.dp(this, 11);
+        int height = ThemeHelper.dp(this, 30);
+        int gap = ThemeHelper.dp(this, 6);
+
+        for (int i = 0; i < ORDERED_CATEGORIES.length; i++) {
+            final TagType type = ORDERED_CATEGORIES[i];
+            TextView tab = new TextView(this);
+            tab.setTextSize(11.8f);
+            tab.setGravity(Gravity.CENTER);
+            tab.setPadding(padH, 0, padH, 0);
+            tab.setSingleLine(true);
+            tab.setClickable(true);
+            tab.setFocusable(true);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, height);
+            if (i < ORDERED_CATEGORIES.length - 1) lp.setMarginEnd(gap);
+            tab.setLayoutParams(lp);
+            FluentMotion.attachPressScale(tab, 0.95f);
+            tab.setOnClickListener(v -> selectCategory(type));
+            categoryTabsContainer.addView(tab);
+            categoryTabViews.put(type, tab);
+        }
+    }
+
+    private void selectCategory(@NonNull TagType category) {
+        if (this.activeCategory != category && FluentMotion.animatorsEnabled() && advancedPanel instanceof ViewGroup) {
+            AutoTransition t = new AutoTransition();
+            t.setDuration(140L);
+            t.setInterpolator(new FastOutSlowInInterpolator());
+            TransitionManager.beginDelayedTransition((ViewGroup) advancedPanel, t);
+        }
+        this.activeCategory = category;
+        for (TagType type : ORDERED_CATEGORIES) {
+            ChipGroup cg = getGroup(type);
+            if (cg != null) {
+                cg.setVisibility(type == category ? View.VISIBLE : View.GONE);
+            }
+        }
+        boolean canAddCustom = category != TagType.LANGUAGE && category != TagType.CATEGORY;
+        addTagTrigger.setVisibility(canAddCustom ? View.VISIBLE : View.GONE);
+        if (canAddCustom && addTagLabel != null) {
+            addTagLabel.setText(getString(R.string.meta_search_tag_lookup_hint) + " (" + categoryLabel(category) + ")");
+        }
+        updateCategoryTabStyles();
+    }
+
+    private void updateCategoryTabStyles() {
+        int accent = ThemeHelper.resolveColor(this, androidx.appcompat.R.attr.colorPrimary, getColor(R.color.colorPrimary));
+        int sunken = ThemeHelper.resolveColor(this, R.attr.metaSunken, getColor(R.color.meta_sunken));
+        int surfaceElev = ThemeHelper.resolveColor(this, R.attr.metaSurfaceElevated, getColor(R.color.meta_surface_elevated));
+        int border = ThemeHelper.resolveColor(this, R.attr.metaBorder, getColor(R.color.meta_border));
+        int textSec = ThemeHelper.resolveColor(this, R.attr.metaTextSecondary, getColor(R.color.meta_text_secondary));
+        boolean dark = ThemeHelper.isDarkThemeActive(this);
+
+        for (TagType type : ORDERED_CATEGORIES) {
+            TextView tab = categoryTabViews.get(type);
+            if (tab == null) continue;
+            int activeCount = countActiveInCategory(type);
+            String label = categoryLabel(type);
+            tab.setText(activeCount > 0 ? label + " (" + activeCount + ")" : label);
+
+            boolean selected = type == activeCategory;
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.RECTANGLE);
+            bg.setCornerRadius(ThemeHelper.dp(this, 9));
+            if (selected) {
+                bg.setColor(surfaceElev);
+                bg.setStroke(ThemeHelper.dp(this, 1), ColorUtils.setAlphaComponent(accent, dark ? 140 : 110));
+                tab.setTextColor(accent);
+                tab.setTypeface(null, Typeface.BOLD);
+            } else {
+                bg.setColor(sunken);
+                bg.setStroke(ThemeHelper.dp(this, 1), border);
+                tab.setTextColor(activeCount > 0 ? accent : textSec);
+                tab.setTypeface(null, activeCount > 0 ? Typeface.BOLD : Typeface.NORMAL);
+            }
+            tab.setBackground(bg);
+        }
+    }
+
+    private String categoryLabel(@NonNull TagType type) {
+        if (type.equals(TagType.TAG)) return getString(R.string.tags);
+        if (type.equals(TagType.PARODY)) return getString(R.string.parodies);
+        if (type.equals(TagType.CHARACTER)) return getString(R.string.characters);
+        if (type.equals(TagType.ARTIST)) return getString(R.string.artists);
+        if (type.equals(TagType.GROUP)) return getString(R.string.groups);
+        if (type.equals(TagType.LANGUAGE)) return getString(R.string.languages);
+        if (type.equals(TagType.CATEGORY)) return getString(R.string.categories);
+        return type.getSingle();
+    }
+
+    private int countActiveInCategory(TagType type) {
+        int count = 0;
+        for (ChipTag ct : tags) {
+            Tag t = ct.getTag();
+            if (t.getType() == type && (t.getStatus() == TagStatus.ACCEPTED || t.getStatus() == TagStatus.AVOIDED)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private int countActiveFilters() {
+        int count = 0;
+        for (ChipTag ct : tags) {
+            TagStatus st = ct.getTag().getStatus();
+            if (st == TagStatus.ACCEPTED || st == TagStatus.AVOIDED) count++;
+        }
+        if (ranges.getFromPage() != Ranges.UNDEFINED || ranges.getToPage() != Ranges.UNDEFINED) count++;
+        if (ranges.getFromDate() != Ranges.UNDEFINED || ranges.getToDate() != Ranges.UNDEFINED) count++;
+        return count;
+    }
+
+    private void updateFilterIndicators() {
+        int count = countActiveFilters();
+        if (count > 0) {
+            filterBadge.setVisibility(View.VISIBLE);
+            filterBadge.setText(String.valueOf(count));
+            int accent = ThemeHelper.resolveColor(this, androidx.appcompat.R.attr.colorPrimary, getColor(R.color.colorPrimary));
+            int onAccent = ThemeHelper.resolveColor(this, com.google.android.material.R.attr.colorOnPrimary, getColor(R.color.meta_on_primary));
+            GradientDrawable badgeBg = new GradientDrawable();
+            badgeBg.setShape(GradientDrawable.RECTANGLE);
+            badgeBg.setCornerRadius(ThemeHelper.dp(this, 10));
+            badgeBg.setColor(accent);
+            filterBadge.setBackground(badgeBg);
+            filterBadge.setTextColor(onAccent);
+            applyButton.setText(getString(R.string.meta_search_apply_count, count));
+        } else {
+            filterBadge.setVisibility(View.GONE);
+            applyButton.setText(R.string.meta_search_apply);
+        }
+        updateCategoryTabStyles();
+    }
+
+    private void resetFilters() {
+        for (ChipTag ct : tags) {
+            ct.changeStatus(TagStatus.DEFAULT);
+        }
+        ranges.setFromPage(Ranges.UNDEFINED);
+        ranges.setToPage(Ranges.UNDEFINED);
+        ranges.setFromDate(Ranges.UNDEFINED);
+        ranges.setToDate(Ranges.UNDEFINED);
+        ranges.setFromDateUnit(Ranges.UNDEFINED_DATE);
+        ranges.setToDateUnit(Ranges.UNDEFINED_DATE);
+        if (fromPageBtn != null) fromPageBtn.setText("");
+        if (toPageBtn != null) toPageBtn.setText("");
+        if (fromDateBtn != null) fromDateBtn.setText("");
+        if (toDateBtn != null) toDateBtn.setText("");
+        advanced = false;
+        updateFilterIndicators();
+    }
+
+    private void submitSearch() {
+        String query = searchInput.getText() == null ? "" : searchInput.getText().toString().trim();
+        ArrayList<Tag> rawTags = new ArrayList<>(tags.size());
+        for (ChipTag ct : tags) rawTags.add(ct.getTag());
+        ArrayList<Tag> selectedTags = collectSelectedTags(rawTags);
+        boolean hasFilters = advanced || !selectedTags.isEmpty() || !ranges.isDefault();
+
+        if (query.isEmpty() && !hasFilters) return;
+        if (!query.isEmpty()) adapter.addHistory(query);
+
+        final Intent i = new Intent(SearchActivity.this, MainActivity.class);
+        i.putExtra(getPackageName() + ".SEARCHMODE", true);
+        i.putExtra(getPackageName() + ".QUERY", query);
+        i.putExtra(getPackageName() + ".ADVANCED", hasFilters);
+        if (hasFilters) {
+            i.putParcelableArrayListExtra(getPackageName() + ".TAGS", selectedTags);
+            i.putExtra(getPackageName() + ".RANGES", ranges);
+        }
+        startActivity(i);
+        FluentMotion.applyChildOpenTransition(this);
+        finish();
     }
 
     private void createPageBuilder(int title, int min, int max, int actual, DefaultDialogs.DialogResults results) {
@@ -165,44 +465,51 @@ public class SearchActivity extends GeneralActivity {
         LinearLayout uploadRangeLayout = findViewById(R.id.upload_range);
         ((TextView) pageRangeLayout.findViewById(R.id.title)).setText(R.string.page_range);
         ((TextView) uploadRangeLayout.findViewById(R.id.title)).setText(R.string.upload_time);
-        Button fromPage = pageRangeLayout.findViewById(R.id.fromButton);
-        Button toPage = pageRangeLayout.findViewById(R.id.toButton);
-        Button fromDate = uploadRangeLayout.findViewById(R.id.fromButton);
-        Button toDate = uploadRangeLayout.findViewById(R.id.toButton);
-        fromPage.setOnClickListener(v -> createPageBuilder(R.string.from_page, 0, 2000, ranges.getFromPage(), new DefaultDialogs.CustomDialogResults() {
+        fromPageBtn = pageRangeLayout.findViewById(R.id.fromButton);
+        toPageBtn = pageRangeLayout.findViewById(R.id.toButton);
+        fromDateBtn = uploadRangeLayout.findViewById(R.id.fromButton);
+        toDateBtn = uploadRangeLayout.findViewById(R.id.toButton);
+
+        fromPageBtn.setOnClickListener(v -> createPageBuilder(R.string.from_page, 0, 2000, ranges.getFromPage(), new DefaultDialogs.CustomDialogResults() {
             @Override
             public void positive(int actual) {
                 ranges.setFromPage(actual);
-                fromPage.setText(String.format(Locale.US, "%d", actual));
-                if (ranges.getFromPage() > ranges.getToPage()) {
+                fromPageBtn.setText(String.format(Locale.US, "%d", actual));
+                if (ranges.getToPage() != Ranges.UNDEFINED && ranges.getFromPage() > ranges.getToPage()) {
                     ranges.setToPage(Ranges.UNDEFINED);
-                    toPage.setText("");
+                    toPageBtn.setText("");
                 }
                 advanced = true;
+                updateFilterIndicators();
             }
 
             @Override
             public void neutral() {
                 ranges.setFromPage(Ranges.UNDEFINED);
-                fromPage.setText("");
+                fromPageBtn.setText("");
+                updateFilterIndicators();
             }
         }));
-        toPage.setOnClickListener(v -> createPageBuilder(R.string.to_page, ranges.getFromPage(), 2000, ranges.getToPage(), new DefaultDialogs.CustomDialogResults() {
+
+        toPageBtn.setOnClickListener(v -> createPageBuilder(R.string.to_page, Math.max(1, ranges.getFromPage()), 2000, ranges.getToPage(), new DefaultDialogs.CustomDialogResults() {
             @Override
             public void positive(int actual) {
                 ranges.setToPage(actual);
-                toPage.setText(String.format(Locale.US, "%d", actual));
+                toPageBtn.setText(String.format(Locale.US, "%d", actual));
                 advanced = true;
+                updateFilterIndicators();
             }
 
             @Override
             public void neutral() {
                 ranges.setToPage(Ranges.UNDEFINED);
-                toPage.setText("");
+                toPageBtn.setText("");
+                updateFilterIndicators();
             }
         }));
-        fromDate.setOnClickListener(v -> showUnitDialog(fromDate, true));
-        toDate.setOnClickListener(v -> showUnitDialog(toDate, false));
+
+        fromDateBtn.setOnClickListener(v -> showUnitDialog(fromDateBtn, true));
+        toDateBtn.setOnClickListener(v -> showUnitDialog(toDateBtn, false));
     }
 
     private void showUnitDialog(Button button, boolean from) {
@@ -228,6 +535,7 @@ public class SearchActivity extends GeneralActivity {
                     }
                     button.setText(String.format(Locale.US, "%d %c", actual, Character.toUpperCase(temporaryUnit.getVal())));
                     advanced = true;
+                    updateFilterIndicators();
                 }
 
                 @Override
@@ -240,6 +548,7 @@ public class SearchActivity extends GeneralActivity {
                         ranges.setToDate(Ranges.UNDEFINED);
                     }
                     button.setText("");
+                    updateFilterIndicators();
                 }
             });
         });
@@ -252,22 +561,20 @@ public class SearchActivity extends GeneralActivity {
                 ranges.setToDate(Ranges.UNDEFINED);
             }
             button.setText("");
+            updateFilterIndicators();
         });
         builder.show();
     }
 
     private void populateGroup() {
-        //add top tags
         for (TagType type : new TagType[]{TagType.TAG, TagType.PARODY, TagType.CHARACTER, TagType.ARTIST, TagType.GROUP}) {
             for (Tag t : Queries.TagTable.getTopTags(type, Global.getFavoriteLimit(this)))
                 addChipTag(t, true, true);
         }
-        //add already filtered tags
         for (Tag t : Queries.TagTable.getAllFiltered())
             if (!tagAlreadyExist(t)) addChipTag(t, true, true);
-        //add categories
-        for (Tag t : Queries.TagTable.getTrueAllType(TagType.CATEGORY)) addChipTag(t, false, false);
-        //add languages
+        for (Tag t : Queries.TagTable.getTrueAllType(TagType.CATEGORY))
+            addChipTag(t, false, false);
         for (Tag t : Queries.TagTable.getTrueAllType(TagType.LANGUAGE)) {
             if (t.getId() == SpecialTagIds.LANGUAGE_ENGLISH && Global.getOnlyLanguage() == Language.ENGLISH)
                 t.setStatus(TagStatus.ACCEPTED);
@@ -277,53 +584,36 @@ public class SearchActivity extends GeneralActivity {
                 t.setStatus(TagStatus.ACCEPTED);
             addChipTag(t, false, false);
         }
-        //add online tags
-        if (Login.useAccountTag()) for (Tag t : Queries.TagTable.getAllOnlineBlacklisted())
-            if (!tagAlreadyExist(t))
-                addChipTag(t, true, true);
-        //add + button
-        for (TagType type : TagType.values) {
-            //ignore these tags
-            if (type == TagType.UNKNOWN || type == TagType.LANGUAGE || type == TagType.CATEGORY) {
-                addChip[type.getId()] = null;
-                continue;
-            }
-            ChipGroup cg = getGroup(type);
-            Chip add = createAddChip(type, cg);
-            addChip[type.getId()] = add;
-            cg.addView(add);
+        if (Login.useAccountTag()) {
+            for (Tag t : Queries.TagTable.getAllOnlineBlacklisted())
+                if (!tagAlreadyExist(t)) addChipTag(t, true, true);
         }
-    }
-
-    private Chip createAddChip(TagType type, ChipGroup group) {
-        Chip c = (Chip) getLayoutInflater().inflate(R.layout.chip_layout, group, false);
-        c.setCloseIconVisible(false);
-        c.setChipIconResource(R.drawable.ic_add);
-        c.setText(getString(R.string.add));
-        c.setOnClickListener(v -> loadTag(type));
-        Global.setTint(this, c.getChipIcon());
-        return c;
     }
 
     private boolean tagAlreadyExist(Tag tag) {
         for (ChipTag t : tags) {
-            if (t.getTag().getName().equals(tag.getName())) return true;
+            if (t.getTag().getName().equals(tag.getName()) && t.getTag().getType() == tag.getType()) {
+                return true;
+            }
         }
         return false;
     }
 
     private void addChipTag(Tag t, boolean close, boolean canBeAvoided) {
         ChipGroup cg = getGroup(t.getType());
+        if (cg == null) return;
         ChipTag c = (ChipTag) getLayoutInflater().inflate(R.layout.chip_layout_entry, cg, false);
         c.init(t, close, canBeAvoided);
         c.setOnCloseIconClickListener(v -> {
             cg.removeView(c);
             tags.remove(c);
             advanced = true;
+            updateFilterIndicators();
         });
         c.setOnClickListener(v -> {
             c.updateStatus();
             advanced = true;
+            updateFilterIndicators();
         });
         cg.addView(c);
         tags.add(c);
@@ -342,7 +632,9 @@ public class SearchActivity extends GeneralActivity {
         if (type != loadedTag) loadDropdown(type);
         addDialog();
         autoComplete.requestFocus();
-        inputMethodManager.showSoftInput(autoComplete, InputMethodManager.SHOW_IMPLICIT);
+        if (inputMethodManager != null) {
+            inputMethodManager.showSoftInput(autoComplete, InputMethodManager.SHOW_IMPLICIT);
+        }
     }
 
     private ChipGroup getGroup(TagType type) {
@@ -351,60 +643,42 @@ public class SearchActivity extends GeneralActivity {
 
     private void addDialog() {
         MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
+        if (autoComplete.getParent() != null) {
+            ((ViewGroup) autoComplete.getParent()).removeView(autoComplete);
+        }
         builder.setView(autoComplete);
         autoComplete.setText("");
         builder.setPositiveButton(R.string.ok, (dialog, which) -> createChip());
         builder.setCancelable(true).setNegativeButton(R.string.cancel, null);
         builder.setTitle(R.string.insert_tag_name);
-        try {
-            alertDialog = builder.show();
-        } catch (IllegalStateException e) {//the autoComplete is still attached to another View
-            ((ViewGroup) autoComplete.getParent()).removeView(autoComplete);
-            alertDialog = builder.show();
-        }
-
+        alertDialog = builder.show();
     }
 
     private void createChip() {
-        String name = autoComplete.getText().toString().toLowerCase(Locale.US);
+        String name = autoComplete.getText().toString().trim().toLowerCase(Locale.US);
+        if (name.isEmpty()) return;
         Tag tag = Queries.TagTable.searchTag(name, loadedTag);
         if (tag == null) tag = new Tag(name, 0, customId++, loadedTag, TagStatus.ACCEPTED);
+        else tag.setStatus(TagStatus.ACCEPTED);
         LogUtility.d("CREATED WITH ID: " + tag.getId());
-        if (tagAlreadyExist(tag)) return;
-        //remove add, insert new tag, reinsert add
-        if (getGroup(loadedTag) != null) getGroup(loadedTag).removeView(addChip[loadedTag.getId()]);
-        addChipTag(tag, true, true);
-        getGroup(loadedTag).addView(addChip[loadedTag.getId()]);
-
-        inputMethodManager.hideSoftInputFromWindow(searchView.getWindowToken(), InputMethodManager.HIDE_NOT_ALWAYS);
+        if (!tagAlreadyExist(tag)) {
+            addChipTag(tag, true, true);
+        } else {
+            for (ChipTag ct : tags) {
+                if (ct.getTag().getName().equals(tag.getName()) && ct.getTag().getType() == tag.getType()) {
+                    ct.changeStatus(TagStatus.ACCEPTED);
+                    break;
+                }
+            }
+        }
+        if (inputMethodManager != null) {
+            inputMethodManager.hideSoftInputFromWindow(searchInput.getWindowToken(), InputMethodManager.HIDE_NOT_ALWAYS);
+        }
         autoComplete.setText("");
         advanced = true;
-        if (autoComplete.getParent() != null)
+        updateFilterIndicators();
+        if (autoComplete.getParent() != null) {
             ((ViewGroup) autoComplete.getParent()).removeView(autoComplete);
-    }
-
-    @Override
-    public boolean onCreateOptionsMenu(Menu menu) {
-        getMenuInflater().inflate(R.menu.search, menu);
-        Utility.tintMenu(this, menu);
-        return super.onCreateOptionsMenu(menu);
-
-    }
-
-    @Override
-    public boolean onOptionsItemSelected(MenuItem item) {
-        if (item.getItemId() == android.R.id.home) {
-            finish();
-            return true;
-        } else if (item.getItemId() == R.id.view_groups) {
-            View v = findViewById(R.id.groups);
-            boolean isVisible = v.getVisibility() == View.VISIBLE;
-            v.setVisibility(isVisible ? View.GONE : View.VISIBLE);
-            item.setIcon(isVisible ? R.drawable.ic_add : R.drawable.ic_close);
-            Global.setTint(this, item.getIcon());
         }
-        return super.onOptionsItemSelected(item);
     }
-
-
 }

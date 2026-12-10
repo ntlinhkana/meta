@@ -32,6 +32,7 @@ import okhttp3.Request;
 import okhttp3.Response;
 
 public class VersionChecker {
+    private static final boolean UPSTREAM_UPDATES_ENABLED = false;
     private static final String RELEASE_API_URL = "https://api.github.com/repos/ILFforever/NClientV3/releases";
     private static final String LATEST_RELEASE_URL = "https://github.com/ILFforever/NClientV3/releases/latest";
     private static String latest = null;
@@ -39,8 +40,18 @@ public class VersionChecker {
     private String downloadUrl;
 
     public VersionChecker(AppCompatActivity context, final boolean silent) {
-        boolean withPrerelease = Global.isEnableBeta();
         this.context = context;
+        // Meta uses an isolated applicationId (com.meta.reader) and must not offer
+        // incompatible upstream NClientV3 release APKs over itself.
+        if (!UPSTREAM_UPDATES_ENABLED) {
+            if (!silent && context != null && !context.isFinishing()) {
+                context.runOnUiThread(() ->
+                    Toast.makeText(context, R.string.meta_updates_disabled, Toast.LENGTH_LONG).show()
+                );
+            }
+            return;
+        }
+        boolean withPrerelease = Global.isEnableBeta();
         if (latest != null && Global.hasStoragePermission(context)) {
             downloadVersion(latest);
             latest = null;

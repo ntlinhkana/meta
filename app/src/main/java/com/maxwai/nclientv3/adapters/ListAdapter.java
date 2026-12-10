@@ -22,6 +22,7 @@ import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.components.activities.BaseActivity;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.TagV2;
+import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.ImageDownloadUtility;
 import com.maxwai.nclientv3.utility.LogUtility;
 import com.google.android.material.snackbar.Snackbar;
@@ -74,57 +75,58 @@ public class ListAdapter extends RecyclerView.Adapter<GenericAdapter.ViewHolder>
         if (holderPos >= mDataset.size()) return;
         final SimpleGallery ent = mDataset.get(holderPos);
         if (ent == null) return;
-        if (!Global.showTitles()) {
-            holder.title.setAlpha(0f);
-            holder.flag.setAlpha(0f);
-        } else {
-            holder.title.setAlpha(1f);
-            holder.flag.setAlpha(1f);
-        }
+        GalleryCardBinder.resetCardState(holder.itemView, holder.imgView);
         if (context instanceof GalleryActivity) {
             CardView card = (CardView) holder.layout.getParent();
             ViewGroup.LayoutParams params = card.getLayoutParams();
             params.width = Global.getGalleryWidth();
-            params.height = Global.getGalleryHeight();
+            params.height = ViewGroup.LayoutParams.WRAP_CONTENT;
             card.setLayoutParams(params);
         }
         holder.overlay.setVisibility((queryString != null && ent.hasIgnoredTags(queryString)) ? View.VISIBLE : View.GONE);
         loadGallery(holder, ent);
-        holder.pages.setVisibility(View.GONE);
-        holder.title.setText(ent.getTitle());
-        holder.flag.setVisibility(View.VISIBLE);
-        if (Global.getOnlyLanguage() == Language.ALL || context instanceof GalleryActivity) {
-            holder.flag.setText(Global.getLanguageFlag(ent.getLanguage()));
-        } else holder.flag.setVisibility(View.GONE);
-        holder.title.setOnClickListener(v -> {
-            Layout layout = holder.title.getLayout();
-            if (layout.getEllipsisCount(layout.getLineCount() - 1) > 0)
-                holder.title.setMaxLines(7);
-            else if (holder.title.getMaxLines() == 7) holder.title.setMaxLines(3);
-            else holder.layout.performClick();
-        });
-        holder.layout.setOnClickListener(v -> {
-              /*Intent intent = new Intent(context, GalleryActivity.class);
-              intent.putExtra(context.getPackageName() + ".ID", ent.getId());
-              context.startActivity(intent);*/
-            if (context instanceof MainActivity)
-                ((MainActivity) context).setIdOpenedGallery(ent.getId());
-            downloadGallery(ent);
-            holder.overlay.setVisibility((queryString != null && ent.hasIgnoredTags(queryString)) ? View.VISIBLE : View.GONE);
-        });
-        holder.overlay.setOnClickListener(v -> holder.overlay.setVisibility(View.GONE));
-        holder.layout.setOnLongClickListener(v -> {
-            holder.title.animate().alpha(holder.title.getAlpha() == 0f ? 1f : 0f).setDuration(100).start();
-            holder.flag.animate().alpha(holder.flag.getAlpha() == 0f ? 1f : 0f).setDuration(100).start();
-            holder.pages.animate().alpha(holder.pages.getAlpha() == 0f ? 1f : 0f).setDuration(100).start();
-            return true;
-        });
         int statusColor = statuses.get(ent.getId(), 0);
         if (statusColor == 0) {
             statusColor = Queries.StatusMangaTable.getStatus(ent.getId()).color;
             statuses.put(ent.getId(), statusColor);
         }
-        holder.title.setBackgroundColor(statusColor);
+        GalleryCardBinder.bindMetadata(
+            context,
+            ent,
+            holder.author,
+            holder.title,
+            holder.pages,
+            holder.flagIcon,
+            holder.flag,
+            holder.parodyPill,
+            holder.metaRow,
+            holder.statusBar,
+            holder.metaBody,
+            statusColor,
+            true
+        );
+        holder.title.setOnClickListener(v -> {
+            Layout layout = holder.title.getLayout();
+            if (layout != null && layout.getLineCount() > 0 && layout.getEllipsisCount(layout.getLineCount() - 1) > 0)
+                holder.title.setMaxLines(6);
+            else if (holder.title.getMaxLines() == 6) holder.title.setMaxLines(2);
+            else holder.layout.performClick();
+        });
+        holder.layout.setOnClickListener(v -> {
+            if (context instanceof MainActivity)
+                ((MainActivity) context).setIdOpenedGallery(ent.getId());
+            downloadGallery(ent);
+            holder.overlay.setVisibility((queryString != null && ent.hasIgnoredTags(queryString)) ? View.VISIBLE : View.GONE);
+        });
+        FluentMotion.attachPressScale(holder.itemView);
+        holder.overlay.setOnClickListener(v -> holder.overlay.setVisibility(View.GONE));
+        holder.layout.setOnLongClickListener(v -> {
+            View target = holder.metaBody != null ? holder.metaBody : holder.title;
+            float nextAlpha = target.getAlpha() == 0f ? 1f : 0f;
+            target.animate().alpha(nextAlpha).setDuration(100).start();
+            holder.pages.animate().alpha(nextAlpha).setDuration(100).start();
+            return true;
+        });
     }
 
     public void updateColor(int id) {
@@ -132,9 +134,9 @@ public class ListAdapter extends RecyclerView.Adapter<GenericAdapter.ViewHolder>
         int position = -1;
         statuses.put(id, Queries.StatusMangaTable.getStatus(id).color);
         for (int i = 0; i < mDataset.size(); i++) {
-            SimpleGallery gallery= mDataset.get(i);
+            SimpleGallery gallery = mDataset.get(i);
             if (gallery != null && gallery.getId() == id) {
-                position = id;
+                position = i;
                 break;
             }
         }
@@ -172,7 +174,10 @@ public class ListAdapter extends RecyclerView.Adapter<GenericAdapter.ViewHolder>
                 Intent intent = new Intent(context, GalleryActivity.class);
                 LogUtility.d(galleries.get(0).toString());
                 intent.putExtra(context.getPackageName() + ".GALLERY", galleries.get(0));
-                context.runOnUiThread(() -> context.startActivity(intent));
+                context.runOnUiThread(() -> {
+                    context.startActivity(intent);
+                    FluentMotion.applyChildOpenTransition(context);
+                });
             }
         }).start();
     }

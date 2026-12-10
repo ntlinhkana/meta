@@ -9,8 +9,11 @@ plugins {
 }
 
 val keystorePropertiesFile: File = rootProject.file("keystore.properties")
+val hasKeystoreProperties = keystorePropertiesFile.exists()
 val keystoreProperties = Properties().apply {
-    load(FileInputStream(keystorePropertiesFile))
+    if (hasKeystoreProperties) {
+        FileInputStream(keystorePropertiesFile).use { load(it) }
+    }
 }
 
 val majorVersion = 4
@@ -21,16 +24,18 @@ val version = "${majorVersion}.${minorVersion}.${patchVersion}"
 
 android {
     signingConfigs {
-        create("release") {
-            keyAlias = keystoreProperties["keyAlias"] as String
-            keyPassword = keystoreProperties["keyPassword"] as String
-            storeFile = File(keystoreProperties["storeFile"] as String)
-            storePassword = keystoreProperties["storePassword"] as String
+        if (hasKeystoreProperties) {
+            create("release") {
+                keyAlias = keystoreProperties["keyAlias"] as String
+                keyPassword = keystoreProperties["keyPassword"] as String
+                storeFile = File(keystoreProperties["storeFile"] as String)
+                storePassword = keystoreProperties["storePassword"] as String
+            }
         }
     }
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.IlFforever.nclientv3"
+        applicationId = "com.meta.reader"
         // Format: MmPPbb
         // M: Major, m: minor, P: Patch, b: build
         versionCode =
@@ -59,13 +64,15 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             versionNameSuffix = "-release"
-            resValue("string", "app_name", "NClientV3")
-            signingConfig = signingConfigs.getByName("release")
+            resValue("string", "app_name", "Meta")
+            if (hasKeystoreProperties) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         getByName("debug") {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
-            resValue("string", "app_name", "NClientV3 Debug")
+            resValue("string", "app_name", "Meta Debug")
         }
         create("RelWithDebInfo") {
             initWith(buildTypes["release"])
@@ -211,7 +218,7 @@ abstract class CreateRenamedApk : DefaultTask() {
     fun taskAction() {
         val builtArtifacts = builtArtifactsLoader.get().load(apkFolder.get())
             ?: throw RuntimeException("Cannot load APKs")
-        val newName = "NClientV3_${versionName.get()}${suffix.get()}.apk"
+        val newName = "Meta_${versionName.get()}${suffix.get()}.apk"
         val newFile = apkFolder.asFile.get().resolve(newName)
         File(builtArtifacts.elements.single().outputFile).copyTo(newFile, overwrite = true)
         if (!suffix.get().contains("_debug")) {

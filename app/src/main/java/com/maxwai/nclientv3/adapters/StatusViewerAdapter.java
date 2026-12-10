@@ -51,28 +51,41 @@ public class StatusViewerAdapter extends RecyclerView.Adapter<GenericAdapter.Vie
     public void onBindViewHolder(@NonNull GenericAdapter.ViewHolder holder, int position) {
         Gallery ent = positionToGallery(holder.getBindingAdapterPosition());
         if (ent == null) return;
+        GalleryCardBinder.resetCardState(holder.itemView, holder.imgView);
         ImageDownloadUtility.loadImage(context, ent.getThumbnail(), holder.imgView);
-        holder.pages.setText(String.format(Locale.US, "%d", ent.getPageCount()));
-        holder.title.setText(ent.getTitle());
-        holder.flag.setText(Global.getLanguageFlag(ent.getLanguage()));
+        GalleryCardBinder.bindMetadata(
+            context,
+            ent,
+            holder.author,
+            holder.title,
+            holder.pages,
+            holder.flagIcon,
+            holder.flag,
+            holder.parodyPill,
+            holder.metaRow,
+            holder.statusBar,
+            holder.metaBody,
+            Queries.StatusMangaTable.getStatus(ent.getId()).color,
+            true
+        );
         holder.title.setOnClickListener(v -> {
             Layout layout = holder.title.getLayout();
-            if (layout.getEllipsisCount(layout.getLineCount() - 1) > 0)
-                holder.title.setMaxLines(7);
-            else if (holder.title.getMaxLines() == 7) holder.title.setMaxLines(3);
+            if (layout != null && layout.getLineCount() > 0 && layout.getEllipsisCount(layout.getLineCount() - 1) > 0)
+                holder.title.setMaxLines(6);
+            else if (holder.title.getMaxLines() == 6) holder.title.setMaxLines(2);
             else holder.layout.performClick();
         });
         holder.layout.setOnClickListener(v -> {
-            //Global.setLoadedGallery(ent);
             Intent intent = new Intent(context, GalleryActivity.class);
             LogUtility.d(ent + "");
             intent.putExtra(context.getPackageName() + ".GALLERY", ent);
             context.startActivity(intent);
         });
         holder.layout.setOnLongClickListener(v -> {
-            holder.title.animate().alpha(holder.title.getAlpha() == 0f ? 1f : 0f).setDuration(100).start();
-            holder.flag.animate().alpha(holder.flag.getAlpha() == 0f ? 1f : 0f).setDuration(100).start();
-            holder.pages.animate().alpha(holder.pages.getAlpha() == 0f ? 1f : 0f).setDuration(100).start();
+            View target = holder.metaBody != null ? holder.metaBody : holder.title;
+            float nextAlpha = target.getAlpha() == 0f ? 1f : 0f;
+            target.animate().alpha(nextAlpha).setDuration(100).start();
+            holder.pages.animate().alpha(nextAlpha).setDuration(100).start();
             return true;
         });
     }

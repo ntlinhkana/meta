@@ -168,7 +168,7 @@ public class ZoomFragment extends Fragment {
             public void onResourceReady(@NonNull Drawable resource, @Nullable Transition<? super Drawable> transition) {
                 applyDrawable(photoView, retryButton, resource);
                 if (resource instanceof Animatable)
-                    ((GifDrawable) resource).start();
+                    ((Animatable) resource).start();
             }
 
             @Override
@@ -179,7 +179,8 @@ public class ZoomFragment extends Fragment {
         };
     }
 
-    private void scalePhoto(Drawable drawable) {
+    private void scalePhoto(@Nullable Drawable drawable) {
+        if (drawable == null) return;
         photoView.setScale(calculateScaleFactor(
             drawable.getIntrinsicWidth(),
             drawable.getIntrinsicHeight()

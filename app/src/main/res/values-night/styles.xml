@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <style name="AppTheme" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="preferenceTheme">@style/PreferenceThemeOverlay.v14.Material</item>
+
+        <item name="colorPrimary">@color/colorPrimary</item>
+        <item name="colorOnPrimary">@color/meta_on_primary</item>
+        <item name="colorPrimaryContainer">@color/meta_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/meta_on_primary_container</item>
+        <item name="colorSecondary">@color/meta_secondary</item>
+        <item name="colorTertiary">@color/meta_tertiary</item>
+        <item name="colorOnTertiary">@color/meta_on_tertiary</item>
+        <item name="colorPrimaryVariant">@color/primaryColorVariant</item>
+        <item name="colorAccent">@color/colorAccent</item>
+
+        <item name="android:windowBackground">@color/meta_canvas</item>
+        <item name="android:colorBackground">@color/meta_canvas</item>
+        <item name="colorSurface">@color/meta_surface</item>
+        <item name="colorSurfaceVariant">@color/meta_sunken</item>
+        <item name="colorSurfaceContainer">@color/meta_surface</item>
+        <item name="colorSurfaceContainerLow">@color/meta_surface</item>
+        <item name="colorSurfaceContainerHigh">@color/meta_surface_elevated</item>
+        <item name="colorOnSurface">@color/meta_text_primary</item>
+        <item name="colorOnSurfaceVariant">@color/meta_text_secondary</item>
+        <item name="colorOutline">@color/meta_border_strong</item>
+        <item name="colorOutlineVariant">@color/meta_border</item>
+        <item name="android:textColorPrimary">@color/meta_text_primary</item>
+        <item name="android:textColorSecondary">@color/meta_text_secondary</item>
+        <item name="android:statusBarColor">@color/meta_chrome</item>
+        <item name="android:navigationBarColor">@color/meta_chrome</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/meta_canvas</item>
+        <item name="navHeaderGradient">@drawable/side_nav_bar</item>
+
+        <item name="metaCanvas">@color/meta_canvas</item>
+        <item name="metaSurface">@color/meta_surface</item>
+        <item name="metaSurfaceElevated">@color/meta_surface_elevated</item>
+        <item name="metaSunken">@color/meta_sunken</item>
+        <item name="metaChrome">@color/meta_chrome</item>
+        <item name="metaBorder">@color/meta_border</item>
+        <item name="metaBorderStrong">@color/meta_border_strong</item>
+        <item name="metaTextPrimary">@color/meta_text_primary</item>
+        <item name="metaTextSecondary">@color/meta_text_secondary</item>
+        <item name="metaTextMuted">@color/meta_text_muted</item>
+        <item name="metaIcon">@color/meta_icon</item>
+        <item name="metaIconMuted">@color/meta_icon_muted</item>
+        <item name="metaDanger">@color/meta_danger</item>
+        <item name="metaDangerSoft">@color/meta_danger_soft</item>
+
+        <item name="cardViewStyle">@style/MetaCardViewDefault</item>
+        <item name="materialCardViewStyle">@style/MetaFluentCard</item>
+    </style>
+</resources>

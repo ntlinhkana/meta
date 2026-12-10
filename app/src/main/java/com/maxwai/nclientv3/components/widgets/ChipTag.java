@@ -1,16 +1,20 @@
 package com.maxwai.nclientv3.components.widgets;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Paint;
 import android.graphics.drawable.Drawable;
 import android.util.AttributeSet;
 
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.ColorUtils;
+import androidx.core.graphics.drawable.DrawableCompat;
 
+import com.google.android.material.chip.Chip;
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.api.components.Tag;
 import com.maxwai.nclientv3.api.enums.TagStatus;
-import com.maxwai.nclientv3.settings.Global;
-import com.google.android.material.chip.Chip;
+import com.maxwai.nclientv3.utility.ThemeHelper;
 
 public class ChipTag extends Chip {
     private Tag tag;
@@ -69,12 +73,58 @@ public class ChipTag extends Chip {
     }
 
     private void loadStatusIcon() {
-        Drawable drawable = ContextCompat.getDrawable(getContext(), tag.getStatus() == TagStatus.ACCEPTED ? R.drawable.ic_check : tag.getStatus() == TagStatus.AVOIDED ? R.drawable.ic_close : R.drawable.ic_void);
-        if (drawable == null) {
-            setChipIconResource(tag.getStatus() == TagStatus.ACCEPTED ? R.drawable.ic_check : tag.getStatus() == TagStatus.AVOIDED ? R.drawable.ic_close : R.drawable.ic_void);
-            return;
+        Context ctx = getContext();
+        TagStatus status = tag.getStatus();
+        boolean dark = ThemeHelper.isDarkThemeActive(ctx);
+        int accent = ThemeHelper.resolveColor(ctx, androidx.appcompat.R.attr.colorPrimary,
+            ctx.getColor(R.color.colorPrimary));
+        int danger = ThemeHelper.resolveColor(ctx, R.attr.metaDanger, ctx.getColor(R.color.meta_danger));
+        int dangerSoft = ThemeHelper.resolveColor(ctx, R.attr.metaDangerSoft, ctx.getColor(R.color.meta_danger_soft));
+        int sunken = ThemeHelper.resolveColor(ctx, R.attr.metaSunken, ctx.getColor(R.color.meta_sunken));
+        int border = ThemeHelper.resolveColor(ctx, R.attr.metaBorder, ctx.getColor(R.color.meta_border));
+        int textSec = ThemeHelper.resolveColor(ctx, R.attr.metaTextSecondary, ctx.getColor(R.color.meta_text_secondary));
+
+        setChipStrokeWidth(ThemeHelper.dp(ctx, 1));
+        setChipCornerRadius(ThemeHelper.dp(ctx, 9));
+
+        int iconRes;
+        int iconColor;
+        if (status == TagStatus.ACCEPTED) {
+            iconRes = R.drawable.ic_check;
+            iconColor = accent;
+            setChipBackgroundColor(ColorStateList.valueOf(ColorUtils.setAlphaComponent(accent, dark ? 46 : 32)));
+            setChipStrokeColor(ColorStateList.valueOf(ColorUtils.setAlphaComponent(accent, dark ? 130 : 102)));
+            setTextColor(accent);
+            setPaintFlags(getPaintFlags() & ~Paint.STRIKE_THRU_TEXT_FLAG);
+            setChipIconVisible(true);
+        } else if (status == TagStatus.AVOIDED) {
+            iconRes = R.drawable.ic_close;
+            iconColor = danger;
+            setChipBackgroundColor(ColorStateList.valueOf(dangerSoft));
+            setChipStrokeColor(ColorStateList.valueOf(ColorUtils.setAlphaComponent(danger, dark ? 140 : 110)));
+            setTextColor(danger);
+            setPaintFlags(getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
+            setChipIconVisible(true);
+        } else {
+            iconRes = R.drawable.ic_void;
+            iconColor = textSec;
+            setChipBackgroundColor(ColorStateList.valueOf(sunken));
+            setChipStrokeColor(ColorStateList.valueOf(border));
+            setTextColor(textSec);
+            setPaintFlags(getPaintFlags() & ~Paint.STRIKE_THRU_TEXT_FLAG);
+            setChipIconVisible(false);
         }
-        setChipIcon(drawable);
-        Global.setTint(getContext(), getChipIcon());
+
+        if (status != TagStatus.DEFAULT) {
+            Drawable drawable = ContextCompat.getDrawable(ctx, iconRes);
+            if (drawable != null) {
+                Drawable wrapped = DrawableCompat.wrap(drawable.mutate());
+                DrawableCompat.setTint(wrapped, iconColor);
+                setChipIcon(wrapped);
+            } else {
+                setChipIconResource(iconRes);
+            }
+        }
+        setCloseIconTint(ColorStateList.valueOf(iconColor));
     }
 }

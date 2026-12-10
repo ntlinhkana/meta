@@ -10,10 +10,12 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.view.MenuItem;
 import android.view.View;
+import android.widget.ImageView;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContract;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -24,6 +26,7 @@ import androidx.appcompat.app.ActionBar;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.widget.Toolbar;
 
+import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.maxwai.nclientv3.async.database.export.Exporter;
 import com.maxwai.nclientv3.async.database.export.Manager;
@@ -33,11 +36,15 @@ import com.maxwai.nclientv3.api.components.Gallery;
 import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.components.activities.GeneralActivity;
 import com.maxwai.nclientv3.components.views.GeneralPreferenceFragment;
+import com.maxwai.nclientv3.components.views.MetaBottomNavController;
+import com.maxwai.nclientv3.loginapi.User;
 import com.maxwai.nclientv3.settings.Database;
 import com.maxwai.nclientv3.settings.Global;
+import com.maxwai.nclientv3.settings.Login;
 
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import com.maxwai.nclientv3.utility.ImageDownloadUtility;
 import com.maxwai.nclientv3.utility.LogUtility;
 import com.maxwai.nclientv3.utility.Utility;
 
@@ -58,12 +65,16 @@ import java.util.Objects;
 import java.util.stream.Collectors;
 
 public class SettingsActivity extends GeneralActivity {
+    public static final String EXTRA_AUTO_IMPORT = "meta_auto_import";
+    public static final String EXTRA_AUTO_EXPORT = "meta_auto_export";
     GeneralPreferenceFragment fragment;
     private ActivityResultLauncher<String> IMPORT_ZIP;
     private ActivityResultLauncher<String> SAVE_SETTINGS;
     private ActivityResultLauncher<Object> REQUEST_STORAGE_MANAGER;
     private ActivityResultLauncher<String> COPY_LOGS;
     private int selectedItem;
+    private SettingsActivity.Type settingsType = SettingsActivity.Type.MAIN;
+    private final Login.UserListener userListener = user -> runOnUiThread(this::bindAccountCard);
 
     private void acquireWakeLock() {
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -82,20 +93,110 @@ public class SettingsActivity extends GeneralActivity {
         //Global.initActivity(this);
         setContentView(R.layout.activity_settings);
 
+        settingsType = SettingsActivity.Type.values()[getIntent().getIntExtra(
+            getPackageName() + ".TYPE", SettingsActivity.Type.MAIN.ordinal())];
+
         Toolbar toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
         ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
         actionBar.setTitle(R.string.settings);
-        actionBar.setDisplayHomeAsUpEnabled(true);
+        actionBar.setDisplayHomeAsUpEnabled(settingsType != SettingsActivity.Type.MAIN);
         actionBar.setDisplayShowTitleEnabled(true);
+        if (settingsType != SettingsActivity.Type.MAIN) {
+            Global.setTint(this, toolbar.getNavigationIcon());
+        }
+
+        View accountCard = findViewById(R.id.meta_account_card);
+        View bottomDock = findViewById(R.id.meta_bottom_dock_root);
+        if (settingsType == SettingsActivity.Type.MAIN) {
+            if (accountCard != null) accountCard.setVisibility(View.VISIBLE);
+            if (bottomDock != null) bottomDock.setVisibility(View.VISIBLE);
+            bindAccountCard();
+            Login.addUserListener(userListener);
+            MetaBottomNavController.attach(this, MetaBottomNavController.Tab.SETTINGS, false, null);
+            getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                @Override
+                public void handleOnBackPressed() {
+                    MetaBottomNavController.navigateTo(SettingsActivity.this, MetaBottomNavController.Tab.HOME);
+                }
+            });
+        } else {
+            if (accountCard != null) accountCard.setVisibility(View.GONE);
+            if (bottomDock != null) bottomDock.setVisibility(View.GONE);
+        }
+
         fragment = Objects.requireNonNull((GeneralPreferenceFragment) getSupportFragmentManager().findFragmentById(R.id.fragment));
         fragment.setAct(this);
-        fragment.setType(SettingsActivity.Type.values()[getIntent().getIntExtra(getPackageName() + ".TYPE", SettingsActivity.Type.MAIN.ordinal())]);
+        fragment.setType(settingsType);
 
+        if (getIntent().getBooleanExtra(EXTRA_AUTO_IMPORT, false)) {
+            importSettings();
+        } else if (getIntent().getBooleanExtra(EXTRA_AUTO_EXPORT, false)) {
+            exportSettings();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (settingsType == SettingsActivity.Type.MAIN) {
+            Login.initLogin(this);
+            Login.ensureUserLoaded(this);
+            bindAccountCard();
+            MetaBottomNavController.attach(this, MetaBottomNavController.Tab.SETTINGS, false, null);
+        }
+    }
+
+    private void bindAccountCard() {
+        View card = findViewById(R.id.meta_account_card);
+        if (card == null || settingsType != SettingsActivity.Type.MAIN) return;
+        ImageView avatar = findViewById(R.id.meta_account_avatar);
+        TextView name = findViewById(R.id.meta_account_name);
+        TextView subtitle = findViewById(R.id.meta_account_subtitle);
+        MaterialButton primaryBtn = findViewById(R.id.meta_account_primary_btn);
+        MaterialButton apiKeyBtn = findViewById(R.id.meta_account_apikey_btn);
+        MaterialButton logoutBtn = findViewById(R.id.meta_account_logout_btn);
+
+        User user = Login.getUser();
+        apiKeyBtn.setOnClickListener(v -> startActivity(new Intent(this, ApiKeyActivity.class)));
+
+        if (user != null) {
+            name.setText(user.getUsername());
+            subtitle.setText(R.string.meta_hub_account_signed_sub);
+            if (user.getAvatarUrl() != null && !user.getAvatarUrl().isEmpty()) {
+                avatar.setPadding(0, 0, 0, 0);
+                ImageDownloadUtility.loadImage(this, Uri.parse(user.getAvatarUrl()), avatar);
+            } else {
+                avatar.setImageResource(R.drawable.ic_person);
+                Global.setTint(this, avatar.getDrawable());
+            }
+            primaryBtn.setText(R.string.meta_hub_profile);
+            primaryBtn.setOnClickListener(v -> startActivity(new Intent(this, UserProfileActivity.class)));
+            logoutBtn.setVisibility(View.VISIBLE);
+            logoutBtn.setOnClickListener(v -> new MaterialAlertDialogBuilder(this)
+                .setIcon(R.drawable.ic_exit_to_app)
+                .setTitle(R.string.logout)
+                .setMessage(R.string.are_you_sure)
+                .setPositiveButton(R.string.yes, (dialog, which) -> {
+                    Login.logout();
+                    bindAccountCard();
+                })
+                .setNegativeButton(R.string.no, null)
+                .show());
+        } else {
+            name.setText(R.string.meta_hub_account_guest);
+            subtitle.setText(R.string.meta_hub_account_guest_sub);
+            avatar.setImageResource(R.drawable.ic_person);
+            Global.setTint(this, avatar.getDrawable());
+            primaryBtn.setText(R.string.login);
+            primaryBtn.setOnClickListener(v -> startActivity(new Intent(this, LoginActivity.class)));
+            logoutBtn.setVisibility(View.GONE);
+        }
     }
 
     @Override
     protected void onDestroy() {
+        Login.removeUserListener(userListener);
         super.onDestroy();
         releaseWakeLock();
     }

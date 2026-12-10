@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <!-- Optional tag status icon (visible ONLY in MainActivity TAG sub-mode) -->
+    <item
+        android:id="@+id/tag_manager"
+        android:icon="@drawable/ic_help"
+        android:title="@string/update_tag_status"
+        android:visible="false"
+        app:showAsAction="always" />
+
+    <!-- Strictly 2 Home top-bar actions: Dark/Light toggle (left) and Refresh (right) -->
+    <item
+        android:id="@+id/meta_action_theme"
+        android:icon="@drawable/ic_meta_moon"
+        android:title="@string/meta_toggle_theme"
+        app:showAsAction="always" />
+
+    <item
+        android:id="@+id/meta_action_refresh"
+        android:icon="@drawable/ic_refresh"
+        android:title="@string/meta_refresh"
+        app:showAsAction="always" />
+</menu>

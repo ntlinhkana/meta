@@ -1,27 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <style name="AppTheme" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+    <style name="AppTheme" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="preferenceTheme">@style/PreferenceThemeOverlay.v14.Material</item>
 
+        <!-- Material 3 accent & surface baseline (Android 12+ DynamicColors overrides accent roles) -->
         <item name="colorPrimary">@color/colorPrimary</item>
+        <item name="colorOnPrimary">@color/meta_on_primary</item>
+        <item name="colorPrimaryContainer">@color/meta_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/meta_on_primary_container</item>
+        <item name="colorSecondary">@color/meta_secondary</item>
+        <item name="colorTertiary">@color/meta_tertiary</item>
+        <item name="colorOnTertiary">@color/meta_on_tertiary</item>
         <item name="colorPrimaryVariant">@color/primaryColorVariant</item>
         <item name="colorAccent">@color/colorAccent</item>
-        <item name="android:windowSplashScreenBackground" tools:targetApi="31">#1F1F1F</item>
+
+        <item name="android:windowBackground">@color/meta_canvas</item>
+        <item name="android:colorBackground">@color/meta_canvas</item>
+        <item name="colorSurface">@color/meta_surface</item>
+        <item name="colorSurfaceVariant">@color/meta_sunken</item>
+        <item name="colorSurfaceContainer">@color/meta_surface</item>
+        <item name="colorSurfaceContainerLow">@color/meta_surface</item>
+        <item name="colorSurfaceContainerHigh">@color/meta_surface_elevated</item>
+        <item name="colorOnSurface">@color/meta_text_primary</item>
+        <item name="colorOnSurfaceVariant">@color/meta_text_secondary</item>
+        <item name="colorOutline">@color/meta_border_strong</item>
+        <item name="colorOutlineVariant">@color/meta_border</item>
+        <item name="android:textColorPrimary">@color/meta_text_primary</item>
+        <item name="android:textColorSecondary">@color/meta_text_secondary</item>
+        <item name="android:statusBarColor">@color/meta_chrome</item>
+        <item name="android:navigationBarColor">@color/meta_chrome</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/meta_canvas</item>
         <item name="navHeaderGradient">@drawable/side_nav_bar</item>
+
+        <!-- Meta Fluent semantic tokens -->
+        <item name="metaCanvas">@color/meta_canvas</item>
+        <item name="metaSurface">@color/meta_surface</item>
+        <item name="metaSurfaceElevated">@color/meta_surface_elevated</item>
+        <item name="metaSunken">@color/meta_sunken</item>
+        <item name="metaChrome">@color/meta_chrome</item>
+        <item name="metaBorder">@color/meta_border</item>
+        <item name="metaBorderStrong">@color/meta_border_strong</item>
+        <item name="metaTextPrimary">@color/meta_text_primary</item>
+        <item name="metaTextSecondary">@color/meta_text_secondary</item>
+        <item name="metaTextMuted">@color/meta_text_muted</item>
+        <item name="metaIcon">@color/meta_icon</item>
+        <item name="metaIconMuted">@color/meta_icon_muted</item>
+        <item name="metaDanger">@color/meta_danger</item>
+        <item name="metaDangerSoft">@color/meta_danger_soft</item>
+
+        <item name="cardViewStyle">@style/MetaCardViewDefault</item>
+        <item name="materialCardViewStyle">@style/MetaFluentCard</item>
     </style>
 
-
-    <style name="AppTheme.Black" parent="AppTheme">
-        <item name="colorSurface">#000000</item>
+    <!-- True OLED Black overlay (preserves Android 12+ Monet primary/tertiary accents!) -->
+    <style name="AppTheme.Black" parent="">
         <item name="android:windowBackground">#000000</item>
         <item name="android:colorBackground">#000000</item>
+        <item name="colorSurface">#0B0C0F</item>
+        <item name="colorSurfaceVariant">#161820</item>
+        <item name="colorSurfaceContainer">#0B0C0F</item>
+        <item name="colorSurfaceContainerLow">#0B0C0F</item>
+        <item name="colorSurfaceContainerHigh">#12141A</item>
+        <item name="colorOnSurface">#F6F8FC</item>
+        <item name="colorOnSurfaceVariant">#A9B2C3</item>
+        <item name="colorOutline">#2EFFFFFF</item>
+        <item name="colorOutlineVariant">#1CFFFFFF</item>
+        <item name="android:textColorPrimary">#F6F8FC</item>
+        <item name="android:textColorSecondary">#A9B2C3</item>
+        <item name="android:statusBarColor">#08090C</item>
+        <item name="android:navigationBarColor">#08090C</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
         <item name="elevationOverlayEnabled">false</item>
         <item name="navHeaderGradient">#000000</item>
-        <item name="colorPrimaryVariant">#000000</item>
+        <item name="colorPrimaryVariant">#08090C</item>
+
+        <item name="metaCanvas">#000000</item>
+        <item name="metaSurface">#0B0C0F</item>
+        <item name="metaSurfaceElevated">#12141A</item>
+        <item name="metaSunken">#161820</item>
+        <item name="metaChrome">#08090C</item>
+        <item name="metaBorder">#1CFFFFFF</item>
+        <item name="metaBorderStrong">#2EFFFFFF</item>
+        <item name="metaTextPrimary">#F6F8FC</item>
+        <item name="metaTextSecondary">#A9B2C3</item>
+        <item name="metaTextMuted">#7C8598</item>
+        <item name="metaIcon">#E4E9F2</item>
+        <item name="metaIconMuted">#8A93A6</item>
+        <item name="metaDanger">#F0717F</item>
+        <item name="metaDangerSoft">#2BF0717F</item>
+
         <item name="cardViewStyle">@style/BlackCardView</item>
     </style>
 
+    <style name="MetaCardViewDefault" parent="CardView">
+        <item name="cardBackgroundColor">?attr/metaSurface</item>
+        <item name="cardCornerRadius">12dp</item>
+        <item name="cardElevation">0dp</item>
+    </style>
+
     <style name="BlackCardView" parent="CardView">
-        <item name="cardBackgroundColor">#000000</item>
+        <item name="cardBackgroundColor">#0B0C0F</item>
+        <item name="cardCornerRadius">12dp</item>
+        <item name="cardElevation">0dp</item>
+    </style>
+
+    <style name="MetaFluentCard" parent="Widget.Material3.CardView.Outlined">
+        <item name="cardBackgroundColor">?attr/metaSurface</item>
+        <item name="strokeColor">?attr/metaBorder</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="cardCornerRadius">12dp</item>
+        <item name="cardElevation">0dp</item>
     </style>
 
     <style name="ProfileSectionTitle">
@@ -31,8 +122,8 @@
         <item name="android:paddingEnd">16dp</item>
         <item name="android:paddingTop">16dp</item>
         <item name="android:paddingBottom">4dp</item>
-        <item name="android:textSize">16sp</item>
+        <item name="android:textSize">15sp</item>
         <item name="android:textStyle">bold</item>
+        <item name="android:textColor">?attr/metaTextPrimary</item>
     </style>
-
 </resources>

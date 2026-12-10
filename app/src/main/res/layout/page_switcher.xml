@@ -1,18 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/master_layout"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:layout_alignParentStart="true"
-    android:layout_alignParentLeft="true"
-    android:layout_alignParentBottom="true"
-    android:alpha="0.75"
-    android:background="?android:attr/colorBackground"
+    android:layout_height="44dp"
+    android:background="@drawable/bg_meta_fluent_card"
     android:gravity="center"
     android:orientation="horizontal"
+    android:paddingStart="4dp"
+    android:paddingEnd="4dp"
     android:weightSum="9">
 
     <androidx.appcompat.widget.AppCompatImageButton
@@ -22,7 +19,7 @@
         android:layout_weight="2"
         android:background="?attr/selectableItemBackgroundBorderless"
         android:contentDescription="@string/prev_page"
-        android:tint="?android:attr/colorForeground"
+        android:tint="?attr/metaIcon"
         app:srcCompat="@drawable/ic_arrow_back" />
 
     <androidx.appcompat.widget.AppCompatEditText
@@ -30,12 +27,16 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="5"
+        android:background="@null"
         android:focusable="false"
         android:gravity="center"
         android:hint="@string/hashtag"
         android:inputType="none"
         android:text="@string/page_switcher_placeholder"
         android:textAlignment="center"
+        android:textColor="?attr/metaTextPrimary"
+        android:textSize="13sp"
+        android:textStyle="bold"
         tools:ignore="Autofill" />
 
     <androidx.appcompat.widget.AppCompatImageButton
@@ -45,6 +46,6 @@
         android:layout_weight="2"
         android:background="?attr/selectableItemBackgroundBorderless"
         android:contentDescription="@string/next_page"
-        android:tint="?android:attr/colorForeground"
+        android:tint="?attr/metaIcon"
         app:srcCompat="@drawable/ic_arrow_forward" />
 </LinearLayout>
