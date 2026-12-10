@@ -3,6 +3,7 @@ package com.maxwai.nclientv3;
 import android.Manifest;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -10,8 +11,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.KeyEvent;
-import android.view.Menu;
-import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.WindowManager;
@@ -22,16 +21,15 @@ import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.appcompat.app.ActionBar;
-import androidx.appcompat.widget.Toolbar;
+import androidx.appcompat.widget.PopupMenu;
 import androidx.constraintlayout.widget.ConstraintLayout;
 import androidx.core.graphics.ColorUtils;
 import androidx.core.graphics.Insets;
-import androidx.core.graphics.drawable.DrawableCompat;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.core.widget.ImageViewCompat;
 import androidx.fragment.app.Fragment;
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 import androidx.recyclerview.widget.RecyclerView;
@@ -52,15 +50,16 @@ import com.maxwai.nclientv3.files.GalleryFolder;
 import com.maxwai.nclientv3.files.PageFile;
 import com.maxwai.nclientv3.settings.DefaultDialogs;
 import com.maxwai.nclientv3.settings.Global;
+import com.maxwai.nclientv3.settings.SavedImageConfig;
 import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.GalleryTagClassifier;
 import com.maxwai.nclientv3.utility.LogUtility;
 import com.maxwai.nclientv3.utility.PageImageSaver;
+import com.maxwai.nclientv3.utility.ReaderHudScrollStateMachine;
 import com.maxwai.nclientv3.utility.ReaderPagePrefetcher;
 import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
 
-import java.io.File;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -68,16 +67,28 @@ import java.util.concurrent.Executors;
 public class ZoomActivity extends GeneralActivity {
     private static final String VOLUME_SIDE_KEY = "volumeSide";
     private static final String SCROLL_TYPE_KEY = "zoomScrollType";
-    private static final long HUD_HIDE_DURATION_MS = 200L;
+    private static final long HUD_HIDE_DURATION_MS = 195L;
     private static final long HUD_SHOW_DURATION_MS = 210L;
     private static final long PROGRAMMATIC_SCROLL_GRACE_MS = 400L;
+    private static final float TOP_OVERLAY_VISIBLE_ALPHA = 0.95f;
     private static final FastOutSlowInInterpolator FLUENT_EASE = new FastOutSlowInInterpolator();
 
     private GenericGallery gallery;
     private int actualPage = 0;
     private int bookmarkedPage = -1;
-    private boolean isHidden = false;
-    private int hudAnimationGen = 0;
+    private int measuredTopBarHeight = 0;
+    private boolean initialWebtoonSpacerAligned = false;
+
+    private final ReaderHudScrollStateMachine hudStateMachine = new ReaderHudScrollStateMachine();
+    private boolean hudStateInitialized = false;
+    private boolean renderedTopVisible = true;
+    private boolean renderedBottomVisible = true;
+    private boolean renderedPillVisible = false;
+    private boolean renderedImmersive = false;
+    private int topAnimGen = 0;
+    private int bottomAnimGen = 0;
+    private int pillAnimGen = 0;
+
     private boolean isHudScrubbing = false;
     private long suppressAutoHideUntilMs = 0L;
     private int webtoonScrollState = RecyclerView.SCROLL_STATE_IDLE;
@@ -91,11 +102,10 @@ public class ZoomActivity extends GeneralActivity {
     private View bottomOverlay;
     private View cornerPillContainer;
     private View cornerBookmarkDot;
+    private ImageButton bookmarkBtn;
+    private ImageButton moreBtn;
     private TextView pageManagerLabel, cornerPageViewer;
     private SeekBar seekBar;
-    private Toolbar toolbar;
-    @Nullable
-    private MenuItem bookmarkMenuItem;
     private GalleryFolder directory;
     private ReaderPagePrefetcher pagePrefetcher;
     private boolean up = false, down = false, side;
@@ -155,15 +165,8 @@ public class ZoomActivity extends GeneralActivity {
         bottomOverlay = findViewById(R.id.master_layout);
         cornerPillContainer = findViewById(R.id.corner_pill_container);
         cornerBookmarkDot = findViewById(R.id.corner_bookmark_dot);
-        toolbar = findViewById(R.id.toolbar);
-        setSupportActionBar(toolbar);
-        ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
-        actionBar.setDisplayHomeAsUpEnabled(true);
-        actionBar.setDisplayShowTitleEnabled(true);
-        actionBar.setTitle(gallery.getTitle());
-        String creatorSubtitle = GalleryTagClassifier.resolveCreator(GalleryCardBinder.extractTags(gallery));
-        actionBar.setSubtitle(creatorSubtitle);
-        Global.setTint(this, toolbar.getNavigationIcon());
+
+        setupFluentTopHeader();
 
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         if (Global.isLockScreen())
@@ -222,7 +225,7 @@ public class ZoomActivity extends GeneralActivity {
 
         stylePageCounterPill();
         styleCornerBookmarkDot();
-        setupOverlayInsets();
+        setupOverlayInsetsAndSpacer();
 
         mViewPager.setKeepScreenOn(Global.isLockScreen());
         FluentMotion.attachPressScale(pageManagerLabel, 0.95f);
@@ -239,8 +242,8 @@ public class ZoomActivity extends GeneralActivity {
             suppressAutoHideBriefly();
             changeClosePage(true);
         });
-        hideHudBtn.setOnClickListener(v -> setHudHidden(true, true));
-        cornerPillContainer.setOnClickListener(v -> setHudHidden(false, true));
+        hideHudBtn.setOnClickListener(v -> applyHudState(hudStateMachine.onHideButtonClicked(), true));
+        cornerPillContainer.setOnClickListener(v -> applyHudState(hudStateMachine.onCornerPillTapped(), true));
 
         seekBar.setMax(Math.max(0, gallery.getPageCount() - 1));
         if (Global.useRtl()) {
@@ -265,11 +268,11 @@ public class ZoomActivity extends GeneralActivity {
             public void onPageScrollStateChanged(int state) {
                 if (shouldAutoHideOnPagerDrag(
                     state,
-                    isHidden,
+                    hudStateMachine.isFullyHidden(),
                     isHudScrubbing,
                     SystemClock.uptimeMillis() < suppressAutoHideUntilMs
                 )) {
-                    setHudHidden(true, true);
+                    applyHudState(hudStateMachine.onPagerDragStarted(false), true);
                 }
             }
         });
@@ -327,10 +330,85 @@ public class ZoomActivity extends GeneralActivity {
         }
 
         suppressAutoHideBriefly();
-        goToPage(page);
-        setPageText(page + 1);
-        seekBar.setProgress(Math.max(0, page));
-        setHudHidden(false, false);
+        int clampedStart = Math.max(0, Math.min(page, Math.max(0, gallery.getPageCount() - 1)));
+        hudStateMachine.reset(isWebtoon(), isWebtoon() && clampedStart == 0);
+        goToPage(clampedStart);
+        setPageText(clampedStart + 1);
+        seekBar.setProgress(clampedStart);
+        applyHudState(hudStateMachine.getState(), false);
+    }
+
+    private void setupFluentTopHeader() {
+        ImageButton backBtn = findViewById(R.id.zoom_btn_back);
+        TextView titleView = findViewById(R.id.zoom_header_title);
+        TextView creatorView = findViewById(R.id.zoom_header_creator);
+        bookmarkBtn = findViewById(R.id.zoom_btn_bookmark);
+        moreBtn = findViewById(R.id.zoom_btn_more);
+
+        if (titleView != null) {
+            titleView.setText(gallery.getTitle());
+        }
+        if (creatorView != null) {
+            String creatorSubtitle = GalleryTagClassifier.resolveCreator(GalleryCardBinder.extractTags(gallery));
+            creatorView.setText(creatorSubtitle);
+        }
+        if (backBtn != null) {
+            FluentMotion.attachPressScale(backBtn, 0.90f);
+            backBtn.setOnClickListener(v -> finish());
+        }
+        if (bookmarkBtn != null) {
+            FluentMotion.attachPressScale(bookmarkBtn, 0.90f);
+            bookmarkBtn.setOnClickListener(v -> toggleCurrentPageBookmark());
+        }
+        if (moreBtn != null) {
+            FluentMotion.attachPressScale(moreBtn, 0.90f);
+            moreBtn.setOnClickListener(v -> showMoreMenu());
+        }
+        updateBookmarkIndicators();
+    }
+
+    private void showMoreMenu() {
+        if (moreBtn == null) return;
+        suppressAutoHideBriefly();
+        PopupMenu popup = new PopupMenu(this, moreBtn);
+        popup.getMenuInflater().inflate(R.menu.menu_zoom, popup.getMenu());
+        popup.setOnMenuItemClickListener(item -> {
+            int id = item.getItemId();
+            if (id == R.id.save_page) {
+                SavedImageConfig.Destination dest = SavedImageConfig.getDestination(this);
+                if (!SavedImageConfig.requiresLegacyWritePermission(dest, Build.VERSION.SDK_INT)
+                    || Global.hasStoragePermission(this)) {
+                    downloadPage();
+                } else {
+                    requestStorage();
+                }
+                return true;
+            } else if (id == R.id.share) {
+                if (gallery.getId() <= 0) sendImage(false);
+                else openSendImageDialog();
+                return true;
+            }
+            return false;
+        });
+        popup.show();
+    }
+
+    private void toggleCurrentPageBookmark() {
+        final int galleryId = gallery.getId();
+        final int currentPageOneBased = actualPage + 1;
+        final boolean removing = (bookmarkedPage == currentPageOneBased);
+        bookmarkedPage = removing ? -1 : currentPageOneBased;
+        updateBookmarkIndicators();
+        dbExecutor.execute(() -> {
+            if (removing) Queries.ResumeTable.remove(galleryId);
+            else Queries.ResumeTable.insert(galleryId, currentPageOneBased);
+        });
+        Toast.makeText(
+            this,
+            removing ? getString(R.string.meta_gallery_bookmark_cleared)
+                : getString(R.string.meta_gallery_bookmarked_at, currentPageOneBased),
+            Toast.LENGTH_SHORT
+        ).show();
     }
 
     @SuppressWarnings("deprecation")
@@ -368,15 +446,12 @@ public class ZoomActivity extends GeneralActivity {
         if (cornerBookmarkDot != null) {
             cornerBookmarkDot.setVisibility(isCurrentBookmarked ? View.VISIBLE : View.GONE);
         }
-        if (bookmarkMenuItem != null) {
-            bookmarkMenuItem.setIcon(isCurrentBookmarked ? R.drawable.ic_bookmark : R.drawable.ic_bookmark_border);
-            Drawable icon = bookmarkMenuItem.getIcon();
-            if (icon != null) {
-                int tint = isCurrentBookmarked
-                    ? ThemeHelper.resolveColor(this, androidx.appcompat.R.attr.colorPrimary, getColor(R.color.colorPrimary))
-                    : ThemeHelper.resolveColor(this, R.attr.metaIcon, getColor(R.color.meta_icon));
-                DrawableCompat.setTint(icon.mutate(), tint);
-            }
+        if (bookmarkBtn != null) {
+            bookmarkBtn.setImageResource(isCurrentBookmarked ? R.drawable.ic_bookmark : R.drawable.ic_bookmark_border);
+            int tint = isCurrentBookmarked
+                ? ThemeHelper.resolveColor(this, androidx.appcompat.R.attr.colorPrimary, getColor(R.color.colorPrimary))
+                : ThemeHelper.resolveColor(this, R.attr.metaIcon, getColor(R.color.meta_icon));
+            ImageViewCompat.setImageTintList(bookmarkBtn, ColorStateList.valueOf(tint));
         }
     }
 
@@ -385,126 +460,147 @@ public class ZoomActivity extends GeneralActivity {
     }
 
     private void toggleHud() {
-        setHudHidden(!isHidden, true);
+        applyHudState(hudStateMachine.onCenterImageTapped(), true);
     }
 
-    /**
-     * Choreographs smooth synchronized hide/show for Top Overlay, Bottom Floating Dock,
-     * Minimized Corner Pill (• 14 / 54 👁), and immersive system bars with safe animator cancellation.
-     */
-    private void setHudHidden(boolean hidden, boolean animate) {
-        this.isHidden = hidden;
-        final int gen = ++hudAnimationGen;
-        applySystemBarsVisibility(hidden);
+    private void applyHudState(@NonNull ReaderHudScrollStateMachine.HudState state, boolean animate) {
+        boolean forceAll = !hudStateInitialized;
+        hudStateInitialized = true;
 
-        if (topOverlay != null) topOverlay.animate().cancel();
-        if (bottomOverlay != null) bottomOverlay.animate().cancel();
-        if (cornerPillContainer != null) cornerPillContainer.animate().cancel();
+        if (forceAll || state.immersiveSystemBars != renderedImmersive) {
+            renderedImmersive = state.immersiveSystemBars;
+            applySystemBarsVisibility(state.immersiveSystemBars);
+        }
+        if (forceAll || state.topBarVisible != renderedTopVisible) {
+            renderedTopVisible = state.topBarVisible;
+            animateTopBar(state.topBarVisible, animate && !forceAll);
+        }
+        if (forceAll || state.bottomBarVisible != renderedBottomVisible) {
+            renderedBottomVisible = state.bottomBarVisible;
+            animateBottomBar(state.bottomBarVisible, animate && !forceAll);
+        }
+        if (forceAll || state.cornerPillVisible != renderedPillVisible) {
+            renderedPillVisible = state.cornerPillVisible;
+            animateCornerPill(state.cornerPillVisible, animate && !forceAll);
+        }
+    }
 
-        boolean runAnim = animate && FluentMotion.animatorsEnabled();
-        if (!runAnim) {
-            if (topOverlay != null) {
-                topOverlay.setVisibility(hidden ? View.GONE : View.VISIBLE);
-                topOverlay.setAlpha(hidden ? 0f : 0.94f);
-                topOverlay.setTranslationY(0f);
-            }
-            if (bottomOverlay != null) {
-                bottomOverlay.setVisibility(hidden ? View.GONE : View.VISIBLE);
-                bottomOverlay.setAlpha(hidden ? 0f : 1f);
-                bottomOverlay.setTranslationY(0f);
-            }
-            if (cornerPillContainer != null) {
-                cornerPillContainer.setVisibility(hidden ? View.VISIBLE : View.GONE);
-                cornerPillContainer.setAlpha(hidden ? 1f : 0f);
-                cornerPillContainer.setScaleX(1f);
-                cornerPillContainer.setScaleY(1f);
-            }
+    private void animateTopBar(boolean visible, boolean animate) {
+        if (topOverlay == null) return;
+        final int gen = ++topAnimGen;
+        topOverlay.animate().cancel();
+        if (!animate || !FluentMotion.animatorsEnabled()) {
+            topOverlay.setVisibility(visible ? View.VISIBLE : View.GONE);
+            topOverlay.setAlpha(visible ? TOP_OVERLAY_VISIBLE_ALPHA : 0f);
+            topOverlay.setTranslationY(0f);
             return;
         }
+        float hiddenY = topOverlay.getHeight() > 0 ? -topOverlay.getHeight() : -ThemeHelper.dp(this, 96);
+        if (visible) {
+            if (topOverlay.getVisibility() != View.VISIBLE) {
+                topOverlay.setTranslationY(hiddenY);
+                topOverlay.setAlpha(0f);
+                topOverlay.setVisibility(View.VISIBLE);
+            }
+            topOverlay.animate()
+                .translationY(0f)
+                .alpha(TOP_OVERLAY_VISIBLE_ALPHA)
+                .setDuration(HUD_SHOW_DURATION_MS)
+                .setInterpolator(FLUENT_EASE)
+                .start();
+        } else if (topOverlay.getVisibility() == View.VISIBLE) {
+            topOverlay.animate()
+                .translationY(hiddenY)
+                .alpha(0f)
+                .setDuration(HUD_HIDE_DURATION_MS)
+                .setInterpolator(FLUENT_EASE)
+                .withEndAction(() -> {
+                    if (gen == topAnimGen && !renderedTopVisible) {
+                        topOverlay.setVisibility(View.GONE);
+                    }
+                })
+                .start();
+        }
+    }
 
-        if (hidden) {
-            if (topOverlay != null && topOverlay.getVisibility() == View.VISIBLE) {
-                float slideUp = topOverlay.getHeight() > 0 ? -topOverlay.getHeight() : -ThemeHelper.dp(this, 88);
-                topOverlay.animate()
-                    .translationY(slideUp)
-                    .alpha(0f)
-                    .setDuration(HUD_HIDE_DURATION_MS)
-                    .setInterpolator(FLUENT_EASE)
-                    .withEndAction(() -> {
-                        if (gen == hudAnimationGen && isHidden) topOverlay.setVisibility(View.GONE);
-                    })
-                    .start();
+    private void animateBottomBar(boolean visible, boolean animate) {
+        if (bottomOverlay == null) return;
+        final int gen = ++bottomAnimGen;
+        bottomOverlay.animate().cancel();
+        if (!animate || !FluentMotion.animatorsEnabled()) {
+            bottomOverlay.setVisibility(visible ? View.VISIBLE : View.GONE);
+            bottomOverlay.setAlpha(visible ? 1f : 0f);
+            bottomOverlay.setTranslationY(0f);
+            return;
+        }
+        float hiddenY = bottomOverlay.getHeight() > 0 ? bottomOverlay.getHeight() : ThemeHelper.dp(this, 112);
+        if (visible) {
+            if (bottomOverlay.getVisibility() != View.VISIBLE) {
+                bottomOverlay.setTranslationY(hiddenY);
+                bottomOverlay.setAlpha(0f);
+                bottomOverlay.setVisibility(View.VISIBLE);
             }
-            if (bottomOverlay != null && bottomOverlay.getVisibility() == View.VISIBLE) {
-                float slideDown = bottomOverlay.getHeight() > 0 ? bottomOverlay.getHeight() : ThemeHelper.dp(this, 112);
-                bottomOverlay.animate()
-                    .translationY(slideDown)
-                    .alpha(0f)
-                    .setDuration(HUD_HIDE_DURATION_MS)
-                    .setInterpolator(FLUENT_EASE)
-                    .withEndAction(() -> {
-                        if (gen == hudAnimationGen && isHidden) bottomOverlay.setVisibility(View.GONE);
-                    })
-                    .start();
+            bottomOverlay.animate()
+                .translationY(0f)
+                .alpha(1f)
+                .setDuration(HUD_SHOW_DURATION_MS)
+                .setInterpolator(FLUENT_EASE)
+                .start();
+        } else if (bottomOverlay.getVisibility() == View.VISIBLE) {
+            bottomOverlay.animate()
+                .translationY(hiddenY)
+                .alpha(0f)
+                .setDuration(HUD_HIDE_DURATION_MS)
+                .setInterpolator(FLUENT_EASE)
+                .withEndAction(() -> {
+                    if (gen == bottomAnimGen && !renderedBottomVisible) {
+                        bottomOverlay.setVisibility(View.GONE);
+                    }
+                })
+                .start();
+        }
+    }
+
+    private void animateCornerPill(boolean visible, boolean animate) {
+        if (cornerPillContainer == null) return;
+        final int gen = ++pillAnimGen;
+        cornerPillContainer.animate().cancel();
+        if (!animate || !FluentMotion.animatorsEnabled()) {
+            cornerPillContainer.setVisibility(visible ? View.VISIBLE : View.GONE);
+            cornerPillContainer.setAlpha(visible ? 1f : 0f);
+            cornerPillContainer.setScaleX(1f);
+            cornerPillContainer.setScaleY(1f);
+            return;
+        }
+        if (visible) {
+            if (cornerPillContainer.getVisibility() != View.VISIBLE) {
+                cornerPillContainer.setAlpha(0f);
+                cornerPillContainer.setScaleX(0.92f);
+                cornerPillContainer.setScaleY(0.92f);
+                cornerPillContainer.setVisibility(View.VISIBLE);
             }
-            if (cornerPillContainer != null) {
-                if (cornerPillContainer.getVisibility() != View.VISIBLE) {
-                    cornerPillContainer.setAlpha(0f);
-                    cornerPillContainer.setScaleX(0.92f);
-                    cornerPillContainer.setScaleY(0.92f);
-                    cornerPillContainer.setVisibility(View.VISIBLE);
-                }
-                cornerPillContainer.animate()
-                    .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setStartDelay(50L)
-                    .setDuration(180L)
-                    .setInterpolator(FLUENT_EASE)
-                    .start();
-            }
-        } else {
-            if (cornerPillContainer != null && cornerPillContainer.getVisibility() == View.VISIBLE) {
-                cornerPillContainer.animate()
-                    .setStartDelay(0L)
-                    .alpha(0f)
-                    .scaleX(0.92f)
-                    .scaleY(0.92f)
-                    .setDuration(130L)
-                    .setInterpolator(FLUENT_EASE)
-                    .withEndAction(() -> {
-                        if (gen == hudAnimationGen && !isHidden) cornerPillContainer.setVisibility(View.GONE);
-                    })
-                    .start();
-            }
-            if (topOverlay != null) {
-                if (topOverlay.getVisibility() != View.VISIBLE) {
-                    float startY = topOverlay.getHeight() > 0 ? -topOverlay.getHeight() : -ThemeHelper.dp(this, 88);
-                    topOverlay.setTranslationY(startY);
-                    topOverlay.setAlpha(0f);
-                    topOverlay.setVisibility(View.VISIBLE);
-                }
-                topOverlay.animate()
-                    .translationY(0f)
-                    .alpha(0.94f)
-                    .setDuration(HUD_SHOW_DURATION_MS)
-                    .setInterpolator(FLUENT_EASE)
-                    .start();
-            }
-            if (bottomOverlay != null) {
-                if (bottomOverlay.getVisibility() != View.VISIBLE) {
-                    float startY = bottomOverlay.getHeight() > 0 ? bottomOverlay.getHeight() : ThemeHelper.dp(this, 112);
-                    bottomOverlay.setTranslationY(startY);
-                    bottomOverlay.setAlpha(0f);
-                    bottomOverlay.setVisibility(View.VISIBLE);
-                }
-                bottomOverlay.animate()
-                    .translationY(0f)
-                    .alpha(1f)
-                    .setDuration(HUD_SHOW_DURATION_MS)
-                    .setInterpolator(FLUENT_EASE)
-                    .start();
-            }
+            cornerPillContainer.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setStartDelay(45L)
+                .setDuration(180L)
+                .setInterpolator(FLUENT_EASE)
+                .start();
+        } else if (cornerPillContainer.getVisibility() == View.VISIBLE) {
+            cornerPillContainer.animate()
+                .setStartDelay(0L)
+                .alpha(0f)
+                .scaleX(0.92f)
+                .scaleY(0.92f)
+                .setDuration(130L)
+                .setInterpolator(FLUENT_EASE)
+                .withEndAction(() -> {
+                    if (gen == pillAnimGen && !renderedPillVisible) {
+                        cornerPillContainer.setVisibility(View.GONE);
+                    }
+                })
+                .start();
         }
     }
 
@@ -595,7 +691,7 @@ public class ZoomActivity extends GeneralActivity {
         }
     }
 
-    private void setupOverlayInsets() {
+    private void setupOverlayInsetsAndSpacer() {
         View root = findViewById(R.id.zoom_root);
         if (root == null) return;
         int dockSide = ThemeHelper.dp(this, 12);
@@ -629,7 +725,45 @@ public class ZoomActivity extends GeneralActivity {
             }
             return insets;
         });
+
+        if (topOverlay != null) {
+            topOverlay.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                int newHeight = bottom - top;
+                if (newHeight > 0 && newHeight != measuredTopBarHeight) {
+                    measuredTopBarHeight = newHeight;
+                    applyStaticWebtoonTopSpacer(newHeight);
+                }
+            });
+        }
         ViewCompat.requestApplyInsets(root);
+    }
+
+    private void applyStaticWebtoonTopSpacer(int topSpacerPx) {
+        if (mWebtoonRecyclerView == null || topSpacerPx <= 0) return;
+        if (mWebtoonRecyclerView.getPaddingTop() != topSpacerPx) {
+            mWebtoonRecyclerView.setPadding(
+                mWebtoonRecyclerView.getPaddingLeft(),
+                topSpacerPx,
+                mWebtoonRecyclerView.getPaddingRight(),
+                mWebtoonRecyclerView.getPaddingBottom()
+            );
+        }
+        if (isWebtoon() && !initialWebtoonSpacerAligned && actualPage == 0) {
+            initialWebtoonSpacerAligned = true;
+            CustomLinearLayoutManager lm = (CustomLinearLayoutManager) mWebtoonRecyclerView.getLayoutManager();
+            if (lm != null) {
+                lm.scrollToPositionWithOffset(0, 0);
+            }
+        }
+    }
+
+    private boolean computeWebtoonInTopSpacerZone(@NonNull CustomLinearLayoutManager layoutManager) {
+        if (measuredTopBarHeight <= 0) return false;
+        int firstPos = layoutManager.findFirstVisibleItemPosition();
+        if (firstPos != 0) return false;
+        View firstChild = layoutManager.findViewByPosition(0);
+        if (firstChild == null) return false;
+        return ReaderHudScrollStateMachine.isInTopSpacerZone(firstPos, firstChild.getTop(), measuredTopBarHeight);
     }
 
     @Override
@@ -655,7 +789,13 @@ public class ZoomActivity extends GeneralActivity {
             setPageText(target + 1);
             seekBar.setProgress(target);
             updateBookmarkIndicators();
-            mWebtoonRecyclerView.scrollToPosition(target);
+            CustomLinearLayoutManager lm = (CustomLinearLayoutManager) mWebtoonRecyclerView.getLayoutManager();
+            if (lm != null && target == 0) {
+                lm.scrollToPositionWithOffset(0, 0);
+            } else {
+                mWebtoonRecyclerView.scrollToPosition(target);
+            }
+            applyHudState(hudStateMachine.onSpacerZoneChanged(target == 0, false, true), true);
             makeNearRequestsWebtoon(target);
         } else {
             changePage(target);
@@ -690,35 +830,41 @@ public class ZoomActivity extends GeneralActivity {
                     @Override
                     public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
                         super.onScrolled(recyclerView, dx, dy);
-                        if (webtoonScrollState == RecyclerView.SCROLL_STATE_DRAGGING) {
-                            webtoonDragAccumulator += dy;
-                            if (shouldAutoHideOnWebtoonScroll(
-                                webtoonScrollState,
-                                webtoonDragAccumulator,
-                                touchSlop,
-                                isHidden,
-                                isHudScrubbing,
-                                SystemClock.uptimeMillis() < suppressAutoHideUntilMs
-                            )) {
-                                setHudHidden(true, true);
-                                webtoonDragAccumulator = 0;
-                            }
-                        }
-
                         try {
                             CustomLinearLayoutManager layoutManager = (CustomLinearLayoutManager) recyclerView.getLayoutManager();
-                            if (layoutManager != null) {
-                                int firstVisiblePosition = layoutManager.findFirstVisibleItemPosition();
-                                if (firstVisiblePosition != RecyclerView.NO_POSITION) {
-                                    actualPage = firstVisiblePosition;
-                                    setPageText(firstVisiblePosition + 1);
-                                    if (!isHudScrubbing) seekBar.setProgress(firstVisiblePosition);
-                                    updateBookmarkIndicators();
+                            if (layoutManager == null) return;
 
-                                    if (lastVisiblePosition == -1 || Math.abs(firstVisiblePosition - lastVisiblePosition) >= 1) {
-                                        makeNearRequestsWebtoon(firstVisiblePosition);
-                                        lastVisiblePosition = firstVisiblePosition;
-                                    }
+                            boolean suppressed = isHudScrubbing || SystemClock.uptimeMillis() < suppressAutoHideUntilMs;
+                            boolean dragging = webtoonScrollState == RecyclerView.SCROLL_STATE_DRAGGING;
+
+                            boolean nowInSpacer = computeWebtoonInTopSpacerZone(layoutManager);
+                            applyHudState(hudStateMachine.onSpacerZoneChanged(nowInSpacer, dragging, suppressed), true);
+
+                            if (dragging) {
+                                webtoonDragAccumulator += dy;
+                                if (shouldAutoHideOnWebtoonScroll(
+                                    webtoonScrollState,
+                                    webtoonDragAccumulator,
+                                    touchSlop,
+                                    !hudStateMachine.isBottomBarVisible(),
+                                    isHudScrubbing,
+                                    SystemClock.uptimeMillis() < suppressAutoHideUntilMs
+                                )) {
+                                    applyHudState(hudStateMachine.onWebtoonDragPastThreshold(true, suppressed), true);
+                                    webtoonDragAccumulator = 0;
+                                }
+                            }
+
+                            int firstVisiblePosition = layoutManager.findFirstVisibleItemPosition();
+                            if (firstVisiblePosition != RecyclerView.NO_POSITION) {
+                                actualPage = firstVisiblePosition;
+                                setPageText(firstVisiblePosition + 1);
+                                if (!isHudScrubbing) seekBar.setProgress(firstVisiblePosition);
+                                updateBookmarkIndicators();
+
+                                if (lastVisiblePosition == -1 || Math.abs(firstVisiblePosition - lastVisiblePosition) >= 1) {
+                                    makeNearRequestsWebtoon(firstVisiblePosition);
+                                    lastVisiblePosition = firstVisiblePosition;
                                 }
                             }
                         } catch (Exception e) {
@@ -751,69 +897,6 @@ public class ZoomActivity extends GeneralActivity {
         } catch (Exception e) {
             LogUtility.e("Error in switchToScrollType: " + e.getMessage(), e);
         }
-    }
-
-    @Override
-    public boolean onCreateOptionsMenu(Menu menu) {
-        getMenuInflater().inflate(R.menu.menu_zoom, menu);
-        Utility.tintMenu(this, menu);
-        bookmarkMenuItem = menu.findItem(R.id.bookmark);
-        updateBookmarkIndicators();
-        return true;
-    }
-
-    @Override
-    public boolean onOptionsItemSelected(MenuItem item) {
-        int id = item.getItemId();
-        if (id == R.id.rotate) {
-            if (isWebtoon()) {
-                CustomLinearLayoutManager layoutManager = (CustomLinearLayoutManager) mWebtoonRecyclerView.getLayoutManager();
-                if (layoutManager != null) {
-                    int position = layoutManager.findFirstVisibleItemPosition();
-                    if (position != RecyclerView.NO_POSITION && position >= 0 && position < gallery.getPageCount()) {
-                        mWebtoonAdapter.rotatePage(position);
-                    }
-                }
-            } else {
-                ZoomFragment fragment = getActualFragment();
-                if (fragment != null) {
-                    fragment.rotate();
-                }
-            }
-        } else if (id == R.id.save_page) {
-            com.maxwai.nclientv3.settings.SavedImageConfig.Destination dest =
-                com.maxwai.nclientv3.settings.SavedImageConfig.getDestination(this);
-            if (!com.maxwai.nclientv3.settings.SavedImageConfig.requiresLegacyWritePermission(dest, Build.VERSION.SDK_INT)
-                || Global.hasStoragePermission(this)) {
-                downloadPage();
-            } else {
-                requestStorage();
-            }
-        } else if (id == R.id.share) {
-            if (gallery.getId() <= 0) sendImage(false);
-            else openSendImageDialog();
-        } else if (id == android.R.id.home) {
-            finish();
-            return true;
-        } else if (id == R.id.bookmark) {
-            final int galleryId = gallery.getId();
-            final int currentPageOneBased = actualPage + 1;
-            final boolean removing = (bookmarkedPage == currentPageOneBased);
-            bookmarkedPage = removing ? -1 : currentPageOneBased;
-            updateBookmarkIndicators();
-            dbExecutor.execute(() -> {
-                if (removing) Queries.ResumeTable.remove(galleryId);
-                else Queries.ResumeTable.insert(galleryId, currentPageOneBased);
-            });
-            Toast.makeText(
-                this,
-                removing ? getString(R.string.meta_gallery_bookmark_cleared)
-                    : getString(R.string.meta_gallery_bookmarked_at, currentPageOneBased),
-                Toast.LENGTH_SHORT
-            ).show();
-        }
-
-        return super.onOptionsItemSelected(item);
     }
 
     private void openSendImageDialog() {

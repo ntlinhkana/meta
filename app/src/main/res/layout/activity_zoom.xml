@@ -11,7 +11,6 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent">
 
-        <!-- True Edge-to-Edge Manga Canvases (Bottom Nav Hidden) -->
         <androidx.viewpager2.widget.ViewPager2
             android:id="@+id/container"
             android:layout_width="0dp"
@@ -34,7 +33,6 @@
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent" />
 
-        <!-- Minimized Immersive Corner Pill (• 14 / 54 👁), tap to restore HUD -->
         <LinearLayout
             android:id="@+id/corner_pill_container"
             android:layout_width="wrap_content"
@@ -80,12 +78,11 @@
                 app:tint="@android:color/white" />
         </LinearLayout>
 
-        <!-- Cutout- & Status-Bar-Safe Top Frosted Fluent Overlay -->
         <LinearLayout
             android:id="@+id/zoom_top_overlay"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:alpha="0.94"
+            android:alpha="0.95"
             android:background="?attr/metaChrome"
             android:elevation="6dp"
             android:orientation="vertical"
@@ -93,14 +90,86 @@
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent">
 
-            <androidx.appcompat.widget.Toolbar
-                android:id="@+id/toolbar"
+            <LinearLayout
+                android:id="@+id/zoom_header_bar"
                 android:layout_width="match_parent"
-                android:layout_height="56dp"
-                android:minHeight="56dp"
-                app:contentInsetStartWithNavigation="0dp"
-                app:subtitleTextColor="?attr/metaTextMuted"
-                app:titleTextColor="?attr/metaTextPrimary" />
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:minHeight="60dp"
+                android:orientation="horizontal"
+                android:paddingStart="4dp"
+                android:paddingTop="7dp"
+                android:paddingEnd="4dp"
+                android:paddingBottom="7dp">
+
+                <ImageButton
+                    android:id="@+id/zoom_btn_back"
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/meta_back"
+                    android:padding="11dp"
+                    android:scaleType="fitCenter"
+                    app:srcCompat="@drawable/ic_arrow_back"
+                    app:tint="?attr/metaIcon" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginEnd="4dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical"
+                    android:paddingTop="2dp"
+                    android:paddingBottom="2dp">
+
+                    <TextView
+                        android:id="@+id/zoom_header_title"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:includeFontPadding="true"
+                        android:maxLines="1"
+                        android:paddingBottom="1dp"
+                        android:textColor="?attr/metaTextPrimary"
+                        android:textSize="15.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/zoom_header_creator"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:ellipsize="end"
+                        android:includeFontPadding="true"
+                        android:maxLines="1"
+                        android:paddingBottom="2dp"
+                        android:textColor="?attr/metaTextSecondary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <ImageButton
+                    android:id="@+id/zoom_btn_bookmark"
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/bookmark_here"
+                    android:padding="11dp"
+                    android:scaleType="fitCenter"
+                    app:srcCompat="@drawable/ic_bookmark_border"
+                    app:tint="?attr/metaIcon" />
+
+                <ImageButton
+                    android:id="@+id/zoom_btn_more"
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/settings"
+                    android:padding="11dp"
+                    android:scaleType="fitCenter"
+                    app:srcCompat="@drawable/ic_more_vert"
+                    app:tint="?attr/metaIcon" />
+            </LinearLayout>
 
             <View
                 android:layout_width="match_parent"
@@ -108,7 +177,6 @@
                 android:background="?attr/metaBorder" />
         </LinearLayout>
 
-        <!-- Gesture-Safe Streamlined Floating Bottom HUD Dock -->
         <FrameLayout
             android:id="@+id/master_layout"
             android:layout_width="0dp"
