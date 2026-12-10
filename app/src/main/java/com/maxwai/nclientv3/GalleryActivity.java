@@ -29,7 +29,6 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.ActionBar;
 import androidx.appcompat.widget.Toolbar;
-import androidx.core.content.FileProvider;
 import androidx.core.widget.ImageViewCompat;
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 import androidx.recyclerview.widget.RecyclerView;
@@ -53,10 +52,8 @@ import com.maxwai.nclientv3.components.status.StatusManager;
 import com.maxwai.nclientv3.components.views.RangeSelector;
 import com.maxwai.nclientv3.components.widgets.CustomGridLayoutManager;
 import com.maxwai.nclientv3.files.GalleryFolder;
-import com.maxwai.nclientv3.settings.AuthRequest;
 import com.maxwai.nclientv3.settings.Favorites;
 import com.maxwai.nclientv3.settings.Global;
-import com.maxwai.nclientv3.settings.Login;
 import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.LogUtility;
 import com.maxwai.nclientv3.utility.ScrollFabVisibilityController;
@@ -64,18 +61,13 @@ import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
 
 import java.io.File;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import okhttp3.Call;
-import okhttp3.Callback;
-import okhttp3.Response;
 import yuku.ambilwarna.AmbilWarnaDialog;
 
 public class GalleryActivity extends BaseActivity {
@@ -752,16 +744,11 @@ public class GalleryActivity extends BaseActivity {
     }
 
     private void menuItemsVisible(Menu menu) {
-        boolean isLogged = Login.isLogged();
         boolean isValidOnline = gallery.isValid() && !isLocal;
         MenuItem fav = menu.findItem(R.id.favorite_manager);
         if (fav != null) fav.setVisible(isValidOnline);
-        MenuItem torrent = menu.findItem(R.id.download_torrent);
-        if (torrent != null) torrent.setVisible(isLogged && isValidOnline);
         MenuItem share = menu.findItem(R.id.share);
         if (share != null) share.setVisible(gallery.isValid());
-        MenuItem online = menu.findItem(R.id.load_internet);
-        if (online != null) online.setVisible(isLocal && gallery.isValid());
     }
 
     @Override
@@ -781,10 +768,7 @@ public class GalleryActivity extends BaseActivity {
     @Override
     public boolean onOptionsItemSelected(final MenuItem item) {
         int id = item.getItemId();
-        if (id == R.id.download_torrent) downloadTorrent();
-        else if (id == R.id.load_internet) toInternet();
-        else if (id == R.id.manage_status) updateStatus();
-        else if (id == R.id.share) Global.shareGallery(this, gallery);
+        if (id == R.id.share) Global.shareGallery(this, gallery);
         else if (id == R.id.favorite_manager) {
             boolean targetFavorite = !isLocalFavorite;
             item.setEnabled(false);
@@ -801,38 +785,6 @@ public class GalleryActivity extends BaseActivity {
             return true;
         }
         return super.onOptionsItemSelected(item);
-    }
-
-    private void downloadTorrent() {
-        if (!Global.hasStoragePermission(this)) return;
-
-        String url = String.format(Locale.US, Utility.getBaseUrl() + "g/%d/download", gallery.getId());
-        String referer = String.format(Locale.US, Utility.getBaseUrl() + "g/%d/", gallery.getId());
-
-        new AuthRequest(referer, url, new Callback() {
-            @Override
-            public void onFailure(@NonNull Call call, @NonNull IOException e) {
-                GalleryActivity.this.runOnUiThread(() ->
-                    Toast.makeText(GalleryActivity.this, R.string.failed, Toast.LENGTH_SHORT).show());
-            }
-
-            @Override
-            public void onResponse(@NonNull Call call, @NonNull Response response) throws IOException {
-                File file = new File(Global.TORRENTFOLDER, gallery.getId() + ".torrent");
-                Utility.writeStreamToFile(response.body().byteStream(), file);
-                Intent intent = new Intent(Intent.ACTION_VIEW);
-                Uri torrentUri = FileProvider.getUriForFile(GalleryActivity.this,
-                    GalleryActivity.this.getPackageName() + ".provider", file);
-                intent.setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                intent.setDataAndType(torrentUri, "application/x-bittorrent");
-                try {
-                    GalleryActivity.this.startActivity(intent);
-                } catch (RuntimeException ignore) {
-                    runOnUiThread(() -> Toast.makeText(GalleryActivity.this, R.string.failed, Toast.LENGTH_SHORT).show());
-                }
-                file.deleteOnExit();
-            }
-        }).setMethod("GET", null).start();
     }
 
     private void updateStatus() {
@@ -921,18 +873,41 @@ public class GalleryActivity extends BaseActivity {
         builder.show();
     }
 
+    public void openOnlineVersion() {
+        if (!isLocal || !gallery.isValid()) return;
+        toInternet();
+    }
+
     private void toInternet() {
         refresher.setEnabled(true);
+        refresher.setRefreshing(true);
         InspectorV3.galleryInspector(this, gallery.getId(), new InspectorV3.DefaultInspectorResponse() {
             @Override
             public void onSuccess(List<GenericGallery> galleries) {
+                runOnUiThread(() -> {
+                    if (refresher != null) {
+                        refresher.setRefreshing(false);
+                        refresher.setEnabled(false);
+                    }
+                });
                 if (galleries.isEmpty()) return;
                 Intent intent = new Intent(GalleryActivity.this, GalleryActivity.class);
                 LogUtility.d(galleries.get(0).toString());
                 intent.putExtra(getPackageName() + ".GALLERY", galleries.get(0));
                 runOnUiThread(() -> {
                     startActivity(intent);
-                    FluentMotion.applyChildOpenTransition(GalleryActivity.this);
+                    FluentMotion.applyGalleryOpenTransition(GalleryActivity.this);
+                });
+            }
+
+            @Override
+            public void onFailure(Exception e) {
+                runOnUiThread(() -> {
+                    if (refresher != null) {
+                        refresher.setRefreshing(false);
+                        refresher.setEnabled(false);
+                    }
+                    Toast.makeText(GalleryActivity.this, R.string.unable_to_connect_to_the_site, Toast.LENGTH_SHORT).show();
                 });
             }
         }).start();

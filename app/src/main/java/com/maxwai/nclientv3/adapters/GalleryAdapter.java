@@ -424,8 +424,23 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
         }
 
         boolean savedLocally = gallery.isLocal() || directory != null;
+        boolean canGoOnline = gallery.isLocal() && gallery.isValid();
         View offlineBadge = root.findViewById(R.id.gallery_offline_badge);
-        if (offlineBadge != null) offlineBadge.setVisibility(savedLocally ? View.VISIBLE : View.GONE);
+        if (offlineBadge != null) {
+            offlineBadge.setVisibility(savedLocally ? View.VISIBLE : View.GONE);
+            offlineBadge.setClickable(canGoOnline);
+            offlineBadge.setOnClickListener(canGoOnline ? v -> context.openOnlineVersion() : null);
+        }
+        View localOnlinePill = root.findViewById(R.id.gallery_local_online_pill);
+        if (localOnlinePill != null) {
+            localOnlinePill.setVisibility(canGoOnline ? View.VISIBLE : View.GONE);
+            if (canGoOnline) {
+                FluentMotion.attachPressScale(localOnlinePill, 0.95f);
+                localOnlinePill.setOnClickListener(v -> context.openOnlineVersion());
+            } else {
+                localOnlinePill.setOnClickListener(null);
+            }
+        }
         ImageView dlIcon = root.findViewById(R.id.action_download_icon);
         TextView dlLabel = root.findViewById(R.id.action_download_label);
         if (dlIcon != null) {
