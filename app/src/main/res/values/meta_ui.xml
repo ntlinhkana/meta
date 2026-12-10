@@ -187,4 +187,20 @@
     <string name="meta_related_load_error">Unable to load more related galleries.</string>
     <string name="meta_related_subtitle_count">%1$d related · %2$s</string>
     <string name="meta_related_count_only">%d related galleries</string>
+
+    <!-- Configurable Saved-Image Folder -->
+    <string name="meta_saved_image_folder_title">Saved images folder</string>
+    <string name="meta_saved_image_public_title">Public Gallery (Pictures/Meta)</string>
+    <string name="meta_saved_image_public_recommended">Public Gallery (Pictures/Meta) · Recommended</string>
+    <string name="meta_saved_image_public_desc">Visible immediately in Messenger, Discord, and Photos — no storage permission needed on Android 10+</string>
+    <string name="meta_saved_image_saf_title">Custom folder</string>
+    <string name="meta_saved_image_saf_pick">Choose custom folder…</string>
+    <string name="meta_saved_image_saf_desc">Pick any folder on your device via Android folder picker</string>
+    <string name="meta_saved_image_saf_selected">Selected: %s</string>
+    <string name="meta_saved_image_private_title">App-Private (NClientV3/Screen/)</string>
+    <string name="meta_saved_image_private_desc">Kept inside app storage and hidden from gallery apps</string>
+    <string name="meta_saved_image_toast">Saved to %s</string>
+    <string name="meta_saved_image_saf_fallback">Folder access revoked — saved to %s</string>
+    <string name="meta_onboard_save_title">Saved images folder</string>
+    <string name="meta_onboard_save_sub">Choose where saved manga pages go. Public Gallery makes images instantly visible in Messenger, Discord, and Photos.</string>
 </resources>

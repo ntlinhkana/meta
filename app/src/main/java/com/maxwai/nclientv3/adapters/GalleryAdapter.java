@@ -768,11 +768,19 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
                         localFile,
                         pageUrl,
                         imgView.getDrawable(),
-                        (success, label) -> Toast.makeText(
-                            context,
-                            success ? context.getString(R.string.export_finished) : context.getString(R.string.failed),
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        (success, label, safFallbackUsed) -> {
+                            String msg;
+                            if (!success) {
+                                msg = context.getString(R.string.failed);
+                            } else if (safFallbackUsed && label != null) {
+                                msg = context.getString(R.string.meta_saved_image_saf_fallback, label);
+                            } else if (label != null) {
+                                msg = context.getString(R.string.meta_saved_image_toast, label);
+                            } else {
+                                msg = context.getString(R.string.export_finished);
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show();
+                        }
                     );
                     break;
             }

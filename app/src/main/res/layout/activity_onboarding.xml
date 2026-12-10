@@ -64,7 +64,7 @@
             android:layout_width="match_parent"
             android:layout_height="5dp"
             android:layout_marginTop="10dp"
-            android:max="600"
+            android:max="700"
             android:progress="100"
             android:progressBackgroundTint="?attr/metaSunken"
             android:progressTint="?attr/colorPrimary" />
@@ -75,7 +75,7 @@
         android:layout_height="1dp"
         android:background="?attr/metaBorder" />
 
-    <!-- 6-Step ViewPager2 -->
+    <!-- 7-Step ViewPager2 -->
     <androidx.viewpager2.widget.ViewPager2
         android:id="@+id/onboarding_pager"
         android:layout_width="match_parent"

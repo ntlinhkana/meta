@@ -24,10 +24,13 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.graphics.ColorUtils;
+import androidx.documentfile.provider.DocumentFile;
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.transition.AutoTransition;
@@ -48,6 +51,7 @@ import com.maxwai.nclientv3.loginapi.User;
 import com.maxwai.nclientv3.settings.AuthStore;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.Login;
+import com.maxwai.nclientv3.settings.SavedImageConfig;
 import com.maxwai.nclientv3.settings.TagV2;
 import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.ImageDownloadUtility;
@@ -63,7 +67,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Skippable 6-step first-launch Setup Wizard (also re-launchable from Settings).
+ * Skippable 7-step first-launch Setup Wizard (also re-launchable from Settings).
  *
  * Step order:
  * 1. Account Login (WebView / API Key / Skip)
@@ -72,10 +76,11 @@ import java.util.concurrent.Executors;
  * 4. Favorite & Avoided Tags (curated starter set + live background DB search)
  * 5. Gallery Detail Preview Grid Density (1..4 columns)
  * 6. Reading Mode (Paged / Vertical / Webtoon) + animated conditional LTR/RTL reveal for Paged
+ * 7. Saved Images Folder (MediaStore Public Gallery / Custom SAF Folder / App-Private)
  */
 public class OnboardingActivity extends GeneralActivity {
     public static final String EXTRA_FROM_SETTINGS = "com.meta.reader.ONBOARDING_FROM_SETTINGS";
-    private static final int TOTAL_STEPS = 6;
+    private static final int TOTAL_STEPS = 7;
     private static final FastOutSlowInInterpolator FLUENT_EASE = new FastOutSlowInInterpolator();
 
     private boolean launchedFromSettings = false;
@@ -95,6 +100,15 @@ public class OnboardingActivity extends GeneralActivity {
     private int selectedColumns;
     private int selectedScrollMode;
     private boolean selectedUseRtl;
+    private SavedImageConfig.Destination selectedSaveDest;
+
+    private ActivityResultLauncher<Uri> safFolderLauncher;
+    @Nullable
+    private OptionCardViews savePublicCard;
+    @Nullable
+    private OptionCardViews saveSafCard;
+    @Nullable
+    private OptionCardViews savePrivateCard;
 
     @Nullable
     private View accountPageRoot;
@@ -123,6 +137,24 @@ public class OnboardingActivity extends GeneralActivity {
         selectedColumns = OnboardingDefaults.clampColumnCount(Global.getColumnCount());
         selectedScrollMode = OnboardingDefaults.clampScrollMode(Global.getZoomScrollType(this));
         selectedUseRtl = Global.useRtl();
+        selectedSaveDest = SavedImageConfig.getDestination(this);
+
+        safFolderLauncher = registerForActivityResult(
+            new ActivityResultContracts.OpenDocumentTree(),
+            treeUri -> {
+                if (treeUri == null) return;
+                int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+                try {
+                    getContentResolver().takePersistableUriPermission(treeUri, flags);
+                } catch (SecurityException ignored) {
+                }
+                DocumentFile doc = DocumentFile.fromTreeUri(this, treeUri);
+                String explicitName = doc != null ? doc.getName() : null;
+                SavedImageConfig.setCustomSafFolder(this, treeUri, explicitName);
+                selectedSaveDest = SavedImageConfig.Destination.CUSTOM_SAF;
+                refreshSaveFolderCards(true);
+            }
+        );
 
         pager = findViewById(R.id.onboarding_pager);
         progressBar = findViewById(R.id.onboarding_progress);
@@ -729,6 +761,85 @@ public class OnboardingActivity extends GeneralActivity {
         directionSection.setVisibility(targetVisibility);
     }
 
+    private void setupSaveFolderPage(@NonNull View root) {
+        ((TextView) root.findViewById(R.id.onboarding_page_title)).setText(R.string.meta_onboard_save_title);
+        ((TextView) root.findViewById(R.id.onboarding_page_subtitle)).setText(R.string.meta_onboard_save_sub);
+        LinearLayout container = root.findViewById(R.id.onboarding_options_container);
+        container.removeAllViews();
+
+        savePublicCard = buildSelectableCard(
+            container,
+            getString(R.string.meta_saved_image_public_recommended),
+            getString(R.string.meta_saved_image_public_desc),
+            buildSaveDestinationIcon(R.drawable.ic_save)
+        );
+        saveSafCard = buildSelectableCard(
+            container,
+            getString(R.string.meta_saved_image_saf_title),
+            buildSafCardSubtitle(),
+            buildSaveDestinationIcon(R.drawable.ic_folder)
+        );
+        savePrivateCard = buildSelectableCard(
+            container,
+            getString(R.string.meta_saved_image_private_title),
+            getString(R.string.meta_saved_image_private_desc),
+            buildSaveDestinationIcon(R.drawable.ic_meta_eye_off)
+        );
+
+        savePublicCard.root.setOnClickListener(v -> {
+            selectedSaveDest = SavedImageConfig.Destination.PUBLIC_GALLERY;
+            SavedImageConfig.setDestination(this, selectedSaveDest);
+            refreshSaveFolderCards(true);
+        });
+        saveSafCard.root.setOnClickListener(v -> {
+            if (safFolderLauncher != null) {
+                safFolderLauncher.launch(SavedImageConfig.getTreeUri(this));
+            }
+        });
+        savePrivateCard.root.setOnClickListener(v -> {
+            selectedSaveDest = SavedImageConfig.Destination.APP_PRIVATE;
+            SavedImageConfig.setDestination(this, selectedSaveDest);
+            refreshSaveFolderCards(true);
+        });
+
+        refreshSaveFolderCards(false);
+    }
+
+    @NonNull
+    private String buildSafCardSubtitle() {
+        Uri existing = SavedImageConfig.getTreeUri(this);
+        if (existing != null) {
+            return getString(R.string.meta_saved_image_saf_selected, SavedImageConfig.getTreeLabel(this));
+        }
+        return getString(R.string.meta_saved_image_saf_desc);
+    }
+
+    private void refreshSaveFolderCards(boolean animate) {
+        if (savePublicCard != null) {
+            styleSelectableCard(savePublicCard, selectedSaveDest == SavedImageConfig.Destination.PUBLIC_GALLERY, animate);
+        }
+        if (saveSafCard != null) {
+            if (saveSafCard.subtitle != null) {
+                saveSafCard.subtitle.setText(buildSafCardSubtitle());
+            }
+            styleSelectableCard(saveSafCard, selectedSaveDest == SavedImageConfig.Destination.CUSTOM_SAF, animate);
+        }
+        if (savePrivateCard != null) {
+            styleSelectableCard(savePrivateCard, selectedSaveDest == SavedImageConfig.Destination.APP_PRIVATE, animate);
+        }
+    }
+
+    @NonNull
+    private View buildSaveDestinationIcon(@DrawableRes int iconRes) {
+        ImageView icon = new ImageView(this);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ThemeHelper.dp(this, 24), ThemeHelper.dp(this, 24));
+        lp.setMarginEnd(ThemeHelper.dp(this, 14));
+        icon.setLayoutParams(lp);
+        icon.setImageResource(iconRes);
+        icon.setColorFilter(ThemeHelper.resolveColor(this, R.attr.metaIcon, Color.GRAY));
+        return icon;
+    }
+
 
     private static final class OptionCardViews {
         final LinearLayout root;
@@ -945,6 +1056,9 @@ public class OnboardingActivity extends GeneralActivity {
                     break;
                 case 5:
                     setupReaderPage(holder.itemView);
+                    break;
+                case 6:
+                    setupSaveFolderPage(holder.itemView);
                     break;
             }
         }

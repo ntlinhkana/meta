@@ -62,6 +62,7 @@ import com.maxwai.nclientv3.components.launcher.LauncherReal;
 import com.maxwai.nclientv3.settings.AuthStore;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.Login;
+import com.maxwai.nclientv3.settings.SavedImageConfig;
 import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.LogUtility;
 import com.maxwai.nclientv3.utility.ThemeHelper;
@@ -92,6 +93,9 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
         void exportLogs();
 
         void requestStorageManager();
+
+        default void pickSavedImageFolder() {
+        }
     }
 
     private SettingsHost host;
@@ -126,6 +130,11 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     act.requestStorageManager();
                 }
+            }
+
+            @Override
+            public void pickSavedImageFolder() {
+                act.pickSavedImageFolder();
             }
         });
     }
@@ -599,6 +608,16 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
             initStoragePaths(savePath);
         }
         {
+            Preference savedImgFolder = findPreference("meta_saved_image_folder");
+            if (savedImgFolder != null) {
+                refreshSavedImageSummary();
+                savedImgFolder.setOnPreferenceClickListener(preference -> {
+                    showSavedImageFolderDialog();
+                    return true;
+                });
+            }
+        }
+        {
             double cacheSize = Global.recursiveSize(act.getCacheDir()) / ((double) (1 << 20));
             Preference cache = Objects.requireNonNull(findPreference(getString(R.string.preference_key_cache)));
             cache.setSummary(getString(R.string.cache_size_formatted, cacheSize));
@@ -695,6 +714,57 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
         if (act == null) return;
         Preference apiKey = findPreference(getString(R.string.preference_key_api_key));
         if (apiKey != null) updateApiKeySummary(apiKey);
+        refreshSavedImageSummary();
+    }
+
+    public void refreshSavedImageSummary() {
+        if (act == null || !isAdded()) return;
+        Preference savedImgFolder = findPreference("meta_saved_image_folder");
+        if (savedImgFolder != null) {
+            savedImgFolder.setSummary(SavedImageConfig.describeCurrentDestination(act));
+        }
+    }
+
+    private void showSavedImageFolderDialog() {
+        if (act == null || !isAdded()) return;
+        SavedImageConfig.Destination current = SavedImageConfig.getDestination(act);
+        String customItem = SavedImageConfig.getTreeUri(act) != null
+            ? getString(R.string.meta_saved_image_saf_pick) + " (" + SavedImageConfig.getTreeLabel(act) + ")"
+            : getString(R.string.meta_saved_image_saf_pick);
+        CharSequence[] options = new CharSequence[]{
+            getString(R.string.meta_saved_image_public_title),
+            customItem,
+            getString(R.string.meta_saved_image_private_title)
+        };
+        int checked;
+        switch (current) {
+            case CUSTOM_SAF:
+                checked = 1;
+                break;
+            case APP_PRIVATE:
+                checked = 2;
+                break;
+            case PUBLIC_GALLERY:
+            default:
+                checked = 0;
+                break;
+        }
+        new MaterialAlertDialogBuilder(act)
+            .setTitle(R.string.meta_saved_image_folder_title)
+            .setSingleChoiceItems(options, checked, (dialog, which) -> {
+                dialog.dismiss();
+                if (which == 0) {
+                    SavedImageConfig.setDestination(act, SavedImageConfig.Destination.PUBLIC_GALLERY);
+                    refreshSavedImageSummary();
+                } else if (which == 1) {
+                    host.pickSavedImageFolder();
+                } else if (which == 2) {
+                    SavedImageConfig.setDestination(act, SavedImageConfig.Destination.APP_PRIVATE);
+                    refreshSavedImageSummary();
+                }
+            })
+            .setNegativeButton(R.string.cancel, null)
+            .show();
     }
 
     private void updateApiKeySummary(@NonNull Preference preference) {

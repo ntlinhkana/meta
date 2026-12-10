@@ -26,6 +26,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.documentfile.provider.DocumentFile;
 import androidx.fragment.app.Fragment;
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 import androidx.recyclerview.widget.LinearLayoutManager;
@@ -44,6 +45,7 @@ import com.maxwai.nclientv3.components.views.GeneralPreferenceFragment;
 import com.maxwai.nclientv3.loginapi.User;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.Login;
+import com.maxwai.nclientv3.settings.SavedImageConfig;
 import com.maxwai.nclientv3.settings.SettingsSearchIndex;
 import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.ImageDownloadUtility;
@@ -74,6 +76,7 @@ public class SettingsTabFragment extends Fragment implements GeneralPreferenceFr
     private GeneralPreferenceFragment prefFragment;
     private ActivityResultLauncher<String> copyLogsLauncher;
     private ActivityResultLauncher<Object> storageManagerLauncher;
+    private ActivityResultLauncher<Uri> savedImageFolderLauncher;
 
     private ViewGroup headerContainer;
     private View searchBar;
@@ -147,6 +150,29 @@ public class SettingsTabFragment extends Fragment implements GeneralPreferenceFr
                 }
             });
         }
+
+        savedImageFolderLauncher = registerForActivityResult(
+            new ActivityResultContracts.OpenDocumentTree(),
+            treeUri -> {
+                if (treeUri == null || !isAdded()) return;
+                int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+                try {
+                    requireContext().getContentResolver().takePersistableUriPermission(treeUri, flags);
+                } catch (SecurityException ignored) {
+                }
+                DocumentFile doc = DocumentFile.fromTreeUri(requireContext(), treeUri);
+                String label = doc != null ? doc.getName() : null;
+                SavedImageConfig.setCustomSafFolder(requireContext(), treeUri, label);
+                if (prefFragment != null) {
+                    prefFragment.refreshSavedImageSummary();
+                }
+                Toast.makeText(
+                    requireContext(),
+                    getString(R.string.meta_storage_updated, SavedImageConfig.describeCurrentDestination(requireContext())),
+                    Toast.LENGTH_SHORT
+                ).show();
+            }
+        );
     }
 
     @Nullable
@@ -498,6 +524,13 @@ public class SettingsTabFragment extends Fragment implements GeneralPreferenceFr
     public void requestStorageManager() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && storageManagerLauncher != null) {
             storageManagerLauncher.launch(null);
+        }
+    }
+
+    @Override
+    public void pickSavedImageFolder() {
+        if (isAdded() && savedImageFolderLauncher != null) {
+            savedImageFolderLauncher.launch(SavedImageConfig.getTreeUri(requireContext()));
         }
     }
 

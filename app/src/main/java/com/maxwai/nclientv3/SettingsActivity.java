@@ -25,6 +25,7 @@ import androidx.annotation.RequiresApi;
 import androidx.appcompat.app.ActionBar;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.widget.Toolbar;
+import androidx.documentfile.provider.DocumentFile;
 
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
@@ -41,6 +42,7 @@ import com.maxwai.nclientv3.loginapi.User;
 import com.maxwai.nclientv3.settings.Database;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.Login;
+import com.maxwai.nclientv3.settings.SavedImageConfig;
 
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
@@ -73,6 +75,7 @@ public class SettingsActivity extends GeneralActivity {
     private ActivityResultLauncher<String> SAVE_SETTINGS;
     private ActivityResultLauncher<Object> REQUEST_STORAGE_MANAGER;
     private ActivityResultLauncher<String> COPY_LOGS;
+    private ActivityResultLauncher<Uri> PICK_SAVED_IMAGE_FOLDER;
     private int selectedItem;
     private SettingsActivity.Type settingsType = SettingsActivity.Type.MAIN;
     private final Login.UserListener userListener = user -> runOnUiThread(this::bindAccountCard);
@@ -271,6 +274,28 @@ public class SettingsActivity extends GeneralActivity {
                 Toast.makeText(this, getString(R.string.copy_logs_fail), Toast.LENGTH_SHORT).show();
             }
         });
+        PICK_SAVED_IMAGE_FOLDER = registerForActivityResult(
+            new ActivityResultContracts.OpenDocumentTree(),
+            treeUri -> {
+                if (treeUri == null) return;
+                int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+                try {
+                    getContentResolver().takePersistableUriPermission(treeUri, flags);
+                } catch (SecurityException ignored) {
+                }
+                DocumentFile doc = DocumentFile.fromTreeUri(this, treeUri);
+                String label = doc != null ? doc.getName() : null;
+                SavedImageConfig.setCustomSafFolder(this, treeUri, label);
+                if (fragment != null) {
+                    fragment.refreshSavedImageSummary();
+                }
+                Toast.makeText(
+                    this,
+                    getString(R.string.meta_storage_updated, SavedImageConfig.describeCurrentDestination(this)),
+                    Toast.LENGTH_SHORT
+                ).show();
+            }
+        );
     }
 
     private void importSettings(Uri selectedFile) {
@@ -785,6 +810,12 @@ public class SettingsActivity extends GeneralActivity {
         }
         Date actualTime = new Date();
         COPY_LOGS.launch(String.format("NClientv3_Log_%s.log", new SimpleDateFormat("yyMMdd_HHmmss", Locale.getDefault()).format(actualTime)));
+    }
+
+    public void pickSavedImageFolder() {
+        if (PICK_SAVED_IMAGE_FOLDER != null) {
+            PICK_SAVED_IMAGE_FOLDER.launch(SavedImageConfig.getTreeUri(this));
+        }
     }
 
     @Override

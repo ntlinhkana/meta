@@ -288,6 +288,14 @@ public final class SettingsSearchIndex {
             TargetScreen.MAIN_PREFERENCE
         ));
         list.add(new Entry(
+            "meta_saved_image_folder",
+            "Saved images folder",
+            "Choose Pictures/Meta public gallery, custom SAF folder, or app-private storage for saved pages",
+            "Global Settings",
+            "pictures gallery messenger discord photos saf folder save image page export",
+            TargetScreen.MAIN_PREFERENCE
+        ));
+        list.add(new Entry(
             "has_credentials",
             "Use device credentials",
             "Lock Meta with fingerprint, face unlock, or device PIN",

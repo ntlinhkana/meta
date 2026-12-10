@@ -781,9 +781,14 @@ public class ZoomActivity extends GeneralActivity {
                 }
             }
         } else if (id == R.id.save_page) {
-            if (Global.hasStoragePermission(this)) {
+            com.maxwai.nclientv3.settings.SavedImageConfig.Destination dest =
+                com.maxwai.nclientv3.settings.SavedImageConfig.getDestination(this);
+            if (!com.maxwai.nclientv3.settings.SavedImageConfig.requiresLegacyWritePermission(dest, Build.VERSION.SDK_INT)
+                || Global.hasStoragePermission(this)) {
                 downloadPage();
-            } else requestStorage();
+            } else {
+                requestStorage();
+            }
         } else if (id == R.id.share) {
             if (gallery.getId() <= 0) sendImage(false);
             else openSendImageDialog();
@@ -922,11 +927,19 @@ public class ZoomActivity extends GeneralActivity {
             localPage,
             pageUrl,
             getCurrentImageDrawable(),
-            (success, label) -> Toast.makeText(
-                this,
-                success ? getString(R.string.export_finished) : getString(R.string.failed),
-                Toast.LENGTH_SHORT
-            ).show()
+            (success, label, safFallbackUsed) -> {
+                String msg;
+                if (!success) {
+                    msg = getString(R.string.failed);
+                } else if (safFallbackUsed && label != null) {
+                    msg = getString(R.string.meta_saved_image_saf_fallback, label);
+                } else if (label != null) {
+                    msg = getString(R.string.meta_saved_image_toast, label);
+                } else {
+                    msg = getString(R.string.export_finished);
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+            }
         );
     }
 
