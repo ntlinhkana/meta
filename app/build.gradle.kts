@@ -165,7 +165,7 @@ dependencies {
     implementation("androidx.work:work-runtime:2.12.0")
     implementation("androidx.core:core-splashscreen:1.2.0")
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.2.0")
-    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.biometric:biometric:1.4.0")
     implementation("com.google.android.material:material:1.14.0")
 
     implementation("com.github.bumptech.glide:glide:5.0.7") {
