@@ -76,7 +76,6 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
     private final GalleryActivity context;
     private final GenericGallery gallery;
 
-    // Precomputed once on construction (zero per-scroll string/tag recomputation)
     @Nullable
     private final String precomputedCreator;
     @DrawableRes
@@ -186,14 +185,10 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
         }
     }
 
-    // =========================================================================
-    // Header: Hero + Stats + Monet CTA + 4 Action Tiles + Clean Tags + Col Switch
-    // =========================================================================
 
     private void loadHeaderLayout(@NonNull ViewHolder holder) {
         View root = holder.master;
 
-        // 1. Hero cover
         ImageView heroCover = root.findViewById(R.id.gallery_hero_cover);
         View coverCard = root.findViewById(R.id.gallery_hero_cover_card);
         if (heroCover != null) {
@@ -209,7 +204,6 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
             coverCard.setOnClickListener(v -> context.startReaderAtPage(1));
         }
 
-        // 2. Untruncated full title (tap or long-press to copy)
         TextView fullTitleView = root.findViewById(R.id.gallery_full_title);
         if (fullTitleView != null) {
             String fullTitle = gallery.getTitle();
@@ -221,7 +215,6 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
             });
         }
 
-        // 3. Flag + precomputed Creator row (collapsed cleanly when absent)
         View creatorRow = root.findViewById(R.id.gallery_creator_row);
         ImageView flagView = root.findViewById(R.id.gallery_flag_icon);
         TextView creatorView = root.findViewById(R.id.gallery_creator);
@@ -243,7 +236,6 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
             creatorRow.setVisibility((hasFlag || hasCreator) ? View.VISIBLE : View.GONE);
         }
 
-        // 4. Compact #ID pill
         View idPill = root.findViewById(R.id.gallery_id_pill);
         TextView idText = root.findViewById(R.id.id_num);
         if (gallery.getId() > 0 && gallery.getId() != SpecialTagIds.INVALID_ID) {
@@ -261,10 +253,8 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
             idPill.setVisibility(View.GONE);
         }
 
-        // 5. 3-cell Stats Strip
         bindStats(root);
 
-        // 6. Primary Monet CTA & 4-Tile Actions (static setup + live state)
         View readCta = root.findViewById(R.id.gallery_read_cta);
         if (readCta != null) {
             readCta.setBackground(ThemeHelper.createMonetGradientDrawable(context, ThemeHelper.dp(context, 12), false));
@@ -284,10 +274,8 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
         bindActionTiles(root);
         bindLiveHeaderState(root);
 
-        // 7. Restrained Tags Card
         bindTagsSection(root);
 
-        // 8. Inline Pages Header + 1|2|3|4 Column Switcher
         bindPagesHeaderAndColSwitcher(root);
     }
 
@@ -327,7 +315,6 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
             dlTile.setEnabled(isOnlineValid);
             dlTile.setAlpha(isOnlineValid ? 1f : 0.45f);
             dlTile.setOnClickListener(v -> context.downloadFullGallery());
-            // Long-press preserves power-user RangeSelector without cluttering the 4-tile bar
             dlTile.setOnLongClickListener(v -> {
                 if (isOnlineValid) {
                     context.openRangeDownload();
@@ -380,7 +367,6 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
         int totalPages = Math.max(1, gallery.getPageCount());
         boolean hasBookmark = resumePage > 0 && resumePage <= totalPages;
 
-        // Primary Reading CTA
         View readCta = root.findViewById(R.id.gallery_read_cta);
         TextView readLabel = root.findViewById(R.id.gallery_read_cta_label);
         ProgressBar resumeBar = root.findViewById(R.id.gallery_resume_progress);
@@ -406,7 +392,6 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
             readCta.setOnClickListener(v -> context.startReaderAtPage(hasBookmark ? resumePage : 1));
         }
 
-        // Bookmark tile live label & icon
         ImageView bmIcon = root.findViewById(R.id.action_bookmark_icon);
         TextView bmLabel = root.findViewById(R.id.action_bookmark_label);
         int accent = ThemeHelper.resolveColor(context, androidx.appcompat.R.attr.colorPrimary, context.getColor(R.color.colorPrimary));
@@ -423,7 +408,6 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
             bmLabel.setTextColor(hasBookmark ? accent : textSec);
         }
 
-        // Offline / Saved cue
         boolean savedLocally = gallery.isLocal() || directory != null;
         View offlineBadge = root.findViewById(R.id.gallery_offline_badge);
         if (offlineBadge != null) offlineBadge.setVisibility(savedLocally ? View.VISIBLE : View.GONE);
@@ -438,7 +422,6 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
             dlLabel.setTextColor(savedLocally ? accent : textSec);
         }
 
-        // Reading status pill + cover top accent bar
         View statusBar = root.findViewById(R.id.gallery_status_bar);
         View statusDot = root.findViewById(R.id.gallery_status_dot);
         TextView statusLabel = root.findViewById(R.id.gallery_status_label);
@@ -660,9 +643,6 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
         }
     }
 
-    // =========================================================================
-    // Related Galleries Preview Strip + Shaped "More Gallery" Button
-    // =========================================================================
 
     private void loadRelatedLayout(@NonNull ViewHolder holder) {
         final RecyclerView recyclerView = holder.master.findViewById(R.id.recycler);
@@ -677,7 +657,6 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
         }
         holder.master.setVisibility(View.VISIBLE);
 
-        // Style prominent shaped Fluent pill button: "More Gallery"
         View moreBtn = holder.master.findViewById(R.id.btn_more_gallery);
         TextView moreLabel = holder.master.findViewById(R.id.btn_more_gallery_label);
         ImageView moreIcon = holder.master.findViewById(R.id.btn_more_gallery_icon);
@@ -704,9 +683,6 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
         recyclerView.setAdapter(relatedAdapter);
     }
 
-    // =========================================================================
-    // Page Grid Items (1-col PhotoView & Multi-col Fluent Thumbnails)
-    // =========================================================================
 
     private void loadPageLayout(@NonNull ViewHolder holder) {
         final int pos = holder.getBindingAdapterPosition();
@@ -833,7 +809,6 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
             super(v);
             master = v.findViewById(R.id.master);
             pageNumber = v.findViewById(R.id.page_number);
-            // Preserves GalleryActivity RTL grid un-mirroring cleanly across header, pages, and related strip
             if (Global.useRtl()) v.setRotationY(180);
         }
     }

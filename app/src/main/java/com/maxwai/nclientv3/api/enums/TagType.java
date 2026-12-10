@@ -73,7 +73,6 @@ public class TagType implements Parcelable {
         return this.single;
     }
 
-    //start parcelable implementation
     @Override
     public int describeContents() {
         return 0;

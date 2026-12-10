@@ -56,7 +56,6 @@ public class PhotoViewAttacher implements View.OnTouchListener,
     private static final int VERTICAL_EDGE_BOTH = 2;
     private static final int SINGLE_TOUCH = 1;
     private final ImageView mImageView;
-    // These are set so we don't keep allocating them on the heap
     private final Matrix mBaseMatrix = new Matrix();
     private final Matrix mDrawMatrix = new Matrix();
     private final Matrix mSuppMatrix = new Matrix();
@@ -69,10 +68,8 @@ public class PhotoViewAttacher implements View.OnTouchListener,
     private float mMaxScale = DEFAULT_MAX_SCALE;
     private boolean mAllowParentInterceptOnEdge = true;
     private boolean mBlockParentIntercept = false;
-    // Gesture Detectors
     private GestureDetector mGestureDetector;
     private CustomGestureDetector mScaleDragDetector;
-    // Listeners
     private OnMatrixChangedListener mMatrixChangeListener;
     private OnPhotoTapListener mPhotoTapListener;
     private OnOutsidePhotoTapListener mOutsidePhotoTapListener;
@@ -95,7 +92,7 @@ public class PhotoViewAttacher implements View.OnTouchListener,
         @Override
         public void onDrag(float dx, float dy) {
             if (mScaleDragDetector.isScaling()) {
-                return; // Do not drag if we are already scaling
+                return;
             }
             if (mOnViewDragListener != null) {
                 mOnViewDragListener.onDrag(dx, dy);
@@ -164,11 +161,9 @@ public class PhotoViewAttacher implements View.OnTouchListener,
             return;
         }
         mBaseRotation = 0.0f;
-        // Create Gesture Detectors...
         mScaleDragDetector = new CustomGestureDetector(imageView.getContext(), onGestureListener);
         mGestureDetector = new GestureDetector(imageView.getContext(), new GestureDetector.SimpleOnGestureListener() {
 
-            // forward long click listener
             @Override
             public void onLongPress(@NonNull MotionEvent e) {
                 if (mLongClickListener != null) {
@@ -204,7 +199,6 @@ public class PhotoViewAttacher implements View.OnTouchListener,
                     mViewTapListener.onViewTap(mImageView, x, y);
                 }
                 if (displayRect != null) {
-                    // Check to see if the user tapped on the photo
                     if (displayRect.contains(x, y)) {
                         float xResult = (x - displayRect.left)
                             / displayRect.width();
@@ -237,14 +231,12 @@ public class PhotoViewAttacher implements View.OnTouchListener,
                         setScale(getMinimumScale(), x, y, true);
                     }
                 } catch (ArrayIndexOutOfBoundsException e) {
-                    // Can sometimes happen when getX() and getY() is called
                 }
                 return true;
             }
 
             @Override
             public boolean onDoubleTapEvent(@NonNull MotionEvent e) {
-                // Wait for the confirmed onDoubleTap() instead
                 return false;
             }
         });
@@ -344,7 +336,6 @@ public class PhotoViewAttacher implements View.OnTouchListener,
     @Override
     public void onLayoutChange(View v, int left, int top, int right, int bottom, int oldLeft, int oldTop, int
         oldRight, int oldBottom) {
-        // Update our base matrix, as the bounds have changed
         if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
             updateBaseMatrix(mImageView.getDrawable());
         }
@@ -357,19 +348,13 @@ public class PhotoViewAttacher implements View.OnTouchListener,
             switch (ev.getAction()) {
                 case MotionEvent.ACTION_DOWN:
                     ViewParent parent = v.getParent();
-                    // First, disable the Parent from intercepting the touch
-                    // event
                     if (parent != null) {
                         parent.requestDisallowInterceptTouchEvent(true);
                     }
-                    // If we're flinging, and the user presses down, cancel
-                    // fling
                     cancelFling();
                     break;
                 case MotionEvent.ACTION_CANCEL:
                 case MotionEvent.ACTION_UP:
-                    // If the user has zoomed less than min scale, zoom back
-                    // to min scale
                     if (getScale() < mMinScale) {
                         RectF rect = getDisplayRect();
                         if (rect != null) {
@@ -387,7 +372,6 @@ public class PhotoViewAttacher implements View.OnTouchListener,
                     }
                     break;
             }
-            // Try the Scale/Drag detector
             if (mScaleDragDetector != null) {
                 boolean wasScaling = mScaleDragDetector.isScaling();
                 boolean wasDragging = mScaleDragDetector.isDragging();
@@ -396,7 +380,6 @@ public class PhotoViewAttacher implements View.OnTouchListener,
                 boolean didntDrag = !wasDragging && !mScaleDragDetector.isDragging();
                 mBlockParentIntercept = didntScale && didntDrag;
             }
-            // Check to see if the user double tapped
             if (mGestureDetector != null && mGestureDetector.onTouchEvent(ev)) {
                 handled = true;
             }
@@ -453,7 +436,6 @@ public class PhotoViewAttacher implements View.OnTouchListener,
 
     public void setScale(float scale, float focalX, float focalY,
                          boolean animate) {
-        // Check to see if the scale is within bounds
 
         scale = Math.min(scale, mMaxScale);
         scale = Math.max(scale, mMinScale);
@@ -476,12 +458,6 @@ public class PhotoViewAttacher implements View.OnTouchListener,
     }
 
     public void update() {
-        // Deviation from upstream PhotoView: the base matrix maps the drawable onto the
-        // view, so it has to track the current drawable whether or not zoom is enabled.
-        // Upstream recomputed it only in the zoom-enabled branch, which left a recycled
-        // ImageView drawing a new image at the previous drawable's scale. PhotoView forces
-        // ScaleType.MATRIX, so nothing else corrects that. updateBaseMatrix ends in
-        // resetMatrix(), so the zoom-disabled path keeps the reset it had before.
         Drawable drawable = mImageView.getDrawable();
         if (drawable == null) {
             resetMatrix();
@@ -544,7 +520,6 @@ public class PhotoViewAttacher implements View.OnTouchListener,
 
     private void setImageViewMatrix(Matrix matrix) {
         mImageView.setImageMatrix(matrix);
-        // Call MatrixChangedListener if needed
         if (mMatrixChangeListener != null) {
             RectF displayRect = getDisplayRect(matrix);
             if (displayRect != null) {
@@ -615,7 +590,6 @@ public class PhotoViewAttacher implements View.OnTouchListener,
             RectF mTempSrc = new RectF(0, 0, drawableWidth, drawableHeight);
             RectF mTempDst = new RectF(0, 0, viewWidth, viewHeight);
             if ((int) mBaseRotation % 180 != 0) {
-                //noinspection SuspiciousNameCombination
                 mTempSrc = new RectF(0, 0, drawableHeight, drawableWidth);
             }
             switch (mScaleType) {
@@ -691,7 +665,6 @@ public class PhotoViewAttacher implements View.OnTouchListener,
         } else {
             mHorizontalScrollEdge = HORIZONTAL_EDGE_NONE;
         }
-        // Finally actually translate the matrix
         mSuppMatrix.postTranslate(deltaX, deltaY);
         return true;
     }
@@ -732,7 +705,6 @@ public class PhotoViewAttacher implements View.OnTouchListener,
             float scale = mZoomStart + t * (mZoomEnd - mZoomStart);
             float deltaScale = scale / getScale();
             onGestureListener.onScale(deltaScale, mFocalX, mFocalY);
-            // We haven't hit our target scale yet, so post ourselves again
             if (t < 1f) {
                 Compat.postOnAnimation(mImageView, this);
             }
@@ -782,7 +754,6 @@ public class PhotoViewAttacher implements View.OnTouchListener,
             }
             mCurrentX = startX;
             mCurrentY = startY;
-            // If we actually can move, fling the scroller
             if (startX != maxX || startY != maxY) {
                 mScroller.fling(startX, startY, velocityX, velocityY, minX,
                     maxX, minY, maxY, 0, 0);
@@ -792,7 +763,7 @@ public class PhotoViewAttacher implements View.OnTouchListener,
         @Override
         public void run() {
             if (mScroller.isFinished()) {
-                return; // remaining post that should not be handled
+                return;
             }
             if (mScroller.computeScrollOffset()) {
                 final int newX = mScroller.getCurrX();
@@ -801,7 +772,6 @@ public class PhotoViewAttacher implements View.OnTouchListener,
                 checkAndDisplayMatrix();
                 mCurrentX = newX;
                 mCurrentY = newY;
-                // Post On animation
                 Compat.postOnAnimation(mImageView, this);
             }
         }

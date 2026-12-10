@@ -44,17 +44,13 @@ public class TagFilterActivity extends GeneralActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        //Global.initActivity(this);
         setContentView(R.layout.activity_tag_filter);
 
-        //init toolbar
         Toolbar toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
         ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
         actionBar.setDisplayHomeAsUpEnabled(true);
 
-        // Create the adapter that will return a fragment for each of the three
-        // primary sections of the activity.
         TagTypePageAdapter mTagTypePageAdapter = new TagTypePageAdapter(this);
         mViewPager = findViewById(R.id.container);
         mViewPager.setAdapter(mTagTypePageAdapter);
@@ -144,7 +140,6 @@ public class TagFilterActivity extends GeneralActivity {
 
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
-        // Inflate the menu; this adds items to the action bar if it is present.
         getMenuInflater().inflate(R.menu.menu_tag_filter, menu);
         updateSortItem(menu.findItem(R.id.sort_by_name));
         searchView = (androidx.appcompat.widget.SearchView) menu.findItem(R.id.search).getActionView();
@@ -181,9 +176,6 @@ public class TagFilterActivity extends GeneralActivity {
 
     @Override
     public boolean onOptionsItemSelected(MenuItem item) {
-        // Handle action bar item clicks here. The action bar will
-        // automatically handle clicks on the Home/Up button, so long
-        // as you specify a parent activity in AndroidManifest.xml.
         int id = item.getItemId();
         TagTypePage page = getActualFragment();
         if (id == R.id.reset_tags) createDialog();

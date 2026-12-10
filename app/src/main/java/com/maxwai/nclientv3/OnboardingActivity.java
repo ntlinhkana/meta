@@ -90,14 +90,12 @@ public class OnboardingActivity extends GeneralActivity {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Runnable pendingTagSearch;
 
-    // Retained live selections across steps
     private SortType selectedSort;
     private Language selectedLanguage;
     private int selectedColumns;
     private int selectedScrollMode;
     private boolean selectedUseRtl;
 
-    // Live references to bound step views for smooth refreshes
     @Nullable
     private View accountPageRoot;
     @Nullable
@@ -117,7 +115,6 @@ public class OnboardingActivity extends GeneralActivity {
         setContentView(R.layout.activity_onboarding);
         launchedFromSettings = getIntent().getBooleanExtra(EXTRA_FROM_SETTINGS, false);
 
-        // Kick off tag sync immediately so Step 4 has rich search as early as possible
         ScrapeTags.startWork(this);
 
         selectedSort = Global.getDefaultSortType();
@@ -255,9 +252,6 @@ public class OnboardingActivity extends GeneralActivity {
         nextBtn.setText(step == TOTAL_STEPS - 1 ? R.string.meta_onboard_finish : R.string.meta_onboard_next);
     }
 
-    // =========================================================================
-    // Step 1: Account Login
-    // =========================================================================
 
     private void setupAccountPage(@NonNull View root) {
         accountPageRoot = root;
@@ -322,9 +316,6 @@ public class OnboardingActivity extends GeneralActivity {
         }
     }
 
-    // =========================================================================
-    // Step 2: Default Home Feed Sort
-    // =========================================================================
 
     private void setupSortPage(@NonNull View root) {
         ((TextView) root.findViewById(R.id.onboarding_page_title)).setText(R.string.meta_onboard_sort_title);
@@ -348,9 +339,6 @@ public class OnboardingActivity extends GeneralActivity {
         }
     }
 
-    // =========================================================================
-    // Step 3: Preferred Feed Language
-    // =========================================================================
 
     private void setupLanguagePage(@NonNull View root) {
         ((TextView) root.findViewById(R.id.onboarding_page_title)).setText(R.string.meta_onboard_lang_title);
@@ -404,9 +392,6 @@ public class OnboardingActivity extends GeneralActivity {
         return globe;
     }
 
-    // =========================================================================
-    // Step 4: Favorite & Avoided Tags (Background DB + Curated Starter Fallback)
-    // =========================================================================
 
     private void setupTagsPage(@NonNull View root) {
         tagRootContainer = root.findViewById(R.id.onboarding_tags_root);
@@ -443,7 +428,6 @@ public class OnboardingActivity extends GeneralActivity {
             List<Tag> result = new ArrayList<>();
             try {
                 if (query.isEmpty()) {
-                    // Hydrate curated starter tags with any persisted statuses + add already-filtered user tags
                     List<Tag> filtered = Queries.TagTable.getAllFiltered();
                     Map<Integer, Tag> merged = new LinkedHashMap<>();
                     for (Tag t : filtered) merged.put(t.getId(), t);
@@ -528,7 +512,6 @@ public class OnboardingActivity extends GeneralActivity {
             try {
                 TagV2.updateStatus(tag);
             } catch (Exception ignored) {
-                // Fallback state cycle if DB unavailable in an edge state
                 TagStatus cur = tag.getStatus();
                 tag.setStatus(cur == TagStatus.DEFAULT ? TagStatus.ACCEPTED
                     : (cur == TagStatus.ACCEPTED ? TagStatus.AVOIDED : TagStatus.DEFAULT));
@@ -592,9 +575,6 @@ public class OnboardingActivity extends GeneralActivity {
         tv.setBackground(bg);
     }
 
-    // =========================================================================
-    // Step 5: Gallery Detail Preview Grid Density (1..4 Columns)
-    // =========================================================================
 
     private void setupGridDensityPage(@NonNull View root) {
         ((TextView) root.findViewById(R.id.onboarding_page_title)).setText(R.string.meta_onboard_grid_title);
@@ -666,9 +646,6 @@ public class OnboardingActivity extends GeneralActivity {
         return box;
     }
 
-    // =========================================================================
-    // Step 6: Reading Mode + Animated Conditional LTR/RTL Reveal (Paged Only)
-    // =========================================================================
 
     private void setupReaderPage(@NonNull View root) {
         ViewGroup containerRoot = root.findViewById(R.id.onboarding_reader_container);
@@ -713,7 +690,6 @@ public class OnboardingActivity extends GeneralActivity {
             styleSelectableCard(card, mode == selectedScrollMode, false);
         }
 
-        // Direction choices (LTR vs RTL)
         OptionCardViews ltrCard = buildCompactDirectionCard(directionRow, getString(R.string.meta_onboard_ltr), getString(R.string.meta_onboard_ltr_sub), true);
         OptionCardViews rtlCard = buildCompactDirectionCard(directionRow, getString(R.string.meta_onboard_rtl), getString(R.string.meta_onboard_rtl_sub), false);
 
@@ -753,9 +729,6 @@ public class OnboardingActivity extends GeneralActivity {
         directionSection.setVisibility(targetVisibility);
     }
 
-    // =========================================================================
-    // Shared Fluent Option Card Builders
-    // =========================================================================
 
     private static final class OptionCardViews {
         final LinearLayout root;
@@ -923,9 +896,6 @@ public class OnboardingActivity extends GeneralActivity {
         card.root.setBackground(bg);
     }
 
-    // =========================================================================
-    // ViewPager2 6-Step Adapter
-    // =========================================================================
 
     private final class StepPagerAdapter extends RecyclerView.Adapter<StepPagerAdapter.StepHolder> {
         @Override

@@ -106,7 +106,7 @@ public class Queries {
             "`favorite_count` INT               NOT NULL, " +
             "`mediaId`        INT               NOT NULL, " +
             "`pages`          TEXT              NOT NULL," +
-            "`upload`         UNSIGNED BIG INT  NOT NULL," +//Date
+            "`upload`         UNSIGNED BIG INT  NOT NULL," +
             "`maxW`           INT               NOT NULL," +
             "`maxH`           INT               NOT NULL," +
             "`minW`           INT               NOT NULL," +
@@ -204,7 +204,6 @@ public class Queries {
             values.put(MAX_HEIGHT, gallery.getMaxSize().getHeight());
             values.put(MIN_WIDTH, gallery.getMinSize().getWidth());
             values.put(MIN_HEIGHT, gallery.getMinSize().getHeight());
-            //Insert gallery
             db.insertWithOnConflict(TABLE_NAME, null, values, gallery instanceof Gallery ? SQLiteDatabase.CONFLICT_REPLACE : SQLiteDatabase.CONFLICT_IGNORE);
             TagTable.insertTagsForGallery(data);
         }
@@ -220,7 +219,6 @@ public class Queries {
             values.put(TITLE_PRETTY, englishTitle.isEmpty() ? japaneseTitle : englishTitle);
             values.put(FAVORITE_COUNT, item.optInt("num_favorites", 0));
             values.put(MEDIAID, item.optInt("media_id", 0));
-            // Keep the same compact list item used by Home. Full detail replaces it on first open.
             values.put(PAGES, FAVORITE_SUMMARY_PREFIX + item);
             values.put(UPLOAD, 0);
             values.put(MAX_WIDTH, item.optInt("thumbnail_width", 0));
@@ -230,7 +228,6 @@ public class Queries {
             long inserted = db.insertWithOnConflict(
                 TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_IGNORE);
             if (inserted == -1) {
-                // Refresh summaries and migrate prior partial markers, but preserve full cached rows.
                 db.update(TABLE_NAME, values,
                     IDGALLERY + "=? AND (" + PAGES + " NOT LIKE ? OR " + PAGES + " LIKE ?)",
                     new String[]{Integer.toString(item.getInt("id")), "%/%",
@@ -344,28 +341,26 @@ public class Queries {
          * @param sortByName sort by name or by count
          */
         public static Cursor getFilterCursor(@NonNull String query, TagType type, boolean online, boolean sortByName) {
-            //create query
             StringBuilder sql = new StringBuilder("SELECT * FROM ").append(TABLE_NAME);
             sql.append(" WHERE ");
-            sql.append(COUNT).append(">=? ");                                        //min tag count
+            sql.append(COUNT).append(">=? ");
             if (!query.isEmpty())
-                sql.append("AND ").append(NAME).append(" LIKE ?");  //query if is used
+                sql.append("AND ").append(NAME).append(" LIKE ?");
             if (type != null)
-                sql.append("AND ").append(TYPE).append("=? ");            //type if is used
+                sql.append("AND ").append(TYPE).append("=? ");
             if (online)
-                sql.append("AND ").append(ONLINE).append("=1 ");              //retrieve only online tags
+                sql.append("AND ").append(ONLINE).append("=1 ");
             if (!online && type == null)
-                sql.append("AND ").append(STATUS).append("!=0 ");//retrieve only used tags
+                sql.append("AND ").append(STATUS).append("!=0 ");
 
-            sql.append("ORDER BY ");                                                 //sort first by name if provided, the for count
+            sql.append("ORDER BY ");
             if (!sortByName) sql.append(COUNT).append(" DESC,");
             sql.append(NAME).append(" ASC");
 
-            //create parameter list
             ArrayList<String> list = new ArrayList<>();
-            list.add("" + TagV2.getMinCount());               //minium tags (always provided)
-            if (!query.isEmpty()) list.add('%' + query + '%');    //query
-            if (type != null) list.add("" + type.getId());      //type of the tag
+            list.add("" + TagV2.getMinCount());
+            if (!query.isEmpty()) list.add('%' + query + '%');
+            if (type != null) list.add("" + type.getId());
             LogUtility.d("FILTER URL: " + sql + ", ARGS: " + list);
             return db.rawQuery(sql.toString(), list.toArray(new String[0]));
         }
@@ -589,8 +584,8 @@ public class Queries {
                 len = tags.getCount(t);
                 for (int i = 0; i < len; i++) {
                     tag = tags.getTag(t, i);
-                    TagTable.insert(tag);//Insert tag
-                    GalleryBridgeTable.insert(gallery.getId(), tag.getId());//Insert link
+                    TagTable.insert(tag);
+                    GalleryBridgeTable.insert(gallery.getId(), tag.getId());
                 }
             }
         }
@@ -712,7 +707,6 @@ public class Queries {
         }
 
         private static void cleanHistory() {
-            //noinspection StatementWithEmptyBody
             while (db.delete(TABLE_NAME, "(SELECT COUNT(*) FROM " + TABLE_NAME + ")>? AND " + TIME + "=(SELECT MIN(" + TIME + ") FROM " + TABLE_NAME + ")", new String[]{"" + Global.getMaxHistory()}) == 1)
                 ;
         }

@@ -41,7 +41,6 @@ public class RecentCommentAdapter extends RecyclerView.Adapter<RecentCommentAdap
         holder.galleryTitle.setText(comment.getGalleryTitle());
         holder.body.setText(comment.getBody());
         holder.date.setText(comment.getPostDate() == null ? "" : format.format(comment.getPostDate()));
-        // Tapping a comment opens the gallery it was posted on, as on the website.
         holder.master.setOnClickListener(v -> listener.onGalleryClick(comment.getGalleryId()));
     }
 

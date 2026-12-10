@@ -90,7 +90,6 @@ public class SettingsActivity extends GeneralActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         registerActivities();
-        //Global.initActivity(this);
         setContentView(R.layout.activity_settings);
 
         settingsType = SettingsActivity.Type.values()[getIntent().getIntExtra(
@@ -408,7 +407,6 @@ public class SettingsActivity extends GeneralActivity {
             int batchItemCount = 0;
             for (int j = 0; j < total; j++) {
                 int galleryId = galleryIds.get(j);
-                // Read title directly from DB to avoid triggering readPagePath()'s implicit API call
                 String galleryName = getGalleryTitle(galleryId);
                 boolean rateLimitedThisItem = false;
                 try {
@@ -446,7 +444,7 @@ public class SettingsActivity extends GeneralActivity {
                                     progressBar.setProgress(progressSnapshot);
                                 }
                             });
-                            j--; // retry same gallery after the wait
+                            j--;
                             batchItemCount = 0;
                         } else {
                             failed++;
@@ -472,7 +470,7 @@ public class SettingsActivity extends GeneralActivity {
                     LogUtility.e("Failed to refresh gallery " + galleryId + " (" + galleryName + "), will retry: " + e.getMessage(), e);
                 }
 
-                if (rateLimitedThisItem) continue; // skip progress update and delays — j was decremented
+                if (rateLimitedThisItem) continue;
 
                 final int finalItemProgress = j + 1;
                 handler.post(() -> {
@@ -482,10 +480,8 @@ public class SettingsActivity extends GeneralActivity {
                     }
                 });
 
-                // Small per-request delay to avoid burst-triggering rate limits
                 try { Thread.sleep(200); } catch (InterruptedException e) { LogUtility.e(e); }
 
-                // Inter-batch delay every batchSize items
                 batchItemCount++;
                 if (batchItemCount >= batchSize && j + 1 < total) {
                     batchItemCount = 0;
@@ -530,7 +526,6 @@ public class SettingsActivity extends GeneralActivity {
             int batchItemCount = 0;
             for (int j = 0; j < total; j++) {
                 int galleryId = galleryIds.get(j);
-                // Read title directly from DB to avoid triggering readPagePath()'s implicit API call
                 String galleryName = getGalleryTitle(galleryId);
                 boolean rateLimitedThisItem = false;
                 try {
@@ -568,7 +563,7 @@ public class SettingsActivity extends GeneralActivity {
                                     progressBar.setProgress(progressSnapshot);
                                 }
                             });
-                            j--; // retry same gallery after the wait
+                            j--;
                             batchItemCount = 0;
                         } else {
                             stillFailed++;
@@ -584,7 +579,7 @@ public class SettingsActivity extends GeneralActivity {
                     LogUtility.e("Retry failed for gallery " + galleryId + " (" + galleryName + "): " + e.getMessage(), e);
                 }
 
-                if (rateLimitedThisItem) continue; // skip progress update and delays — j was decremented
+                if (rateLimitedThisItem) continue;
 
                 final int finalItemProgress = j + 1;
                 handler.post(() -> {
@@ -594,10 +589,8 @@ public class SettingsActivity extends GeneralActivity {
                     }
                 });
 
-                // Small per-request delay to avoid burst-triggering rate limits
                 try { Thread.sleep(200); } catch (InterruptedException e) { LogUtility.e(e); }
 
-                // Inter-batch delay every batchSize items
                 batchItemCount++;
                 if (batchItemCount >= batchSize && j + 1 < total) {
                     batchItemCount = 0;
@@ -767,8 +760,6 @@ public class SettingsActivity extends GeneralActivity {
         }
 
         builder.setCancelable(false).show();
-        // NOTE: onComplete is intentionally NOT called here — it is called by the button
-        // handler above, after the user dismisses the dialog.
     }
 
     public void exportSettings() {

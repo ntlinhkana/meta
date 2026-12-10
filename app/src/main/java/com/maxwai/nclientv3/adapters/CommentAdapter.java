@@ -70,7 +70,6 @@ public class CommentAdapter extends RecyclerView.Adapter<CommentAdapter.ViewHold
         });
         holder.close.setVisibility(c.getPosterId() != userId ? View.GONE : View.VISIBLE);
         holder.user.setText(c.getUsername());
-        // Name and avatar both open the poster's profile, as on the website.
         View.OnClickListener openProfile = v -> com.maxwai.nclientv3.UserProfileActivity.start(
             context, c.getPosterId(), c.getPosterSlug(), c.getUsername());
         holder.user.setOnClickListener(openProfile);
@@ -100,10 +99,6 @@ public class CommentAdapter extends RecyclerView.Adapter<CommentAdapter.ViewHold
                     if (context instanceof com.maxwai.nclientv3.CommentActivity) {
                         ((com.maxwai.nclientv3.CommentActivity) context).removeComment(c.getId());
                     }
-                    // Locate the row by id on the UI thread rather than reusing the position this
-                    // holder was bound at: an insert from addComment shifts every later row, so
-                    // by the time the response lands that index can name a different comment.
-                    // Mutating the list here also keeps the write on the thread that reads it.
                     context.runOnUiThread(() -> {
                         int index = indexOfComment(c.getId());
                         if (index < 0) return;
@@ -113,7 +108,6 @@ public class CommentAdapter extends RecyclerView.Adapter<CommentAdapter.ViewHold
                 }
             }).setMethod("POST", AuthRequest.EMPTY_BODY).start();
         });
-        // Load circular poster avatar under FULL and THUMBNAIL policies with Monet monogram fallback
         ImageDownloadUtility.loadAvatar(context, c.getAvatarUrl(), c.getUsername(), holder.userImage);
     }
 

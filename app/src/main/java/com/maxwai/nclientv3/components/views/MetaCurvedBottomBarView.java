@@ -67,7 +67,6 @@ public class MetaCurvedBottomBarView extends View {
 
         float cx = w / 2f;
         float topY = strokePaint.getStrokeWidth() * 0.5f;
-        // Cradle dimensions tuned for a 52dp circular button protruding cleanly into a 58dp bar
         float shoulderHalf = 52f * density;
         float curveStartOffset = 40f * density;
         float innerOffset = 29f * density;

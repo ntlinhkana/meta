@@ -145,7 +145,6 @@ public class ZoomActivity extends GeneralActivity {
         final int page = Objects.requireNonNull(getIntent().getExtras()).getInt(getPackageName() + ".PAGE", 1) - 1;
         directory = gallery.getGalleryFolder();
 
-        // Top overlay toolbar: Line 1 = title, Line 2 = precomputed Creator (Artist -> Group -> "Jane Doe")
         topOverlay = findViewById(R.id.zoom_top_overlay);
         bottomOverlay = findViewById(R.id.master_layout);
         cornerPillContainer = findViewById(R.id.corner_pill_container);
@@ -156,7 +155,6 @@ public class ZoomActivity extends GeneralActivity {
         actionBar.setDisplayHomeAsUpEnabled(true);
         actionBar.setDisplayShowTitleEnabled(true);
         actionBar.setTitle(gallery.getTitle());
-        // Precomputed once in O(1) — never shows reading mode text
         String creatorSubtitle = GalleryTagClassifier.resolveCreator(GalleryCardBinder.extractTags(gallery));
         actionBar.setSubtitle(creatorSubtitle);
         Global.setTint(this, toolbar.getNavigationIcon());
@@ -310,7 +308,6 @@ public class ZoomActivity extends GeneralActivity {
             }
         });
 
-        // Load initial bookmarked page off the UI thread
         final int galleryId = gallery.getId();
         if (galleryId > 0) {
             dbExecutor.execute(() -> {

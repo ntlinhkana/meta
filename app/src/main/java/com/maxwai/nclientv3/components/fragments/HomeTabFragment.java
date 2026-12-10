@@ -92,8 +92,6 @@ public class HomeTabFragment extends Fragment {
 
         refresher.setOnRefreshListener(() -> loadFromNetwork(1, true));
 
-        // Determine active sort: reuse retained ViewModel sort across theme toggles;
-        // use configured Default Home Sort on cold launch.
         if (viewModel.getHomeSortType() != null) {
             activeSort = viewModel.getHomeSortType();
         } else {
@@ -276,7 +274,6 @@ public class HomeTabFragment extends Fragment {
         List<GenericGallery> cached = viewModel.getHomeGalleries();
         adapter.restartDataset(cached);
         showPageSwitcher(viewModel.getHomePage(), viewModel.getHomePageCount());
-        // Prepare an unstarted standby inspector so infinite scroll / refresh knows current state
         inspector = InspectorV3.basicInspector(requireContext(), viewModel.getHomePage(), null);
         refresher.setRefreshing(false);
         inspecting = false;
@@ -401,7 +398,6 @@ public class HomeTabFragment extends Fragment {
     @Override
     public void onDestroyView() {
         saveScrollPosition();
-        // Cancel stale callbacks from touching views after recreation (e.g., Dark/Light toggle)
         if (viewModel != null) {
             viewModel.invalidateHomeRequests();
         }

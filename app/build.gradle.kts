@@ -36,8 +36,6 @@ android {
     compileSdk = 36
     defaultConfig {
         applicationId = "com.meta.reader"
-        // Format: MmPPbb
-        // M: Major, m: minor, P: Patch, b: build
         versionCode =
             "%d%d%02d%02d".format(majorVersion, minorVersion, patchVersion, buildVersion).toInt()
         versionName = version
@@ -92,10 +90,6 @@ android {
     }
     bundle {
         language {
-            // Specifies that the app bundle should not support
-            // configuration APKs for language resources. These
-            // resources are instead packaged with each base and
-            // dynamic feature APK.
             @Suppress("UnstableApiUsage")
             enableSplit = false
         }
@@ -111,9 +105,6 @@ android {
     }
     testOptions {
         unitTests {
-            // Android framework calls return defaults rather than throwing "Stub!". Tests here
-            // should stick to logic that does not touch the framework at all; this only keeps an
-            // incidental call from failing a test that is really about something else.
             isReturnDefaultValues = true
         }
     }

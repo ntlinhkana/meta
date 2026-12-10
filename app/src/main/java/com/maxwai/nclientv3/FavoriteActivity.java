@@ -91,7 +91,6 @@ public class FavoriteActivity extends BaseActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        //Global.initActivity(this);
 
         setContentView(R.layout.app_bar_main);
         Toolbar toolbar = findViewById(R.id.toolbar);
@@ -137,9 +136,6 @@ public class FavoriteActivity extends BaseActivity {
             }
         });
 
-        // Subscribe unconditionally: a sync started by an earlier instance of this screen may
-        // still be running, and only a subscriber gets its completion - and with it the reload
-        // that makes the newly synced favorites appear.
         FavoriteSyncManager.addListener(syncListener);
         if (FavoriteSyncManager.isRunning()) syncRunning = true;
     }
@@ -260,9 +256,6 @@ public class FavoriteActivity extends BaseActivity {
             Toast.makeText(this, R.string.favorite_sync_login_required, Toast.LENGTH_LONG).show();
             return;
         }
-        // A sync may already be in flight, started either by this screen or before it existed.
-        // Either way this instance is subscribed, so show what it is doing rather than leaving
-        // the tap looking like it did nothing.
         if (syncRunning || FavoriteSyncManager.isRunning()) {
             showSyncProgressDialog();
             return;
@@ -272,8 +265,6 @@ public class FavoriteActivity extends BaseActivity {
         syncRunning = true;
         if (syncItem != null) syncItem.setEnabled(false);
         refresher.setRefreshing(true);
-        // Losing the race with a sync started elsewhere is not a failure: this screen is already
-        // subscribed to that run, so keep the syncing UI and let its callbacks drive it.
         if (!FavoriteSyncManager.sync(this)) showSyncProgressDialog();
     }
 

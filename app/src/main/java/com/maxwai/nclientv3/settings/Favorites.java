@@ -96,11 +96,6 @@ public class Favorites {
             @Override
             public void onResponse(@NonNull Call call, @NonNull Response response) {
                 try (response) {
-                    // An expired session used to land in the generic failure branch below, which
-                    // wrote nothing anywhere: the toggle sprang back and the user simply could not
-                    // favorite anything, with no indication why. Save it locally instead - the
-                    // request was refused, but the user's intent is still perfectly expressible on
-                    // this device, and the next sync after signing in pushes it up.
                     if (response.code() == 401 || response.code() == 403) {
                         LogUtility.d("Favorite refused with HTTP " + response.code()
                             + "; saving locally");

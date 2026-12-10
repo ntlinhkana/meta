@@ -22,7 +22,6 @@ import java.util.List;
 public class MainHostViewModel extends ViewModel {
     private MetaBottomNavController.Tab activeTab = MetaBottomNavController.Tab.HOME;
 
-    // Home feed retained state
     private final List<GenericGallery> homeGalleries = new ArrayList<>();
     private boolean homeLoaded = false;
     @Nullable
@@ -33,13 +32,11 @@ public class MainHostViewModel extends ViewModel {
     private int homeScrollOffset = 0;
     private int homeRequestGeneration = 0;
 
-    // Downloaded tab retained state
     private final List<LocalGallery> cachedLocalGalleries = new ArrayList<>();
     @Nullable
     private File cachedLocalFolder = null;
     private boolean localLoaded = false;
 
-    // Favorite tab retained state
     private int favoritePage = 1;
     private boolean favoriteSortByTitle = false;
     @NonNull
@@ -143,7 +140,6 @@ public class MainHostViewModel extends ViewModel {
         homeRequestGeneration++;
     }
 
-    // Downloaded tab cache
     public boolean isLocalLoaded(@Nullable File folder) {
         return localLoaded && cachedLocalFolder != null && cachedLocalFolder.equals(folder);
     }
@@ -164,7 +160,6 @@ public class MainHostViewModel extends ViewModel {
         localLoaded = false;
     }
 
-    // Favorite tab state
     public int getFavoritePage() {
         return favoritePage;
     }

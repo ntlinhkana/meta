@@ -302,7 +302,6 @@ public class Gallery extends GenericGallery {
     }
 
     public void jsonWrite(Writer ww) throws IOException {
-        //images aren't saved
         JsonWriter writer = new JsonWriter(ww);
         writer.beginObject();
         writer.name("id").value(getId());

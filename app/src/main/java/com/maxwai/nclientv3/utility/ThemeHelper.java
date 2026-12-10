@@ -99,7 +99,6 @@ public final class ThemeHelper {
 
         String targetTheme;
         if (currentlyDark) {
-            // Remember whether the user preferred dark or true OLED black
             prefs.edit().putString(PREF_LAST_DARK_THEME, blackVal.equals(current) ? blackVal : darkVal).apply();
             targetTheme = lightVal;
         } else {
@@ -138,10 +137,6 @@ public final class ThemeHelper {
             activity.overridePendingTransition(0, 0);
         }
 
-        // On API 31+, UiModeManager#setApplicationNightMode triggers a single OS config-change
-        // recreation whenever night mode flips; calling recreate() immediately on top of that
-        // causes a double-recreate flash. Only force recreate immediately when staying in the
-        // same night mode (Dark <-> OLED Black) or below API 31, with a short safety fallback.
         if (wasDark == willBeDark || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             activity.recreate();
         } else {
@@ -285,7 +280,6 @@ public final class ThemeHelper {
         int tertiary = resolveColor(context, com.google.android.material.R.attr.colorTertiary,
             context.getColor(R.color.meta_tertiary));
 
-        // Harmonize stops so they never look garish even with high-contrast wallpapers
         int startColor = primary;
         int endColor = ColorUtils.blendARGB(primary, tertiary, 0.58f);
         if (startColor == endColor) {
@@ -328,10 +322,8 @@ public final class ThemeHelper {
         boolean switcherVisible = pageSwitcher != null && pageSwitcher.getVisibility() == View.VISIBLE;
         int bottomDp;
         if (hasBottomBar) {
-            // Bottom bar = 58dp; PageSwitcher = 44dp at 68dp bottom margin (top edge 112dp)
             bottomDp = switcherVisible ? 124 : 72;
         } else {
-            // Sub-screen without bottom bar; PageSwitcher = 44dp at 12dp bottom margin (top edge 56dp)
             bottomDp = switcherVisible ? 68 : 16;
         }
         recycler.setPadding(

@@ -166,7 +166,6 @@ public class Global {
         List<File> files = getUsableFolders(context);
         String path = context.getSharedPreferences("Settings", Context.MODE_PRIVATE).getString(context.getString(R.string.preference_key_save_path), Objects.requireNonNull(getDefaultFileParent(context)));
         File ROOTFOLDER = new File(path);
-        //in case the permission is removed
         if (!files.contains(ROOTFOLDER) && !isExternalStorageManager())
             ROOTFOLDER = new File(Objects.requireNonNull(getDefaultFileParent(context)));
         MAINFOLDER = new File(ROOTFOLDER, MAINFOLDER_NAME);
@@ -204,7 +203,7 @@ public class Global {
 
     private static void initGallerySize() {
         galleryHeight = screenSize.y / 2;
-        galleryWidth = (galleryHeight * 3) / 4;//the ratio is 3:4
+        galleryWidth = (galleryHeight * 3) / 4;
     }
 
     public static int getGalleryHeight() {
@@ -557,7 +556,6 @@ public class Global {
         );
 
         try {
-            //noinspection ResultOfMethodCallIgnored
             new File(Global.MAINFOLDER, ".nomedia").createNewFile();
         } catch (IOException e) {
             LogUtility.e("Couldn't create nomedia file", e);
@@ -617,7 +615,6 @@ public class Global {
         NotificationChannel channel1 = new NotificationChannel(CHANNEL_ID1, context.getString(R.string.channel1_name), NotificationManager.IMPORTANCE_DEFAULT);
         NotificationChannel channel2 = new NotificationChannel(CHANNEL_ID2, context.getString(R.string.channel2_name), NotificationManager.IMPORTANCE_DEFAULT);
         NotificationChannel channel3 = new NotificationChannel(CHANNEL_ID3, context.getString(R.string.channel3_name), NotificationManager.IMPORTANCE_DEFAULT);
-        // Low importance: a sync runs for minutes, so it should stay silent in the shade.
         NotificationChannel channel4 = new NotificationChannel(CHANNEL_ID4, context.getString(R.string.channel4_name), NotificationManager.IMPORTANCE_LOW);
         channel1.setDescription(context.getString(R.string.channel1_description));
         channel2.setDescription(context.getString(R.string.channel2_description));
@@ -644,7 +641,7 @@ public class Global {
 
     public static boolean hasStoragePermission(Context context) {
         if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            return true; //We don't check permission on Android 13
+            return true;
         } else {
             return ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
         }
@@ -660,7 +657,7 @@ public class Global {
             fh.seek(length - 2);
             byte[] eoi = new byte[2];
             fh.read(eoi);
-            return eoi[0] != (byte) 0xFF || eoi[1] != (byte) 0xD9; // FF D9
+            return eoi[0] != (byte) 0xFF || eoi[1] != (byte) 0xD9;
         } catch (IOException e) {
             LogUtility.e(e.getMessage(), e);
         }
@@ -712,7 +709,6 @@ public class Global {
             if (files == null) return;
             for (File x : files) recursiveDelete(x);
         }
-        //noinspection ResultOfMethodCallIgnored
         file.delete();
     }
 

@@ -41,8 +41,6 @@ public class VersionChecker {
 
     public VersionChecker(AppCompatActivity context, final boolean silent) {
         this.context = context;
-        // Meta uses an isolated applicationId (com.meta.reader) and must not offer
-        // incompatible upstream NClientV3 release APKs over itself.
         if (!UPSTREAM_UPDATES_ENABLED) {
             if (!silent && context != null && !context.isFinishing()) {
                 context.runOnUiThread(() ->
@@ -139,7 +137,6 @@ public class VersionChecker {
                             continue;
                         }
                         release.downloadUrl = getDownloadUrl(jr);
-                        //noinspection ConstantValue
                         if ((BuildConfig.FLAVOR.equals("pre28") && !release.downloadUrl.contains("pre28")) ||
                             (BuildConfig.FLAVOR.equals("post28") && release.downloadUrl.contains("pre28")))
                             release.downloadUrl = null;
@@ -174,10 +171,10 @@ public class VersionChecker {
         boolean beta = release.beta;
         if (finalBody == null) return;
         finalBody = finalBody
-            .replace("\r\n", "\n")//Remove ugly newline
-            .replace("NClientV3 " + latestVersion, "")//remove version header
-            .replaceAll("(\\s*\n\\s*)+", "\n")//remove multiple newline
-            .replaceAll("\\(.*\\)", "").trim();//remove things between ()
+            .replace("\r\n", "\n")
+            .replace("NClientV3 " + latestVersion, "")
+            .replaceAll("(\\s*\n\\s*)+", "\n")
+            .replaceAll("\\(.*\\)", "").trim();
         LogUtility.d("Evaluated: " + finalBody);
         LogUtility.d("Creating dialog");
         MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(context);
@@ -206,7 +203,6 @@ public class VersionChecker {
                 installApp(f);
                 return;
             }
-            //noinspection ResultOfMethodCallIgnored
             f.delete();
         }
         if (downloadUrl == null) return;
@@ -223,9 +219,7 @@ public class VersionChecker {
                 if (Global.UPDATEFOLDER == null) {
                     Global.initStorage(context);
                 }
-                //noinspection ResultOfMethodCallIgnored
                 Global.UPDATEFOLDER.mkdirs();
-                //noinspection ResultOfMethodCallIgnored
                 f.createNewFile();
                 try (FileOutputStream stream = new FileOutputStream(f);
                      InputStream stream1 = response.body().byteStream()) {
@@ -257,7 +251,6 @@ public class VersionChecker {
 
 
     public static class GitHubRelease {
-        // regex to get version in the form: MM.mm.pp(-suffix)
         private final static String regex = "(\\d+)\\.(\\d+)\\.(\\d+)(?:-((?:pre|rc)\\d))?";
         String versionCode, body, downloadUrl;
         boolean beta;
@@ -300,21 +293,15 @@ public class VersionChecker {
                     return true;
                 }
             }
-            // At this point only the suffix may be different
 
             if (curSuffix == null && newSuffix == null) {
                 return false;
-            } else if (curSuffix == null) { // newSuffix != null
-                // our current version doesn't have a suffix but the newest has one.
-                // as suffixes are only for pre release, we have a newer version
+            } else if (curSuffix == null) {
                 return false;
-            } else if (newSuffix == null) { // curSuffix != null
-                // our current version has a suffix but the newest has none.
-                // as suffixes are only for pre release, there is a newer version
+            } else if (newSuffix == null) {
                 return true;
             }
 
-            // Hierarchy of pre release: preX -> rcX
             if (curSuffix.startsWith("pre") && newSuffix.startsWith("rc")) {
                 return true;
             } else if (curSuffix.startsWith("rc") && newSuffix.startsWith("pre")) {

@@ -30,7 +30,7 @@ public class RandomLoader {
             galleries.add(gallery);
             ImageDownloadUtility.preloadImage(activity, gallery.getCover());
             if (galleryHasBeenRequested)
-                requestGallery();//requestGallery will call loadRandomGallery
+                requestGallery();
             else if (galleries.size() < MAXLOADED) loadRandomGallery();
         }
     };

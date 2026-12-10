@@ -149,8 +149,6 @@ public class WebtoonAdapter extends RecyclerView.Adapter<WebtoonAdapter.ViewHold
         if (position < 0 || position >= getItemCount()) return;
         RequestBuilder<Drawable> request = loadPage(position);
         if (request == null) return;
-        // Must mirror the decode options in loadImage, or the cache key will not match.
-        // LOW keeps prefetching from outranking the page the user is actually looking at.
         request.apply(new RequestOptions()
                 .override(Target.SIZE_ORIGINAL)
                 .fitCenter())

@@ -79,9 +79,8 @@ class Importer {
         JsonReader reader = new JsonReader(new InputStreamReader(stream));
         reader.beginObject();
 
-        // Accumulated across tables — both sets are needed before we can filter
-        Set<Integer> oldFormatGalleryIds = new HashSet<>(); // Gallery rows whose pages lack '/' (need API refresh)
-        Set<Integer> favoriteGalleryIds = new HashSet<>();  // IDs present in the Favorite table
+        Set<Integer> oldFormatGalleryIds = new HashSet<>();
+        Set<Integer> favoriteGalleryIds = new HashSet<>();
         int favoriteCount = 0;
         int totalRowsImported = 0;
 
@@ -107,15 +106,11 @@ class Importer {
                             reader.nextNull();
                             break;
                         case NUMBER:
-                            //there are no doubles in the DB
                             values.put(fieldName, reader.nextLong());
                             break;
                         case STRING:
                             String strVal = reader.nextString();
                             values.put(fieldName, strVal);
-                            // Old-format Gallery pages: "37;webp;webp;37;webp;" has ';' but no '/'.
-                            // New-format pages:         "23;/cover.webp;/1.webp;…" has both.
-                            // Same check as GalleryData.readPagePath().
                             if (Queries.GalleryTable.TABLE_NAME.equals(tableName)
                                     && "pages".equals(fieldName)
                                     && strVal.contains(";") && !strVal.contains("/")) {
@@ -167,7 +162,6 @@ class Importer {
             }
         }
 
-        //avoid rate limits by only updating favorites
         oldFormatGalleryIds.retainAll(favoriteGalleryIds);
         LogUtility.i("importDB: " + oldFormatGalleryIds.size() + " old-format favorited galleries need API refresh");
         if (listener != null && !oldFormatGalleryIds.isEmpty()) {

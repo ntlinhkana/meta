@@ -78,7 +78,6 @@ public class GalleryDownloaderManager {
         Intent notifyIntent = new Intent(context, GalleryActivity.class);
         notifyIntent.putExtra(context.getPackageName() + ".GALLERY", downloaderV2.localGallery());
         notifyIntent.putExtra(context.getPackageName() + ".ISLOCAL", true);
-        // Create the PendingIntent
 
         PendingIntent notifyPendingIntent;
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
@@ -98,8 +97,6 @@ public class GalleryDownloaderManager {
     }
 
     private void endNotification() {
-        //notification=new NotificationCompat.Builder(context.getApplicationContext(), Global.CHANNEL_ID1);
-        //notification.setOnlyAlertOnce(true).setSmallIcon(R.drawable.ic_check).setAutoCancel(true);
         hidePercentage();
         if (downloaderV2.getStatus() != GalleryDownloaderV2.Status.CANCELED) {
             notification.setSmallIcon(R.drawable.ic_check);

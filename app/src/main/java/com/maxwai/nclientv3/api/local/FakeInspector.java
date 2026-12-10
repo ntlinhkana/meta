@@ -80,7 +80,6 @@ public class FakeInspector extends ThreadAsyncTask<LocalAdapter.LocalHost, Local
         if (!this.folder.exists()) return host;
         publishProgress(host);
         File parent = this.folder;
-        //noinspection ResultOfMethodCallIgnored
         parent.mkdirs();
         File[] files = parent.listFiles();
         if (files == null) return host;

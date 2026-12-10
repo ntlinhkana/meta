@@ -121,7 +121,6 @@ public class FavoriteTabFragment extends Fragment implements FavoriteAdapter.Fav
         recycler.setAdapter(adapter);
         Global.applyFastScroller(recycler);
 
-        // Favorite tab has no floating Search FAB, so center PageSwitcher symmetrically
         if (pageSwitcher.getLayoutParams() instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) {
             androidx.constraintlayout.widget.ConstraintLayout.LayoutParams lp =
                 (androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) pageSwitcher.getLayoutParams();

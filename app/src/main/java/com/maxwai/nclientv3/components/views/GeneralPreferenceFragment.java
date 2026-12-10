@@ -224,11 +224,9 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
 
         String[] languagesEntry = new String[localeList.size() + 1];
         String[] languagesNames = new String[localeList.size() + 1];
-        // System language
         languagesEntry[0] = getString(R.string.key_default_value);
         languagesNames[0] = Character.toUpperCase(getString(R.string.system_default).charAt(0))
             + getString(R.string.system_default).substring(1);
-        // Other languages
         for (int i = 0; i < localeList.size(); i++) {
             Locale locale = Objects.requireNonNull(localeList.get(i));
             languagesEntry[i + 1] = locale.toLanguageTag();
@@ -247,7 +245,6 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
 
         fillRoba();
 
-        // Library & Discovery Hub items (formerly in NavigationDrawer)
         {
             Preference hubTags = findPreference("meta_hub_tags");
             if (hubTags != null) {
@@ -273,7 +270,6 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
             }
         }
 
-        // Browsing & Feed: Default Home Sort + Feed Language Filter
         {
             ListPreference defaultSortPref = findPreference(getString(R.string.preference_key_default_sort_type));
             if (defaultSortPref != null) {
@@ -341,7 +337,6 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
             }
         }
 
-        // Ensure browsing / display preferences notify Home feed on return
         for (int resId : new int[]{
             R.string.preference_key_title_type,
             R.string.preference_key_show_titles,
@@ -481,7 +476,6 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
         {
             Preference enableBeta = Objects.requireNonNull(findPreference(getString(R.string.preference_key_enable_beta)));
             enableBeta.setOnPreferenceChangeListener((preference, newValue) -> {
-                //Instant update to allow search for updates
                 Global.setEnableBeta((Boolean) newValue);
                 return true;
             });
@@ -496,7 +490,6 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
                             case BiometricManager.BIOMETRIC_SUCCESS:
                                 break;
                             case BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED:
-                                // Prompts the user to create credentials that your app accepts.
                                 final Intent enrollIntent = new Intent(Settings.ACTION_BIOMETRIC_ENROLL);
                                 enrollIntent.putExtra(Settings.EXTRA_BIOMETRIC_AUTHENTICATORS_ALLOWED,
                                     BIOMETRIC_WEAK | DEVICE_CREDENTIAL);
@@ -526,7 +519,6 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
             initStoragePaths(savePath);
         }
         {
-            //clear cache if pressed
             double cacheSize = Global.recursiveSize(act.getCacheDir()) / ((double) (1 << 20));
             Preference cache = Objects.requireNonNull(findPreference(getString(R.string.preference_key_cache)));
             cache.setSummary(getString(R.string.cache_size_formatted, cacheSize));

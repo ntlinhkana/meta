@@ -1,4 +1,3 @@
-// Top-level build file where you can add configuration options common to all sub-projects/modules.
 
 buildscript {
     repositories {
@@ -23,7 +22,6 @@ allprojects {
     }
     gradle.projectsEvaluated {
         tasks.withType<JavaCompile>().configureEach {
-            // options.compilerArgs.add("-Xlint:deprecation")
             options.compilerArgs.add("-Xlint:unchecked")
             options.compilerArgs.add("-Werror")
         }

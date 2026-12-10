@@ -162,7 +162,7 @@ public class FavoriteAdapter extends RecyclerView.Adapter<GenericAdapter.ViewHol
         }
         Gallery g = Queries.GalleryTable.cursorToGallery(activity, cursor);
         galleries[position] = g;
-        if (g.getGalleryData().hasUpdatedInfo()) { // TODO: to be removed in next major version
+        if (g.getGalleryData().hasUpdatedInfo()) {
             if (g.getGalleryData().isDeleted()) {
                 LogUtility.w("Deleting Gallery " + g.getTitle() + " with id " + g.getId() + " since not available anymore");
                 Queries.GalleryTable.delete(g.getId());
@@ -305,12 +305,6 @@ public class FavoriteAdapter extends RecyclerView.Adapter<GenericAdapter.ViewHol
                 LogUtility.d(lastQuery + "LASTQERY");
                 force = false;
                 Cursor c = Queries.FavoriteTable.getAllFavoriteGalleriesCursor(lastQuery, sortByTitle, perPage, (host.getActualPage() - 1) * perPage);
-                // Snapshot and diff here, on the worker thread. Infinite scroll asks for every
-                // row at once, so on a large library this is thousands of rows' worth of column
-                // reads and string building - long enough to be a visible stall if it ran in
-                // publishResults. The new cursor is not published yet, so this thread owns it;
-                // the old side is compared through rowSnapshots rather than the live cursor,
-                // which the UI thread is still binding from.
                 List<RowSnapshot> oldRows = rowSnapshots;
                 List<RowSnapshot> newRows = snapshotRows(c);
                 DiffUtil.DiffResult diff = DiffUtil.calculateDiff(new DiffUtil.Callback() {

@@ -38,7 +38,7 @@ public class CrashApplication extends Application {
     public static void setDarkLightTheme(String theme, Context ctx) {
         String[] availableThemes = ctx.getResources().getStringArray(R.array.theme_data);
         ContextCompat.getMainExecutor(ctx).execute(() ->
-            AppCompatDelegate.setDefaultNightMode(theme.equals(availableThemes[0]) ? // light
+            AppCompatDelegate.setDefaultNightMode(theme.equals(availableThemes[0]) ?
                 AppCompatDelegate.MODE_NIGHT_NO :
                 AppCompatDelegate.MODE_NIGHT_YES));
     }
@@ -49,7 +49,6 @@ public class CrashApplication extends Application {
         DynamicColors.applyToActivitiesIfAvailable(this);
         AppCompatDelegate.setCompatVectorFromResourcesEnabled(true);
         Global.initStorage(this);
-        //noinspection resource
         Database.setDatabase(new DatabaseHelper(getApplicationContext()).getWritableDatabase());
         String version = Global.getLastVersion(this);
         SharedPreferences preferences = getSharedPreferences("Settings", 0);
@@ -81,7 +80,6 @@ public class CrashApplication extends Application {
     private void removeOldUpdates() {
         if (!Global.hasStoragePermission(this)) return;
         Global.recursiveDelete(Global.UPDATEFOLDER);
-        //noinspection ResultOfMethodCallIgnored
         Global.UPDATEFOLDER.mkdir();
     }
 

@@ -112,11 +112,8 @@ public final class FavoriteSyncManager {
         new Thread(() -> {
             int notificationId = NotificationSettings.getNotificationId();
             NotificationCompat.Builder notification = buildNotification(app);
-            // Show it before the first request, so a slow account fetch is not dead air.
             NotificationSettings.notify(app, notificationId, notification.build());
             try {
-                // Mirror every callback into the notification, so progress stays visible after
-                // the user leaves the Favorites screen.
                 runSync(app, new Listener() {
                     @Override
                     public void onProgress(boolean writing, int completed, int total) {
@@ -254,11 +251,6 @@ public final class FavoriteSyncManager {
 
             Plan plan = plan(remoteIds, localIdsOldestFirst, baseline, hasBaseline);
 
-            // Refresh stored metadata for everything the server still knows about. Only entries
-            // that are new to this device get a sort time: they are ordered by remote position so
-            // SQLite reproduces the API's newest-first order. Galleries the user already had keep
-            // the time they were originally favorited, otherwise every sync would rewrite the
-            // whole list into whatever order the server happens to report.
             Set<Integer> deletingRemote = new HashSet<>(plan.toDeleteRemote);
             int position = 0;
             long newestRemoteTime = System.currentTimeMillis();
@@ -282,12 +274,8 @@ public final class FavoriteSyncManager {
                     throw new IOException("Favorites are disabled server-side");
                 if (outcome == WriteOutcome.EXPIRED)
                     throw new IOException("Session expired mid-sync");
-                // Deliberately does not touch the sort time. Pushing an existing local favorite
-                // to the account is reconciliation, not re-favoriting it, so it should stay where
-                // the user left it - otherwise the list visibly reshuffles one row per request.
                 tally.recordUpload(outcome);
                 if (outcome == WriteOutcome.GONE) {
-                    // The gallery no longer exists upstream; drop it rather than retry forever.
                     Queries.FavoriteTable.removeFavorite(id);
                     localIds.remove(id);
                 }
@@ -309,15 +297,9 @@ public final class FavoriteSyncManager {
                 localIds.remove(id);
             }
 
-            // The reconciled set is what both sides should now hold. localIds already tracks every
-            // local change made above - downloads aside - including galleries dropped because they
-            // 404'd, which must not survive into the baseline as ids neither side holds.
             Set<Integer> reconciled = new HashSet<>(localIds);
             reconciled.addAll(plan.toDownload);
 
-            // Only advance the baseline when nothing failed. A baseline recorded over a partial
-            // run would describe a state neither side is in, and the next sync would read those
-            // gaps as deletions.
             if (tally.failed == 0) {
                 Queries.FavoriteSyncBaselineTable.replaceBaseline(reconciled);
                 markBaselineReady(context);
@@ -349,7 +331,6 @@ public final class FavoriteSyncManager {
         Set<Integer> localIds = new HashSet<>(localIdsOldestFirst);
         for (int id : remoteIds) {
             if (localIds.contains(id)) continue;
-            // Known to the baseline but gone locally means it was unfavorited in the app.
             if (hasBaseline && baseline.contains(id)) plan.toDeleteRemote.add(id);
             else plan.toDownload.add(id);
         }
@@ -407,11 +388,7 @@ public final class FavoriteSyncManager {
             .method(favorite ? "POST" : "DELETE", RequestBody.EMPTY).build();
         try (Response response = executeWithRateLimit(context, request)) {
             if (response.code() == 404) return WriteOutcome.GONE;
-            // 503 means the allow_favorites feature flag is off server-side; retrying every
-            // remaining gallery would just burn the rate limit for nothing.
             if (response.code() == 503) return WriteOutcome.DISABLED;
-            // The credential is dead - ApiAuthInterceptor has already cleared it - so every
-            // remaining write in this run would be rejected the same way.
             if (response.code() == 401 || response.code() == 403) return WriteOutcome.EXPIRED;
             if (!response.isSuccessful() || response.body() == null) return WriteOutcome.FAILED;
             boolean favorited = new JSONObject(response.body().string())
@@ -421,8 +398,6 @@ public final class FavoriteSyncManager {
             LogUtility.e("Favorite write failed for " + galleryId, e);
             return WriteOutcome.FAILED;
         } finally {
-            // Space out writes even on failure, so a rejected burst does not turn into a
-            // tighter burst of retries.
             Thread.sleep(WRITE_SPACING_MS);
         }
     }
@@ -493,8 +468,6 @@ public final class FavoriteSyncManager {
          */
         void recordUpload(WriteOutcome outcome) {
             if (outcome == WriteOutcome.OK) uploaded++;
-                // Gone upstream: dropping it locally *is* the resolution, so it must not hold the
-                // baseline back the way a genuine failure does.
             else if (outcome == WriteOutcome.GONE) dropped++;
             else failed++;
         }

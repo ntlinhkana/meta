@@ -100,10 +100,8 @@ public class ZoomFragment extends Fragment {
         ZoomActivity activity = (ZoomActivity) getActivity();
         assert getArguments() != null;
         assert activity != null;
-        //find views
         photoView = rootView.findViewById(R.id.image);
         retryButton = rootView.findViewById(R.id.imageView);
-        //read arguments
         String str = getArguments().getString("URL");
         url = str == null ? null : Uri.parse(str);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

@@ -40,7 +40,6 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         insertLanguageTags();
         insertCategoryTags();
         insertDefaultStatus();
-        //Queries.DebugDatabase.dumpDatabase(db);
     }
 
     private void createAllTables(SQLiteDatabase db) {
@@ -57,7 +56,6 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         db.execSQL(Queries.FavoriteSyncBaselineTable.CREATE_TABLE);
 
     }
-    // TODO: 28/10/20 Add search history to DB instead of shared
 
     private void insertCategoryTags() {
         Tag[] types = {
@@ -94,8 +92,6 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         if (oldVersion <= 10) db.execSQL(Queries.ResumeTable.CREATE_TABLE);
         if (oldVersion <= 11) updateFavoriteTable(db);
         if (oldVersion <= 12) addStatusTables(db);
-        // Left empty: existing users have no baseline, so their next sync unions as before
-        // and records the baseline that later syncs merge against.
         if (oldVersion <= 14) db.execSQL(Queries.FavoriteSyncBaselineTable.CREATE_TABLE);
 
     }
@@ -129,7 +125,6 @@ public class DatabaseHelper extends SQLiteOpenHelper {
      */
     @SuppressLint("Range")
     private int[] getAllFavoriteIndex() {
-        //noinspection deprecation
         try (Cursor c = Queries.GalleryTable.getAllFavoriteCursorDeprecated()) {
             int[] favorites = new int[c.getCount()];
             int i = 0;

@@ -46,8 +46,6 @@ public class Exporter {
         SQLiteDatabase db = Database.getDatabase();
         if (db == null)
             throw new IOException("Can't export Database, don't have database connection yet");
-        // Do NOT use try-with-resources here: closing JsonWriter would close the
-        // underlying ZipOutputStream, causing "Stream closed" on the next closeEntry().
         JsonWriter writer = new JsonWriter(new OutputStreamWriter(stream));
         writer.beginObject();
         for (String s : SCHEMAS) {

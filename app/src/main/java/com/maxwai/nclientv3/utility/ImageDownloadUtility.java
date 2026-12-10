@@ -84,7 +84,6 @@ public class ImageDownloadUtility {
             imageDownloadQueue.put(gallery, new LinkedList<>());
             newGallery = true;
         }
-        //noinspection DataFlowIssue
         imageDownloadQueue.get(gallery).add(() -> {
             LogUtility.d("Requested url glide: " + url.get());
             RequestManager glide = GlideX.with(context);
@@ -97,10 +96,6 @@ public class ImageDownloadUtility {
                 .addListener(new RequestListener<>() {
                     @Override
                     public boolean onLoadFailed(@Nullable GlideException e, @Nullable Object model, @NonNull Target<Drawable> target, boolean isFirstResource) {
-                        // Must drain too. The queue is held back until the first request for a
-                        // gallery reports its extension, and a failure never reports one - so
-                        // without this a single bad first image leaves every later page of that
-                        // gallery queued forever, with nothing to retry or time it out.
                         drainQueue(context, gallery);
                         return false;
                     }
@@ -122,15 +117,11 @@ public class ImageDownloadUtility {
                 });
         });
         if (newGallery) {
-            //noinspection DataFlowIssue
             imageDownloadQueue.get(gallery).remove(0).run();
         } else if (priority) {
-            //noinspection DataFlowIssue
             imageDownloadQueue.get(gallery).remove(imageDownloadQueue.get(gallery).size() - 1).run();
         } else if (gallery == null || gallery.getGalleryData().getCheckedExt()) {
-            //noinspection DataFlowIssue
             while (!imageDownloadQueue.get(gallery).isEmpty())
-                //noinspection DataFlowIssue
                 imageDownloadQueue.get(gallery).remove(0).run();
         }
     }
@@ -148,8 +139,6 @@ public class ImageDownloadUtility {
             List<Runnable> queue = imageDownloadQueue.get(gallery);
             if (queue == null) return;
             while (!queue.isEmpty()) queue.remove(0).run();
-            // Two-argument remove: a drained runnable may have queued fresh work under a new list
-            // for this same key, and that must not be dropped along with the old one.
             imageDownloadQueue.remove(gallery, queue);
         });
     }

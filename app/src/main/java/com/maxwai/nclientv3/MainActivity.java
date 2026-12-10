@@ -81,13 +81,11 @@ public class MainActivity extends BaseActivity {
 
     private static boolean firstTime = true;
 
-    // Single-Activity Fragment Host state (NORMAL mode)
     private boolean isHostMode = false;
     private MainHostViewModel hostViewModel;
     private MetaBottomNavController bottomNavController;
     private int idOpenedGallery = -1;
 
-    // Secondary pushed sub-screen state (SEARCH / TAG / BOOKMARK / ID modes)
     public ListAdapter adapter;
     private InspectorV3 inspector = null;
     private ModeType modeType = ModeType.UNKNOWN;
@@ -159,9 +157,6 @@ public class MainActivity extends BaseActivity {
         return data == null || data.getPathSegments().isEmpty();
     }
 
-    // =========================================================================
-    // Single-Activity 4-Tab Fragment Host (Stationary Bottom Bar + hide/show)
-    // =========================================================================
 
     private void setupSingleActivityHost(@NonNull Intent intent, boolean openFavoriteTab) {
         setContentView(R.layout.activity_main_host);
@@ -321,9 +316,6 @@ public class MainActivity extends BaseActivity {
         }
     }
 
-    // =========================================================================
-    // Secondary Pushed Sub-Screen Mode (Search Results / Tag Feed / Deep Links)
-    // =========================================================================
 
     private void setupSubScreenMode(@NonNull Intent intent) {
         setContentView(R.layout.activity_main);
@@ -347,7 +339,6 @@ public class MainActivity extends BaseActivity {
         Global.setTint(this, toolbar.getNavigationIcon());
         toolbar.setNavigationOnClickListener(v -> finish());
 
-        // Hide bottom bar completely on pushed sub-screens
         View bottomDock = findViewById(R.id.meta_bottom_dock_root);
         if (bottomDock != null) bottomDock.setVisibility(View.GONE);
         if (recycler != null) {
@@ -727,7 +718,6 @@ public class MainActivity extends BaseActivity {
     public void onConfigurationChanged(@NonNull Configuration newConfig) {
         boolean landscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE;
         if (isHostMode) {
-            // Do not call BaseActivity#changeLayout because host root has no direct recycler
             super.onConfigurationChanged(newConfig);
             FragmentManager fm = getSupportFragmentManager();
             Fragment h = fm.findFragmentByTag(TAG_HOME);

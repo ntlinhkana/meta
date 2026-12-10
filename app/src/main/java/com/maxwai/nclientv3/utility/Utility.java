@@ -180,7 +180,6 @@ public class Utility {
     private static void saveImage(@NonNull Bitmap bitmap, @NonNull File output) {
         try {
             if (!output.exists())
-                //noinspection ResultOfMethodCallIgnored
                 output.createNewFile();
             try (FileOutputStream ostream = new FileOutputStream(output)) {
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 95, ostream);

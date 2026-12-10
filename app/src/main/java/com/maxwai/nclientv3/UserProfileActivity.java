@@ -82,7 +82,6 @@ public class UserProfileActivity extends GeneralActivity {
         actionBar.setTitle(R.string.user_profile);
 
         findViews();
-        // Show what the comment already told us so the screen is not blank while loading.
         if (initialName != null) username.setText(initialName);
 
         recentFavorites.setLayoutManager(

@@ -121,10 +121,8 @@ public class CreatePdfOrZip extends Worker {
                 NotificationSettings.notify(getApplicationContext(), notId, notification.build());
                 try {
                     File finalPath = Global.PDFFOLDER;
-                    //noinspection ResultOfMethodCallIgnored
                     finalPath.mkdirs();
                     finalPath = new File(finalPath, gallery.getTitle() + ".pdf");
-                    //noinspection ResultOfMethodCallIgnored
                     finalPath.createNewFile();
                     LogUtility.d("Generating PDF at: " + finalPath);
                     try (FileOutputStream out = new FileOutputStream(finalPath)) {
@@ -149,7 +147,6 @@ public class CreatePdfOrZip extends Worker {
             }
         } else {
             try {
-                //noinspection ResultOfMethodCallIgnored
                 Global.ZIPFOLDER.mkdirs();
                 File file = new File(Global.ZIPFOLDER, gallery.getTitle() + ".zip");
                 FileOutputStream o = new FileOutputStream(file);
@@ -213,7 +210,7 @@ public class CreatePdfOrZip extends Worker {
 
             notification.setContentIntent(PendingIntent.getActivity(getApplicationContext(), 0, i, PendingIntent.FLAG_IMMUTABLE));
             LogUtility.d(apkURI.toString());
-        } catch (IllegalArgumentException ignore) {//sometimes the uri isn't available
+        } catch (IllegalArgumentException ignore) {
 
         }
     }

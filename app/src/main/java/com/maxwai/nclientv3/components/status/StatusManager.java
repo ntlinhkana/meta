@@ -35,7 +35,6 @@ public class StatusManager {
         List<String> st = new ArrayList<>(statusMap.keySet());
         st.sort(String::compareToIgnoreCase);
         st.remove(DEFAULT_STATUS);
-        //st.add(0,DEFAULT_STATUS);
         return st;
     }
 

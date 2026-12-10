@@ -65,7 +65,6 @@ public abstract class GenericAdapter<T extends GenericGallery> extends RecyclerV
                 if (results != null && results.values instanceof List) {
                     for (Object tmp : (List<?>) results.values) {
                         try {
-                            //noinspection unused
                             T _tmp = (T) tmp;
                         } catch (ClassCastException ignored) {
                             return;

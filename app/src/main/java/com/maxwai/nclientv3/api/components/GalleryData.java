@@ -137,7 +137,7 @@ public class GalleryData implements Parcelable {
      *  If the refresh already finished, the callback is invoked immediately. */
     public void setOnRefreshed(Runnable r) {
         if (changedInfo) {
-            r.run(); // thread already done, fire now
+            r.run();
         } else {
             onRefreshed = r;
         }
@@ -364,7 +364,6 @@ public class GalleryData implements Parcelable {
         String[] parts = path.split(";");
         if (parts[1].startsWith("http")) {
             changedInfo = true;
-            // Rows written by older versions hold absolute numbered-host URLs.
             cover = new Page(ImageType.COVER, Uri.parse(Utility.normalizeImageHost(parts[1])));
             thumbnail = new Page(ImageType.THUMBNAIL, Uri.parse(Utility.normalizeImageHost(parts[2])));
             int absolutePage = 0;
@@ -386,8 +385,6 @@ public class GalleryData implements Parcelable {
             readPagePathNew(path);
             return;
         }
-        // Old-format entry: refresh runs in background so the main thread is not blocked.
-        // Skip if the FavoriteActivity queue is already handling this gallery.
         if (queuedForRefresh.contains(id)) return;
         new Thread(() -> {
             String detailUrl = Utility.getBaseUrl() + "api/v2/galleries/" + id;

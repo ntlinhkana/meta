@@ -59,8 +59,6 @@ public class Login {
         clearWebViewCookies();
         if (applicationContext != null) {
             AuthStore.clearUserToken(applicationContext);
-            // A baseline describes one account's library; keeping it across a logout would let
-            // the next account's first sync read the previous account's favorites as deletions.
             FavoriteSyncManager.resetBaseline(applicationContext);
         }
     }
@@ -90,8 +88,6 @@ public class Login {
         if (!hasCookie(LOGIN_COOKIE) && AuthStore.getUserToken(context) == null) return false;
         LogUtility.d("Session rejected upstream; clearing stored credentials");
         removeCookie(LOGIN_COOKIE);
-        // removeCookie empties the in-memory cache wholesale; clearSession reloads what is still
-        // persisted, so unrelated cookies survive the removal.
         ((CustomCookieJar) Global.client.cookieJar()).clearSession();
         AuthStore.clearUserToken(context);
         updateUser(null);
@@ -251,8 +247,6 @@ public class Login {
 
     public static void updateUser(User user) {
         Login.user = user;
-        // Every profile fetch funnels through here, whoever started it, so this is the one
-        // place that can reliably tell the UI the profile finally arrived.
         for (UserListener listener : userListeners) listener.onUserChanged(user);
     }
 

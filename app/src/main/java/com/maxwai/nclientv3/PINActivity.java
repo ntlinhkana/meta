@@ -25,7 +25,6 @@ public class PINActivity extends GeneralActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        //Global.initActivity(this);
         setContentView(R.layout.activity_pin);
         preferences = getSharedPreferences("Settings", 0);
         if (!hasPin()) {

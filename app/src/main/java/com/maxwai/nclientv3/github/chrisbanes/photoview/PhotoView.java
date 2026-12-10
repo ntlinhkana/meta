@@ -50,10 +50,7 @@ public class PhotoView extends AppCompatImageView {
 
     private void init() {
         attacher = new PhotoViewAttacher(this);
-        //We always pose as a Matrix scale type, though we can change to another scale type
-        //via the attacher
         super.setScaleType(ScaleType.MATRIX);
-        //apply the previously applied scale type
         if (pendingScaleType != null) {
             setScaleType(pendingScaleType);
             pendingScaleType = null;
@@ -103,7 +100,6 @@ public class PhotoView extends AppCompatImageView {
     @Override
     public void setImageDrawable(Drawable drawable) {
         super.setImageDrawable(drawable);
-        // setImageBitmap calls through to this method
         if (attacher != null) {
             attacher.update();
         }

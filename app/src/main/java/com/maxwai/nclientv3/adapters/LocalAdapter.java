@@ -100,7 +100,6 @@ public class LocalAdapter extends MultichoiceAdapter<Object, LocalAdapter.ViewHo
         if (o1 == o2) return 0;
         boolean b1 = o1 instanceof LocalGallery;
         boolean b2 = o2 instanceof LocalGallery;
-        //downloading manga are newer
         long d1 = b1 ? ((LocalGallery) o1).getDirectory().lastModified() : Long.MAX_VALUE;
         long d2 = b2 ? ((LocalGallery) o2).getDirectory().lastModified() : Long.MAX_VALUE;
         if (d1 != d2) return Long.compare(d1, d2);
@@ -317,7 +316,6 @@ public class LocalAdapter extends MultichoiceAdapter<Object, LocalAdapter.ViewHo
                 return comparatorByArtist;
             case GROUP:
                 return comparatorByGroup;
-            //case SIZE:return comparatorBySize;
         }
         return comparatorByName;
     }
@@ -413,7 +411,6 @@ public class LocalAdapter extends MultichoiceAdapter<Object, LocalAdapter.ViewHo
 
     private void bindDownload(@NonNull final ViewHolder holder, int position, GalleryDownloaderV2 downloader) {
         int percentage = downloader.getPercentage();
-        //if (!downloader.hasData())return;
         ImageDownloadUtility.loadImage(context, downloader.getThumbnail(), holder.imgView);
         holder.title.setText(downloader.getPathTitle());
         holder.cancelButton.setOnClickListener(v -> removeDownloader(downloader));
@@ -617,10 +614,8 @@ public class LocalAdapter extends MultichoiceAdapter<Object, LocalAdapter.ViewHo
 
         ViewHolder(View v) {
             super(v);
-            //Both
             imgView = v.findViewById(R.id.image);
             title = v.findViewById(R.id.title);
-            //Local
             pages = v.findViewById(R.id.pages);
             layout = v.findViewById(R.id.master_layout);
             flag = v.findViewById(R.id.flag);
@@ -631,7 +626,6 @@ public class LocalAdapter extends MultichoiceAdapter<Object, LocalAdapter.ViewHo
             metaRow = v.findViewById(R.id.meta_row);
             statusBar = v.findViewById(R.id.status_bar);
             metaBody = v.findViewById(R.id.meta_body);
-            //Downloader
             progress = itemView.findViewById(R.id.progress);
             progressBar = itemView.findViewById(R.id.progressBar);
             playButton = itemView.findViewById(R.id.playButton);

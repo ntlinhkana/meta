@@ -107,7 +107,6 @@ public class RandomFavoriteActivity extends GeneralActivity {
             if (c != null && c.getCount() > 0) {
                 c.moveToFirst();
                 try {
-                    // Check for old-format pages before constructing Gallery to avoid readPagePath's implicit thread
                     int pagesIndex = c.getColumnIndex(Queries.GalleryTable.PAGES);
                     String pagesStr = pagesIndex >= 0 ? c.getString(pagesIndex) : null;
                     boolean isSummary = pagesStr != null
@@ -150,7 +149,6 @@ public class RandomFavoriteActivity extends GeneralActivity {
 
                     Gallery g = Queries.GalleryTable.cursorToGallery(RandomFavoriteActivity.this, c);
                     runOnUiThread(() -> loadGallery(g));
-                    // If readPagePath started a background thread (old-format fallback), reload UI when it finishes
                     g.getGalleryData().setOnRefreshed(() -> {
                         Queries.GalleryTable.insert(g);
                         runOnUiThread(() -> loadGallery(g));

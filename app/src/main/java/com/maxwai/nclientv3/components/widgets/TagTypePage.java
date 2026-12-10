@@ -32,7 +32,7 @@ public class TagTypePage extends Fragment {
     private static int getTag(int page) {
         switch (page) {
             case 0:
-                return TagType.UNKNOWN.getId();//tags with status
+                return TagType.UNKNOWN.getId();
             case 1:
                 return TagType.TAG.getId();
             case 2:
@@ -44,7 +44,7 @@ public class TagTypePage extends Fragment {
             case 5:
                 return TagType.GROUP.getId();
             case 6:
-                return TagType.CATEGORY.getId();//online blacklisted tags
+                return TagType.CATEGORY.getId();
         }
         return -1;
     }

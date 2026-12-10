@@ -190,7 +190,7 @@ public class TagsAdapter extends RecyclerView.Adapter<TagsAdapter.ViewHolder> im
             switch (s) {
                 case DEFAULT:
                     img.setImageDrawable(null);
-                    break;//ImageDownloadUtility.loadImage(R.drawable.ic_void,img); break;
+                    break;
                 case ACCEPTED:
                     ImageDownloadUtility.loadImage(R.drawable.ic_check, img);
                     Global.setTint(context, img.getDrawable());

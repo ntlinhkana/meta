@@ -38,7 +38,6 @@ public class FavoriteSyncManagerTest {
         return FavoriteSyncManager.plan(remote, local, baseline, true);
     }
 
-    // The branch table from the FavoriteSyncManager class comment, one case per row.
 
     @Test
     public void addedOnBothSidesIsLeftAlone() {
@@ -116,7 +115,6 @@ public class FavoriteSyncManagerTest {
 
     @Test
     public void baselineIsIgnoredEntirelyWithoutOne() {
-        // Same inputs as goneFromLocalButInBaselineIsDeletedRemotely, minus the baseline flag.
         Plan plan = FavoriteSyncManager.plan(ids(1), list(), ids(1), false);
         assertEquals(list(1), plan.toDownload);
         assertTrue(plan.toDeleteRemote.isEmpty());

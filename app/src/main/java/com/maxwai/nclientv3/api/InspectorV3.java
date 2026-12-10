@@ -172,7 +172,6 @@ public class InspectorV3 extends Thread implements Parcelable {
                     break;
                 case 1:
                     inspector.requestType = ApiRequestType.BYTAG;
-                    //else by search for the negative tag
                     if (inspector.getTag().getStatus() != TagStatus.AVOIDED)
                         break;
                 default:
@@ -235,7 +234,6 @@ public class InspectorV3 extends Thread implements Parcelable {
     }
 
     public String getSearchTitle() {
-        //triggered only when in searchMode
         if (!query.isEmpty()) return query;
         return url.replace(Utility.getBaseUrl() + "api/v2/search?query=", "").replace('+', ' ');
     }
@@ -304,7 +302,6 @@ public class InspectorV3 extends Thread implements Parcelable {
                     builder.append(URLEncoder.encode(tt.toQueryTag(), Charset.defaultCharset()));
                 } else {
                     try {
-                        //noinspection CharsetObjectCanBeUsed
                         builder.append(URLEncoder.encode(tt.toQueryTag(), Charset.defaultCharset().name()));
                     } catch (UnsupportedEncodingException e) {
                         LogUtility.wtf("This should not happen since we used the default charset", e);
@@ -394,7 +391,6 @@ public class InspectorV3 extends Thread implements Parcelable {
         JSONObject v2 = new JSONObject(jsonResponse);
         if (v2.has("error")) return;
 
-        // Random endpoint returns only {"id": N} — fetch full gallery detail
         if (!v2.has("title") && v2.has("id")) {
             int galleryId = v2.getInt("id");
             String detailUrl = Utility.getBaseUrl() + "api/v2/galleries/" + galleryId + "?include=related,favorite";
@@ -405,7 +401,6 @@ public class InspectorV3 extends Thread implements Parcelable {
             }
         }
 
-        // Handle related galleries
         List<SimpleGallery> relatedList = new ArrayList<>();
         JSONArray relatedArr = v2.optJSONArray("related");
         if (relatedArr != null) {

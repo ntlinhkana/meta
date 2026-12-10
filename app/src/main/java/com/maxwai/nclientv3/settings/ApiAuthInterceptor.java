@@ -30,9 +30,6 @@ public class ApiAuthInterceptor implements Interceptor {
         Request request = chain.request();
         if (logRequests)
             LogUtility.d("Requested url: " + request.url());
-        // The host check is not redundant with the path check: this client is shared with
-        // unrelated destinations, and a path prefix alone would hand the user's token to any of
-        // them that happened to serve /api/v2/.
         if (request.header("Authorization") != null
             || !Utility.isSiteHost(request.url().host())
             || !request.url().encodedPath().startsWith("/api/v2/")) {
@@ -68,10 +65,6 @@ public class ApiAuthInterceptor implements Interceptor {
                 AuthStore.setApiKeyValidation(context, true);
             }
         } else if (rejected) {
-            // A user token the server no longer accepts. Clearing it here rather than at each
-            // call site is what stops the app from looping on a dead session: every later
-            // Login.canAccessAuthenticatedApi check then reports the truth, and callers take
-            // their offline path instead of failing the same way forever.
             Login.onSessionExpired(context);
         }
         return response;

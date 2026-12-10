@@ -29,7 +29,6 @@ public class UserProfile {
     public UserProfile(JsonReader reader) throws IOException {
         reader.beginObject();
         while (reader.hasNext()) {
-            // Several fields are declared nullable; skip them rather than crash on a null token.
             if (reader.peek() == JsonToken.NULL) {
                 reader.nextName();
                 reader.nextNull();

@@ -53,7 +53,6 @@ public class CommentActivity extends BaseActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        //Global.initActivity(this);
         setContentView(R.layout.activity_comment);
         Toolbar toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
@@ -177,7 +176,6 @@ public class CommentActivity extends BaseActivity {
              JsonWriter json = new JsonWriter(writer)) {
             json.beginObject();
             json.name("body").value(text);
-            // TODO: this now needs pow and captcha
             json.endObject();
             return writer.toString();
         } catch (IOException ignore) {

@@ -97,10 +97,8 @@ public class SimpleGallery extends GenericGallery {
         } catch (NumberFormatException e) {
             mediaId = 0;
         }
-        // Title: v2 list items use english_title/japanese_title directly
         String englishTitle = json.optString("english_title", "");
         String japaneseTitle = json.optString("japanese_title", "");
-        // But v2 detail/related items may use a title object
         JSONObject titleObj = json.optJSONObject("title");
         String title;
         if (titleObj != null) {
@@ -112,7 +110,6 @@ public class SimpleGallery extends GenericGallery {
             title = !englishTitle.isEmpty() ? englishTitle : japaneseTitle;
         }
         String thumbPath = json.optString("thumbnail", "");
-        // Tags: v2 list items only have tag_ids, look them up from local DB
         JSONArray tagIdsArr = json.optJSONArray("tag_ids");
         TagList tags;
         Language language = Language.UNKNOWN;
@@ -125,7 +122,6 @@ public class SimpleGallery extends GenericGallery {
             tags = Queries.TagTable.getTagsFromListOfInt(sb.toString());
             language = Gallery.loadLanguage(tags);
         } else {
-            // v2 detail related items may have full tag objects
             JSONArray tagsArray = json.optJSONArray("tags");
             if (tagsArray != null && tagsArray.length() > 0) {
                 StringBuilder sb = new StringBuilder();
@@ -265,7 +261,6 @@ public class SimpleGallery extends GenericGallery {
         dest.writeInt(mediaId);
         dest.writeString(thumbnail.toString());
         dest.writeByte((byte) language.ordinal());
-        //TAGS AREN'T WRITTEN
     }
 
     public Uri getThumbnail() {

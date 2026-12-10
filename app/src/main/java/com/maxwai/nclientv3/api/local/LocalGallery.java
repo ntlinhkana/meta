@@ -62,8 +62,6 @@ public class LocalGallery extends GenericGallery {
             if (galleryData.getId() == SpecialTagIds.INVALID_ID)
                 galleryData.setId(getId());
         }
-        //Start search pages
-        //Find page with max number
         if (folder != null)
             galleryData.setPageInfo(folder);
         valid = folder != null && folder.getPageCount() > 0;

@@ -21,7 +21,6 @@ public class CustomLinearLayoutManager extends LinearLayoutManager {
         try {
             super.onLayoutChildren(recycler, state);
         } catch (IndexOutOfBoundsException e) {
-            // Suppress known RecyclerView inconsistency crash during rapid data changes
             android.util.Log.e("CustomLLM", "onLayoutChildren inconsistency: " + e.getMessage());
         }
     }

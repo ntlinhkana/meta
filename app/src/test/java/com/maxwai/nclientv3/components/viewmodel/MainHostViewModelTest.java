@@ -43,7 +43,6 @@ public class MainHostViewModelTest {
         int gen1 = vm.nextHomeRequestGeneration();
         assertEquals(gen1, vm.getHomeRequestGeneration());
 
-        // Simulated theme toggle / view teardown invalidates pending callbacks
         vm.invalidateHomeRequests();
         assertNotEquals(gen1, vm.getHomeRequestGeneration());
 

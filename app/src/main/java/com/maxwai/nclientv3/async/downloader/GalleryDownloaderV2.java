@@ -70,11 +70,11 @@ public class GalleryDownloaderV2 {
     }
 
     private static boolean usableFolder(File file, int id) {
-        if (!file.exists()) return true;//folder not exists
-        if (new File(file, "." + id).exists()) return true;//same id
+        if (!file.exists()) return true;
+        if (new File(file, "." + id).exists()) return true;
         File[] files = file.listFiles((dir, name) -> ID_FILE.matcher(name).matches());
-        if (files != null && files.length > 0) return false;//has id but not equal
-        LocalGallery localGallery = new LocalGallery(file);//read id from metadata
+        if (files != null && files.length > 0) return false;
+        LocalGallery localGallery = new LocalGallery(file);
         return localGallery.getId() == id;
     }
 
@@ -266,7 +266,6 @@ public class GalleryDownloaderV2 {
             if (r.code() != 200) {
                 return false;
             }
-            //noinspection DataFlowIssue
             long expectedSize = Integer.parseInt(r.header("Content-Length", "-1"));
             long len = r.body().contentLength();
             if (len < 0 || expectedSize != len) {
@@ -274,7 +273,6 @@ public class GalleryDownloaderV2 {
             }
             long written = Utility.writeStreamToFile(r.body().byteStream(), filePath);
             if (written != len) {
-                //noinspection ResultOfMethodCallIgnored
                 filePath.delete();
                 return false;
             }
@@ -327,7 +325,6 @@ public class GalleryDownloaderV2 {
 
     private void createIdFile() throws IOException {
         File idFile = new File(folder, "." + id);
-        //noinspection ResultOfMethodCallIgnored
         idFile.createNewFile();
     }
 

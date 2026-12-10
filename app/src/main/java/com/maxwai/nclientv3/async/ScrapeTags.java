@@ -120,7 +120,6 @@ public class ScrapeTags extends Worker {
     }
 
     private boolean enoughDayPassed(Date nowTime, Date lastTime) {
-        //first start or never completed
         if (nowTime.getTime() == lastTime.getTime()) return true;
         int daysBetween = 0;
         Calendar now = Calendar.getInstance(), last = Calendar.getInstance();

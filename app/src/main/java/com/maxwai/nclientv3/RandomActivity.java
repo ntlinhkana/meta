@@ -37,12 +37,10 @@ public class RandomActivity extends GeneralActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        //Global.initActivity(this);
         setContentView(R.layout.activity_random);
         loader = new RandomLoader(this);
 
 
-        //init components id
         Toolbar toolbar = findViewById(R.id.toolbar);
         FloatingActionButton shuffle = findViewById(R.id.shuffle);
         ImageButton share = findViewById(R.id.share);
@@ -53,7 +51,6 @@ public class RandomActivity extends GeneralActivity {
         title = findViewById(R.id.title);
         page = findViewById(R.id.pages);
 
-        //init toolbar
         setSupportActionBar(toolbar);
         ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
         actionBar.setDisplayHomeAsUpEnabled(true);
