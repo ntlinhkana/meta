@@ -15,9 +15,9 @@ import androidx.annotation.Nullable;
 import androidx.core.graphics.ColorUtils;
 import androidx.core.widget.ImageViewCompat;
 
+import com.maxwai.nclientv3.GalleryActivity;
 import com.maxwai.nclientv3.MainActivity;
 import com.maxwai.nclientv3.R;
-import com.maxwai.nclientv3.RandomActivity;
 import com.maxwai.nclientv3.SearchActivity;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.utility.FluentMotion;
@@ -138,8 +138,8 @@ public final class MetaBottomNavController {
             }
             FluentMotion.attachPressScale(randomFab, 0.93f);
             randomFab.setOnClickListener(v -> {
-                activity.startActivity(new Intent(activity, RandomActivity.class));
-                FluentMotion.applyChildOpenTransition(activity);
+                activity.startActivity(GalleryActivity.createRandomIntent(activity));
+                FluentMotion.applyGalleryOpenTransition(activity);
             });
         }
 

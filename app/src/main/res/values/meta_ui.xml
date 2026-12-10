@@ -203,4 +203,9 @@
     <string name="meta_saved_image_saf_fallback">Folder access revoked — saved to %s</string>
     <string name="meta_onboard_save_title">Saved images folder</string>
     <string name="meta_onboard_save_sub">Choose where saved manga pages go. Public Gallery makes images instantly visible in Messenger, Discord, and Photos.</string>
+
+    <!-- Direct Random-to-Detail Flow -->
+    <string name="meta_random_loading">Finding a random gallery…</string>
+    <string name="meta_random_shuffle">Next random gallery</string>
+    <string name="meta_random_failed">Unable to load a random gallery. Check your connection and retry.</string>
 </resources>

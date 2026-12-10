@@ -1,8 +1,10 @@
 package com.maxwai.nclientv3;
 
 import android.Manifest;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -10,13 +12,17 @@ import android.os.Bundle;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckedTextView;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
@@ -24,14 +30,17 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.app.ActionBar;
 import androidx.appcompat.widget.Toolbar;
 import androidx.core.content.FileProvider;
+import androidx.core.widget.ImageViewCompat;
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.transition.AutoTransition;
 import androidx.transition.TransitionManager;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.snackbar.Snackbar;
 import com.maxwai.nclientv3.adapters.GalleryAdapter;
 import com.maxwai.nclientv3.api.InspectorV3;
+import com.maxwai.nclientv3.api.RandomGalleryPool;
 import com.maxwai.nclientv3.api.SimpleGallery;
 import com.maxwai.nclientv3.api.components.Gallery;
 import com.maxwai.nclientv3.api.components.GenericGallery;
@@ -50,6 +59,8 @@ import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.Login;
 import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.LogUtility;
+import com.maxwai.nclientv3.utility.ScrollFabVisibilityController;
+import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
 
 import java.io.File;
@@ -60,6 +71,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import okhttp3.Call;
 import okhttp3.Callback;
@@ -67,19 +79,46 @@ import okhttp3.Response;
 import yuku.ambilwarna.AmbilWarnaDialog;
 
 public class GalleryActivity extends BaseActivity {
+    public static final String EXTRA_RANDOM_MODE = "com.meta.reader.RANDOM_MODE";
+    private static final String STATE_RANDOM_MODE = "meta_state_random_mode";
+    private static final String STATE_GALLERY = "meta_state_gallery";
     private static final int REQ_STORAGE_FULL_DOWNLOAD = 1;
     private static final int REQ_STORAGE_RANGE_DOWNLOAD = 2;
+    private static final FastOutSlowInInterpolator FLUENT_EASE = new FastOutSlowInInterpolator();
+
+    @NonNull
+    public static Intent createRandomIntent(@NonNull Context context) {
+        Intent intent = new Intent(context, GalleryActivity.class);
+        intent.putExtra(EXTRA_RANDOM_MODE, true);
+        return intent;
+    }
 
     @NonNull
     private GenericGallery gallery = Gallery.emptyGallery();
     private boolean isLocal;
+    private boolean isRandomMode;
     private GalleryAdapter adapter;
     private int zoom;
     private boolean isLocalFavorite;
     private Toolbar toolbar;
+    private View randomStateContainer;
+    private ProgressBar randomStateProgress;
+    private TextView randomStateMessage;
+    private View randomStateRetry;
+    private View shuffleFab;
+    private ImageView shuffleFabIcon;
+    private ProgressBar shuffleFabSpinner;
+    @Nullable
+    private ScrollFabVisibilityController scrollFabController;
+    private boolean liveRandomFetchInFlight = false;
+    @Nullable
+    private RandomGalleryPool.Callback activeRandomCallback;
+    @Nullable
+    private Snackbar randomErrorSnackbar;
     private String statusString;
     private int newStatusColor;
     private int currentResumePage = -1;
+    private final AtomicInteger metadataGeneration = new AtomicInteger(0);
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
 
     @Override
@@ -97,26 +136,311 @@ public class GalleryActivity extends BaseActivity {
         recycler = findViewById(R.id.recycler);
         refresher = findViewById(R.id.refresher);
         masterLayout = findViewById(R.id.master_layout);
+        randomStateContainer = findViewById(R.id.meta_gallery_random_state);
+        randomStateProgress = findViewById(R.id.meta_gallery_random_progress);
+        randomStateMessage = findViewById(R.id.meta_gallery_random_message);
+        randomStateRetry = findViewById(R.id.meta_gallery_random_retry);
+        shuffleFab = findViewById(R.id.meta_random_shuffle_fab);
+        shuffleFabIcon = findViewById(R.id.meta_random_shuffle_icon);
+        shuffleFabSpinner = findViewById(R.id.meta_random_shuffle_spinner);
 
-        GenericGallery gal = extractGallery(getIntent());
-        if (gal == null && !tryLoadFromURL()) {
-            finish();
-            return;
+        if (savedInstanceState != null) {
+            isRandomMode = savedInstanceState.getBoolean(STATE_RANDOM_MODE, false);
+        } else {
+            isRandomMode = getIntent().getBooleanExtra(EXTRA_RANDOM_MODE, false);
         }
-        if (gal != null) this.gallery = gal;
-        if (gallery.getType() != GenericGallery.Type.LOCAL) {
-            final SimpleGallery historyEntry = ((Gallery) gallery).toSimpleGallery();
-            ioExecutor.execute(() -> Queries.HistoryTable.addGallery(historyEntry));
-        }
-        LogUtility.d("" + gallery);
+
         if (Global.useRtl()) recycler.setRotationY(180);
-        isLocal = getIntent().getBooleanExtra(getPackageName() + ".ISLOCAL", false);
-        zoom = getIntent().getIntExtra(getPackageName() + ".ZOOM", 0);
         refresher.setEnabled(false);
         recycler.setLayoutManager(new CustomGridLayoutManager(this, Global.getColumnCount()));
         Global.applyFastScroller(recycler);
 
+        if (isRandomMode) {
+            setupRandomModeUi();
+        } else if (shuffleFab != null) {
+            shuffleFab.setVisibility(View.GONE);
+        }
+
+        GenericGallery gal = restoreGalleryFromState(savedInstanceState);
+        if (gal == null) {
+            gal = extractGallery(getIntent());
+        }
+
+        if (gal == null) {
+            if (isRandomMode) {
+                isLocal = false;
+                zoom = 0;
+                actionBar.setTitle(R.string.random_manga);
+                requestNextRandomGallery(true);
+                return;
+            }
+            if (!tryLoadFromURL()) {
+                finish();
+            }
+            return;
+        }
+
+        this.gallery = gal;
+        if (gallery.getType() != GenericGallery.Type.LOCAL) {
+            recordHistoryAsync((Gallery) gallery);
+        }
+        LogUtility.d("" + gallery);
+        isLocal = !isRandomMode && getIntent().getBooleanExtra(getPackageName() + ".ISLOCAL", false);
+        zoom = getIntent().getIntExtra(getPackageName() + ".ZOOM", 0);
         loadGallery(gallery, zoom);
+        if (isRandomMode) {
+            RandomGalleryPool.getInstance().ensureBuffered(this);
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(@NonNull Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putBoolean(STATE_RANDOM_MODE, isRandomMode);
+        if (gallery.isValid()) {
+            outState.putParcelable(STATE_GALLERY, gallery);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Nullable
+    private GenericGallery restoreGalleryFromState(@Nullable Bundle savedInstanceState) {
+        if (savedInstanceState == null) return null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return savedInstanceState.getParcelable(STATE_GALLERY, GenericGallery.class);
+        }
+        return savedInstanceState.getParcelable(STATE_GALLERY);
+    }
+
+    private void recordHistoryAsync(@NonNull Gallery onlineGallery) {
+        final SimpleGallery historyEntry = onlineGallery.toSimpleGallery();
+        ioExecutor.execute(() -> Queries.HistoryTable.addGallery(historyEntry));
+    }
+
+    private void setupRandomModeUi() {
+        if (shuffleFab == null) return;
+        int onAccentColor = ThemeHelper.resolveColor(this,
+            com.google.android.material.R.attr.colorOnPrimary, getColor(R.color.meta_on_primary));
+        shuffleFab.setBackground(ThemeHelper.createMonetGradientDrawable(this, ThemeHelper.dp(this, 16), false));
+        if (shuffleFabIcon != null) {
+            ImageViewCompat.setImageTintList(shuffleFabIcon, ColorStateList.valueOf(onAccentColor));
+        }
+        if (shuffleFabSpinner != null) {
+            shuffleFabSpinner.setIndeterminateTintList(ColorStateList.valueOf(onAccentColor));
+        }
+        FluentMotion.attachPressScale(shuffleFab, 0.93f);
+        shuffleFab.setVisibility(View.VISIBLE);
+        shuffleFab.setOnClickListener(v -> onShuffleClicked());
+
+        if (randomStateRetry != null) {
+            FluentMotion.attachPressScale(randomStateRetry, 0.95f);
+            randomStateRetry.setOnClickListener(v -> requestNextRandomGallery(true));
+        }
+
+        int threshold = Math.max(ThemeHelper.dp(this, 12), ViewConfiguration.get(this).getScaledTouchSlop());
+        scrollFabController = new ScrollFabVisibilityController(threshold);
+    }
+
+    private void onShuffleClicked() {
+        if (liveRandomFetchInFlight) return;
+        Gallery instant = RandomGalleryPool.getInstance().pollImmediate(this);
+        if (instant != null) {
+            swapToGallery(instant);
+            return;
+        }
+        requestNextRandomGallery(!gallery.isValid());
+    }
+
+    private void requestNextRandomGallery(boolean initialScreen) {
+        if (liveRandomFetchInFlight) return;
+        dismissRandomSnackbar();
+        if (initialScreen) {
+            Gallery instant = RandomGalleryPool.getInstance().pollImmediate(this);
+            if (instant != null) {
+                hideRandomStateOverlay();
+                loadGallery(instant, 0);
+                recordHistoryAsync(instant);
+                supportInvalidateOptionsMenu();
+                return;
+            }
+            showRandomLoadingOverlay();
+        } else {
+            setShuffleFabLoading(true);
+        }
+
+        liveRandomFetchInFlight = true;
+        final RandomGalleryPool.Callback callback = new RandomGalleryPool.Callback() {
+            @Override
+            public void onGalleryReady(@NonNull Gallery next) {
+                if (isFinishing() || isDestroyed()) return;
+                liveRandomFetchInFlight = false;
+                activeRandomCallback = null;
+                setShuffleFabLoading(false);
+                hideRandomStateOverlay();
+                if (!gallery.isValid()) {
+                    isLocal = false;
+                    loadGallery(next, 0);
+                    recordHistoryAsync(next);
+                    supportInvalidateOptionsMenu();
+                } else {
+                    swapToGallery(next);
+                }
+            }
+
+            @Override
+            public void onFailure() {
+                if (isFinishing() || isDestroyed()) return;
+                liveRandomFetchInFlight = false;
+                activeRandomCallback = null;
+                setShuffleFabLoading(false);
+                if (!gallery.isValid()) {
+                    showRandomErrorOverlay();
+                } else if (masterLayout != null) {
+                    randomErrorSnackbar = Snackbar.make(masterLayout, R.string.meta_random_failed, Snackbar.LENGTH_LONG);
+                    randomErrorSnackbar.setAction(R.string.retry, v -> requestNextRandomGallery(false));
+                    randomErrorSnackbar.show();
+                }
+            }
+        };
+        activeRandomCallback = callback;
+        RandomGalleryPool.getInstance().requestNext(this, callback);
+    }
+
+    private void swapToGallery(@NonNull Gallery nextGallery) {
+        metadataGeneration.incrementAndGet();
+        dismissRandomSnackbar();
+        hideRandomStateOverlay();
+        currentResumePage = -1;
+        isLocal = false;
+        recordHistoryAsync(nextGallery);
+
+        Runnable applyNext = () -> {
+            if (isFinishing() || isDestroyed()) return;
+            this.gallery = nextGallery;
+            isLocalFavorite = Favorites.isFavorite(nextGallery);
+            if (getSupportActionBar() != null) {
+                applyTitle();
+            }
+            adapter = new GalleryAdapter(this, nextGallery, Global.getColumnCount());
+            recycler.setAdapter(adapter);
+            lookup();
+            recycler.scrollToPosition(0);
+            supportInvalidateOptionsMenu();
+            refreshAsyncMetadata();
+            if (scrollFabController != null) {
+                scrollFabController.forceVisible();
+            }
+            animateShuffleFab(true);
+            RandomGalleryPool.getInstance().ensureBuffered(this);
+        };
+
+        if (recycler != null && FluentMotion.animatorsEnabled()) {
+            recycler.animate().cancel();
+            recycler.animate()
+                .alpha(0.15f)
+                .setDuration(110L)
+                .setInterpolator(FLUENT_EASE)
+                .withEndAction(() -> {
+                    applyNext.run();
+                    recycler.animate()
+                        .alpha(1f)
+                        .setDuration(160L)
+                        .setInterpolator(FLUENT_EASE)
+                        .start();
+                })
+                .start();
+        } else {
+            applyNext.run();
+        }
+    }
+
+    private void setShuffleFabLoading(boolean loading) {
+        if (shuffleFabIcon != null) {
+            shuffleFabIcon.setVisibility(loading ? View.INVISIBLE : View.VISIBLE);
+        }
+        if (shuffleFabSpinner != null) {
+            shuffleFabSpinner.setVisibility(loading ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void showRandomLoadingOverlay() {
+        if (randomStateContainer == null) return;
+        randomStateContainer.animate().cancel();
+        randomStateContainer.setAlpha(1f);
+        randomStateContainer.setVisibility(View.VISIBLE);
+        if (randomStateProgress != null) randomStateProgress.setVisibility(View.VISIBLE);
+        if (randomStateMessage != null) randomStateMessage.setText(R.string.meta_random_loading);
+        if (randomStateRetry != null) randomStateRetry.setVisibility(View.GONE);
+    }
+
+    private void showRandomErrorOverlay() {
+        if (randomStateContainer == null) return;
+        randomStateContainer.animate().cancel();
+        randomStateContainer.setAlpha(1f);
+        randomStateContainer.setVisibility(View.VISIBLE);
+        if (randomStateProgress != null) randomStateProgress.setVisibility(View.GONE);
+        if (randomStateMessage != null) randomStateMessage.setText(R.string.meta_random_failed);
+        if (randomStateRetry != null) randomStateRetry.setVisibility(View.VISIBLE);
+    }
+
+    private void hideRandomStateOverlay() {
+        if (randomStateContainer == null || randomStateContainer.getVisibility() != View.VISIBLE) return;
+        randomStateContainer.animate().cancel();
+        if (FluentMotion.animatorsEnabled()) {
+            randomStateContainer.animate()
+                .alpha(0f)
+                .setDuration(160L)
+                .setInterpolator(FLUENT_EASE)
+                .withEndAction(() -> randomStateContainer.setVisibility(View.GONE))
+                .start();
+        } else {
+            randomStateContainer.setVisibility(View.GONE);
+        }
+    }
+
+    private void dismissRandomSnackbar() {
+        if (randomErrorSnackbar != null && randomErrorSnackbar.isShown()) {
+            randomErrorSnackbar.dismiss();
+            randomErrorSnackbar = null;
+        }
+    }
+
+    private void animateShuffleFab(boolean show) {
+        if (!isRandomMode || shuffleFab == null) return;
+        shuffleFab.animate().cancel();
+        float hideOffset = (shuffleFab.getHeight() > 0 ? shuffleFab.getHeight() : ThemeHelper.dp(this, 52))
+            + ThemeHelper.dp(this, 24);
+        if (!FluentMotion.animatorsEnabled()) {
+            shuffleFab.setTranslationY(show ? 0f : hideOffset);
+            shuffleFab.setScaleX(show ? 1f : 0.85f);
+            shuffleFab.setScaleY(show ? 1f : 0.85f);
+            shuffleFab.setAlpha(show ? 1f : 0f);
+            shuffleFab.setClickable(show);
+            shuffleFab.setVisibility(show ? View.VISIBLE : View.INVISIBLE);
+            return;
+        }
+        if (show) {
+            shuffleFab.setVisibility(View.VISIBLE);
+            shuffleFab.setClickable(true);
+            shuffleFab.animate()
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .alpha(1f)
+                .setDuration(180L)
+                .setInterpolator(FLUENT_EASE)
+                .start();
+        } else {
+            shuffleFab.setClickable(false);
+            shuffleFab.animate()
+                .translationY(hideOffset)
+                .scaleX(0.85f)
+                .scaleY(0.85f)
+                .alpha(0f)
+                .setDuration(160L)
+                .setInterpolator(FLUENT_EASE)
+                .start();
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -136,6 +460,10 @@ public class GalleryActivity extends BaseActivity {
 
     @Override
     protected void onDestroy() {
+        if (activeRandomCallback != null) {
+            RandomGalleryPool.getInstance().cancelPending(activeRandomCallback);
+            activeRandomCallback = null;
+        }
         ioExecutor.shutdownNow();
         super.onDestroy();
     }
@@ -205,10 +533,12 @@ public class GalleryActivity extends BaseActivity {
      * Loads resume bookmark, reading status, and local folder availability off the UI thread.
      */
     private void refreshAsyncMetadata() {
+        final int requestGen = metadataGeneration.incrementAndGet();
         final int galleryId = gallery.getId();
         final boolean localFlag = gallery instanceof LocalGallery;
         final String title = gallery.getTitle();
         ioExecutor.execute(() -> {
+            if (requestGen != metadataGeneration.get()) return;
             int resumePage = galleryId > 0 ? Queries.ResumeTable.pageFromId(galleryId) : -1;
             Status status = galleryId > 0 ? Queries.StatusMangaTable.getStatus(galleryId) : StatusManager.getByName(StatusManager.DEFAULT_STATUS);
             GalleryFolder folder = null;
@@ -228,7 +558,7 @@ public class GalleryActivity extends BaseActivity {
             }
             final GalleryFolder resolvedFolder = folder;
             runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
+                if (isFinishing() || isDestroyed() || requestGen != metadataGeneration.get()) return;
                 currentResumePage = resumePage;
                 if (adapter != null) {
                     adapter.updateAsyncMeta(resumePage, status, resolvedFolder);
@@ -372,6 +702,14 @@ public class GalleryActivity extends BaseActivity {
 
             @Override
             public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
+                if (isRandomMode && scrollFabController != null) {
+                    ScrollFabVisibilityController.Action fabAction = scrollFabController.onScrolled(dy);
+                    if (fabAction == ScrollFabVisibilityController.Action.HIDE) {
+                        animateShuffleFab(false);
+                    } else if (fabAction == ScrollFabVisibilityController.Action.SHOW) {
+                        animateShuffleFab(true);
+                    }
+                }
                 CustomGridLayoutManager lm = (CustomGridLayoutManager) recyclerView.getLayoutManager();
                 if (lm == null) return;
                 boolean scrolledPastHeader = lm.findFirstVisibleItemPosition() > 0;
