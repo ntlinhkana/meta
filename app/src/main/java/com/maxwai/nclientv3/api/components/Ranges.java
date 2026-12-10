@@ -63,8 +63,16 @@ public class Ranges implements Parcelable {
         this.toPage = toPage;
     }
 
+    public int getFromDate() {
+        return fromDate;
+    }
+
     public void setFromDate(int fromDate) {
         this.fromDate = fromDate;
+    }
+
+    public int getToDate() {
+        return toDate;
     }
 
     public void setToDate(int toDate) {

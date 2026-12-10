@@ -149,6 +149,8 @@ public class CreatePdfOrZip extends Worker {
             }
         } else {
             try {
+                //noinspection ResultOfMethodCallIgnored
+                Global.ZIPFOLDER.mkdirs();
                 File file = new File(Global.ZIPFOLDER, gallery.getTitle() + ".zip");
                 FileOutputStream o = new FileOutputStream(file);
                 try (ZipOutputStream out = new ZipOutputStream(o)) {
@@ -209,7 +211,7 @@ public class CreatePdfOrZip extends Worker {
                 getApplicationContext().grantUriPermission(packageName, apkURI, Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             }
 
-            notification.setContentIntent(PendingIntent.getActivity(getApplicationContext(), 0, i, PendingIntent.FLAG_MUTABLE));
+            notification.setContentIntent(PendingIntent.getActivity(getApplicationContext(), 0, i, PendingIntent.FLAG_IMMUTABLE));
             LogUtility.d(apkURI.toString());
         } catch (IllegalArgumentException ignore) {//sometimes the uri isn't available
 

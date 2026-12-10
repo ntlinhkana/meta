@@ -249,6 +249,10 @@ public class InspectorV3 extends Thread implements Parcelable {
         return response;
     }
 
+    public SortType getSortType() {
+        return sortType;
+    }
+
     public InspectorV3 cloneInspector(Context context, InspectorResponse response) {
         InspectorV3 inspectorV3 = new InspectorV3(context, response);
         inspectorV3.query = query;

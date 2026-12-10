@@ -107,6 +107,10 @@ public class LocalGallery extends GenericGallery {
         return folder;
     }
 
+    public boolean hasAdvancedData() {
+        return hasAdvancedData;
+    }
+
     @NonNull
     private GalleryData readGalleryData() {
         if (folder == null) return GalleryData.fakeData();

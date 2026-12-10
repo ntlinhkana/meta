@@ -66,7 +66,7 @@ public class ScrapeTags extends Worker {
         Date nowTime = new Date();
         Date lastTime = new Date(preferences.getLong("lastSync", nowTime.getTime()));
         int lastVersion = preferences.getInt("lastTagsVersion", -1), newVersion;
-        if (!enoughDayPassed(nowTime, lastTime)) return Result.retry();
+        if (!enoughDayPassed(nowTime, lastTime)) return Result.success();
 
         LogUtility.d("Scraping tags");
         try {

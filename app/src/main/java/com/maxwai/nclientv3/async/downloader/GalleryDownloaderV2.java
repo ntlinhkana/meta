@@ -32,7 +32,7 @@ import okhttp3.Response;
 
 public class GalleryDownloaderV2 {
     public static final String DUPLICATE_EXTENSION = ".DUP";
-    public static final Pattern ID_FILE = Pattern.compile("^\\.\\d{1,6}$");
+    public static final Pattern ID_FILE = Pattern.compile("^\\.\\d+$");
     private final Context context;
     private final int id;
     private final CopyOnWriteArraySet<DownloadObserver> observers = new CopyOnWriteArraySet<>();

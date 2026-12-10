@@ -32,8 +32,10 @@ public class DownloadGalleryV2 extends Worker {
     }
 
     public static void downloadGallery(Context context, GenericGallery gallery) {
-        if (gallery.isValid() && gallery instanceof Gallery)
+        if (gallery.isValid() && gallery instanceof Gallery) {
             downloadGallery(context, (Gallery) gallery);
+            return;
+        }
         if (gallery.getId() > 0) {
             if (gallery instanceof SimpleGallery) {
                 SimpleGallery simple = (SimpleGallery) gallery;

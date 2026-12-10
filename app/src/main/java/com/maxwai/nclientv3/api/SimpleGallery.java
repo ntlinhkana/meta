@@ -202,6 +202,11 @@ public class SimpleGallery extends GenericGallery {
         return language;
     }
 
+    @androidx.annotation.Nullable
+    public TagList getTags() {
+        return tags;
+    }
+
     public boolean hasIgnoredTags(String s) {
         if (tags == null) return false;
         for (Tag t : tags.getAllTagsList())
