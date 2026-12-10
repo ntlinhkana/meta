@@ -1,12 +1,15 @@
 *.iml
 *.jks
+*.keystore
 *.apk
-.gradle
+*.aab
+.gradle/
+.cxx/
 /local.properties
 .idea/
 output.json
 .DS_Store
-/build
+build/
 /captures
 /svgs
 /app/release
@@ -15,4 +18,5 @@ output.json
 .externalNativeBuild
 /crowdin.properties
 /keystore.properties
-*.jks
+*.log
+*.tmp
