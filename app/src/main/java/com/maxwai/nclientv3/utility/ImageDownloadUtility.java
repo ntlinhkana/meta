@@ -218,7 +218,9 @@ public class ImageDownloadUtility {
             .dontAnimate()
             .placeholder(placeholder)
             .error(logo);
-        if (imageView.getScaleType() == ImageView.ScaleType.CENTER_CROP) {
+        if (imageView.getScaleType() == ImageView.ScaleType.FIT_CENTER) {
+            request = request.fitCenter();
+        } else if (imageView.getScaleType() == ImageView.ScaleType.CENTER_CROP) {
             request = request.centerCrop();
         }
         request.into(imageView);
@@ -244,7 +246,9 @@ public class ImageDownloadUtility {
             .dontAnimate()
             .placeholder(placeholder)
             .error(logo);
-        if (imageView.getScaleType() == ImageView.ScaleType.CENTER_CROP) {
+        if (imageView.getScaleType() == ImageView.ScaleType.FIT_CENTER) {
+            request = request.fitCenter();
+        } else if (imageView.getScaleType() == ImageView.ScaleType.CENTER_CROP) {
             request = request.centerCrop();
         }
         request.into(imageView);

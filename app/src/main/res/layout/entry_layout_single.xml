@@ -20,9 +20,12 @@
             android:id="@+id/image"
             android:layout_width="0dp"
             android:layout_height="150dp"
+            android:adjustViewBounds="false"
+            android:background="?attr/metaSunken"
             android:contentDescription="@string/image"
+            android:scaleType="fitCenter"
             app:layout_constraintBottom_toBottomOf="parent"
-            app:layout_constraintDimensionRatio="H,16:9"
+            app:layout_constraintDimensionRatio="W,100:140"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent" />
 
