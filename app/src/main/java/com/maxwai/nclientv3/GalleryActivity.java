@@ -129,6 +129,12 @@ public class GalleryActivity extends BaseActivity {
     }
 
     @Override
+    public void finish() {
+        super.finish();
+        FluentMotion.applyGalleryCloseTransition(this);
+    }
+
+    @Override
     protected void onDestroy() {
         ioExecutor.shutdownNow();
         super.onDestroy();
@@ -353,12 +359,23 @@ public class GalleryActivity extends BaseActivity {
         });
         recycler.clearOnScrollListeners();
         recycler.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            private int lastPrefetchedEnd = -1;
+
             @Override
             public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
                 CustomGridLayoutManager lm = (CustomGridLayoutManager) recyclerView.getLayoutManager();
                 if (lm == null) return;
                 boolean scrolledPastHeader = lm.findFirstVisibleItemPosition() > 0;
                 actionBar.setTitle(scrolledPastHeader ? title : "");
+                if (adapter != null) {
+                    int lastVisible = lm.findLastVisibleItemPosition();
+                    if (lastVisible != RecyclerView.NO_POSITION && lastVisible + 10 > lastPrefetchedEnd) {
+                        int start = Math.max(1, Math.max(lastVisible + 1, lastPrefetchedEnd + 1));
+                        int end = Math.min(gallery.getPageCount(), lastVisible + 10);
+                        adapter.prefetchPreviewRange(start, end);
+                        lastPrefetchedEnd = end;
+                    }
+                }
             }
         });
     }

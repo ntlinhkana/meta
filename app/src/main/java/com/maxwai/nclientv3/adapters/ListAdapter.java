@@ -176,7 +176,7 @@ public class ListAdapter extends RecyclerView.Adapter<GenericAdapter.ViewHolder>
                 intent.putExtra(context.getPackageName() + ".GALLERY", galleries.get(0));
                 context.runOnUiThread(() -> {
                     context.startActivity(intent);
-                    FluentMotion.applyChildOpenTransition(context);
+                    FluentMotion.applyGalleryOpenTransition(context);
                 });
             }
         }).start();

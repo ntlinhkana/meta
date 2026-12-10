@@ -1,6 +1,7 @@
 package com.maxwai.nclientv3.adapters;
 
 import android.content.Context;
+import android.graphics.drawable.Animatable;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.util.SparseIntArray;
@@ -30,6 +31,7 @@ import com.maxwai.nclientv3.files.GalleryFolder;
 import com.maxwai.nclientv3.files.PageFile;
 import com.maxwai.nclientv3.github.chrisbanes.photoview.PhotoView;
 import com.maxwai.nclientv3.utility.LogUtility;
+import com.maxwai.nclientv3.utility.ReaderImageOptions;
 
 import java.util.Objects;
 
@@ -72,12 +74,9 @@ public class WebtoonAdapter extends RecyclerView.Adapter<WebtoonAdapter.ViewHold
                 showRetry(holder);
                 return;
             }
-            request.transform(new Rotate(rotations.get(position, 0)))
-                .apply(new RequestOptions()
-                    .override(Target.SIZE_ORIGINAL)
+            request.apply(ReaderImageOptions.buildReaderPageOptions(context, rotations.get(position, 0))
                     .placeholder(R.drawable.ic_launcher_foreground)
-                    .error(R.drawable.ic_refresh)
-                    .fitCenter())
+                    .error(R.drawable.ic_refresh))
                 .priority(Priority.NORMAL)
                 .listener(new RequestListener<Drawable>() {
                     @Override
@@ -91,7 +90,7 @@ public class WebtoonAdapter extends RecyclerView.Adapter<WebtoonAdapter.ViewHold
                                                    DataSource source, boolean first) {
                         holder.photoView.setVisibility(View.VISIBLE);
                         holder.retryButton.setVisibility(View.GONE);
-                        if (resource instanceof GifDrawable) ((GifDrawable) resource).start();
+                        if (resource instanceof Animatable) ((Animatable) resource).start();
                         return false;
                     }
                 })
@@ -149,9 +148,7 @@ public class WebtoonAdapter extends RecyclerView.Adapter<WebtoonAdapter.ViewHold
         if (position < 0 || position >= getItemCount()) return;
         RequestBuilder<Drawable> request = loadPage(position);
         if (request == null) return;
-        request.apply(new RequestOptions()
-                .override(Target.SIZE_ORIGINAL)
-                .fitCenter())
+        request.apply(ReaderImageOptions.buildReaderPageOptions(context, rotations.get(position, 0)))
             .priority(Priority.LOW)
             .preload();
     }

@@ -40,6 +40,7 @@ import com.maxwai.nclientv3.files.PageFile;
 import com.maxwai.nclientv3.github.chrisbanes.photoview.PhotoView;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.utility.LogUtility;
+import com.maxwai.nclientv3.utility.ReaderImageOptions;
 
 public class ZoomFragment extends Fragment {
 
@@ -193,10 +194,9 @@ public class ZoomFragment extends Fragment {
         if (completedDownload) return;
         cancelRequest();
         RequestBuilder<Drawable> dra = loadPage();
-        if (dra == null) return;
+        if (dra == null || getContext() == null) return;
         dra
-            .transform(new Rotate(degree))
-            .apply(new RequestOptions().fitCenter())
+            .apply(ReaderImageOptions.buildReaderPageOptions(getContext(), degree))
             .placeholder(R.drawable.ic_launcher_foreground)
             .error(R.drawable.ic_refresh)
             .priority(priority)
@@ -230,7 +230,7 @@ public class ZoomFragment extends Fragment {
                 request = glide.load(url);
             }
         }
-        return request.override(SIZE_ORIGINAL);
+        return request;
     }
 
     public Drawable getDrawable() {
@@ -247,7 +247,8 @@ public class ZoomFragment extends Fragment {
 
     private void updateDegree() {
         degree = (degree + 270) % 360;
-        loadImage();
+        completedDownload = false;
+        loadImage(Priority.IMMEDIATE);
     }
 
     public void rotate() {

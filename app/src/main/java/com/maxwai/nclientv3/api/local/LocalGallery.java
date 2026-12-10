@@ -10,7 +10,9 @@ import androidx.annotation.Nullable;
 
 import com.maxwai.nclientv3.api.components.GalleryData;
 import com.maxwai.nclientv3.api.components.GenericGallery;
+import com.maxwai.nclientv3.api.components.TagList;
 import com.maxwai.nclientv3.api.enums.SpecialTagIds;
+import com.maxwai.nclientv3.api.enums.TagType;
 import com.maxwai.nclientv3.components.classes.Size;
 import com.maxwai.nclientv3.files.GalleryFolder;
 import com.maxwai.nclientv3.files.PageFile;
@@ -22,7 +24,7 @@ import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-public class LocalGallery extends GenericGallery {
+public class LocalGallery extends GenericGallery implements LocalSortComparators.SortableLocalItem {
     public static final Creator<LocalGallery> CREATOR = new Creator<>() {
         @Override
         public LocalGallery createFromParcel(Parcel in) {
@@ -39,6 +41,10 @@ public class LocalGallery extends GenericGallery {
     @NonNull
     private final GalleryData galleryData;
     private final String title, trueTitle;
+    private final String sortTitle;
+    private final long sortDateMillis;
+    private final String sortArtist;
+    private final String sortGroup;
     private final boolean valid;
     private boolean hasAdvancedData = true;
     @NonNull
@@ -65,6 +71,10 @@ public class LocalGallery extends GenericGallery {
         if (folder != null)
             galleryData.setPageInfo(folder);
         valid = folder != null && folder.getPageCount() > 0;
+        sortTitle = LocalSortComparators.normalizeKey(title);
+        sortDateMillis = file.lastModified();
+        sortArtist = extractFirstTagLower(galleryData.getTags(), TagType.ARTIST);
+        sortGroup = extractFirstTagLower(galleryData.getTags(), TagType.GROUP);
     }
 
     public LocalGallery(@NonNull File file) {
@@ -90,6 +100,44 @@ public class LocalGallery extends GenericGallery {
             folder = in.readParcelable(GalleryFolder.class.getClassLoader());
         }
         valid = true;
+        sortTitle = LocalSortComparators.normalizeKey(title);
+        sortDateMillis = (folder != null && folder.getFolder() != null) ? folder.getFolder().lastModified() : 0L;
+        sortArtist = extractFirstTagLower(galleryData.getTags(), TagType.ARTIST);
+        sortGroup = extractFirstTagLower(galleryData.getTags(), TagType.GROUP);
+    }
+
+    @NonNull
+    private static String extractFirstTagLower(@Nullable TagList tags, @NonNull TagType type) {
+        if (tags == null || tags.getCount(type) <= 0) return "";
+        return LocalSortComparators.normalizeKey(tags.getTag(type, 0).getName());
+    }
+
+    @NonNull
+    @Override
+    public String getSortTitle() {
+        return sortTitle;
+    }
+
+    @Override
+    public long getSortDateMillis() {
+        return sortDateMillis;
+    }
+
+    @Override
+    public int getSortPageCount() {
+        return getPageCount();
+    }
+
+    @NonNull
+    @Override
+    public String getSortArtist() {
+        return sortArtist;
+    }
+
+    @NonNull
+    @Override
+    public String getSortGroup() {
+        return sortGroup;
     }
 
     private static String createTitle(File file) {

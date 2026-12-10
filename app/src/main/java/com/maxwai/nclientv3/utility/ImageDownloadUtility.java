@@ -47,10 +47,26 @@ public class ImageDownloadUtility {
     private static final Map<Gallery, List<Runnable>> imageDownloadQueue = new HashMap<>();
 
     public static void preloadImage(Context context, Uri url) {
-        if (Global.getDownloadPolicy() == Global.DataUsageType.NONE) return;
+        if (Global.getDownloadPolicy() == Global.DataUsageType.NONE || url == null) return;
         RequestManager manager = GlideX.with(context);
         LogUtility.d("Requested url glide: " + url);
-        if (manager != null) manager.load(url).preload();
+        if (manager != null) {
+            manager.load(url)
+                .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                .preload();
+        }
+    }
+
+    public static void preloadPreview(@Nullable Context context, @Nullable Uri url) {
+        if (context == null || url == null) return;
+        if (Global.getDownloadPolicy() == Global.DataUsageType.NONE) return;
+        RequestManager manager = GlideX.with(context.getApplicationContext());
+        if (manager != null) {
+            manager.load(url)
+                .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                .centerCrop()
+                .preload();
+        }
     }
 
     public static void loadImageOp(Context context, ImageView view, File file, int angle) {
@@ -66,12 +82,37 @@ public class ImageDownloadUtility {
     }
 
     public static void downloadPage(Activity activity, ImageView imageView, Gallery gallery, int page, boolean shouldFull) {
-        shouldFull = gallery.getHighPage(page).toString().endsWith("gif") || shouldFull;
-        loadImageOp(activity, imageView, gallery, page, 0, shouldFull);
+        if (activity == null || imageView == null || gallery == null) return;
+        if (Global.getDownloadPolicy() == Global.DataUsageType.NONE) {
+            loadLogo(imageView);
+            return;
+        }
+        boolean useFull = gallery.getHighPage(page).toString().endsWith("gif") || shouldFull;
+        Uri url = getUrlForGallery(gallery, page, useFull);
+        loadImage((Context) activity, url, imageView);
     }
 
     public static void loadImageOp(Context context, ImageView imageView, Gallery gallery, int page, int angle, boolean shouldFull) {
-        loadImageOp(context, imageView, gallery, () -> getUrlForGallery(gallery, page, shouldFull), angle, false);
+        if (context == null || imageView == null || gallery == null) return;
+        if (Global.getDownloadPolicy() == Global.DataUsageType.NONE) {
+            loadLogo(imageView);
+            return;
+        }
+        RequestManager glide = GlideX.with(imageView);
+        if (glide == null) glide = GlideX.with(context);
+        if (glide == null) return;
+        Uri url = getUrlForGallery(gallery, page, shouldFull);
+        Drawable placeholder = createNeutralPlaceholder(context);
+        Drawable logo = Global.getLogo(context.getResources());
+        RequestBuilder<Drawable> request = glide.load(url)
+            .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+            .dontAnimate()
+            .placeholder(placeholder)
+            .error(logo);
+        if (angle != 0) {
+            request = request.transform(new Rotate(angle));
+        }
+        request.into(imageView);
     }
 
     private static void loadImageOp(Context context, ImageView view, @Nullable Gallery gallery, Supplier<Uri> url, int angle, boolean priority) {

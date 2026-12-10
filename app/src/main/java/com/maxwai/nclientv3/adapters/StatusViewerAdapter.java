@@ -17,6 +17,7 @@ import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.api.components.Gallery;
 import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.settings.Global;
+import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.ImageDownloadUtility;
 import com.maxwai.nclientv3.utility.LogUtility;
 
@@ -80,6 +81,7 @@ public class StatusViewerAdapter extends RecyclerView.Adapter<GenericAdapter.Vie
             LogUtility.d(ent + "");
             intent.putExtra(context.getPackageName() + ".GALLERY", ent);
             context.startActivity(intent);
+            FluentMotion.applyGalleryOpenTransition(context);
         });
         holder.layout.setOnLongClickListener(v -> {
             View target = holder.metaBody != null ? holder.metaBody : holder.title;

@@ -34,15 +34,15 @@ public final class MetaGlideModule extends AppGlideModule {
     @Override
     public void registerComponents(@NonNull Context context, @NonNull Glide glide, @NonNull Registry registry) {
         Dispatcher dispatcher = new Dispatcher();
-        dispatcher.setMaxRequests(64);
-        dispatcher.setMaxRequestsPerHost(24);
+        dispatcher.setMaxRequests(96);
+        dispatcher.setMaxRequestsPerHost(32);
 
         SharedPreferences loginPrefs = context.getApplicationContext().getSharedPreferences("Login", 0);
         String userAgent = "NClient/" + BuildConfig.VERSION_NAME + " (https://github.com/ILFforever/NClientV3)";
 
         OkHttpClient imageClient = new OkHttpClient.Builder()
             .dispatcher(dispatcher)
-            .connectionPool(new ConnectionPool(16, 5, TimeUnit.MINUTES))
+            .connectionPool(new ConnectionPool(24, 5, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)

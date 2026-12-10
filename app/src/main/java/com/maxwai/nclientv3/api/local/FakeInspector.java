@@ -12,10 +12,14 @@ import com.maxwai.nclientv3.utility.LogUtility;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 public class FakeInspector extends ThreadAsyncTask<LocalAdapter.LocalHost, LocalAdapter.LocalHost, LocalAdapter.LocalHost> {
-    private final ArrayList<LocalGallery> galleries;
-    private final ArrayList<String> invalidPaths;
+    private static final int SCAN_BATCH_SIZE = 50;
     private LocalAdapter localAdapter;
     private final File rootFolder;
     private final File folder;
@@ -28,8 +32,6 @@ public class FakeInspector extends ThreadAsyncTask<LocalAdapter.LocalHost, Local
         super(host.getHostActivity());
         this.rootFolder = folder;
         this.folder = new File(folder, "Download");
-        galleries = new ArrayList<>();
-        invalidPaths = new ArrayList<>();
     }
 
     public void execute(LocalActivity activity) {
@@ -82,11 +84,64 @@ public class FakeInspector extends ThreadAsyncTask<LocalAdapter.LocalHost, Local
         File parent = this.folder;
         parent.mkdirs();
         File[] files = parent.listFiles();
-        if (files == null) return host;
-        for (File f : files) if (f.isDirectory()) createGallery(f);
-        for (String x : invalidPaths) LogUtility.d("Invalid path: " + x);
-        localAdapter.addGalleries(galleries);
-        galleries.clear();
+        if (files == null || files.length == 0) return host;
+
+        List<File> directories = new ArrayList<>(files.length);
+        for (File f : files) {
+            if (f != null && f.isDirectory()) {
+                directories.add(f);
+            }
+        }
+        if (directories.isEmpty()) return host;
+
+        int threads = Math.min(4, Math.max(2, Runtime.getRuntime().availableProcessors()));
+        if (directories.size() <= 4) threads = 1;
+
+        List<LocalGallery> batch = new ArrayList<>(SCAN_BATCH_SIZE);
+        if (threads == 1) {
+            for (File dir : directories) {
+                LocalGallery lg = new LocalGallery(dir, false);
+                if (lg.isValid()) {
+                    batch.add(lg);
+                } else {
+                    LogUtility.d("Invalid path: " + dir.getAbsolutePath());
+                }
+            }
+        } else {
+            ExecutorService pool = Executors.newFixedThreadPool(threads);
+            try {
+                List<Callable<LocalGallery>> tasks = new ArrayList<>(directories.size());
+                for (final File dir : directories) {
+                    tasks.add(() -> new LocalGallery(dir, false));
+                }
+                List<Future<LocalGallery>> futures = pool.invokeAll(tasks);
+                for (int i = 0; i < futures.size(); i++) {
+                    try {
+                        LocalGallery lg = futures.get(i).get();
+                        if (lg != null && lg.isValid()) {
+                            batch.add(lg);
+                            if (batch.size() >= SCAN_BATCH_SIZE) {
+                                localAdapter.addGalleries(new ArrayList<>(batch));
+                                batch.clear();
+                            }
+                        } else {
+                            LogUtility.d("Invalid path: " + directories.get(i).getAbsolutePath());
+                        }
+                    } catch (Exception e) {
+                        LogUtility.w("Skipped unreadable gallery folder", e);
+                    }
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                pool.shutdownNow();
+            }
+        }
+
+        if (!batch.isEmpty()) {
+            localAdapter.addGalleries(batch);
+            batch.clear();
+        }
         host.onLocalGalleriesLoaded(localAdapter.getDatasetSnapshot(), rootFolder);
         return host;
     }
@@ -101,19 +156,5 @@ public class FakeInspector extends ThreadAsyncTask<LocalAdapter.LocalHost, Local
     protected void onPostExecute(LocalAdapter.LocalHost host) {
         SwipeRefreshLayout r = host.getHostRefresher();
         if (r != null) r.setRefreshing(false);
-    }
-
-    private void createGallery(final File file) {
-        LocalGallery lg = new LocalGallery(file, false);
-        if (lg.isValid()) {
-            galleries.add(lg);
-            if (galleries.size() == 50) {
-                localAdapter.addGalleries(galleries);
-                galleries.clear();
-            }
-        } else {
-            LogUtility.e(lg);
-            invalidPaths.add(file.getAbsolutePath());
-        }
     }
 }

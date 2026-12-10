@@ -42,17 +42,21 @@ import com.bumptech.glide.Priority;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.maxwai.nclientv3.adapters.GalleryCardBinder;
 import com.maxwai.nclientv3.adapters.WebtoonAdapter;
+import com.maxwai.nclientv3.api.components.Gallery;
 import com.maxwai.nclientv3.api.components.GenericGallery;
 import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.components.activities.GeneralActivity;
 import com.maxwai.nclientv3.components.views.ZoomFragment;
 import com.maxwai.nclientv3.components.widgets.CustomLinearLayoutManager;
 import com.maxwai.nclientv3.files.GalleryFolder;
+import com.maxwai.nclientv3.files.PageFile;
 import com.maxwai.nclientv3.settings.DefaultDialogs;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.GalleryTagClassifier;
 import com.maxwai.nclientv3.utility.LogUtility;
+import com.maxwai.nclientv3.utility.PageImageSaver;
+import com.maxwai.nclientv3.utility.ReaderPagePrefetcher;
 import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
 
@@ -93,6 +97,7 @@ public class ZoomActivity extends GeneralActivity {
     @Nullable
     private MenuItem bookmarkMenuItem;
     private GalleryFolder directory;
+    private ReaderPagePrefetcher pagePrefetcher;
     private boolean up = false, down = false, side;
     private RecyclerView.OnScrollListener webtoonScrollListener;
     private final ExecutorService dbExecutor = Executors.newSingleThreadExecutor();
@@ -144,6 +149,7 @@ public class ZoomActivity extends GeneralActivity {
         }
         final int page = Objects.requireNonNull(getIntent().getExtras()).getInt(getPackageName() + ".PAGE", 1) - 1;
         directory = gallery.getGalleryFolder();
+        pagePrefetcher = new ReaderPagePrefetcher(this, gallery, directory);
 
         topOverlay = findViewById(R.id.zoom_top_overlay);
         bottomOverlay = findViewById(R.id.master_layout);
@@ -831,6 +837,9 @@ public class ZoomActivity extends GeneralActivity {
     }
 
     private void makeNearRequests(int newPage) {
+        if (pagePrefetcher != null) {
+            pagePrefetcher.updateWindow(newPage, Global.getOffscreenLimit());
+        }
         ZoomFragment fragment;
         int offScreenLimit = Global.getOffscreenLimit();
         for (int i = newPage - offScreenLimit; i <= newPage + offScreenLimit; i++) {
@@ -845,11 +854,8 @@ public class ZoomActivity extends GeneralActivity {
         if (currentPage < 0 || currentPage >= gallery.getPageCount()) {
             return;
         }
-        int offScreenLimit = Global.getOffscreenLimit();
-        for (int i = currentPage - offScreenLimit; i <= currentPage + offScreenLimit; i++) {
-            if (i >= 0 && i < gallery.getPageCount() && i != currentPage) {
-                mWebtoonAdapter.preloadPage(i);
-            }
+        if (pagePrefetcher != null) {
+            pagePrefetcher.updateWindow(currentPage, Global.getOffscreenLimit());
         }
     }
 
@@ -905,8 +911,23 @@ public class ZoomActivity extends GeneralActivity {
     }
 
     private void downloadPage() {
-        final File output = new File(Global.SCREENFOLDER, gallery.getId() + "-" + (getCurrentPage() + 1) + ".jpg");
-        Utility.saveImage(getCurrentImageDrawable(), output);
+        int pageIdx = getCurrentPage();
+        String baseName = gallery.getId() + "-" + (pageIdx + 1);
+        PageFile localPage = directory == null ? null : directory.getPage(pageIdx + 1);
+        android.net.Uri pageUrl = (gallery instanceof Gallery) ? ((Gallery) gallery).getPageUrl(pageIdx) : null;
+        PageImageSaver.savePageAsync(
+            this,
+            Global.SCREENFOLDER,
+            baseName,
+            localPage,
+            pageUrl,
+            getCurrentImageDrawable(),
+            (success, label) -> Toast.makeText(
+                this,
+                success ? getString(R.string.export_finished) : getString(R.string.failed),
+                Toast.LENGTH_SHORT
+            ).show()
+        );
     }
 
     private enum ScrollType {HORIZONTAL, VERTICAL, WEBTOON}
@@ -915,6 +936,9 @@ public class ZoomActivity extends GeneralActivity {
     protected void onDestroy() {
         super.onDestroy();
         dbExecutor.shutdownNow();
+        if (pagePrefetcher != null) {
+            pagePrefetcher.clearAll();
+        }
         if (mWebtoonRecyclerView != null && webtoonScrollListener != null) {
             mWebtoonRecyclerView.removeOnScrollListener(webtoonScrollListener);
             webtoonScrollListener = null;

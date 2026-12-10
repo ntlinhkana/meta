@@ -68,6 +68,8 @@ public class InspectorV3 extends Thread implements Parcelable {
     private InspectorResponse response;
     private WeakReference<Context> context;
     private String jsonResponse;
+    private volatile okhttp3.Call activeCall;
+    private volatile boolean cancelled;
 
     protected InspectorV3(Parcel in) {
         sortType = SortType.values()[in.readByte()];
@@ -325,11 +327,29 @@ public class InspectorV3 extends Thread implements Parcelable {
         else return url.substring(0, url.lastIndexOf('=') + 1);
     }
 
+    public void cancel() {
+        cancelled = true;
+        okhttp3.Call call = activeCall;
+        if (call != null) {
+            call.cancel();
+        }
+        interrupt();
+    }
+
+    public boolean isCancelled() {
+        return cancelled;
+    }
+
     public boolean createDocument() throws IOException {
         if (jsonResponse != null) return true;
-        try (Response response = Global.getClient(context.get()).newCall(new Request.Builder().url(url).build()).execute()) {
+        if (cancelled) throw new IOException("Request cancelled");
+        okhttp3.Call call = Global.getClient(context.get()).newCall(new Request.Builder().url(url).build());
+        activeCall = call;
+        try (Response response = call.execute()) {
             jsonResponse = response.body().string();
             return response.code() == HttpURLConnection.HTTP_OK;
+        } finally {
+            activeCall = null;
         }
     }
 
@@ -354,17 +374,19 @@ public class InspectorV3 extends Thread implements Parcelable {
     @Override
     public void run() {
         LogUtility.d("Starting download: " + url);
+        if (cancelled) return;
         if (response != null) response.onStart();
         try {
             createDocument();
+            if (cancelled) return;
             parseDocument();
-            if (response != null) {
+            if (!cancelled && response != null) {
                 response.onSuccess(galleries);
             }
         } catch (Exception e) {
-            if (response != null) response.onFailure(e);
+            if (!cancelled && response != null) response.onFailure(e);
         }
-        if (response != null) response.onEnd();
+        if (!cancelled && response != null) response.onEnd();
         LogUtility.d("Finished download: " + url);
     }
 

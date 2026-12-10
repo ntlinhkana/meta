@@ -26,6 +26,7 @@ import com.maxwai.nclientv3.LocalActivity;
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.api.enums.TagType;
 import com.maxwai.nclientv3.api.local.LocalGallery;
+import com.maxwai.nclientv3.api.local.LocalSortComparators;
 import com.maxwai.nclientv3.api.local.LocalSortType;
 import com.maxwai.nclientv3.async.converters.CreatePdfOrZip;
 import com.maxwai.nclientv3.async.database.Queries;
@@ -78,65 +79,45 @@ public class LocalAdapter extends MultichoiceAdapter<Object, LocalAdapter.ViewHo
     private final List<GalleryDownloaderV2> galleryDownloaders;
     private final Comparator<Object> comparatorByName = (o1, o2) -> {
         if (o1 == o2) return 0;
-        boolean b1 = o1 instanceof LocalGallery;
-        boolean b2 = o2 instanceof LocalGallery;
-        String s1 = b1 ? ((LocalGallery) o1).getTitle() : ((GalleryDownloaderV2) o1).getPathTitle();
-        String s2 = b2 ? ((LocalGallery) o2).getTitle() : ((GalleryDownloaderV2) o2).getPathTitle();
+        String s1 = o1 instanceof LocalGallery
+            ? ((LocalGallery) o1).getSortTitle()
+            : LocalSortComparators.normalizeKey(((GalleryDownloaderV2) o1).getPathTitle());
+        String s2 = o2 instanceof LocalGallery
+            ? ((LocalGallery) o2).getSortTitle()
+            : LocalSortComparators.normalizeKey(((GalleryDownloaderV2) o2).getPathTitle());
         return s1.compareTo(s2);
-    };
-    private final Comparator<Object> comparatorBySize = (o1, o2) -> {
-        if (o1 == o2) return 0;
-        long page1 = o1 instanceof LocalGallery ? Global.recursiveSize(((LocalGallery) o1).getDirectory()) : 0;
-        long page2 = o2 instanceof LocalGallery ? Global.recursiveSize(((LocalGallery) o2).getDirectory()) : 0;
-        return Long.compare(page1, page2);
     };
     private final Comparator<Object> comparatorByPageCount = (o1, o2) -> {
         if (o1 == o2) return 0;
-        int page1 = o1 instanceof LocalGallery ? ((LocalGallery) o1).getPageCount() : 0;
-        int page2 = o2 instanceof LocalGallery ? ((LocalGallery) o2).getPageCount() : 0;
-        return page1 - page2;
+        int p1 = o1 instanceof LocalGallery ? ((LocalGallery) o1).getSortPageCount() : 0;
+        int p2 = o2 instanceof LocalGallery ? ((LocalGallery) o2).getSortPageCount() : 0;
+        int cmp = Integer.compare(p1, p2);
+        return cmp != 0 ? cmp : comparatorByName.compare(o1, o2);
     };
     private final Comparator<Object> comparatorByDate = (o1, o2) -> {
         if (o1 == o2) return 0;
-        boolean b1 = o1 instanceof LocalGallery;
-        boolean b2 = o2 instanceof LocalGallery;
-        long d1 = b1 ? ((LocalGallery) o1).getDirectory().lastModified() : Long.MAX_VALUE;
-        long d2 = b2 ? ((LocalGallery) o2).getDirectory().lastModified() : Long.MAX_VALUE;
+        long d1 = o1 instanceof LocalGallery ? ((LocalGallery) o1).getSortDateMillis() : Long.MAX_VALUE;
+        long d2 = o2 instanceof LocalGallery ? ((LocalGallery) o2).getSortDateMillis() : Long.MAX_VALUE;
         if (d1 != d2) return Long.compare(d1, d2);
         return comparatorByName.compare(o1, o2);
     };
     private final Comparator<Object> comparatorByArtist = (o1, o2) -> {
         if (o1 == o2) return 0;
-        boolean b1 = o1 instanceof LocalGallery;
-        boolean b2 = o2 instanceof LocalGallery;
-        String s1 = (b1 && ((LocalGallery) o1).getGalleryData().getTags().getCount(TagType.ARTIST) > 0)
-            ? ((LocalGallery) o1).getGalleryData().getTags().getTag(TagType.ARTIST, 0).getName()
-            : "";
-        String s2 = (b2 && ((LocalGallery) o2).getGalleryData().getTags().getCount(TagType.ARTIST) > 0)
-            ? ((LocalGallery) o2).getGalleryData().getTags().getTag(TagType.ARTIST, 0).getName()
-            : "";
-        if (s1.isEmpty() && !s2.isEmpty())
-            return 1;
-        if (!s1.isEmpty() && s2.isEmpty())
-            return -1;
-        return s1.compareTo(s2);
+        String s1 = o1 instanceof LocalGallery ? ((LocalGallery) o1).getSortArtist() : "";
+        String s2 = o2 instanceof LocalGallery ? ((LocalGallery) o2).getSortArtist() : "";
+        if (s1.isEmpty() && !s2.isEmpty()) return 1;
+        if (!s1.isEmpty() && s2.isEmpty()) return -1;
+        int cmp = s1.compareTo(s2);
+        return cmp != 0 ? cmp : comparatorByName.compare(o1, o2);
     };
-
     private final Comparator<Object> comparatorByGroup = (o1, o2) -> {
         if (o1 == o2) return 0;
-        boolean b1 = o1 instanceof LocalGallery;
-        boolean b2 = o2 instanceof LocalGallery;
-        String s1 = (b1 && ((LocalGallery) o1).getGalleryData().getTags().getCount(TagType.GROUP) > 0)
-            ? ((LocalGallery) o1).getGalleryData().getTags().getTag(TagType.GROUP, 0).getName()
-            : "";
-        String s2 = (b2 && ((LocalGallery) o2).getGalleryData().getTags().getCount(TagType.GROUP) > 0)
-            ? ((LocalGallery) o2).getGalleryData().getTags().getTag(TagType.GROUP, 0).getName()
-            : "";
-        if (s1.isEmpty() && !s2.isEmpty())
-            return 1;
-        if (!s1.isEmpty() && s2.isEmpty())
-            return -1;
-        return s1.compareTo(s2);
+        String s1 = o1 instanceof LocalGallery ? ((LocalGallery) o1).getSortGroup() : "";
+        String s2 = o2 instanceof LocalGallery ? ((LocalGallery) o2).getSortGroup() : "";
+        if (s1.isEmpty() && !s2.isEmpty()) return 1;
+        if (!s1.isEmpty() && s2.isEmpty()) return -1;
+        int cmp = s1.compareTo(s2);
+        return cmp != 0 ? cmp : comparatorByName.compare(o1, o2);
     };
 
     private List<Object> filter;
@@ -240,15 +221,15 @@ public class LocalAdapter extends MultichoiceAdapter<Object, LocalAdapter.ViewHo
 
     static void startGallery(android.app.Activity context, File directory) {
         if (!directory.isDirectory()) return;
-        LocalGallery ent = new LocalGallery(directory);
-        ent.calculateSizes();
         new Thread(() -> {
+            LocalGallery ent = new LocalGallery(directory);
+            ent.calculateSizes();
             Intent intent = new Intent(context, GalleryActivity.class);
             intent.putExtra(context.getPackageName() + ".GALLERY", ent);
             intent.putExtra(context.getPackageName() + ".ISLOCAL", true);
             context.runOnUiThread(() -> {
                 context.startActivity(intent);
-                FluentMotion.applyChildOpenTransition(context);
+                FluentMotion.applyGalleryOpenTransition(context);
             });
         }).start();
     }

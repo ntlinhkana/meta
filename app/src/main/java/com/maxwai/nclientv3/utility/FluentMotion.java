@@ -169,4 +169,32 @@ public final class FluentMotion {
             activity.overridePendingTransition(R.anim.meta_child_enter, R.anim.meta_child_exit);
         }
     }
+
+    @SuppressWarnings("deprecation")
+    public static void applyGalleryOpenTransition(@NonNull Activity activity) {
+        if (!animatorsEnabled()) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            activity.overrideActivityTransition(
+                Activity.OVERRIDE_TRANSITION_OPEN,
+                R.anim.meta_gallery_enter,
+                R.anim.meta_gallery_exit
+            );
+        } else {
+            activity.overridePendingTransition(R.anim.meta_gallery_enter, R.anim.meta_gallery_exit);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    public static void applyGalleryCloseTransition(@NonNull Activity activity) {
+        if (!animatorsEnabled()) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            activity.overrideActivityTransition(
+                Activity.OVERRIDE_TRANSITION_CLOSE,
+                R.anim.meta_gallery_close_enter,
+                R.anim.meta_gallery_close_exit
+            );
+        } else {
+            activity.overridePendingTransition(R.anim.meta_gallery_close_enter, R.anim.meta_gallery_close_exit);
+        }
+    }
 }

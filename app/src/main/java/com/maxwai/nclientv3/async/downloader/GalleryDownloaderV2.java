@@ -21,10 +21,15 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 import okhttp3.Request;
@@ -36,8 +41,8 @@ public class GalleryDownloaderV2 {
     private final Context context;
     private final int id;
     private final CopyOnWriteArraySet<DownloadObserver> observers = new CopyOnWriteArraySet<>();
-    private final List<PageContainer> urls = new ArrayList<>();
-    private Status status = Status.NOT_STARTED;
+    private final List<PageContainer> urls = Collections.synchronizedList(new ArrayList<>());
+    private volatile Status status = Status.NOT_STARTED;
     private String title;
     private Uri thumbnail;
     private int start = -1, end = -1;
@@ -222,25 +227,63 @@ public class GalleryDownloaderV2 {
     public void download() {
         initDownload();
         onStart();
-        while (!urls.isEmpty()) {
-            downloadPage(urls.get(0));
-            Utility.threadSleep(50);
-            if (status == Status.PAUSED) {
-                onPause();
-                return;
-            }
-            if (status == Status.CANCELED) {
-                onCancel();
-                return;
-            }
+        if (urls.isEmpty()) {
+            onEnd();
+            return;
         }
-        onEnd();
+        final ConcurrentLinkedQueue<PageContainer> queue = new ConcurrentLinkedQueue<>(new ArrayList<>(urls));
+        int workerCount = DownloadConcurrencyPolicy.resolveWorkerCount(queue.size());
+        ExecutorService pool = Executors.newFixedThreadPool(workerCount);
+        for (int w = 0; w < workerCount; w++) {
+            pool.execute(() -> {
+                while (status == Status.DOWNLOADING) {
+                    PageContainer page = queue.poll();
+                    if (page == null) return;
+                    downloadPageWithBackoff(page);
+                }
+            });
+        }
+        pool.shutdown();
+        try {
+            while (!pool.awaitTermination(250L, TimeUnit.MILLISECONDS)) {
+                if (status == Status.PAUSED || status == Status.CANCELED) {
+                    pool.shutdownNow();
+                    break;
+                }
+            }
+        } catch (InterruptedException e) {
+            pool.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+        if (status == Status.PAUSED) {
+            onPause();
+            return;
+        }
+        if (status == Status.CANCELED) {
+            onCancel();
+            return;
+        }
+        if (urls.isEmpty()) {
+            onEnd();
+        } else {
+            status = Status.PAUSED;
+            onPause();
+        }
     }
 
-    private void downloadPage(PageContainer page) {
-        if (savePage(page)) {
-            urls.remove(page);
-            onUpdate();
+    private void downloadPageWithBackoff(PageContainer page) {
+        int attempt = 0;
+        while (status == Status.DOWNLOADING) {
+            if (savePage(page)) {
+                urls.remove(page);
+                onUpdate();
+                return;
+            }
+            attempt++;
+            if (!DownloadConcurrencyPolicy.shouldRetry(attempt) || status != Status.DOWNLOADING) {
+                return;
+            }
+            Utility.threadSleep(DownloadConcurrencyPolicy.backoffDelayMs(attempt - 1));
         }
     }
 
@@ -262,22 +305,31 @@ public class GalleryDownloaderV2 {
         File filePath = new File(folder, page.getPageName());
         LogUtility.d("Saving into: " + filePath + "," + page.url);
         if (filePath.exists() && !isCorrupted(filePath)) return true;
+        File partFile = new File(folder, page.getPageName() + ".part");
         try (Response r = Global.getClient(context).newCall(new Request.Builder().url(page.url.toString()).build()).execute()) {
-            if (r.code() != 200) {
+            if (r.code() != 200 || r.body() == null) {
                 return false;
             }
-            long expectedSize = Integer.parseInt(r.header("Content-Length", "-1"));
+            long expectedSize = Long.parseLong(r.header("Content-Length", "-1"));
             long len = r.body().contentLength();
-            if (len < 0 || expectedSize != len) {
+            if (expectedSize >= 0 && len >= 0 && expectedSize != len) {
                 return false;
             }
-            long written = Utility.writeStreamToFile(r.body().byteStream(), filePath);
-            if (written != len) {
+            long written = Utility.writeStreamToFile(r.body().byteStream(), partFile);
+            if ((len >= 0 && written != len) || written <= 0 || isCorrupted(partFile)) {
+                partFile.delete();
+                return false;
+            }
+            if (filePath.exists()) {
                 filePath.delete();
+            }
+            if (!partFile.renameTo(filePath)) {
+                partFile.delete();
                 return false;
             }
             return true;
         } catch (IOException | NumberFormatException e) {
+            partFile.delete();
             LogUtility.e(e, e);
         }
         return false;

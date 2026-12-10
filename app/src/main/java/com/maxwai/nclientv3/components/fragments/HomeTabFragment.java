@@ -292,6 +292,9 @@ public class HomeTabFragment extends Fragment {
 
     private void loadFromNetwork(int page, boolean reset) {
         if (!isAdded()) return;
+        if (inspector != null) {
+            inspector.cancel();
+        }
         Global.updateSortType(requireContext(), activeSort);
         final int requestGen = viewModel.nextHomeRequestGeneration();
         inspector = InspectorV3.basicInspector(
@@ -376,8 +379,6 @@ public class HomeTabFragment extends Fragment {
             }
             applyLayoutManager(getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
             loadFromNetwork(1, true);
-        } else if (adapter != null) {
-            adapter.notifyDataSetChanged();
         }
     }
 
@@ -398,6 +399,9 @@ public class HomeTabFragment extends Fragment {
     @Override
     public void onDestroyView() {
         saveScrollPosition();
+        if (inspector != null) {
+            inspector.cancel();
+        }
         if (viewModel != null) {
             viewModel.invalidateHomeRequests();
         }

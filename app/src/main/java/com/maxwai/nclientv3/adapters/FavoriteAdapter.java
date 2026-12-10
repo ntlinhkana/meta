@@ -279,7 +279,7 @@ public class FavoriteAdapter extends RecyclerView.Adapter<GenericAdapter.ViewHol
         intent.putExtra(activity.getPackageName() + ".GALLERY", ent);
         intent.putExtra(activity.getPackageName() + ".UNKNOWN", true);
         activity.startActivity(intent);
-        FluentMotion.applyChildOpenTransition(activity);
+        FluentMotion.applyGalleryOpenTransition(activity);
     }
 
     public void changePage() {

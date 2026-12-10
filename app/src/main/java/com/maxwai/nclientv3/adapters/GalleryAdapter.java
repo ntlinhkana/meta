@@ -50,6 +50,7 @@ import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.GalleryTagClassifier;
 import com.maxwai.nclientv3.utility.ImageDownloadUtility;
 import com.maxwai.nclientv3.utility.LogUtility;
+import com.maxwai.nclientv3.utility.PageImageSaver;
 import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
 
@@ -134,6 +135,19 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
     public void setColCount(int colCount) {
         this.colCount = colCount;
         this.policy = (colCount == 1) ? Policy.FULL : Policy.PROPORTION;
+    }
+
+    public void prefetchPreviewRange(int startPos, int endPos) {
+        if (gallery.isLocal() || !(gallery instanceof Gallery)) return;
+        Gallery online = (Gallery) gallery;
+        int maxPage = online.getPageCount();
+        for (int pos = startPos; pos <= endPos && pos <= maxPage; pos++) {
+            int pageIdx = pos - 1;
+            if (pageIdx < 0) continue;
+            File localFile = directory == null ? null : directory.getPage(pos);
+            if (localFile != null && localFile.exists()) continue;
+            ImageDownloadUtility.preloadPreview(context, online.getLowPage(pageIdx));
+        }
     }
 
     @Nullable
@@ -741,8 +755,24 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
                     }).start();
                     break;
                 case 3:
-                    String name = String.format(Locale.US, "%d-%d.jpg", gallery.getId(), pos);
-                    Utility.saveImage(imgView.getDrawable(), new File(Global.SCREENFOLDER, name));
+                    String baseName = String.format(Locale.US, "%d-%d", gallery.getId(), pos);
+                    File localFile = directory == null ? null : directory.getPage(pos);
+                    android.net.Uri pageUrl = (!gallery.isLocal() && gallery instanceof Gallery)
+                        ? ((Gallery) gallery).getPageUrl(pos - 1)
+                        : null;
+                    PageImageSaver.savePageAsync(
+                        context,
+                        Global.SCREENFOLDER,
+                        baseName,
+                        localFile,
+                        pageUrl,
+                        imgView.getDrawable(),
+                        (success, label) -> Toast.makeText(
+                            context,
+                            success ? context.getString(R.string.export_finished) : context.getString(R.string.failed),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    );
                     break;
             }
         }).show();
