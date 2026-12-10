@@ -1,111 +1,165 @@
 package com.maxwai.nclientv3;
 
 import android.Manifest;
-import android.animation.Animator;
-import android.animation.AnimatorListenerAdapter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewConfiguration;
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.ImageButton;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import android.graphics.drawable.Drawable;
-
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.ActionBar;
 import androidx.appcompat.widget.Toolbar;
 import androidx.constraintlayout.widget.ConstraintLayout;
+import androidx.core.graphics.ColorUtils;
 import androidx.core.graphics.Insets;
+import androidx.core.graphics.drawable.DrawableCompat;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.fragment.app.Fragment;
+import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.viewpager2.adapter.FragmentStateAdapter;
 import androidx.viewpager2.widget.ViewPager2;
-import com.maxwai.nclientv3.components.widgets.CustomLinearLayoutManager;
 
 import com.bumptech.glide.Priority;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.maxwai.nclientv3.adapters.GalleryCardBinder;
 import com.maxwai.nclientv3.adapters.WebtoonAdapter;
 import com.maxwai.nclientv3.api.components.GenericGallery;
 import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.components.activities.GeneralActivity;
 import com.maxwai.nclientv3.components.views.ZoomFragment;
+import com.maxwai.nclientv3.components.widgets.CustomLinearLayoutManager;
 import com.maxwai.nclientv3.files.GalleryFolder;
 import com.maxwai.nclientv3.settings.DefaultDialogs;
 import com.maxwai.nclientv3.settings.Global;
+import com.maxwai.nclientv3.utility.FluentMotion;
+import com.maxwai.nclientv3.utility.GalleryTagClassifier;
 import com.maxwai.nclientv3.utility.LogUtility;
 import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.io.File;
 import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class ZoomActivity extends GeneralActivity {
-    private static final int HIDE_FLAGS = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-        | View.SYSTEM_UI_FLAG_FULLSCREEN
-        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
-    private static final int SHOW_FLAGS = View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_STABLE;
     private static final String VOLUME_SIDE_KEY = "volumeSide";
     private static final String SCROLL_TYPE_KEY = "zoomScrollType";
-    private static final boolean DEBUG = false;
-    
+    private static final long HUD_HIDE_DURATION_MS = 200L;
+    private static final long HUD_SHOW_DURATION_MS = 210L;
+    private static final long PROGRAMMATIC_SCROLL_GRACE_MS = 400L;
+    private static final FastOutSlowInInterpolator FLUENT_EASE = new FastOutSlowInInterpolator();
+
     private GenericGallery gallery;
     private int actualPage = 0;
+    private int bookmarkedPage = -1;
     private boolean isHidden = false;
+    private int hudAnimationGen = 0;
+    private boolean isHudScrubbing = false;
+    private long suppressAutoHideUntilMs = 0L;
+    private int webtoonScrollState = RecyclerView.SCROLL_STATE_IDLE;
+    private int webtoonDragAccumulator = 0;
+    private int touchSlop = 24;
+
     private ViewPager2 mViewPager;
     private RecyclerView mWebtoonRecyclerView;
-    private com.maxwai.nclientv3.adapters.WebtoonAdapter mWebtoonAdapter;
+    private WebtoonAdapter mWebtoonAdapter;
+    private View topOverlay;
+    private View bottomOverlay;
+    private View cornerPillContainer;
+    private View cornerBookmarkDot;
     private TextView pageManagerLabel, cornerPageViewer;
-    private View pageSwitcher;
     private SeekBar seekBar;
     private Toolbar toolbar;
-    private View view;
+    @Nullable
+    private MenuItem bookmarkMenuItem;
     private GalleryFolder directory;
-    @ViewPager2.Orientation
-    private int tmpScrollType;
     private boolean up = false, down = false, side;
     private RecyclerView.OnScrollListener webtoonScrollListener;
+    private final ExecutorService dbExecutor = Executors.newSingleThreadExecutor();
+
+    /**
+     * Pure guard deciding whether a Webtoon RecyclerView scroll event should auto-hide the HUD.
+     */
+    public static boolean shouldAutoHideOnWebtoonScroll(
+        int scrollState,
+        int accumulatedDy,
+        int touchSlopPx,
+        boolean hudAlreadyHidden,
+        boolean hudScrubbing,
+        boolean withinProgrammaticGrace
+    ) {
+        if (hudAlreadyHidden || hudScrubbing || withinProgrammaticGrace) return false;
+        if (scrollState != RecyclerView.SCROLL_STATE_DRAGGING) return false;
+        int threshold = Math.max(8, touchSlopPx);
+        return Math.abs(accumulatedDy) >= threshold;
+    }
+
+    /**
+     * Pure guard deciding whether a ViewPager2 scroll state change should auto-hide the HUD.
+     */
+    public static boolean shouldAutoHideOnPagerDrag(
+        int pagerScrollState,
+        boolean hudAlreadyHidden,
+        boolean hudScrubbing,
+        boolean withinProgrammaticGrace
+    ) {
+        return pagerScrollState == ViewPager2.SCROLL_STATE_DRAGGING
+            && !hudAlreadyHidden
+            && !hudScrubbing
+            && !withinProgrammaticGrace;
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        //Global.initActivity(this);
         SharedPreferences preferences = getSharedPreferences("Settings", 0);
         side = preferences.getBoolean(VOLUME_SIDE_KEY, true);
+        touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
         setContentView(R.layout.activity_zoom);
 
-        //read arguments
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            gallery = getIntent().getParcelableExtra(getPackageName() + ".GALLERY", GenericGallery.class);
-        } else {
-            gallery = getIntent().getParcelableExtra(getPackageName() + ".GALLERY");
+        gallery = extractGallery(getIntent());
+        if (gallery == null) {
+            finish();
+            return;
         }
         final int page = Objects.requireNonNull(getIntent().getExtras()).getInt(getPackageName() + ".PAGE", 1) - 1;
         directory = gallery.getGalleryFolder();
-        //toolbar setup
+
+        // Top overlay toolbar: Line 1 = title, Line 2 = precomputed Creator (Artist -> Group -> "Jane Doe")
+        topOverlay = findViewById(R.id.zoom_top_overlay);
+        bottomOverlay = findViewById(R.id.master_layout);
+        cornerPillContainer = findViewById(R.id.corner_pill_container);
+        cornerBookmarkDot = findViewById(R.id.corner_bookmark_dot);
         toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
         ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
         actionBar.setDisplayHomeAsUpEnabled(true);
         actionBar.setDisplayShowTitleEnabled(true);
+        actionBar.setTitle(gallery.getTitle());
+        // Precomputed once in O(1) — never shows reading mode text
+        String creatorSubtitle = GalleryTagClassifier.resolveCreator(GalleryCardBinder.extractTags(gallery));
+        actionBar.setSubtitle(creatorSubtitle);
         Global.setTint(this, toolbar.getNavigationIcon());
-        setTitle(gallery.getTitle());
 
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         if (Global.isLockScreen())
@@ -114,49 +168,37 @@ public class ZoomActivity extends GeneralActivity {
         try {
             SectionsPagerAdapter mSectionsPagerAdapter = new SectionsPagerAdapter(this);
             mViewPager = findViewById(R.id.container);
-            
             if (mViewPager == null) {
                 throw new IllegalStateException("ViewPager not found in layout");
             }
-            
             mViewPager.setAdapter(mSectionsPagerAdapter);
-            int savedScrollType = preferences.getInt(SCROLL_TYPE_KEY, ScrollType.HORIZONTAL.ordinal());
-            
-            if (savedScrollType == ScrollType.HORIZONTAL.ordinal()) {
-                mViewPager.setOrientation(ViewPager2.ORIENTATION_HORIZONTAL);
-            } else if (savedScrollType == ScrollType.VERTICAL.ordinal()) {
+            int savedScrollType = Global.getZoomScrollType(this);
+
+            if (savedScrollType == ScrollType.VERTICAL.ordinal()) {
                 mViewPager.setOrientation(ViewPager2.ORIENTATION_VERTICAL);
             } else {
                 mViewPager.setOrientation(ViewPager2.ORIENTATION_HORIZONTAL);
             }
-            
             mViewPager.setOffscreenPageLimit(Global.getOffscreenLimit());
-            
+
             mWebtoonRecyclerView = findViewById(R.id.webtoon_container);
-            
             if (mWebtoonRecyclerView == null) {
                 throw new IllegalStateException("Webtoon RecyclerView not found in layout");
             }
-            
+
             mWebtoonAdapter = new WebtoonAdapter(this, gallery, directory);
             mWebtoonRecyclerView.setAdapter(mWebtoonAdapter);
-            
+
             CustomLinearLayoutManager layoutManager = new CustomLinearLayoutManager(this);
             mWebtoonRecyclerView.setLayoutManager(layoutManager);
             layoutManager.setItemPrefetchEnabled(true);
             layoutManager.setInitialPrefetchItemCount(4);
             mWebtoonRecyclerView.setItemViewCacheSize(10);
-            
-            mWebtoonAdapter.setClickListener(v -> {
-                isHidden = !isHidden;
-                applyVisibilityFlag();
-                animateLayout();
-            });
+            mWebtoonAdapter.setClickListener(v -> toggleHud());
 
             if (Global.useRtl()) {
                 mWebtoonRecyclerView.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
             }
-            
             if (savedScrollType == ScrollType.WEBTOON.ordinal()) {
                 switchToScrollType(ScrollType.WEBTOON.ordinal());
             }
@@ -166,25 +208,42 @@ public class ZoomActivity extends GeneralActivity {
             finish();
             return;
         }
-        
-        pageSwitcher = findViewById(R.id.page_switcher);
+
         pageManagerLabel = findViewById(R.id.pages);
         cornerPageViewer = findViewById(R.id.page_text);
         seekBar = findViewById(R.id.seekBar);
-        view = findViewById(R.id.view);
+        ImageButton prevBtn = findViewById(R.id.prev);
+        ImageButton nextBtn = findViewById(R.id.next);
+        ImageButton hideHudBtn = findViewById(R.id.btn_hide_hud);
 
-        // Apply edge-to-edge WindowInsets to overlay chrome only (keep manga canvas full-screen)
+        stylePageCounterPill();
+        styleCornerBookmarkDot();
         setupOverlayInsets();
+
         mViewPager.setKeepScreenOn(Global.isLockScreen());
-        findViewById(R.id.prev).setOnClickListener(v -> changeClosePage(false));
-        findViewById(R.id.next).setOnClickListener(v -> changeClosePage(true));
-        seekBar.setMax(gallery.getPageCount() - 1);
+        FluentMotion.attachPressScale(pageManagerLabel, 0.95f);
+        FluentMotion.attachPressScale(prevBtn, 0.92f);
+        FluentMotion.attachPressScale(nextBtn, 0.92f);
+        FluentMotion.attachPressScale(hideHudBtn, 0.92f);
+        FluentMotion.attachPressScale(cornerPillContainer, 0.95f);
+
+        prevBtn.setOnClickListener(v -> {
+            suppressAutoHideBriefly();
+            changeClosePage(false);
+        });
+        nextBtn.setOnClickListener(v -> {
+            suppressAutoHideBriefly();
+            changeClosePage(true);
+        });
+        hideHudBtn.setOnClickListener(v -> setHudHidden(true, true));
+        cornerPillContainer.setOnClickListener(v -> setHudHidden(false, true));
+
+        seekBar.setMax(Math.max(0, gallery.getPageCount() - 1));
         if (Global.useRtl()) {
             seekBar.setRotationY(180);
             mViewPager.setLayoutDirection(ViewPager2.LAYOUT_DIRECTION_RTL);
         }
 
-        //Adding listeners
         mViewPager.registerOnPageChangeCallback(new ViewPager2.OnPageChangeCallback() {
             @Override
             public void onPageSelected(int newPage) {
@@ -192,49 +251,268 @@ public class ZoomActivity extends GeneralActivity {
                 actualPage = newPage;
                 LogUtility.d("Page selected: " + newPage + " from page " + oldPage);
                 setPageText(newPage + 1);
-                seekBar.setProgress(newPage);
+                if (!isHudScrubbing) seekBar.setProgress(newPage);
+                updateBookmarkIndicators();
                 clearFarRequests(oldPage, newPage);
                 makeNearRequests(newPage);
             }
+
+            @Override
+            public void onPageScrollStateChanged(int state) {
+                if (shouldAutoHideOnPagerDrag(
+                    state,
+                    isHidden,
+                    isHudScrubbing,
+                    SystemClock.uptimeMillis() < suppressAutoHideUntilMs
+                )) {
+                    setHudHidden(true, true);
+                }
+            }
         });
 
-        // No layout-change-based preloading: the scroll listener already handles this.
-        pageManagerLabel.setOnClickListener(v -> DefaultDialogs.pageChangerDialog(
-            new DefaultDialogs.Builder(this)
-                .setActual(actualPage + 1)
-                .setMin(1)
-                .setMax(gallery.getPageCount())
-                .setTitle(R.string.change_page)
-                .setDrawable(R.drawable.ic_find_in_page)
-                .setDialogs(new DefaultDialogs.CustomDialogResults() {
-                    @Override
-                    public void positive(int actual) {
-                        goToPage(actual - 1);
-                    }
-                })
-        ));
+        pageManagerLabel.setOnClickListener(v -> {
+            suppressAutoHideBriefly();
+            DefaultDialogs.pageChangerDialog(
+                new DefaultDialogs.Builder(this)
+                    .setActual(actualPage + 1)
+                    .setMin(1)
+                    .setMax(gallery.getPageCount())
+                    .setTitle(R.string.change_page)
+                    .setDrawable(R.drawable.ic_find_in_page)
+                    .setDialogs(new DefaultDialogs.CustomDialogResults() {
+                        @Override
+                        public void positive(int actual) {
+                            suppressAutoHideBriefly();
+                            goToPage(actual - 1);
+                        }
+                    })
+            );
+        });
+
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
                 if (fromUser) {
                     setPageText(progress + 1);
                 }
             }
 
             @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {
+            public void onStartTrackingTouch(SeekBar sb) {
+                isHudScrubbing = true;
             }
 
             @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
-                goToPage(seekBar.getProgress());
+            public void onStopTrackingTouch(SeekBar sb) {
+                isHudScrubbing = false;
+                suppressAutoHideBriefly();
+                goToPage(sb.getProgress());
             }
         });
 
+        // Load initial bookmarked page off the UI thread
+        final int galleryId = gallery.getId();
+        if (galleryId > 0) {
+            dbExecutor.execute(() -> {
+                int savedBookmark = Queries.ResumeTable.pageFromId(galleryId);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    bookmarkedPage = savedBookmark;
+                    updateBookmarkIndicators();
+                });
+            });
+        }
 
+        suppressAutoHideBriefly();
         goToPage(page);
         setPageText(page + 1);
-        seekBar.setProgress(page);
+        seekBar.setProgress(Math.max(0, page));
+        setHudHidden(false, false);
+    }
+
+    @SuppressWarnings("deprecation")
+    @Nullable
+    private GenericGallery extractGallery(@NonNull android.content.Intent intent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return intent.getParcelableExtra(getPackageName() + ".GALLERY", GenericGallery.class);
+        }
+        return intent.getParcelableExtra(getPackageName() + ".GALLERY");
+    }
+
+    private void stylePageCounterPill() {
+        int accent = ThemeHelper.resolveColor(this, androidx.appcompat.R.attr.colorPrimary, getColor(R.color.colorPrimary));
+        boolean dark = ThemeHelper.isDarkThemeActive(this);
+        GradientDrawable pill = new GradientDrawable();
+        pill.setShape(GradientDrawable.RECTANGLE);
+        pill.setCornerRadius(ThemeHelper.dp(this, 99));
+        pill.setColor(ColorUtils.setAlphaComponent(accent, dark ? 44 : 28));
+        pill.setStroke(Math.max(1, ThemeHelper.dp(this, 1)), ColorUtils.setAlphaComponent(accent, dark ? 130 : 100));
+        pageManagerLabel.setBackground(pill);
+        pageManagerLabel.setTextColor(accent);
+    }
+
+    private void styleCornerBookmarkDot() {
+        if (cornerBookmarkDot == null) return;
+        int accent = ThemeHelper.resolveColor(this, androidx.appcompat.R.attr.colorPrimary, getColor(R.color.colorPrimary));
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(accent);
+        cornerBookmarkDot.setBackground(dot);
+    }
+
+    private void updateBookmarkIndicators() {
+        boolean isCurrentBookmarked = bookmarkedPage > 0 && bookmarkedPage == (actualPage + 1);
+        if (cornerBookmarkDot != null) {
+            cornerBookmarkDot.setVisibility(isCurrentBookmarked ? View.VISIBLE : View.GONE);
+        }
+        if (bookmarkMenuItem != null) {
+            bookmarkMenuItem.setIcon(isCurrentBookmarked ? R.drawable.ic_bookmark : R.drawable.ic_bookmark_border);
+            Drawable icon = bookmarkMenuItem.getIcon();
+            if (icon != null) {
+                int tint = isCurrentBookmarked
+                    ? ThemeHelper.resolveColor(this, androidx.appcompat.R.attr.colorPrimary, getColor(R.color.colorPrimary))
+                    : ThemeHelper.resolveColor(this, R.attr.metaIcon, getColor(R.color.meta_icon));
+                DrawableCompat.setTint(icon.mutate(), tint);
+            }
+        }
+    }
+
+    private void suppressAutoHideBriefly() {
+        suppressAutoHideUntilMs = SystemClock.uptimeMillis() + PROGRAMMATIC_SCROLL_GRACE_MS;
+    }
+
+    private void toggleHud() {
+        setHudHidden(!isHidden, true);
+    }
+
+    /**
+     * Choreographs smooth synchronized hide/show for Top Overlay, Bottom Floating Dock,
+     * Minimized Corner Pill (• 14 / 54 👁), and immersive system bars with safe animator cancellation.
+     */
+    private void setHudHidden(boolean hidden, boolean animate) {
+        this.isHidden = hidden;
+        final int gen = ++hudAnimationGen;
+        applySystemBarsVisibility(hidden);
+
+        if (topOverlay != null) topOverlay.animate().cancel();
+        if (bottomOverlay != null) bottomOverlay.animate().cancel();
+        if (cornerPillContainer != null) cornerPillContainer.animate().cancel();
+
+        boolean runAnim = animate && FluentMotion.animatorsEnabled();
+        if (!runAnim) {
+            if (topOverlay != null) {
+                topOverlay.setVisibility(hidden ? View.GONE : View.VISIBLE);
+                topOverlay.setAlpha(hidden ? 0f : 0.94f);
+                topOverlay.setTranslationY(0f);
+            }
+            if (bottomOverlay != null) {
+                bottomOverlay.setVisibility(hidden ? View.GONE : View.VISIBLE);
+                bottomOverlay.setAlpha(hidden ? 0f : 1f);
+                bottomOverlay.setTranslationY(0f);
+            }
+            if (cornerPillContainer != null) {
+                cornerPillContainer.setVisibility(hidden ? View.VISIBLE : View.GONE);
+                cornerPillContainer.setAlpha(hidden ? 1f : 0f);
+                cornerPillContainer.setScaleX(1f);
+                cornerPillContainer.setScaleY(1f);
+            }
+            return;
+        }
+
+        if (hidden) {
+            if (topOverlay != null && topOverlay.getVisibility() == View.VISIBLE) {
+                float slideUp = topOverlay.getHeight() > 0 ? -topOverlay.getHeight() : -ThemeHelper.dp(this, 88);
+                topOverlay.animate()
+                    .translationY(slideUp)
+                    .alpha(0f)
+                    .setDuration(HUD_HIDE_DURATION_MS)
+                    .setInterpolator(FLUENT_EASE)
+                    .withEndAction(() -> {
+                        if (gen == hudAnimationGen && isHidden) topOverlay.setVisibility(View.GONE);
+                    })
+                    .start();
+            }
+            if (bottomOverlay != null && bottomOverlay.getVisibility() == View.VISIBLE) {
+                float slideDown = bottomOverlay.getHeight() > 0 ? bottomOverlay.getHeight() : ThemeHelper.dp(this, 112);
+                bottomOverlay.animate()
+                    .translationY(slideDown)
+                    .alpha(0f)
+                    .setDuration(HUD_HIDE_DURATION_MS)
+                    .setInterpolator(FLUENT_EASE)
+                    .withEndAction(() -> {
+                        if (gen == hudAnimationGen && isHidden) bottomOverlay.setVisibility(View.GONE);
+                    })
+                    .start();
+            }
+            if (cornerPillContainer != null) {
+                if (cornerPillContainer.getVisibility() != View.VISIBLE) {
+                    cornerPillContainer.setAlpha(0f);
+                    cornerPillContainer.setScaleX(0.92f);
+                    cornerPillContainer.setScaleY(0.92f);
+                    cornerPillContainer.setVisibility(View.VISIBLE);
+                }
+                cornerPillContainer.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setStartDelay(50L)
+                    .setDuration(180L)
+                    .setInterpolator(FLUENT_EASE)
+                    .start();
+            }
+        } else {
+            if (cornerPillContainer != null && cornerPillContainer.getVisibility() == View.VISIBLE) {
+                cornerPillContainer.animate()
+                    .setStartDelay(0L)
+                    .alpha(0f)
+                    .scaleX(0.92f)
+                    .scaleY(0.92f)
+                    .setDuration(130L)
+                    .setInterpolator(FLUENT_EASE)
+                    .withEndAction(() -> {
+                        if (gen == hudAnimationGen && !isHidden) cornerPillContainer.setVisibility(View.GONE);
+                    })
+                    .start();
+            }
+            if (topOverlay != null) {
+                if (topOverlay.getVisibility() != View.VISIBLE) {
+                    float startY = topOverlay.getHeight() > 0 ? -topOverlay.getHeight() : -ThemeHelper.dp(this, 88);
+                    topOverlay.setTranslationY(startY);
+                    topOverlay.setAlpha(0f);
+                    topOverlay.setVisibility(View.VISIBLE);
+                }
+                topOverlay.animate()
+                    .translationY(0f)
+                    .alpha(0.94f)
+                    .setDuration(HUD_SHOW_DURATION_MS)
+                    .setInterpolator(FLUENT_EASE)
+                    .start();
+            }
+            if (bottomOverlay != null) {
+                if (bottomOverlay.getVisibility() != View.VISIBLE) {
+                    float startY = bottomOverlay.getHeight() > 0 ? bottomOverlay.getHeight() : ThemeHelper.dp(this, 112);
+                    bottomOverlay.setTranslationY(startY);
+                    bottomOverlay.setAlpha(0f);
+                    bottomOverlay.setVisibility(View.VISIBLE);
+                }
+                bottomOverlay.animate()
+                    .translationY(0f)
+                    .alpha(1f)
+                    .setDuration(HUD_SHOW_DURATION_MS)
+                    .setInterpolator(FLUENT_EASE)
+                    .start();
+            }
+        }
+    }
+
+    private void applySystemBarsVisibility(boolean hidden) {
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        if (hidden) {
+            controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            controller.hide(WindowInsetsCompat.Type.systemBars());
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars());
+        }
     }
 
     private void setUserInput(boolean enabled) {
@@ -242,10 +520,10 @@ public class ZoomActivity extends GeneralActivity {
     }
 
     private void setPageText(int page) {
-        pageManagerLabel.setText(getString(R.string.page_format, page, gallery.getPageCount()));
-        cornerPageViewer.setText(getString(R.string.page_format, page, gallery.getPageCount()));
+        String text = getString(R.string.page_format, page, gallery.getPageCount());
+        pageManagerLabel.setText(text);
+        cornerPageViewer.setText(text);
     }
-
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
@@ -268,11 +546,13 @@ public class ZoomActivity extends GeneralActivity {
             switch (keyCode) {
                 case KeyEvent.KEYCODE_VOLUME_UP:
                     up = true;
+                    suppressAutoHideBriefly();
                     changeClosePage(side);
                     if (up && down) changeSide();
                     return true;
                 case KeyEvent.KEYCODE_VOLUME_DOWN:
                     down = true;
+                    suppressAutoHideBriefly();
                     changeClosePage(!side);
                     if (up && down) changeSide();
                     return true;
@@ -296,15 +576,10 @@ public class ZoomActivity extends GeneralActivity {
                 if (currentPosition == RecyclerView.NO_POSITION) {
                     currentPosition = layoutManager.findFirstVisibleItemPosition();
                 }
-                
                 if (currentPosition == RecyclerView.NO_POSITION) {
                     currentPosition = 0;
                 }
-                
-                int targetPosition = currentPosition + (next ? 1 : -1);
-                
-                targetPosition = Math.max(0, Math.min(targetPosition, gallery.getPageCount() - 1));
-                
+                int targetPosition = Math.max(0, Math.min(currentPosition + (next ? 1 : -1), gallery.getPageCount() - 1));
                 if (targetPosition != currentPosition) {
                     mWebtoonRecyclerView.smoothScrollToPosition(targetPosition);
                     makeNearRequestsWebtoon(targetPosition);
@@ -319,8 +594,12 @@ public class ZoomActivity extends GeneralActivity {
 
     private void setupOverlayInsets() {
         View root = findViewById(R.id.zoom_root);
-        View bottomBar = findViewById(R.id.master_layout);
         if (root == null) return;
+        int dockSide = ThemeHelper.dp(this, 12);
+        int dockBottom = ThemeHelper.dp(this, 12);
+        int pillEnd = ThemeHelper.dp(this, 14);
+        int pillBottom = ThemeHelper.dp(this, 16);
+
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
             Insets topBars = insets.getInsets(
                 WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.displayCutout()
@@ -328,17 +607,22 @@ public class ZoomActivity extends GeneralActivity {
             Insets bottomBars = insets.getInsets(
                 WindowInsetsCompat.Type.navigationBars() | WindowInsetsCompat.Type.displayCutout()
             );
-            if (toolbar != null) {
-                toolbar.setPadding(topBars.left, topBars.top, topBars.right, 0);
+            if (topOverlay != null) {
+                topOverlay.setPadding(topBars.left, topBars.top, topBars.right, 0);
             }
-            if (bottomBar != null) {
-                bottomBar.setPadding(bottomBars.left, 0, bottomBars.right, bottomBars.bottom);
+            if (bottomOverlay != null) {
+                bottomOverlay.setPadding(
+                    bottomBars.left + dockSide,
+                    0,
+                    bottomBars.right + dockSide,
+                    bottomBars.bottom + dockBottom
+                );
             }
-            if (cornerPageViewer != null && cornerPageViewer.getLayoutParams() instanceof ConstraintLayout.LayoutParams) {
-                ConstraintLayout.LayoutParams lp = (ConstraintLayout.LayoutParams) cornerPageViewer.getLayoutParams();
-                lp.topMargin = topBars.top + ThemeHelper.dp(this, 8);
-                lp.setMarginEnd(topBars.right + ThemeHelper.dp(this, 10));
-                cornerPageViewer.setLayoutParams(lp);
+            if (cornerPillContainer != null && cornerPillContainer.getLayoutParams() instanceof ConstraintLayout.LayoutParams) {
+                ConstraintLayout.LayoutParams lp = (ConstraintLayout.LayoutParams) cornerPillContainer.getLayoutParams();
+                lp.bottomMargin = bottomBars.bottom + pillBottom;
+                lp.setMarginEnd(bottomBars.right + pillEnd);
+                cornerPillContainer.setLayoutParams(lp);
             }
             return insets;
         });
@@ -361,15 +645,13 @@ public class ZoomActivity extends GeneralActivity {
             == ScrollType.WEBTOON.ordinal();
     }
 
-    /**
-     * Jumps to a page in whichever reader view is currently active. The webtoon
-     * RecyclerView and the ViewPager are separate views, so a page change has to be
-     * routed to the visible one.
-     */
     private void goToPage(int newPage) {
         final int target = Math.max(0, Math.min(newPage, gallery.getPageCount() - 1));
         if (isWebtoon()) {
             actualPage = target;
+            setPageText(target + 1);
+            seekBar.setProgress(target);
+            updateBookmarkIndicators();
             mWebtoonRecyclerView.scrollToPosition(target);
             makeNearRequestsWebtoon(target);
         } else {
@@ -377,54 +659,58 @@ public class ZoomActivity extends GeneralActivity {
         }
     }
 
-    private void changeScrollTypeDialog() {
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
-        int scrollType = getSharedPreferences("Settings", 0).getInt(SCROLL_TYPE_KEY, ScrollType.HORIZONTAL.ordinal());
-        tmpScrollType = scrollType;
-        builder.setTitle(getString(R.string.change_scroll_type) + ":");
-        builder.setSingleChoiceItems(R.array.scroll_type, scrollType, (dialog, which) -> {
-            tmpScrollType = which;
-        });
-        builder.setPositiveButton(R.string.ok, (dialog, which) -> {
-            if (tmpScrollType != scrollType) {
-                // switchToScrollType persists the new type, so goToPage routes to the new view
-                switchToScrollType(tmpScrollType);
-                goToPage(actualPage);
-            }
-        }).setNegativeButton(R.string.cancel, null);
-        builder.show();
-    }
-
     private void switchToScrollType(int scrollType) {
         if (mViewPager == null || mWebtoonRecyclerView == null || mWebtoonAdapter == null) {
             LogUtility.e("Critical view is null in switchToScrollType");
             return;
         }
-        
         try {
             if (scrollType == ScrollType.WEBTOON.ordinal()) {
                 mViewPager.setVisibility(View.GONE);
                 mWebtoonRecyclerView.setVisibility(View.VISIBLE);
-                
+
                 if (webtoonScrollListener != null) {
                     mWebtoonRecyclerView.removeOnScrollListener(webtoonScrollListener);
                 }
-                
+
                 webtoonScrollListener = new RecyclerView.OnScrollListener() {
                     private int lastVisiblePosition = -1;
 
                     @Override
+                    public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
+                        webtoonScrollState = newState;
+                        if (newState != RecyclerView.SCROLL_STATE_DRAGGING) {
+                            webtoonDragAccumulator = 0;
+                        }
+                    }
+
+                    @Override
                     public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
                         super.onScrolled(recyclerView, dx, dy);
+                        if (webtoonScrollState == RecyclerView.SCROLL_STATE_DRAGGING) {
+                            webtoonDragAccumulator += dy;
+                            if (shouldAutoHideOnWebtoonScroll(
+                                webtoonScrollState,
+                                webtoonDragAccumulator,
+                                touchSlop,
+                                isHidden,
+                                isHudScrubbing,
+                                SystemClock.uptimeMillis() < suppressAutoHideUntilMs
+                            )) {
+                                setHudHidden(true, true);
+                                webtoonDragAccumulator = 0;
+                            }
+                        }
+
                         try {
                             CustomLinearLayoutManager layoutManager = (CustomLinearLayoutManager) recyclerView.getLayoutManager();
                             if (layoutManager != null) {
                                 int firstVisiblePosition = layoutManager.findFirstVisibleItemPosition();
                                 if (firstVisiblePosition != RecyclerView.NO_POSITION) {
-                                    setPageText(firstVisiblePosition + 1);
-                                    seekBar.setProgress(firstVisiblePosition);
-                                    // Keep actualPage in sync so bookmark/share use the correct page
                                     actualPage = firstVisiblePosition;
+                                    setPageText(firstVisiblePosition + 1);
+                                    if (!isHudScrubbing) seekBar.setProgress(firstVisiblePosition);
+                                    updateBookmarkIndicators();
 
                                     if (lastVisiblePosition == -1 || Math.abs(firstVisiblePosition - lastVisiblePosition) >= 1) {
                                         makeNearRequestsWebtoon(firstVisiblePosition);
@@ -437,9 +723,9 @@ public class ZoomActivity extends GeneralActivity {
                         }
                     }
                 };
-                
+
                 mWebtoonRecyclerView.addOnScrollListener(webtoonScrollListener);
-                
+
                 mWebtoonRecyclerView.post(() -> {
                     CustomLinearLayoutManager layoutManager = (CustomLinearLayoutManager) mWebtoonRecyclerView.getLayoutManager();
                     if (layoutManager != null) {
@@ -457,7 +743,7 @@ public class ZoomActivity extends GeneralActivity {
                     : ViewPager2.ORIENTATION_HORIZONTAL;
                 mViewPager.setOrientation(orientation);
             }
-            
+
             getSharedPreferences("Settings", 0).edit().putInt(SCROLL_TYPE_KEY, scrollType).apply();
         } catch (Exception e) {
             LogUtility.e("Error in switchToScrollType: " + e.getMessage(), e);
@@ -466,17 +752,15 @@ public class ZoomActivity extends GeneralActivity {
 
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
-        // Inflate the menu; this adds items to the action bar if it is present.
         getMenuInflater().inflate(R.menu.menu_zoom, menu);
         Utility.tintMenu(this, menu);
+        bookmarkMenuItem = menu.findItem(R.id.bookmark);
+        updateBookmarkIndicators();
         return true;
     }
 
     @Override
     public boolean onOptionsItemSelected(MenuItem item) {
-        // Handle action bar item clicks here. The action bar will
-        // automatically handle clicks on the Home/Up button, so long
-        // as you specify a parent activity in AndroidManifest.xml.
         int id = item.getItemId();
         if (id == R.id.rotate) {
             if (isWebtoon()) {
@@ -504,9 +788,21 @@ public class ZoomActivity extends GeneralActivity {
             finish();
             return true;
         } else if (id == R.id.bookmark) {
-            Queries.ResumeTable.insert(gallery.getId(), actualPage + 1);
-        } else if (id == R.id.scrollType) {
-            changeScrollTypeDialog();
+            final int galleryId = gallery.getId();
+            final int currentPageOneBased = actualPage + 1;
+            final boolean removing = (bookmarkedPage == currentPageOneBased);
+            bookmarkedPage = removing ? -1 : currentPageOneBased;
+            updateBookmarkIndicators();
+            dbExecutor.execute(() -> {
+                if (removing) Queries.ResumeTable.remove(galleryId);
+                else Queries.ResumeTable.insert(galleryId, currentPageOneBased);
+            });
+            Toast.makeText(
+                this,
+                removing ? getString(R.string.meta_gallery_bookmark_cleared)
+                    : getString(R.string.meta_gallery_bookmarked_at, currentPageOneBased),
+                Toast.LENGTH_SHORT
+            ).show();
         }
 
         return super.onOptionsItemSelected(item);
@@ -531,7 +827,6 @@ public class ZoomActivity extends GeneralActivity {
         Global.initStorage(this);
         if (requestCode == 1 && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED)
             downloadPage();
-
     }
 
     private ZoomFragment getActualFragment() {
@@ -553,9 +848,7 @@ public class ZoomActivity extends GeneralActivity {
         if (currentPage < 0 || currentPage >= gallery.getPageCount()) {
             return;
         }
-
         int offScreenLimit = Global.getOffscreenLimit();
-
         for (int i = currentPage - offScreenLimit; i <= currentPage + offScreenLimit; i++) {
             if (i >= 0 && i < gallery.getPageCount() && i != currentPage) {
                 mWebtoonAdapter.preloadPage(i);
@@ -572,7 +865,6 @@ public class ZoomActivity extends GeneralActivity {
             if (fragment == null) continue;
             fragment.cancelRequest();
         }
-
     }
 
     private ZoomFragment getActualFragment(int position) {
@@ -586,16 +878,12 @@ public class ZoomActivity extends GeneralActivity {
                 int position = layoutManager.findFirstVisibleItemPosition();
                 if (position != RecyclerView.NO_POSITION && position >= 0 && position < gallery.getPageCount()) {
                     Drawable drawable = mWebtoonAdapter.getDrawableAtPosition(mWebtoonRecyclerView, position);
-                    if (drawable != null) {
-                        return drawable;
-                    }
+                    if (drawable != null) return drawable;
                 }
             }
         } else {
             ZoomFragment fragment = getActualFragment();
-            if (fragment != null) {
-                return fragment.getDrawable();
-            }
+            if (fragment != null) return fragment.getDrawable();
         }
         return null;
     }
@@ -624,54 +912,12 @@ public class ZoomActivity extends GeneralActivity {
         Utility.saveImage(getCurrentImageDrawable(), output);
     }
 
-    private void animateLayout() {
-        AnimatorListenerAdapter adapter = new AnimatorListenerAdapter() {
-            @Override
-            public void onAnimationEnd(Animator animation) {
-                if (isHidden) {
-                    pageSwitcher.setVisibility(View.GONE);
-                    toolbar.setVisibility(View.GONE);
-                    if (view != null) {
-                        view.setVisibility(View.GONE);
-                    }
-                    cornerPageViewer.setVisibility(View.VISIBLE);
-                }
-            }
-        };
-
-        pageSwitcher.setVisibility(View.VISIBLE);
-        toolbar.setVisibility(View.VISIBLE);
-        if (view != null) {
-            view.setVisibility(View.VISIBLE);
-            view.animate().alpha(isHidden ? 0f : 0.75f).setDuration(150).setListener(adapter).start();
-        }
-        cornerPageViewer.setVisibility(View.GONE);
-
-        pageSwitcher.animate().alpha(isHidden ? 0f : 0.90f).setDuration(150).setListener(adapter).start();
-        toolbar.animate().alpha(isHidden ? 0f : 0.90f).setDuration(150).setListener(adapter).start();
-    }
-
-    private void applyVisibilityFlag() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            WindowInsetsController controller = getWindow().getInsetsController();
-            if (controller != null) {
-                if (isHidden) {
-                    controller.hide(WindowInsets.Type.systemBars());
-                    controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                } else {
-                    controller.show(WindowInsets.Type.systemBars());
-                }
-            }
-        } else {
-            getWindow().getDecorView().setSystemUiVisibility(isHidden ? HIDE_FLAGS : SHOW_FLAGS);
-        }
-    }
-
     private enum ScrollType {HORIZONTAL, VERTICAL, WEBTOON}
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        dbExecutor.shutdownNow();
         if (mWebtoonRecyclerView != null && webtoonScrollListener != null) {
             mWebtoonRecyclerView.removeOnScrollListener(webtoonScrollListener);
             webtoonScrollListener = null;
@@ -682,12 +928,11 @@ public class ZoomActivity extends GeneralActivity {
     }
 
     public class SectionsPagerAdapter extends FragmentStateAdapter {
+        private boolean allowScroll = true;
+
         public SectionsPagerAdapter(ZoomActivity activity) {
             super(activity.getSupportFragmentManager(), activity.getLifecycle());
-
         }
-
-        private boolean allowScroll = true;
 
         @NonNull
         @Override
@@ -705,12 +950,7 @@ public class ZoomActivity extends GeneralActivity {
                 }
             });
 
-            f.setClickListener(v -> {
-                isHidden = !isHidden;
-                LogUtility.d("Clicked " + isHidden);
-                applyVisibilityFlag();
-                animateLayout();
-            });
+            f.setClickListener(v -> toggleHud());
             return f;
         }
 

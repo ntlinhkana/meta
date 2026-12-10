@@ -11,7 +11,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent">
 
-        <!-- Edge-to-edge full-screen manga reader canvases -->
+        <!-- True Edge-to-Edge Manga Canvases (Bottom Nav Hidden) -->
         <androidx.viewpager2.widget.ViewPager2
             android:id="@+id/container"
             android:layout_width="0dp"
@@ -27,49 +27,97 @@
             android:layout_width="0dp"
             android:layout_height="0dp"
             android:clipToPadding="false"
+            android:scrollbars="none"
             android:visibility="gone"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent" />
 
-        <!-- Corner page badge (padded dynamically below status bar / cutout) -->
-        <TextView
-            android:id="@+id/page_text"
+        <!-- Minimized Immersive Corner Pill (• 14 / 54 👁), tap to restore HUD -->
+        <LinearLayout
+            android:id="@+id/corner_pill_container"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_meta_page_badge"
+            android:layout_height="30dp"
+            android:layout_marginEnd="14dp"
+            android:layout_marginBottom="16dp"
+            android:background="@drawable/bg_meta_reader_pill"
+            android:clickable="true"
+            android:contentDescription="@string/meta_reader_show_hud"
+            android:elevation="4dp"
+            android:focusable="true"
+            android:foreground="?attr/selectableItemBackgroundBorderless"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
             android:paddingStart="10dp"
-            android:paddingTop="5dp"
             android:paddingEnd="10dp"
-            android:paddingBottom="5dp"
-            android:textColor="@android:color/white"
-            android:textSize="12sp"
-            android:textStyle="bold"
             android:visibility="gone"
-            app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintTop_toTopOf="parent" />
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toEndOf="parent">
 
-        <!-- Top reader toolbar (padded dynamically below status bar / cutout) -->
-        <androidx.appcompat.widget.Toolbar
-            android:id="@+id/toolbar"
+            <View
+                android:id="@+id/corner_bookmark_dot"
+                android:layout_width="6dp"
+                android:layout_height="6dp"
+                android:layout_marginEnd="6dp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/page_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="@android:color/white"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
+
+            <ImageView
+                android:layout_width="13dp"
+                android:layout_height="13dp"
+                android:layout_marginStart="6dp"
+                android:alpha="0.78"
+                android:importantForAccessibility="no"
+                app:srcCompat="@drawable/ic_meta_eye"
+                app:tint="@android:color/white" />
+        </LinearLayout>
+
+        <!-- Cutout- & Status-Bar-Safe Top Frosted Fluent Overlay -->
+        <LinearLayout
+            android:id="@+id/zoom_top_overlay"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:alpha="0.90"
+            android:alpha="0.94"
             android:background="?attr/metaChrome"
-            android:minHeight="?attr/actionBarSize"
+            android:elevation="6dp"
+            android:orientation="vertical"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toTopOf="parent"
-            app:titleTextColor="?attr/metaTextPrimary" />
+            app:layout_constraintTop_toTopOf="parent">
 
-        <!-- Bottom page control bar (padded dynamically above gesture nav bar) -->
-        <LinearLayout
+            <androidx.appcompat.widget.Toolbar
+                android:id="@+id/toolbar"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:minHeight="56dp"
+                app:contentInsetStartWithNavigation="0dp"
+                app:subtitleTextColor="?attr/metaTextMuted"
+                app:titleTextColor="?attr/metaTextPrimary" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="?attr/metaBorder" />
+        </LinearLayout>
+
+        <!-- Gesture-Safe Streamlined Floating Bottom HUD Dock -->
+        <FrameLayout
             android:id="@+id/master_layout"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:alpha="0.90"
-            android:background="?attr/metaChrome"
+            android:clipChildren="false"
+            android:clipToPadding="false"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="12dp"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent">
@@ -78,7 +126,7 @@
                 layout="@layout/zoom_manager"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content" />
-        </LinearLayout>
+        </FrameLayout>
 
         <View
             android:id="@+id/view"

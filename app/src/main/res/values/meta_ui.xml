@@ -164,4 +164,8 @@
     <string name="meta_gallery_download_queued">Download queued</string>
     <string name="meta_gallery_bookmark_cleared">Bookmark cleared</string>
     <string name="meta_gallery_bookmarked_at">Bookmarked page %d</string>
+
+    <!-- Manga Reader HUD -->
+    <string name="meta_reader_hide_hud">Hide controls</string>
+    <string name="meta_reader_show_hud">Show controls</string>
 </resources>
