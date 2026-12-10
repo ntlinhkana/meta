@@ -1,24 +1,34 @@
 package com.maxwai.nclientv3.components.fragments;
 
+import android.content.Context;
 import android.content.res.Configuration;
 import android.os.Bundle;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.LayoutInflater;
 import android.view.Menu;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.ArrayAdapter;
+import android.widget.EditText;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.appcompat.widget.SearchView;
 import androidx.appcompat.widget.Toolbar;
 import androidx.fragment.app.Fragment;
+import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
+import androidx.transition.AutoTransition;
+import androidx.transition.TransitionManager;
 
+import com.google.android.material.appbar.AppBarLayout;
 import com.google.android.material.chip.ChipGroup;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.switchmaterial.SwitchMaterial;
@@ -33,29 +43,33 @@ import com.maxwai.nclientv3.components.classes.MultichoiceAdapter;
 import com.maxwai.nclientv3.components.viewmodel.MainHostViewModel;
 import com.maxwai.nclientv3.components.widgets.CustomGridLayoutManager;
 import com.maxwai.nclientv3.settings.Global;
+import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
 
 import java.io.File;
 import java.util.List;
-import java.util.Objects;
 
 /**
  * Downloaded Library & Active Download Queue Tab Fragment hosted inside MainActivity.
  * Preserves 100% legacy NClientV3/Download/ compatibility, multichoice delete/PDF/ZIP export,
- * pause/resume queue cards, local sorting, and folder switching without launching a new Activity.
+ * pause/resume queue cards, local sorting, contextual inline search, and folder switching.
  */
 public class DownloadedTabFragment extends Fragment implements LocalAdapter.LocalHost {
     private MainHostViewModel viewModel;
+    private AppBarLayout appBar;
     private Toolbar toolbar;
+    private View inlineSearchBar;
+    private EditText inlineSearchInput;
+    private ImageButton inlineSearchClear;
     private SwipeRefreshLayout refresher;
     private RecyclerView recycler;
     private LocalAdapter adapter;
-    private SearchView searchView;
     private Menu optionMenu;
     private int colCount;
     private int idGalleryPosition = -1;
     private File folder;
+    private boolean inlineSearchOpen = false;
 
     private final MultichoiceAdapter.MultichoiceListener multichoiceListener = new MultichoiceAdapter.DefaultMultichoiceListener() {
         @Override
@@ -76,7 +90,11 @@ public class DownloadedTabFragment extends Fragment implements LocalAdapter.Loca
         viewModel = new ViewModelProvider(requireActivity()).get(MainHostViewModel.class);
         folder = Global.MAINFOLDER;
 
+        appBar = view.findViewById(R.id.appbar);
         toolbar = view.findViewById(R.id.toolbar);
+        inlineSearchBar = view.findViewById(R.id.meta_inline_search_bar);
+        inlineSearchInput = view.findViewById(R.id.meta_inline_search_input);
+        inlineSearchClear = view.findViewById(R.id.meta_inline_search_clear);
         refresher = view.findViewById(R.id.refresher);
         recycler = view.findViewById(R.id.recycler);
         View switcher = view.findViewById(R.id.page_switcher);
@@ -84,6 +102,7 @@ public class DownloadedTabFragment extends Fragment implements LocalAdapter.Loca
         ThemeHelper.updateFeedBottomPadding(recycler, switcher, true);
 
         setupToolbar();
+        setupInlineSearch(view);
         applyLayoutManager(getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
         Global.applyFastScroller(recycler);
 
@@ -109,19 +128,6 @@ public class DownloadedTabFragment extends Fragment implements LocalAdapter.Loca
         optionMenu = toolbar.getMenu();
         setMenuVisibility(optionMenu);
 
-        searchView = (SearchView) optionMenu.findItem(R.id.search).getActionView();
-        Objects.requireNonNull(searchView).setOnQueryTextListener(new SearchView.OnQueryTextListener() {
-            @Override
-            public boolean onQueryTextSubmit(String query) {
-                return true;
-            }
-
-            @Override
-            public boolean onQueryTextChange(String newText) {
-                if (adapter != null) adapter.getFilter().filter(newText);
-                return true;
-            }
-        });
         Utility.tintMenu(requireContext(), optionMenu);
 
         toolbar.setOnMenuItemClickListener(item -> {
@@ -159,6 +165,101 @@ public class DownloadedTabFragment extends Fragment implements LocalAdapter.Loca
         });
     }
 
+    private void setupInlineSearch(@NonNull View root) {
+        inlineSearchInput.setHint(R.string.meta_inline_search_downloaded_hint);
+        View closeBtn = root.findViewById(R.id.meta_inline_search_close);
+        FluentMotion.attachPressScale(closeBtn, 0.94f);
+        FluentMotion.attachPressScale(inlineSearchClear, 0.90f);
+
+        inlineSearchInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                String text = s == null ? "" : s.toString();
+                inlineSearchClear.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+                if (adapter != null) {
+                    adapter.getFilter().filter(text);
+                }
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+            }
+        });
+
+        inlineSearchInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                hideKeyboard();
+                return true;
+            }
+            return false;
+        });
+
+        inlineSearchClear.setOnClickListener(v -> {
+            inlineSearchInput.setText("");
+            inlineSearchInput.requestFocus();
+        });
+
+        closeBtn.setOnClickListener(v -> closeInlineSearch(true));
+    }
+
+    public void toggleInlineSearch() {
+        if (!isAdded() || inlineSearchBar == null) return;
+        if (inlineSearchOpen) {
+            closeInlineSearch(true);
+        } else {
+            openInlineSearch();
+        }
+    }
+
+    private void openInlineSearch() {
+        if (!isAdded() || inlineSearchBar == null) return;
+        inlineSearchOpen = true;
+        animateSearchBarTransition();
+        inlineSearchBar.setVisibility(View.VISIBLE);
+        inlineSearchInput.requestFocus();
+        inlineSearchInput.post(this::showKeyboard);
+    }
+
+    private void closeInlineSearch(boolean clearQuery) {
+        if (!isAdded() || inlineSearchBar == null) return;
+        inlineSearchOpen = false;
+        hideKeyboard();
+        if (clearQuery && inlineSearchInput != null && inlineSearchInput.getText().length() > 0) {
+            inlineSearchInput.setText("");
+        }
+        animateSearchBarTransition();
+        inlineSearchBar.setVisibility(View.GONE);
+    }
+
+    private void animateSearchBarTransition() {
+        if (appBar == null || !FluentMotion.animatorsEnabled()) return;
+        AutoTransition transition = new AutoTransition();
+        transition.setDuration(180L);
+        transition.setInterpolator(new FastOutSlowInInterpolator());
+        TransitionManager.beginDelayedTransition(appBar, transition);
+    }
+
+    private void showKeyboard() {
+        if (!isAdded() || inlineSearchInput == null) return;
+        InputMethodManager imm = (InputMethodManager) requireContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.showSoftInput(inlineSearchInput, InputMethodManager.SHOW_IMPLICIT);
+        }
+    }
+
+    private void hideKeyboard() {
+        if (!isAdded() || inlineSearchInput == null) return;
+        inlineSearchInput.clearFocus();
+        InputMethodManager imm = (InputMethodManager) requireContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.hideSoftInputFromWindow(inlineSearchInput.getWindowToken(), 0);
+        }
+    }
+
     private void scanFolder() {
         if (!isAdded() || folder == null) return;
         new FakeInspector(this, folder).execute(this);
@@ -173,7 +274,7 @@ public class DownloadedTabFragment extends Fragment implements LocalAdapter.Loca
             hasGallery = adapter.hasSelectedClass(LocalGallery.class);
             hasDownloads = adapter.hasSelectedClass(GalleryDownloaderV2.class);
         }
-        menu.findItem(R.id.search).setVisible(mode == MultichoiceAdapter.Mode.NORMAL);
+        menu.findItem(R.id.search).setVisible(false);
         menu.findItem(R.id.sort_by_name).setVisible(mode == MultichoiceAdapter.Mode.NORMAL);
         menu.findItem(R.id.folder_choose).setVisible(mode == MultichoiceAdapter.Mode.NORMAL && Global.getUsableFolders(requireContext()).size() > 1);
         menu.findItem(R.id.random_favorite).setVisible(mode == MultichoiceAdapter.Mode.NORMAL);
@@ -224,11 +325,19 @@ public class DownloadedTabFragment extends Fragment implements LocalAdapter.Loca
     }
 
     public boolean handleBackPressed() {
+        if (inlineSearchOpen) {
+            closeInlineSearch(true);
+            return true;
+        }
         if (adapter != null && adapter.getMode() == MultichoiceAdapter.Mode.SELECTING) {
             adapter.deselectAll();
             return true;
         }
         return false;
+    }
+
+    public void onTabHidden() {
+        hideKeyboard();
     }
 
     public void onTabShown() {
@@ -295,8 +404,8 @@ public class DownloadedTabFragment extends Fragment implements LocalAdapter.Loca
     @NonNull
     @Override
     public String getQuery() {
-        if (searchView == null) return "";
-        CharSequence q = searchView.getQuery();
+        if (inlineSearchInput == null) return "";
+        CharSequence q = inlineSearchInput.getText();
         return q == null ? "" : q.toString();
     }
 
@@ -317,6 +426,10 @@ public class DownloadedTabFragment extends Fragment implements LocalAdapter.Loca
             if (isAdded() && recycler != null) {
                 recycler.setAdapter(adapter);
                 setMenuVisibility(optionMenu);
+                String currentQuery = getQuery();
+                if (!currentQuery.isEmpty()) {
+                    adapter.getFilter().filter(currentQuery);
+                }
             }
         });
     }

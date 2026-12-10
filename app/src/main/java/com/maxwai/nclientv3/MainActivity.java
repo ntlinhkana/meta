@@ -187,6 +187,11 @@ public class MainActivity extends BaseActivity {
                 public void onTabReselected(@NonNull MetaBottomNavController.Tab tab) {
                     scrollTabToTop(tab);
                 }
+
+                @Override
+                public void onSearchClicked(@NonNull MetaBottomNavController.Tab activeTab) {
+                    handleContextualSearch(activeTab);
+                }
             }
         );
 
@@ -196,9 +201,19 @@ public class MainActivity extends BaseActivity {
             @Override
             public void handleOnBackPressed() {
                 MetaBottomNavController.Tab current = hostViewModel.getActiveTab();
-                if (current == MetaBottomNavController.Tab.DOWNLOADED) {
+                if (current == MetaBottomNavController.Tab.FAVORITE) {
+                    Fragment f = getSupportFragmentManager().findFragmentByTag(TAG_FAVORITE);
+                    if (f instanceof FavoriteTabFragment && ((FavoriteTabFragment) f).handleBackPressed()) {
+                        return;
+                    }
+                } else if (current == MetaBottomNavController.Tab.DOWNLOADED) {
                     Fragment f = getSupportFragmentManager().findFragmentByTag(TAG_DOWNLOADED);
                     if (f instanceof DownloadedTabFragment && ((DownloadedTabFragment) f).handleBackPressed()) {
+                        return;
+                    }
+                } else if (current == MetaBottomNavController.Tab.SETTINGS) {
+                    Fragment f = getSupportFragmentManager().findFragmentByTag(TAG_SETTINGS);
+                    if (f instanceof SettingsTabFragment && ((SettingsTabFragment) f).handleBackPressed()) {
                         return;
                     }
                 }
@@ -214,6 +229,38 @@ public class MainActivity extends BaseActivity {
                 setEnabled(true);
             }
         });
+    }
+
+    private void handleContextualSearch(@NonNull MetaBottomNavController.Tab activeTab) {
+        FragmentManager fm = getSupportFragmentManager();
+        switch (activeTab) {
+            case FAVORITE: {
+                Fragment f = fm.findFragmentByTag(TAG_FAVORITE);
+                if (f instanceof FavoriteTabFragment) {
+                    ((FavoriteTabFragment) f).toggleInlineSearch();
+                }
+                break;
+            }
+            case DOWNLOADED: {
+                Fragment f = fm.findFragmentByTag(TAG_DOWNLOADED);
+                if (f instanceof DownloadedTabFragment) {
+                    ((DownloadedTabFragment) f).toggleInlineSearch();
+                }
+                break;
+            }
+            case SETTINGS: {
+                Fragment f = fm.findFragmentByTag(TAG_SETTINGS);
+                if (f instanceof SettingsTabFragment) {
+                    ((SettingsTabFragment) f).toggleInlineSearch();
+                }
+                break;
+            }
+            case HOME:
+            default:
+                startActivity(new Intent(this, SearchActivity.class));
+                FluentMotion.applyChildOpenTransition(this);
+                break;
+        }
     }
 
     @Override
@@ -251,6 +298,13 @@ public class MainActivity extends BaseActivity {
             String tag = tagForTab(tab);
             Fragment existing = fm.findFragmentByTag(tag);
             if (existing != null && !tag.equals(targetTag) && !existing.isHidden()) {
+                if (existing instanceof FavoriteTabFragment) {
+                    ((FavoriteTabFragment) existing).onTabHidden();
+                } else if (existing instanceof DownloadedTabFragment) {
+                    ((DownloadedTabFragment) existing).onTabHidden();
+                } else if (existing instanceof SettingsTabFragment) {
+                    ((SettingsTabFragment) existing).onTabHidden();
+                }
                 tx.hide(existing);
             }
         }

@@ -67,6 +67,7 @@ import java.util.stream.Collectors;
 public class SettingsActivity extends GeneralActivity {
     public static final String EXTRA_AUTO_IMPORT = "meta_auto_import";
     public static final String EXTRA_AUTO_EXPORT = "meta_auto_export";
+    public static final String EXTRA_HIGHLIGHT_KEY = "meta_highlight_key";
     GeneralPreferenceFragment fragment;
     private ActivityResultLauncher<String> IMPORT_ZIP;
     private ActivityResultLauncher<String> SAVE_SETTINGS;
@@ -127,6 +128,11 @@ public class SettingsActivity extends GeneralActivity {
         fragment = Objects.requireNonNull((GeneralPreferenceFragment) getSupportFragmentManager().findFragmentById(R.id.fragment));
         fragment.setAct(this);
         fragment.setType(settingsType);
+
+        String highlightKey = getIntent().getStringExtra(EXTRA_HIGHLIGHT_KEY);
+        if (highlightKey != null && !highlightKey.isEmpty()) {
+            fragment.focusPreference(highlightKey, false);
+        }
 
         if (getIntent().getBooleanExtra(EXTRA_AUTO_IMPORT, false)) {
             importSettings();

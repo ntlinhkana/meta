@@ -168,4 +168,16 @@
     <!-- Manga Reader HUD -->
     <string name="meta_reader_hide_hud">Hide controls</string>
     <string name="meta_reader_show_hud">Show controls</string>
+
+    <!-- Contextual Floating Search -->
+    <string name="meta_search_fab_home">Search online galleries</string>
+    <string name="meta_search_fab_favorite">Search favorites</string>
+    <string name="meta_search_fab_downloaded">Search downloaded manga</string>
+    <string name="meta_search_fab_settings">Search settings</string>
+    <string name="meta_inline_search_favorites_hint">Filter favorites by title…</string>
+    <string name="meta_inline_search_downloaded_hint">Filter downloaded manga…</string>
+    <string name="meta_inline_search_settings_hint">Search settings, themes, reader…</string>
+    <string name="meta_inline_search_close">Close</string>
+    <string name="meta_settings_search_empty">No matching settings found</string>
+    <string name="meta_settings_search_empty_sub">Try keywords like theme, reader, sort, columns, backup, or storage</string>
 </resources>

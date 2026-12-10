@@ -3,6 +3,8 @@ package com.maxwai.nclientv3.components.views;
 import static androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK;
 import static androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL;
 
+import android.animation.ArgbEvaluator;
+import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.app.UiModeManager;
 import android.content.ComponentName;
@@ -10,6 +12,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -25,11 +30,16 @@ import androidx.appcompat.app.AppCompatDelegate;
 import androidx.appcompat.widget.AppCompatAutoCompleteTextView;
 import androidx.biometric.BiometricManager;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.ColorUtils;
 import androidx.core.os.LocaleListCompat;
+import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 import androidx.preference.ListPreference;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
+import androidx.preference.PreferenceGroup;
 import androidx.preference.SeekBarPreference;
+import androidx.preference.TwoStatePreference;
+import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.maxwai.nclientv3.BuildConfig;
@@ -131,7 +141,7 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
             getListView().setClipToPadding(false);
             getListView().setVerticalScrollBarEnabled(false);
             getListView().setPadding(0, 0, 0,
-                type == SettingsActivity.Type.MAIN ? ThemeHelper.dp(requireContext(), 72) : 0);
+                type == SettingsActivity.Type.MAIN ? ThemeHelper.dp(requireContext(), 132) : 0);
         }
         if (getPreferenceScreen() != null && getPreferenceScreen().getPreferenceCount() > 0) {
             getPreferenceScreen().removeAll();
@@ -155,8 +165,78 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
         if (currentType == SettingsActivity.Type.MAIN && getListView() != null) {
             getListView().setClipToPadding(false);
             getListView().setVerticalScrollBarEnabled(false);
-            getListView().setPadding(0, 0, 0, ThemeHelper.dp(requireContext(), 72));
+            getListView().setPadding(0, 0, 0, ThemeHelper.dp(requireContext(), 132));
         }
+    }
+
+    public void focusPreference(@NonNull String key, boolean activateIfSafe) {
+        if (!isAdded()) return;
+        Preference target = findPreference(key);
+        if (target == null) return;
+        scrollToPreference(key);
+        RecyclerView listView = getListView();
+        if (listView == null) return;
+        listView.postDelayed(() -> {
+            if (!isAdded()) return;
+            RecyclerView.Adapter<?> adapter = listView.getAdapter();
+            if (!(adapter instanceof PreferenceGroup.PreferencePositionCallback)) return;
+            int position = ((PreferenceGroup.PreferencePositionCallback) adapter).getPreferenceAdapterPosition(key);
+            if (position < 0) return;
+            RecyclerView.ViewHolder vh = listView.findViewHolderForAdapterPosition(position);
+            if (vh == null) {
+                listView.scrollToPosition(position);
+                listView.postDelayed(() -> highlightAndActivateRow(listView, position, target, activateIfSafe), 90L);
+            } else {
+                highlightAndActivateRow(listView, position, target, activateIfSafe);
+            }
+        }, 120L);
+    }
+
+    private void highlightAndActivateRow(
+        @NonNull RecyclerView listView,
+        int position,
+        @NonNull Preference target,
+        boolean activateIfSafe
+    ) {
+        if (!isAdded()) return;
+        RecyclerView.ViewHolder vh = listView.findViewHolderForAdapterPosition(position);
+        if (vh == null) return;
+        View row = vh.itemView;
+        pulseHighlightRow(row);
+        boolean isInteractiveNonToggle = !(target instanceof TwoStatePreference) && !(target instanceof SeekBarPreference);
+        if (activateIfSafe && isInteractiveNonToggle && target.isEnabled()) {
+            row.postDelayed(() -> {
+                if (isAdded() && row.isAttachedToWindow()) {
+                    row.performClick();
+                }
+            }, 140L);
+        }
+    }
+
+    private void pulseHighlightRow(@NonNull View row) {
+        if (!isAdded() || !FluentMotion.animatorsEnabled()) return;
+        int accent = ThemeHelper.resolveColor(requireContext(),
+            androidx.appcompat.R.attr.colorPrimary, requireContext().getColor(R.color.colorPrimary));
+        int peak = ColorUtils.setAlphaComponent(accent, ThemeHelper.isDarkThemeActive(requireContext()) ? 64 : 42);
+        Drawable originalBackground = row.getBackground();
+        ColorDrawable highlightDrawable = new ColorDrawable(peak);
+        row.setBackground(highlightDrawable);
+        ValueAnimator anim = ValueAnimator.ofObject(new ArgbEvaluator(), peak, Color.TRANSPARENT);
+        anim.setDuration(820L);
+        anim.setInterpolator(new FastOutSlowInInterpolator());
+        anim.addUpdateListener(a -> highlightDrawable.setColor((Integer) a.getAnimatedValue()));
+        anim.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator animation) {
+                row.setBackground(originalBackground);
+            }
+
+            @Override
+            public void onAnimationCancel(android.animation.Animator animation) {
+                row.setBackground(originalBackground);
+            }
+        });
+        anim.start();
     }
 
     private void dataMenu() {

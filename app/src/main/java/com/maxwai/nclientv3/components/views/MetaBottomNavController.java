@@ -43,6 +43,9 @@ public final class MetaBottomNavController {
         void onTabSelected(@NonNull Tab tab);
 
         void onTabReselected(@NonNull Tab tab);
+
+        default void onSearchClicked(@NonNull Tab activeTab) {
+        }
     }
 
     private final Activity activity;
@@ -98,6 +101,12 @@ public final class MetaBottomNavController {
             public void onTabReselected(@NonNull Tab tab) {
                 if (onReselectCurrent != null) onReselectCurrent.run();
             }
+
+            @Override
+            public void onSearchClicked(@NonNull Tab tab) {
+                activity.startActivity(new Intent(activity, SearchActivity.class));
+                FluentMotion.applyChildOpenTransition(activity);
+            }
         });
         View fab = activity.findViewById(R.id.meta_search_fab);
         FluentMotion.animateFabVisibility(fab, showSearchFab, false);
@@ -142,10 +151,7 @@ public final class MetaBottomNavController {
                 ImageViewCompat.setImageTintList(searchIcon, ColorStateList.valueOf(onAccentColor));
             }
             FluentMotion.attachPressScale(searchFab, 0.93f);
-            searchFab.setOnClickListener(v -> {
-                activity.startActivity(new Intent(activity, SearchActivity.class));
-                FluentMotion.applyChildOpenTransition(activity);
-            });
+            searchFab.setOnClickListener(v -> listener.onSearchClicked(currentTab));
         }
     }
 
@@ -193,7 +199,26 @@ public final class MetaBottomNavController {
         styleTab(Tab.SETTINGS, activeTab, R.id.meta_nav_settings_pill, R.id.meta_nav_settings_icon, R.id.meta_nav_settings_label,
             accentColor, inactiveColor, animate);
 
-        FluentMotion.animateFabVisibility(searchFab, activeTab == Tab.HOME, animate);
+        if (searchFab != null) {
+            if (searchFab.getVisibility() != View.VISIBLE) {
+                FluentMotion.animateFabVisibility(searchFab, true, animate);
+            }
+            searchFab.setContentDescription(activity.getString(searchDescriptionForTab(activeTab)));
+        }
+    }
+
+    private static int searchDescriptionForTab(@NonNull Tab tab) {
+        switch (tab) {
+            case FAVORITE:
+                return R.string.meta_search_fab_favorite;
+            case DOWNLOADED:
+                return R.string.meta_search_fab_downloaded;
+            case SETTINGS:
+                return R.string.meta_search_fab_settings;
+            case HOME:
+            default:
+                return R.string.meta_search_fab_home;
+        }
     }
 
     private void styleTab(

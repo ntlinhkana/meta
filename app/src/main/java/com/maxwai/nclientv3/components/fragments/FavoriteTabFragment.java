@@ -2,6 +2,7 @@ package com.maxwai.nclientv3.components.fragments;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
@@ -9,11 +10,17 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.LayoutInflater;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.ImageButton;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -21,14 +28,17 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
-import androidx.appcompat.widget.SearchView;
 import androidx.appcompat.widget.Toolbar;
 import androidx.core.content.ContextCompat;
 import androidx.fragment.app.Fragment;
+import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
+import androidx.transition.AutoTransition;
+import androidx.transition.TransitionManager;
 
+import com.google.android.material.appbar.AppBarLayout;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.maxwai.nclientv3.FavoriteActivity;
 import com.maxwai.nclientv3.R;
@@ -47,24 +57,26 @@ import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
 
-import java.util.Objects;
-
 /**
  * Unified Favorites Tab Fragment hosted inside MainActivity's Single-Activity shell.
- * Preserves 100% of FavoriteActivity's two-way nhentai sync, search, sort, download-all,
- * random-favorite, and PageSwitcher behavior with instant zero-window tab switching.
+ * Preserves 100% of FavoriteActivity's two-way nhentai sync, contextual inline filtering,
+ * sort, download-all, random-favorite, and PageSwitcher behavior with instant zero-window tab switching.
  */
 public class FavoriteTabFragment extends Fragment implements FavoriteAdapter.FavoriteHost {
     private MainHostViewModel viewModel;
+    private AppBarLayout appBar;
     private Toolbar toolbar;
+    private View inlineSearchBar;
+    private EditText inlineSearchInput;
+    private ImageButton inlineSearchClear;
     private SwipeRefreshLayout refresher;
     private RecyclerView recycler;
     private PageSwitcher pageSwitcher;
     private FavoriteAdapter adapter;
-    private SearchView searchView;
     private MenuItem syncItem;
     private boolean sortByTitle = false;
     private boolean syncRunning = false;
+    private boolean inlineSearchOpen = false;
 
     private final FavoriteSyncManager.Listener syncListener = new FavoriteSyncManager.Listener() {
         @Override
@@ -107,12 +119,17 @@ public class FavoriteTabFragment extends Fragment implements FavoriteAdapter.Fav
         viewModel = new ViewModelProvider(requireActivity()).get(MainHostViewModel.class);
         sortByTitle = viewModel.isFavoriteSortByTitle();
 
+        appBar = view.findViewById(R.id.appbar);
         toolbar = view.findViewById(R.id.toolbar);
+        inlineSearchBar = view.findViewById(R.id.meta_inline_search_bar);
+        inlineSearchInput = view.findViewById(R.id.meta_inline_search_input);
+        inlineSearchClear = view.findViewById(R.id.meta_inline_search_clear);
         refresher = view.findViewById(R.id.refresher);
         recycler = view.findViewById(R.id.recycler);
         pageSwitcher = view.findViewById(R.id.page_switcher);
 
         setupToolbar();
+        setupInlineSearch(view);
 
         adapter = new FavoriteAdapter(this);
         adapter.setSortByTitle(sortByTitle);
@@ -124,7 +141,7 @@ public class FavoriteTabFragment extends Fragment implements FavoriteAdapter.Fav
         if (pageSwitcher.getLayoutParams() instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) {
             androidx.constraintlayout.widget.ConstraintLayout.LayoutParams lp =
                 (androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) pageSwitcher.getLayoutParams();
-            lp.setMarginEnd(ThemeHelper.dp(requireContext(), 12));
+            lp.setMarginEnd(ThemeHelper.dp(requireContext(), 74));
             pageSwitcher.setLayoutParams(lp);
         }
         pageSwitcher.setOnVisibilityChangedListener(() ->
@@ -132,7 +149,8 @@ public class FavoriteTabFragment extends Fragment implements FavoriteAdapter.Fav
         ThemeHelper.updateFeedBottomPadding(recycler, pageSwitcher, true);
 
         int savedPage = viewModel.getFavoritePage();
-        pageSwitcher.setPages(Math.max(1, calculatePages(viewModel.getFavoriteQuery())), savedPage);
+        String savedQuery = viewModel.getFavoriteQuery();
+        pageSwitcher.setPages(Math.max(1, calculatePages(savedQuery)), savedPage);
         pageSwitcher.setChanger(new PageSwitcher.DefaultPageChanger() {
             @Override
             public void pageChanged() {
@@ -143,6 +161,14 @@ public class FavoriteTabFragment extends Fragment implements FavoriteAdapter.Fav
                 }
             }
         });
+
+        if (savedQuery != null && !savedQuery.isEmpty()) {
+            inlineSearchOpen = true;
+            inlineSearchBar.setVisibility(View.VISIBLE);
+            inlineSearchInput.setText(savedQuery);
+            inlineSearchInput.setSelection(savedQuery.length());
+            inlineSearchClear.setVisibility(View.VISIBLE);
+        }
 
         FavoriteSyncManager.addListener(syncListener);
         if (FavoriteSyncManager.isRunning()) syncRunning = true;
@@ -163,31 +189,14 @@ public class FavoriteTabFragment extends Fragment implements FavoriteAdapter.Fav
         menu.findItem(R.id.only_language).setVisible(false);
         menu.findItem(R.id.add_bookmark).setVisible(false);
         menu.findItem(R.id.open_browser).setVisible(false);
+        menu.findItem(R.id.search).setVisible(false);
 
-        MenuItem searchItem = menu.findItem(R.id.search);
-        searchItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS | MenuItem.SHOW_AS_ACTION_COLLAPSE_ACTION_VIEW);
         syncItem = menu.findItem(R.id.sync_favorites);
         syncItem.setVisible(true);
         syncItem.setEnabled(!syncRunning && !FavoriteSyncManager.isRunning());
         MenuItem randomItem = menu.findItem(R.id.random_favorite);
         randomItem.setVisible(true);
         randomItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
-
-        searchView = (SearchView) searchItem.getActionView();
-        Objects.requireNonNull(searchView).setOnQueryTextListener(new SearchView.OnQueryTextListener() {
-            @Override
-            public boolean onQueryTextSubmit(String query) {
-                return true;
-            }
-
-            @Override
-            public boolean onQueryTextChange(String newText) {
-                viewModel.setFavoriteQuery(newText);
-                pageSwitcher.setTotalPage(calculatePages(newText));
-                if (adapter != null) adapter.getFilter().filter(newText);
-                return true;
-            }
-        });
 
         Utility.tintMenu(requireContext(), menu);
         toolbar.setOnMenuItemClickListener(item -> {
@@ -213,6 +222,117 @@ public class FavoriteTabFragment extends Fragment implements FavoriteAdapter.Fav
         });
     }
 
+    private void setupInlineSearch(@NonNull View root) {
+        inlineSearchInput.setHint(R.string.meta_inline_search_favorites_hint);
+        View closeBtn = root.findViewById(R.id.meta_inline_search_close);
+        FluentMotion.attachPressScale(closeBtn, 0.94f);
+        FluentMotion.attachPressScale(inlineSearchClear, 0.90f);
+
+        inlineSearchInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                String text = s == null ? "" : s.toString();
+                inlineSearchClear.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+                viewModel.setFavoriteQuery(text);
+                if (pageSwitcher != null) {
+                    pageSwitcher.setTotalPage(calculatePages(text));
+                }
+                if (adapter != null) {
+                    adapter.getFilter().filter(text);
+                }
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+            }
+        });
+
+        inlineSearchInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                hideKeyboard();
+                return true;
+            }
+            return false;
+        });
+
+        inlineSearchClear.setOnClickListener(v -> {
+            inlineSearchInput.setText("");
+            inlineSearchInput.requestFocus();
+        });
+
+        closeBtn.setOnClickListener(v -> closeInlineSearch(true));
+    }
+
+    public void toggleInlineSearch() {
+        if (!isAdded() || inlineSearchBar == null) return;
+        if (inlineSearchOpen) {
+            closeInlineSearch(true);
+        } else {
+            openInlineSearch();
+        }
+    }
+
+    private void openInlineSearch() {
+        if (!isAdded() || inlineSearchBar == null) return;
+        inlineSearchOpen = true;
+        animateSearchBarTransition();
+        inlineSearchBar.setVisibility(View.VISIBLE);
+        inlineSearchInput.requestFocus();
+        inlineSearchInput.post(this::showKeyboard);
+    }
+
+    private void closeInlineSearch(boolean clearQuery) {
+        if (!isAdded() || inlineSearchBar == null) return;
+        inlineSearchOpen = false;
+        hideKeyboard();
+        if (clearQuery && inlineSearchInput != null && inlineSearchInput.getText().length() > 0) {
+            inlineSearchInput.setText("");
+        }
+        animateSearchBarTransition();
+        inlineSearchBar.setVisibility(View.GONE);
+    }
+
+    private void animateSearchBarTransition() {
+        if (appBar == null || !FluentMotion.animatorsEnabled()) return;
+        AutoTransition transition = new AutoTransition();
+        transition.setDuration(180L);
+        transition.setInterpolator(new FastOutSlowInInterpolator());
+        TransitionManager.beginDelayedTransition(appBar, transition);
+    }
+
+    private void showKeyboard() {
+        if (!isAdded() || inlineSearchInput == null) return;
+        InputMethodManager imm = (InputMethodManager) requireContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.showSoftInput(inlineSearchInput, InputMethodManager.SHOW_IMPLICIT);
+        }
+    }
+
+    private void hideKeyboard() {
+        if (!isAdded() || inlineSearchInput == null) return;
+        inlineSearchInput.clearFocus();
+        InputMethodManager imm = (InputMethodManager) requireContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.hideSoftInputFromWindow(inlineSearchInput.getWindowToken(), 0);
+        }
+    }
+
+    public boolean handleBackPressed() {
+        if (inlineSearchOpen) {
+            closeInlineSearch(true);
+            return true;
+        }
+        return false;
+    }
+
+    public void onTabHidden() {
+        hideKeyboard();
+    }
+
     public void onTabShown() {
         if (!isAdded()) return;
         reloadFavorites();
@@ -226,7 +346,9 @@ public class FavoriteTabFragment extends Fragment implements FavoriteAdapter.Fav
 
     private void reloadFavorites() {
         if (!isAdded() || adapter == null) return;
-        String query = searchView == null ? viewModel.getFavoriteQuery() : searchView.getQuery().toString();
+        String query = inlineSearchInput == null
+            ? viewModel.getFavoriteQuery()
+            : inlineSearchInput.getText().toString();
         pageSwitcher.setTotalPage(calculatePages(query));
         adapter.forceReload();
     }
