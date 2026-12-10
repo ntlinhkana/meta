@@ -339,12 +339,13 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
         }
 
         if (relatedTile != null) {
-            boolean hasRelated = !gallery.isLocal() && relatedCount > 0;
+            boolean hasTags = gallery.hasGalleryData() && !gallery.getGalleryData().getTags().getAllTagsList().isEmpty();
+            boolean hasRelated = !gallery.isLocal() && (relatedCount > 0 || hasTags);
             FluentMotion.attachPressScale(relatedTile, 0.95f);
             relatedTile.setEnabled(hasRelated);
             relatedTile.setAlpha(hasRelated ? 1f : 0.4f);
             if (relatedLabel != null) {
-                relatedLabel.setText(hasRelated
+                relatedLabel.setText(relatedCount > 0
                     ? context.getString(R.string.meta_gallery_action_related_count, relatedCount)
                     : context.getString(R.string.meta_gallery_action_related));
             }

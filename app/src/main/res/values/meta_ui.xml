@@ -180,4 +180,11 @@
     <string name="meta_inline_search_close">Close</string>
     <string name="meta_settings_search_empty">No matching settings found</string>
     <string name="meta_settings_search_empty_sub">Try keywords like theme, reader, sort, columns, backup, or storage</string>
+
+    <!-- Related Galleries Engine -->
+    <string name="meta_related_loading">Loading more related…</string>
+    <string name="meta_related_rate_limited">Rate limited. Tap Retry to load more related galleries.</string>
+    <string name="meta_related_load_error">Unable to load more related galleries.</string>
+    <string name="meta_related_subtitle_count">%1$d related · %2$s</string>
+    <string name="meta_related_count_only">%d related galleries</string>
 </resources>

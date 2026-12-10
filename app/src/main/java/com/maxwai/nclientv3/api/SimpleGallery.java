@@ -54,6 +54,17 @@ public class SimpleGallery extends GenericGallery {
         mediaId = in.readInt();
         thumbnail = Uri.parse(in.readString());
         language = Language.values()[in.readByte()];
+        pageCount = in.readInt();
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            tags = in.readParcelable(TagList.class.getClassLoader(), TagList.class);
+        } else {
+            tags = readLegacyTagList(in);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static TagList readLegacyTagList(Parcel in) {
+        return in.readParcelable(TagList.class.getClassLoader());
     }
 
     @SuppressLint("Range")
@@ -261,6 +272,8 @@ public class SimpleGallery extends GenericGallery {
         dest.writeInt(mediaId);
         dest.writeString(thumbnail.toString());
         dest.writeByte((byte) language.ordinal());
+        dest.writeInt(pageCount);
+        dest.writeParcelable(tags, flags);
     }
 
     public Uri getThumbnail() {

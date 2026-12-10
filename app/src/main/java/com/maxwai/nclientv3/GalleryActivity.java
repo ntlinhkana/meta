@@ -275,11 +275,20 @@ public class GalleryActivity extends BaseActivity {
     public void openRelatedGalleries() {
         if (gallery.isLocal() || !(gallery instanceof Gallery)) return;
         Gallery online = (Gallery) gallery;
-        if (!online.isRelatedLoaded() || online.getRelated().isEmpty()) return;
+        List<com.maxwai.nclientv3.api.SimpleGallery> seed = online.isRelatedLoaded()
+            ? new ArrayList<>(online.getRelated())
+            : new ArrayList<>();
+        List<com.maxwai.nclientv3.api.components.Tag> sourceTags = online.hasGalleryData()
+            ? new ArrayList<>(online.getGalleryData().getTags().getAllTagsList())
+            : new ArrayList<>();
+        if (seed.isEmpty() && sourceTags.isEmpty()) return;
         Intent intent = RelatedGalleriesActivity.createIntent(
             this,
-            new ArrayList<>(online.getRelated()),
-            gallery.getTitle()
+            online.getId(),
+            seed,
+            gallery.getTitle(),
+            sourceTags,
+            online.getLanguage()
         );
         startActivity(intent);
         FluentMotion.applyChildOpenTransition(this);
