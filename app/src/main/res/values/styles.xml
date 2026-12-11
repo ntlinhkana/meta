@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools">
     <style name="AppTheme" parent="Theme.Material3.DayNight.NoActionBar">
-        <item name="preferenceTheme">@style/PreferenceThemeOverlay.v14.Material</item>
+        <item name="preferenceTheme">@style/PreferenceThemeOverlay.Meta</item>
 
         <!-- Material 3 accent & surface baseline (Android 12+ DynamicColors overrides accent roles) -->
         <item name="colorPrimary">@color/colorPrimary</item>
@@ -132,5 +132,51 @@
         <item name="android:textAllCaps">false</item>
         <item name="textAllCaps">false</item>
         <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="Widget.Meta.Switch" parent="Widget.Material3.CompoundButton.MaterialSwitch">
+        <item name="trackTint">@color/selector_meta_switch_track</item>
+        <item name="trackDecorationTint">@color/selector_meta_switch_track_stroke</item>
+        <item name="thumbTint">@color/selector_meta_switch_thumb</item>
+    </style>
+
+    <style name="PreferenceThemeOverlay.Meta" parent="PreferenceThemeOverlay.v14.Material">
+        <item name="preferenceStyle">@style/Preference.Meta.Item</item>
+        <item name="dialogPreferenceStyle">@style/Preference.Meta.Dialog</item>
+        <item name="preferenceCategoryStyle">@style/Preference.Meta.Category</item>
+        <item name="switchPreferenceCompatStyle">@style/Preference.Meta.Switch</item>
+        <item name="seekBarPreferenceStyle">@style/Preference.Meta.SeekBar</item>
+    </style>
+
+    <style name="Preference.Meta.Item" parent="Preference.Material">
+        <item name="android:layout">@layout/preference_meta_item</item>
+        <item name="layout">@layout/preference_meta_item</item>
+        <item name="iconSpaceReserved">false</item>
+    </style>
+
+    <style name="Preference.Meta.Dialog" parent="Preference.DialogPreference.Material">
+        <item name="android:layout">@layout/preference_meta_item</item>
+        <item name="layout">@layout/preference_meta_item</item>
+        <item name="iconSpaceReserved">false</item>
+    </style>
+
+    <style name="Preference.Meta.Category" parent="Preference.Category.Material">
+        <item name="android:layout">@layout/preference_meta_category</item>
+        <item name="layout">@layout/preference_meta_category</item>
+        <item name="iconSpaceReserved">false</item>
+    </style>
+
+    <style name="Preference.Meta.Switch" parent="Preference.SwitchPreferenceCompat.Material">
+        <item name="android:layout">@layout/preference_meta_item</item>
+        <item name="layout">@layout/preference_meta_item</item>
+        <item name="android:widgetLayout">@layout/preference_meta_switch</item>
+        <item name="widgetLayout">@layout/preference_meta_switch</item>
+        <item name="iconSpaceReserved">false</item>
+    </style>
+
+    <style name="Preference.Meta.SeekBar" parent="Preference.SeekBarPreference.Material">
+        <item name="android:layout">@layout/preference_meta_seekbar</item>
+        <item name="layout">@layout/preference_meta_seekbar</item>
+        <item name="iconSpaceReserved">false</item>
     </style>
 </resources>

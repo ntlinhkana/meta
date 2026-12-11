@@ -1,29 +1,36 @@
 package com.maxwai.nclientv3;
 
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.MenuItem;
 import android.view.View;
 import android.widget.EditText;
-import android.widget.LinearLayout;
+import android.widget.ImageView;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.app.ActionBar;
 import androidx.appcompat.widget.Toolbar;
+import androidx.core.graphics.ColorUtils;
 
 import com.google.android.material.button.MaterialButton;
+import com.google.android.material.card.MaterialCardView;
 import com.maxwai.nclientv3.components.activities.GeneralActivity;
 import com.maxwai.nclientv3.settings.AuthStore;
 import com.maxwai.nclientv3.settings.Global;
-import com.maxwai.nclientv3.settings.Login;
+import com.maxwai.nclientv3.utility.FluentDialogs;
+import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.LogUtility;
+import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
 
 import java.io.IOException;
+import java.util.Objects;
 
 import okhttp3.Call;
 import okhttp3.Callback;
@@ -32,8 +39,10 @@ import okhttp3.Response;
 
 public class ApiKeyActivity extends GeneralActivity {
 
+    private MaterialCardView statusCard;
+    private ImageView statusIcon;
     private TextView statusText;
-    private LinearLayout inputGroup;
+    private View inputGroup;
     private EditText apiKeyInput;
     private ProgressBar progressBar;
     private MaterialButton openApiKeyPage;
@@ -47,11 +56,14 @@ public class ApiKeyActivity extends GeneralActivity {
         setContentView(R.layout.activity_api_key);
         Toolbar toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
-        toolbar.setTitle(R.string.title_activity_api_key);
-        assert getSupportActionBar() != null;
-        getSupportActionBar().setDisplayHomeAsUpEnabled(true);
-        getSupportActionBar().setDisplayShowTitleEnabled(true);
+        ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
+        actionBar.setTitle(R.string.title_activity_api_key);
+        actionBar.setDisplayHomeAsUpEnabled(true);
+        actionBar.setDisplayShowTitleEnabled(true);
+        Global.setTint(this, toolbar.getNavigationIcon());
 
+        statusCard = findViewById(R.id.api_key_status_card);
+        statusIcon = findViewById(R.id.api_key_status_icon);
         statusText = findViewById(R.id.api_key_status_text);
         inputGroup = findViewById(R.id.api_key_input_group);
         apiKeyInput = findViewById(R.id.api_key_input);
@@ -60,9 +72,13 @@ public class ApiKeyActivity extends GeneralActivity {
         clearApiKey = findViewById(R.id.clear_api_key);
         validateApiKey = findViewById(R.id.validate_api_key);
 
+        FluentMotion.attachPressScale(openApiKeyPage, 0.97f);
+        FluentMotion.attachPressScale(validateApiKey, 0.97f);
+        FluentMotion.attachPressScale(clearApiKey, 0.97f);
+
         setInputVisible(true);
         openApiKeyPage.setOnClickListener(v -> openApiKeyPage());
-        clearApiKey.setOnClickListener(v -> clearSavedApiKey());
+        clearApiKey.setOnClickListener(v -> confirmClearApiKey());
         validateApiKey.setOnClickListener(v -> validateAndSaveApiKey());
         loadSavedApiKey();
     }
@@ -77,8 +93,33 @@ public class ApiKeyActivity extends GeneralActivity {
         startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(Utility.getBaseUrl() + "user/settings#apikeys")));
     }
 
-    private void updateStatusMessage(@NonNull String message) {
-        statusText.setText(message);
+    private void updateStatusBanner() {
+        statusText.setText(getStatusMessage());
+        int surface = ThemeHelper.resolveColor(this, R.attr.metaSurface, getColor(R.color.meta_surface));
+        int border = ThemeHelper.resolveColor(this, R.attr.metaBorder, getColor(R.color.meta_border));
+        int accent = ThemeHelper.resolveColor(this, androidx.appcompat.R.attr.colorPrimary, getColor(R.color.colorPrimary));
+        int danger = ThemeHelper.resolveColor(this, R.attr.metaDanger, getColor(R.color.meta_danger));
+        int success = getColor(R.color.meta_success);
+        boolean dark = ThemeHelper.isDarkThemeActive(this);
+
+        if (AuthStore.hasValidApiKey(this)) {
+            statusIcon.setImageResource(R.drawable.ic_check_circle);
+            statusIcon.setImageTintList(ColorStateList.valueOf(success));
+            statusCard.setCardBackgroundColor(ColorUtils.compositeColors(
+                ColorUtils.setAlphaComponent(success, dark ? 38 : 22), surface));
+            statusCard.setStrokeColor(ColorUtils.setAlphaComponent(success, 140));
+        } else if (AuthStore.hasApiKey(this)) {
+            statusIcon.setImageResource(R.drawable.ic_close);
+            statusIcon.setImageTintList(ColorStateList.valueOf(danger));
+            statusCard.setCardBackgroundColor(ColorUtils.compositeColors(
+                ColorUtils.setAlphaComponent(danger, dark ? 40 : 22), surface));
+            statusCard.setStrokeColor(ColorUtils.setAlphaComponent(danger, 150));
+        } else {
+            statusIcon.setImageResource(R.drawable.ic_help);
+            statusIcon.setImageTintList(ColorStateList.valueOf(accent));
+            statusCard.setCardBackgroundColor(surface);
+            statusCard.setStrokeColor(border);
+        }
     }
 
     private void setInputVisible(boolean visible) {
@@ -90,9 +131,11 @@ public class ApiKeyActivity extends GeneralActivity {
         progressBar.setVisibility(loading ? View.VISIBLE : View.GONE);
         apiKeyInput.setEnabled(!loading);
         openApiKeyPage.setEnabled(!loading);
-        clearApiKey.setEnabled(!loading && AuthStore.hasApiKey(this));
+        boolean hasKey = AuthStore.hasApiKey(this);
+        clearApiKey.setEnabled(!loading && hasKey);
+        clearApiKey.setVisibility(hasKey ? View.VISIBLE : View.GONE);
         validateApiKey.setEnabled(!loading);
-        updateStatusMessage(getStatusMessage());
+        updateStatusBanner();
     }
 
     private void loadSavedApiKey() {
@@ -100,8 +143,10 @@ public class ApiKeyActivity extends GeneralActivity {
         if (apiKey != null && !validationInFlight) {
             apiKeyInput.setText(apiKey);
         }
-        clearApiKey.setEnabled(!validationInFlight && AuthStore.hasApiKey(this));
-        updateStatusMessage(getStatusMessage());
+        boolean hasKey = AuthStore.hasApiKey(this);
+        clearApiKey.setEnabled(!validationInFlight && hasKey);
+        clearApiKey.setVisibility(hasKey ? View.VISIBLE : View.GONE);
+        updateStatusBanner();
     }
 
     @NonNull
@@ -111,11 +156,25 @@ public class ApiKeyActivity extends GeneralActivity {
         return getString(R.string.login_api_key_intro_message);
     }
 
+    private void confirmClearApiKey() {
+        FluentDialogs.showConfirmSheet(
+            this,
+            R.drawable.ic_delete,
+            R.string.meta_apikey_clear_title,
+            getString(R.string.meta_apikey_clear_msg),
+            null,
+            R.string.remove_api_key,
+            true,
+            this::clearSavedApiKey
+        );
+    }
+
     private void clearSavedApiKey() {
         AuthStore.clear(this);
         apiKeyInput.setText("");
         clearApiKey.setEnabled(false);
-        updateStatusMessage(getStatusMessage());
+        clearApiKey.setVisibility(View.GONE);
+        updateStatusBanner();
         Toast.makeText(this, R.string.login_api_key_removed, Toast.LENGTH_SHORT).show();
     }
 
@@ -166,7 +225,10 @@ public class ApiKeyActivity extends GeneralActivity {
 
     @Override
     public boolean onOptionsItemSelected(@NonNull MenuItem item) {
-        if (item.getItemId() == android.R.id.home) finish();
+        if (item.getItemId() == android.R.id.home) {
+            finish();
+            return true;
+        }
         return super.onOptionsItemSelected(item);
     }
 }

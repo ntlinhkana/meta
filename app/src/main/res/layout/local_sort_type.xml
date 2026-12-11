@@ -70,6 +70,7 @@
 
     <com.google.android.material.materialswitch.MaterialSwitch
         android:id="@+id/ascending"
+        style="@style/Widget.Meta.Switch"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:minHeight="48dp"

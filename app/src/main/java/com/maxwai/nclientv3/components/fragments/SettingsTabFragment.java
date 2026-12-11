@@ -35,7 +35,6 @@ import androidx.transition.AutoTransition;
 import androidx.transition.TransitionManager;
 
 import com.google.android.material.button.MaterialButton;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.maxwai.nclientv3.ApiKeyActivity;
 import com.maxwai.nclientv3.LoginActivity;
 import com.maxwai.nclientv3.R;
@@ -47,6 +46,7 @@ import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.Login;
 import com.maxwai.nclientv3.settings.SavedImageConfig;
 import com.maxwai.nclientv3.settings.SettingsSearchIndex;
+import com.maxwai.nclientv3.utility.FluentDialogs;
 import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.ImageDownloadUtility;
 import com.maxwai.nclientv3.utility.LogUtility;
@@ -465,29 +465,30 @@ public class SettingsTabFragment extends Fragment implements GeneralPreferenceFr
         if (user != null) {
             name.setText(user.getUsername());
             subtitle.setText(R.string.meta_hub_account_signed_sub);
-            if (user.getAvatarUrl() != null && !user.getAvatarUrl().isEmpty()) {
-                avatar.setPadding(0, 0, 0, 0);
-                ImageDownloadUtility.loadImage(requireActivity(), Uri.parse(user.getAvatarUrl()), avatar);
-            } else {
-                avatar.setImageResource(R.drawable.ic_person);
-                Global.setTint(requireContext(), avatar.getDrawable());
-            }
+            avatar.setPadding(0, 0, 0, 0);
+            Uri avatarUri = user.getAvatarUrl() != null && !user.getAvatarUrl().isEmpty()
+                ? Uri.parse(user.getAvatarUrl())
+                : null;
+            ImageDownloadUtility.loadAvatar(requireActivity(), avatarUri, user.getUsername(), avatar);
             primaryBtn.setText(R.string.meta_hub_profile);
             primaryBtn.setOnClickListener(v -> {
                 startActivity(new Intent(requireContext(), UserProfileActivity.class));
                 FluentMotion.applyChildOpenTransition(requireActivity());
             });
             logoutBtn.setVisibility(View.VISIBLE);
-            logoutBtn.setOnClickListener(v -> new MaterialAlertDialogBuilder(requireContext())
-                .setIcon(R.drawable.ic_exit_to_app)
-                .setTitle(R.string.logout)
-                .setMessage(R.string.are_you_sure)
-                .setPositiveButton(R.string.yes, (dialog, which) -> {
+            logoutBtn.setOnClickListener(v -> FluentDialogs.showConfirmSheet(
+                requireContext(),
+                R.drawable.ic_exit_to_app,
+                R.string.logout,
+                getString(R.string.meta_logout_msg),
+                null,
+                R.string.logout,
+                true,
+                () -> {
                     Login.logout();
                     bindAccountCard();
-                })
-                .setNegativeButton(R.string.no, null)
-                .show());
+                }
+            ));
         } else {
             name.setText(R.string.meta_hub_account_guest);
             subtitle.setText(R.string.meta_hub_account_guest_sub);

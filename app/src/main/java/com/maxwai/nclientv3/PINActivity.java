@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat;
 
 import com.maxwai.nclientv3.components.activities.GeneralActivity;
 import com.maxwai.nclientv3.settings.Global;
+import com.maxwai.nclientv3.utility.FluentMotion;
 
 import java.util.concurrent.Executor;
 
@@ -69,6 +70,7 @@ public class PINActivity extends GeneralActivity {
             .build();
 
         Button unlockButton = findViewById(R.id.unlockButton);
+        FluentMotion.attachPressScale(unlockButton, 0.97f);
         unlockButton.setOnClickListener(view -> biometricPrompt.authenticate(promptInfo));
         unlockButton.performClick();
     }

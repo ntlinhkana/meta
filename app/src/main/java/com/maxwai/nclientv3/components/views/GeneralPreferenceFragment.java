@@ -63,6 +63,7 @@ import com.maxwai.nclientv3.settings.AuthStore;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.Login;
 import com.maxwai.nclientv3.settings.SavedImageConfig;
+import com.maxwai.nclientv3.utility.FluentDialogs;
 import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.LogUtility;
 import com.maxwai.nclientv3.utility.ThemeHelper;
@@ -101,6 +102,7 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
     private SettingsHost host;
     private AppCompatActivity act;
     private SettingsActivity.Type currentType = SettingsActivity.Type.MAIN;
+    private FluentPreferenceCardDecoration cardDecoration;
 
     public void setAct(SettingsActivity act) {
         setHost(new SettingsHost() {
@@ -146,12 +148,7 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
 
     public void setType(SettingsActivity.Type type) {
         this.currentType = type;
-        if (getListView() != null) {
-            getListView().setClipToPadding(false);
-            getListView().setVerticalScrollBarEnabled(false);
-            getListView().setPadding(0, 0, 0,
-                type == SettingsActivity.Type.MAIN ? ThemeHelper.dp(requireContext(), 132) : 0);
-        }
+        applyListStyling();
         if (getPreferenceScreen() != null && getPreferenceScreen().getPreferenceCount() > 0) {
             getPreferenceScreen().removeAll();
         }
@@ -166,15 +163,36 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
                 dataMenu();
                 break;
         }
+        if (cardDecoration != null) {
+            cardDecoration.invalidateCache();
+        }
+    }
+
+    private void applyListStyling() {
+        RecyclerView listView = getListView();
+        if (listView == null || !isAdded()) return;
+        int padH = ThemeHelper.dp(requireContext(), 12);
+        int padTop = ThemeHelper.dp(requireContext(), 4);
+        int padBottom = ThemeHelper.dp(requireContext(), currentType == SettingsActivity.Type.MAIN ? 132 : 24);
+        listView.setClipToPadding(false);
+        listView.setVerticalScrollBarEnabled(false);
+        listView.setPadding(padH, padTop, padH, padBottom);
     }
 
     @Override
     public void onViewCreated(@NonNull View view, @androidx.annotation.Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
-        if (currentType == SettingsActivity.Type.MAIN && getListView() != null) {
-            getListView().setClipToPadding(false);
-            getListView().setVerticalScrollBarEnabled(false);
-            getListView().setPadding(0, 0, 0, ThemeHelper.dp(requireContext(), 132));
+        setDivider(new ColorDrawable(Color.TRANSPARENT));
+        setDividerHeight(0);
+        applyListStyling();
+        RecyclerView listView = getListView();
+        if (listView != null) {
+            if (cardDecoration != null) {
+                listView.removeItemDecoration(cardDecoration);
+            }
+            cardDecoration = new FluentPreferenceCardDecoration(requireContext(), this::getPreferenceScreen);
+            listView.addItemDecoration(cardDecoration);
+            Global.applyFastScroller(listView);
         }
     }
 
@@ -476,16 +494,28 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
             });
         }
         {
-            Preference dataScreen = Objects.requireNonNull(findPreference(getString(R.string.preference_key_data_screen)));
-            dataScreen.setOnPreferenceClickListener(preference -> {
-                Intent i = new Intent(act, SettingsActivity.class);
-                i.putExtra(act.getPackageName() + ".TYPE", SettingsActivity.Type.DATA.ordinal());
-                act.runOnUiThread(() -> {
-                    act.startActivity(i);
-                    FluentMotion.applyChildOpenTransition(act);
+            Preference dataScreen = findPreference(getString(R.string.preference_key_data_screen));
+            if (dataScreen != null) {
+                dataScreen.setOnPreferenceClickListener(preference -> {
+                    Intent i = new Intent(act, SettingsActivity.class);
+                    i.putExtra(act.getPackageName() + ".TYPE", SettingsActivity.Type.DATA.ordinal());
+                    act.runOnUiThread(() -> {
+                        act.startActivity(i);
+                        FluentMotion.applyChildOpenTransition(act);
+                    });
+                    return false;
                 });
-                return false;
-            });
+            }
+            bindDataUsagePreference(
+                findPreference(getString(R.string.key_wifi_usage)),
+                getString(R.string.key_wifi_usage),
+                R.string.wifi_data_usage_setting
+            );
+            bindDataUsagePreference(
+                findPreference(getString(R.string.key_mobile_usage)),
+                getString(R.string.key_mobile_usage),
+                R.string.mobile_data_usage_setting
+            );
         }
         {
             Preference fetchMetadata = Objects.requireNonNull(findPreference(getString(R.string.preference_key_fetch_metadata)));
@@ -617,19 +647,23 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
             Preference cache = Objects.requireNonNull(findPreference(getString(R.string.preference_key_cache)));
             cache.setSummary(getString(R.string.cache_size_formatted, cacheSize));
             cache.setOnPreferenceClickListener(preference -> {
-                MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(act);
-                builder.setTitle(R.string.clear_cache);
-                builder.setPositiveButton(R.string.yes, (dialog, which) -> {
-                    Global.recursiveDelete(act.getCacheDir());
-                    act.runOnUiThread(() -> {
-                        Toast.makeText(act, act.getString(R.string.cache_cleared), Toast.LENGTH_SHORT).show();
-                        double cSize = Global.recursiveSize(act.getCacheDir()) / ((double) (2 << 20));
-                        cache.setSummary(getString(R.string.cache_size_formatted, cSize));
-                    });
-
-                }).setNegativeButton(R.string.no, null).setCancelable(true);
-                builder.show();
-
+                FluentDialogs.showConfirmSheet(
+                    act,
+                    R.drawable.ic_delete,
+                    R.string.clear_cache,
+                    getString(R.string.meta_clear_cache_msg),
+                    null,
+                    R.string.clear_cache,
+                    true,
+                    () -> {
+                        Global.recursiveDelete(act.getCacheDir());
+                        act.runOnUiThread(() -> {
+                            Toast.makeText(act, act.getString(R.string.cache_cleared), Toast.LENGTH_SHORT).show();
+                            double cSize = Global.recursiveSize(act.getCacheDir()) / ((double) (1 << 20));
+                            cache.setSummary(getString(R.string.cache_size_formatted, cSize));
+                        });
+                    }
+                );
                 return true;
             });
         }
@@ -651,7 +685,7 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
         {
             Preference bug = Objects.requireNonNull(findPreference(getString(R.string.preference_key_bug)));
             bug.setOnPreferenceClickListener(preference -> {
-                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/maxwai/NClientV3/issues/new"));
+                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/ntlinhkana/meta/issues/new"));
                 startActivity(i);
                 return true;
             });
@@ -709,7 +743,40 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
         if (act == null) return;
         Preference apiKey = findPreference(getString(R.string.preference_key_api_key));
         if (apiKey != null) updateApiKeySummary(apiKey);
+        Preference useAccountTag = findPreference(getString(R.string.preference_key_use_account_tag));
+        if (useAccountTag != null) useAccountTag.setEnabled(Login.isLogged());
         refreshSavedImageSummary();
+    }
+
+    private void bindDataUsagePreference(
+        @androidx.annotation.Nullable Preference pref,
+        @NonNull String prefKey,
+        int titleRes
+    ) {
+        if (pref == null || act == null) return;
+        SharedPreferences shared = act.getSharedPreferences("Settings", Context.MODE_PRIVATE);
+        int current = Math.max(0, Math.min(2, shared.getInt(prefKey, Global.DataUsageType.FULL.ordinal())));
+        pref.setSummary(getDataUsageString(current));
+        pref.setOnPreferenceClickListener(preference -> {
+            int active = Math.max(0, Math.min(2, shared.getInt(prefKey, Global.DataUsageType.FULL.ordinal())));
+            CharSequence[] labels = new CharSequence[]{
+                getString(R.string.data_usage_no),
+                getString(R.string.data_usage_thumb),
+                getString(R.string.data_usage_full)
+            };
+            new MaterialAlertDialogBuilder(act)
+                .setTitle(titleRes)
+                .setSingleChoiceItems(labels, active, (dialog, which) -> {
+                    int clamped = Math.max(0, Math.min(2, which));
+                    shared.edit().putInt(prefKey, clamped).apply();
+                    Global.initFromShared(act);
+                    pref.setSummary(getDataUsageString(clamped));
+                    dialog.dismiss();
+                })
+                .setNegativeButton(R.string.cancel, null)
+                .show();
+            return true;
+        });
     }
 
     public void refreshSavedImageSummary() {

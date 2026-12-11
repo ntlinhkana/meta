@@ -264,4 +264,19 @@
     <string name="meta_comment_delete_msg">This comment will be removed permanently.</string>
     <string name="meta_comments_offline_sub">Check your internet connection and try again.</string>
     <string name="meta_profile_error_sub">Check your internet connection or try again in a moment.</string>
+    <string name="meta_settings_section_account">Account &amp; Sync</string>
+    <string name="meta_settings_section_reader">Reader &amp; Display</string>
+    <string name="meta_settings_section_storage">Storage &amp; Downloads</string>
+    <string name="meta_settings_section_network">Network &amp; Notifications</string>
+    <string name="meta_settings_section_privacy">Privacy &amp; Security</string>
+    <string name="meta_settings_section_about">Setup &amp; About</string>
+    <string name="meta_pin_locked_title">Meta is locked</string>
+    <string name="meta_pin_locked_sub">Verify with biometrics or your device PIN to continue.</string>
+    <string name="meta_security_check_title">Security Check</string>
+    <string name="meta_clear_cache_msg">Delete cached thumbnails and temporary image files? Downloaded galleries will not be affected.</string>
+    <string name="meta_logout_msg">Sign out of your nhentai account on this device?</string>
+    <string name="meta_apikey_clear_title">Remove API key?</string>
+    <string name="meta_apikey_clear_msg">Clear the saved nhentai API key from this device?</string>
+    <string name="meta_apikey_step_1">1. Generate a key</string>
+    <string name="meta_apikey_step_2">2. Paste &amp; verify</string>
 </resources>

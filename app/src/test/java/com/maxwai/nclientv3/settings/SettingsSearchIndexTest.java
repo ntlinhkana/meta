@@ -1,8 +1,11 @@
 package com.maxwai.nclientv3.settings;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+
+import com.maxwai.nclientv3.components.views.FluentPreferenceCardDecoration;
 
 import org.junit.Test;
 
@@ -28,11 +31,11 @@ public class SettingsSearchIndexTest {
     }
 
     @Test
-    public void matchesSubScreenPreferencesAndRoutesCorrectly() {
+    public void matchesIntegratedNetworkAndColumnPreferencesCorrectly() {
         List<SettingsSearchIndex.Entry> wifiMatches = SettingsSearchIndex.search("wifi data");
         assertFalse(wifiMatches.isEmpty());
         assertEquals("wifi_usage", wifiMatches.get(0).key);
-        assertEquals(SettingsSearchIndex.TargetScreen.DATA_SCREEN, wifiMatches.get(0).target);
+        assertEquals(SettingsSearchIndex.TargetScreen.MAIN_PREFERENCE, wifiMatches.get(0).target);
 
         List<SettingsSearchIndex.Entry> infiniteMatches = SettingsSearchIndex.search("home infinite");
         assertFalse(infiniteMatches.isEmpty());
@@ -63,5 +66,26 @@ public class SettingsSearchIndexTest {
 
         List<SettingsSearchIndex.Entry> none = SettingsSearchIndex.search("theme nonexistenttoken123");
         assertTrue(none.isEmpty());
+    }
+
+    @Test
+    public void preferenceCardRowKindsComputeGroupedShapesCleanly() {
+        boolean[] flags = new boolean[]{
+            true, false,
+            true, false, false, false,
+            true, false, false
+        };
+        byte[] expected = new byte[]{
+            FluentPreferenceCardDecoration.KIND_HEADER,
+            FluentPreferenceCardDecoration.KIND_SINGLE,
+            FluentPreferenceCardDecoration.KIND_HEADER,
+            FluentPreferenceCardDecoration.KIND_TOP,
+            FluentPreferenceCardDecoration.KIND_MIDDLE,
+            FluentPreferenceCardDecoration.KIND_BOTTOM,
+            FluentPreferenceCardDecoration.KIND_HEADER,
+            FluentPreferenceCardDecoration.KIND_TOP,
+            FluentPreferenceCardDecoration.KIND_BOTTOM
+        };
+        assertArrayEquals(expected, FluentPreferenceCardDecoration.computeRowKinds(flags));
     }
 }
