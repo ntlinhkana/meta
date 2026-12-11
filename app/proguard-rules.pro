@@ -1,20 +1,15 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.kts.
-
-# Keep all class names intact for readable crash stack traces
+# Keep class names and line numbers for readable crash stack traces
 -keepnames class ** { *; }
-
-# Keep line numbers for readable stack traces
 -keepattributes SourceFile,LineNumberTable
-
 -ignorewarnings
 
-# Glide
--keep public class * implements com.bumptech.glide.module.GlideModule
--keep public class * extends com.bumptech.glide.module.AppGlideModule
--keep public enum com.bumptech.glide.load.ImageHeaderParser$** {
-  **[] $VALUES;
-  public *;
+# OkHttp / Jsoup / Coroutines / Lottie / Coil 3
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn org.jsoup.**
+-keepclassmembers class * extends androidx.work.Worker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
--dontwarn com.bumptech.glide.load.resource.bitmap.VideoDecoder
+-keepclassmembers class * extends androidx.work.CoroutineWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}

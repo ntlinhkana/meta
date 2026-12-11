@@ -1,8 +1,0 @@
-<menu xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:id="@+id/save_page"
-        android:title="@string/save_page" />
-    <item
-        android:id="@+id/share"
-        android:title="@string/share" />
-</menu>

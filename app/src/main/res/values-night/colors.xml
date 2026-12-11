@@ -1,36 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="tint_dark">#DDE3EE</color>
-    <color name="tint_light">#111622</color>
-
-    <!-- Fluent Dark neutral surface hierarchy -->
-    <color name="meta_canvas">#131519</color>
-    <color name="meta_surface">#1B1E24</color>
-    <color name="meta_surface_elevated">#22262E</color>
-    <color name="meta_sunken">#252933</color>
-    <color name="meta_chrome">#181B21</color>
-    <color name="meta_border">#15FFFFFF</color>
-    <color name="meta_border_strong">#24FFFFFF</color>
-    <color name="meta_text_primary">#F1F4F9</color>
-    <color name="meta_text_secondary">#A6B0C1</color>
-    <color name="meta_text_muted">#7E889B</color>
-    <color name="meta_icon">#DDE3EE</color>
-    <color name="meta_icon_muted">#8B95A7</color>
-    <color name="meta_danger">#F0717F</color>
-    <color name="meta_danger_soft">#29F0717F</color>
-    <color name="meta_success">#56C28E</color>
-    <color name="meta_success_soft">#2656C28E</color>
-
-    <!-- API 26-30 Fluent Dark Cobalt fallback (overridden by Android 12+ Monet DynamicColors) -->
-    <color name="colorPrimary">#7AA6FF</color>
-    <color name="meta_on_primary">#0C1B3A</color>
-    <color name="meta_primary_container">#1E335C</color>
-    <color name="meta_on_primary_container">#C7DCFF</color>
-    <color name="meta_secondary">#99AAC9</color>
-    <color name="meta_tertiary">#A593FF</color>
-    <color name="meta_on_tertiary">#1D1147</color>
-
-    <!-- Legacy aliases -->
-    <color name="primaryColorVariant">@color/meta_chrome</color>
-    <color name="colorAccent">@color/colorPrimary</color>
+    <color name="meta_launch_bg">#121418</color>
 </resources>

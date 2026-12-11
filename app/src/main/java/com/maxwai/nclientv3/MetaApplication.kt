@@ -1,0 +1,22 @@
+package com.maxwai.nclientv3
+
+import android.app.Application
+import android.content.Context
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import com.maxwai.nclientv3.data.MetaContainer
+
+class MetaApplication : Application(), SingletonImageLoader.Factory {
+
+    lateinit var container: MetaContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        container = MetaContainer.get(this)
+    }
+
+    override fun newImageLoader(context: Context): ImageLoader {
+        return MetaContainer.get(context).httpProvider.imageLoader
+    }
+}
