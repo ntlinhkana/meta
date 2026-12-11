@@ -1,0 +1,314 @@
+package com.maxwai.nclientv3.ui.screens.search
+
+import android.content.res.Configuration
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.maxwai.nclientv3.R
+import com.maxwai.nclientv3.core.model.GallerySummary
+import com.maxwai.nclientv3.core.model.SortType
+import com.maxwai.nclientv3.core.policy.ScrollFabVisibilityController
+import com.maxwai.nclientv3.data.MetaContainer
+import com.maxwai.nclientv3.ui.components.ChangePageSheet
+import com.maxwai.nclientv3.ui.components.ErgonomicPageSwitcher
+import com.maxwai.nclientv3.ui.components.FloatingMonetActionButton
+import com.maxwai.nclientv3.ui.components.FluentChip
+import com.maxwai.nclientv3.ui.components.FluentEmptyState
+import com.maxwai.nclientv3.ui.components.FluentGalleryCard
+import com.maxwai.nclientv3.ui.components.FluentIconButton
+import com.maxwai.nclientv3.ui.theme.LocalFluentColors
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FeedSubScreen(
+    container: MetaContainer,
+    query: String,
+    initialSort: SortType,
+    displayTitle: String,
+    onBack: () -> Unit,
+    onRefineSearch: (String, SortType) -> Unit,
+    onOpenGallery: (GallerySummary) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val settings by container.settingsStore.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val columns = (if (isLandscape) settings.colLandMain else settings.colPortMain).coerceIn(1, 6)
+
+    var sort by remember(query, initialSort) { mutableStateOf(initialSort) }
+    var galleries by remember(query) { mutableStateOf<List<GallerySummary>>(emptyList()) }
+    var page by remember(query) { mutableIntStateOf(1) }
+    var totalPages by remember(query) { mutableIntStateOf(1) }
+    var loading by remember(query) { mutableStateOf(true) }
+    var refreshing by remember { mutableStateOf(false) }
+    var errorMessage by remember(query) { mutableStateOf<String?>(null) }
+    var showJumpSheet by remember { mutableStateOf(false) }
+    var fabVisible by remember { mutableStateOf(true) }
+
+    val gridState = rememberLazyGridState()
+
+    fun fetchPage(targetPage: Int, targetSort: SortType, isPull: Boolean = false) {
+        scope.launch {
+            if (isPull) refreshing = true else loading = true
+            errorMessage = null
+            val res = runCatching {
+                container.api.searchGalleries(
+                    rawQuery = query,
+                    page = targetPage,
+                    sort = targetSort,
+                    titleType = settings.titleType
+                )
+            }
+            res.onSuccess { feed ->
+                galleries = feed.galleries
+                page = feed.page
+                totalPages = feed.totalPages.coerceAtLeast(1)
+                loading = false
+                refreshing = false
+            }.onFailure { err ->
+                errorMessage = err.message ?: "Unable to connect to the site"
+                loading = false
+                refreshing = false
+            }
+        }
+    }
+
+    LaunchedEffect(query, sort) {
+        fetchPage(targetPage = 1, targetSort = sort)
+    }
+
+    LaunchedEffect(gridState) {
+        val controller = ScrollFabVisibilityController(thresholdPx = 28)
+        var prevIndex = 0
+        var prevOffset = 0
+        snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .collect { (idx, off) ->
+                if (idx == 0 && off == 0) {
+                    controller.forceVisible()
+                } else {
+                    val dy = if (idx == prevIndex) off - prevOffset else (idx - prevIndex) * 140
+                    controller.onScrolled(dy)
+                }
+                prevIndex = idx
+                prevOffset = off
+                fabVisible = controller.isVisible
+            }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(fluent.canvas)
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FluentIconButton(
+                    iconRes = R.drawable.ic_arrow_back,
+                    contentDescription = "Back",
+                    onClick = onBack
+                )
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onRefineSearch(query, sort) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = fluent.surface,
+                    border = BorderStroke(1.dp, fluent.border)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_search),
+                            contentDescription = null,
+                            tint = fluent.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = displayTitle.ifBlank { query },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = fluent.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                FluentIconButton(
+                    iconRes = if (fluent.isDark) R.drawable.ic_meta_sun else R.drawable.ic_meta_moon,
+                    contentDescription = "Toggle Dark/Light theme",
+                    onClick = { container.settingsStore.toggleDarkLightMode() }
+                )
+                FluentIconButton(
+                    iconRes = R.drawable.ic_refresh,
+                    contentDescription = "Refresh results",
+                    onClick = { fetchPage(page, sort) }
+                )
+            }
+
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(SortType.entries, key = { it.prefValue }) { itemSort ->
+                    FluentChip(
+                        label = itemSort.displayLabel,
+                        selected = sort == itemSort,
+                        onClick = { sort = itemSort }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = { fetchPage(1, sort, isPull = true) },
+                modifier = Modifier.weight(1f)
+            ) {
+                when {
+                    loading && galleries.isEmpty() -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = fluent.accent)
+                        }
+                    }
+                    errorMessage != null && galleries.isEmpty() -> {
+                        FluentEmptyState(
+                            title = "Search failed",
+                            subtitle = errorMessage ?: "Unable to connect to the site",
+                            actionLabel = "Retry",
+                            onAction = { fetchPage(page, sort) }
+                        )
+                    }
+                    galleries.isEmpty() -> {
+                        FluentEmptyState(
+                            title = "No matching galleries",
+                            subtitle = "Try refining your query or removing restrictive tag filters.",
+                            actionLabel = "Refine Search",
+                            onAction = { onRefineSearch(query, sort) }
+                        )
+                    }
+                    else -> {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(columns),
+                            state = gridState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = 4.dp,
+                                bottom = 96.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(galleries, key = { it.id }) { gallery ->
+                                FluentGalleryCard(
+                                    gallery = gallery,
+                                    showTitles = settings.showTitles,
+                                    onClick = { onOpenGallery(gallery) }
+                                )
+                            }
+                            if (totalPages > 1) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "sub_pager") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        ErgonomicPageSwitcher(
+                                            currentPage = page,
+                                            totalPages = totalPages,
+                                            onSelectPage = { p -> fetchPage(p, sort) },
+                                            onOpenJumpSheet = { showJumpSheet = true }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        FloatingMonetActionButton(
+            visible = fabVisible,
+            iconRes = R.drawable.ic_search,
+            contentDescription = "Refine search",
+            onClick = { onRefineSearch(query, sort) },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 16.dp, bottom = 20.dp)
+        )
+    }
+
+    if (showJumpSheet) {
+        ChangePageSheet(
+            currentPage = page,
+            totalPages = totalPages,
+            onDismiss = { showJumpSheet = false },
+            onJumpToPage = { p -> fetchPage(p, sort) }
+        )
+    }
+}
