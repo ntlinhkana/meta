@@ -48,13 +48,20 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
@@ -97,7 +104,27 @@ fun SearchScreen(
     val recentSearches by container.searchHistoryStore.recentSearches.collectAsState()
 
     var queryText by remember(initialQuery) { mutableStateOf(initialQuery) }
+    var queryFieldValue by remember(initialQuery) {
+        mutableStateOf(TextFieldValue(initialQuery, TextRange(initialQuery.length)))
+    }
+    val searchFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     var selectedSort by remember(initialSort) { mutableStateOf(initialSort) }
+
+    LaunchedEffect(queryText) {
+        if (queryText != queryFieldValue.text) {
+            queryFieldValue = TextFieldValue(queryText, TextRange(queryText.length))
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!initialAdvancedOpen) {
+            withFrameNanos { }
+            runCatching { searchFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
     var advancedOpen by remember(initialAdvancedOpen) { mutableStateOf(initialAdvancedOpen) }
     var activeCategory by remember { mutableStateOf(TagType.TAG) }
     var tagFilterQuery by remember { mutableStateOf("") }
@@ -180,28 +207,46 @@ fun SearchScreen(
             FluentIconButton(
                 iconRes = R.drawable.ic_arrow_back,
                 contentDescription = "Back",
-                onClick = onBack
+                onClick = {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    onBack()
+                }
             )
             OutlinedTextField(
-                value = queryText,
-                onValueChange = { queryText = it },
+                value = queryFieldValue,
+                onValueChange = { next ->
+                    queryFieldValue = next
+                    if (next.text != queryText) {
+                        queryText = next.text
+                    }
+                },
                 placeholder = { Text("Search title, artist, tag, or #ID...") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { executeSearch() }),
+                keyboardActions = KeyboardActions(onSearch = {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    executeSearch()
+                }),
                 trailingIcon = {
                     if (queryText.isNotEmpty()) {
                         FluentIconButton(
                             iconRes = R.drawable.ic_close,
                             contentDescription = "Clear",
-                            onClick = { queryText = "" },
+                            onClick = {
+                                queryFieldValue = TextFieldValue("", TextRange.Zero)
+                                queryText = ""
+                            },
                             size = 36.dp,
                             iconSize = 18.dp
                         )
                     }
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(searchFocusRequester)
             )
             Box {
                 FluentIconButton(

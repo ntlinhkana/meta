@@ -86,6 +86,7 @@ import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentSwitch
 import com.kana.meta.ui.components.FluentTopBar
@@ -222,44 +223,13 @@ fun SettingsTab(
     ) {
         FluentTopBar(title = "Settings")
 
-        AnimatedVisibility(
+        FluentInlineSearchBar(
             visible = searchOpen,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
-        ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Search settings (theme, sort, backup, zoom...)") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                leadingIcon = {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_search),
-                        contentDescription = null,
-                        tint = fluent.accent
-                    )
-                },
-                trailingIcon = {
-                    FluentIconButton(
-                        iconRes = R.drawable.ic_close,
-                        contentDescription = "Clear or close search",
-                        onClick = {
-                            if (searchQuery.isNotEmpty()) {
-                                searchQuery = ""
-                            } else {
-                                onCloseSearch()
-                            }
-                        },
-                        size = 36.dp,
-                        iconSize = 18.dp
-                    )
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
-            )
-        }
+            query = searchQuery,
+            onQueryChange = { searchQuery = it },
+            placeholder = "Search settings (theme, sort, backup, zoom...)",
+            onClose = onCloseSearch
+        )
 
         val bottomPadding = rememberMainShellBottomPadding(extra = 12.dp)
         LazyColumn(

@@ -224,8 +224,8 @@ fun MetaNavHost(
                 initialLocalPath = localPath.ifBlank { null },
                 randomMode = randomMode,
                 onBack = { navController.popBackStack() },
-                onOpenReader = { gId, page, lp ->
-                    navController.navigate(MetaRoutes.reader(gId, page, lp))
+                onOpenReader = { gId, page, lp, protectedJump ->
+                    navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump))
                 },
                 onOpenComments = { gId, title ->
                     navController.navigate(MetaRoutes.comments(gId, title))
@@ -267,17 +267,20 @@ fun MetaNavHost(
             arguments = listOf(
                 navArgument("id") { type = NavType.IntType },
                 navArgument("page") { type = NavType.IntType; defaultValue = 1 },
-                navArgument("localPath") { type = NavType.StringType; defaultValue = "" }
+                navArgument("localPath") { type = NavType.StringType; defaultValue = "" },
+                navArgument("protectedJump") { type = NavType.BoolType; defaultValue = false }
             )
         ) { entry ->
             val id = entry.arguments?.getInt("id") ?: 0
             val page = entry.arguments?.getInt("page") ?: 1
             val localPath = MetaRoutes.decodeArg(entry.arguments?.getString("localPath"))
+            val protectedJump = entry.arguments?.getBoolean("protectedJump") ?: false
             ReaderScreen(
                 container = container,
                 galleryId = id,
                 startPageOneBased = page,
                 localPath = localPath.ifBlank { null },
+                protectedJump = protectedJump,
                 volumeKeyEvents = volumeKeyEvents,
                 onBack = { navController.popBackStack() }
             )
@@ -286,7 +289,11 @@ fun MetaNavHost(
         composable(MetaRoutes.MANAGE_TAGS) {
             ManageTagsScreen(
                 container = container,
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                onGoHome = {
+                    shellViewModel.selectTab(MainShellTab.HOME)
+                    navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
+                }
             )
         }
 

@@ -100,6 +100,7 @@ class MainShellViewModel(
     private var homeLoadJob: Job? = null
     private var favLoadJob: Job? = null
     private var localLoadJob: Job? = null
+    private var lastAppliedTagRevision: Long = container.tagFilterRevision.value
 
     init {
         refreshAvoidedTagCache()
@@ -164,6 +165,15 @@ class MainShellViewModel(
             val includeOnline = container.settingsStore.current.useAccountTags
             val avoided = runCatching { container.database.getAvoidedTags(includeOnline) }.getOrDefault(emptyList())
             _avoidedTagIds.value = avoided.map { it.id }.toSet()
+        }
+    }
+
+    fun syncHomeWithTagFilterRevisionIfNeeded() {
+        val rev = container.tagFilterRevision.value
+        if (rev != lastAppliedTagRevision) {
+            lastAppliedTagRevision = rev
+            _homeState.update { it.copy(page = 1) }
+            loadHome(page = 1, forceNetwork = true)
         }
     }
 

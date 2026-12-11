@@ -503,7 +503,10 @@ private fun StepFavoriteAvoidedTags(
                         .clickable {
                             val next = status.nextCycle()
                             statusOverrides[tag.id] = next
-                            scope.launch { container.database.updateTagStatus(tag, next) }
+                            scope.launch {
+                                container.database.updateTagStatus(tag, next)
+                                container.notifyTagFiltersChanged()
+                            }
                         },
                     shape = RoundedCornerShape(10.dp),
                     color = chipBg,

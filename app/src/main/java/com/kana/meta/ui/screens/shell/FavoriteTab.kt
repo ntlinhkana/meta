@@ -53,6 +53,7 @@ import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -166,44 +167,13 @@ fun FavoriteTab(
             }
         )
 
-        AnimatedVisibility(
+        FluentInlineSearchBar(
             visible = searchOpen,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
-        ) {
-            OutlinedTextField(
-                value = filterText,
-                onValueChange = { filterText = it },
-                placeholder = { Text("Search favorites...") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                leadingIcon = {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_search),
-                        contentDescription = null,
-                        tint = fluent.accent
-                    )
-                },
-                trailingIcon = {
-                    FluentIconButton(
-                        iconRes = R.drawable.ic_close,
-                        contentDescription = "Clear or close search",
-                        onClick = {
-                            if (filterText.isNotEmpty()) {
-                                filterText = ""
-                            } else {
-                                onCloseSearch()
-                            }
-                        },
-                        size = 36.dp,
-                        iconSize = 18.dp
-                    )
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
-            )
-        }
+            query = filterText,
+            onQueryChange = { filterText = it },
+            placeholder = "Search favorites...",
+            onClose = onCloseSearch
+        )
 
         AnimatedVisibility(
             visible = syncState.running || syncStatusText.isNotBlank(),

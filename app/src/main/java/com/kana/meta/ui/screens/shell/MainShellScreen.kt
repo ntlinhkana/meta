@@ -30,6 +30,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.LocalGalleryItem
@@ -79,6 +81,12 @@ fun MainShellScreen(
 
     LaunchedEffect(activeTab) {
         savedTabName = activeTab.name
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (activeTab == MainShellTab.HOME) {
+            viewModel.syncHomeWithTagFilterRevisionIfNeeded()
+        }
     }
 
     val mountedTabs = remember {
@@ -185,7 +193,7 @@ fun MainShellScreen(
         }
 
         FloatingMonetActionButton(
-            visible = (searchFabVisible || activeInlineSearchOpen) && !downloadedState.selectionMode,
+            visible = (activeTab == MainShellTab.HOME || searchFabVisible || activeInlineSearchOpen) && !downloadedState.selectionMode,
             iconRes = if (activeInlineSearchOpen) R.drawable.ic_close else R.drawable.ic_search,
             contentDescription = if (activeInlineSearchOpen) "Close search" else "Search",
             onClick = {

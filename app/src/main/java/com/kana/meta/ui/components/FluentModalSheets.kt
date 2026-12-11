@@ -11,14 +11,23 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import com.kana.meta.data.prefs.RandomHistoryItem
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
@@ -847,6 +856,198 @@ fun ConfirmActionSheet(
                 }
             }
             Spacer(Modifier.height(6.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ResumeOrJumpSheet(
+    savedResumePage: Int,
+    tappedPage: Int,
+    totalPages: Int,
+    onDismiss: () -> Unit,
+    onContinueSaved: () -> Unit,
+    onOpenTappedProtected: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = fluent.surface,
+        contentColor = fluent.textPrimary,
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Continue reading?",
+                style = MaterialTheme.typography.titleLarge,
+                color = fluent.textPrimary
+            )
+            Text(
+                text = "You stopped at Page $savedResumePage of $totalPages. Resume from Page $savedResumePage or jump to Page $tappedPage?",
+                style = MaterialTheme.typography.bodyMedium,
+                color = fluent.textSecondary
+            )
+            Button(
+                onClick = {
+                    onDismiss()
+                    onContinueSaved()
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = fluent.accent,
+                    contentColor = fluent.onAccent
+                )
+            ) {
+                Text("Continue Page $savedResumePage")
+            }
+            OutlinedButton(
+                onClick = {
+                    onDismiss()
+                    onOpenTappedProtected()
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Open Page $tappedPage")
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RandomHistorySheet(
+    items: List<RandomHistoryItem>,
+    activeGalleryId: Int,
+    onDismiss: () -> Unit,
+    onSelectItem: (RandomHistoryItem) -> Unit,
+    onClearHistory: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val context = LocalContext.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = fluent.surface,
+        contentColor = fluent.textPrimary,
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Random Roll History (${items.size})",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = fluent.textPrimary
+                )
+                if (items.isNotEmpty()) {
+                    TextButton(onClick = onClearHistory) {
+                        Text("Clear", color = fluent.danger)
+                    }
+                }
+            }
+            if (items.isEmpty()) {
+                Text(
+                    text = "Shuffled random galleries appear here so you can revisit them anytime.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = fluent.textSecondary,
+                    modifier = Modifier.padding(vertical = 16.dp)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(360.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(items, key = { it.id }, contentType = { "random_hist_row" }) { item ->
+                        val isCurrent = item.id == activeGalleryId
+                        val thumbReq = remember(context, item.coverUrl) {
+                            ImageRequest.Builder(context)
+                                .data(item.coverUrl)
+                                .size(120, 168)
+                                .build()
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onDismiss()
+                                    onSelectItem(item)
+                                },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isCurrent) fluent.accentContainer else fluent.surfaceElevated,
+                            border = BorderStroke(1.dp, if (isCurrent) fluent.accent else fluent.border)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 42.dp, height = 58.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(fluent.sunken)
+                                ) {
+                                    if (item.coverUrl.isNotBlank()) {
+                                        AsyncImage(
+                                            model = thumbReq,
+                                            contentDescription = item.title,
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = fluent.textPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append("#${item.id}")
+                                            if (item.pageCount > 0) append(" · ${item.pageCount}P")
+                                            if (!item.author.isNullOrBlank()) append(" · ${item.author}")
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = fluent.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
         }
     }
 }

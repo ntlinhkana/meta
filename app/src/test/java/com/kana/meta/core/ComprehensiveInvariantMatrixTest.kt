@@ -259,8 +259,8 @@ class ComprehensiveInvariantMatrixTest {
 
     @Test fun metaRoutesBuildsExpectedPaths() {
         assertEquals("gallery/123?localPath=&randomMode=NONE", com.kana.meta.ui.navigation.MetaRoutes.galleryDetail(123))
-        assertEquals("reader/123?page=5&localPath=", com.kana.meta.ui.navigation.MetaRoutes.reader(123, 5))
-        assertEquals("reader/123?page=1&localPath=", com.kana.meta.ui.navigation.MetaRoutes.reader(123, 0))
+        assertEquals("reader/123?page=5&localPath=&protectedJump=false", com.kana.meta.ui.navigation.MetaRoutes.reader(123, 5))
+        assertEquals("reader/123?page=1&localPath=&protectedJump=true", com.kana.meta.ui.navigation.MetaRoutes.reader(123, 0, protectedJump = true))
     }
 
     @Test fun metaRoutesBuildsProfileAndCommentsPaths() {

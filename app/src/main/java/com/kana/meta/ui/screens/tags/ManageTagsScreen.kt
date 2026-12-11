@@ -1,13 +1,9 @@
 package com.kana.meta.ui.screens.tags
 
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,27 +12,39 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,7 +56,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kana.meta.R
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagStatus
@@ -59,40 +72,270 @@ import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
-import com.kana.meta.ui.components.FluentListFastScroller
+import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-private data class TagScopeTab(
+private val TagCardShape = RoundedCornerShape(12.dp)
+private val HomeFabShape = RoundedCornerShape(14.dp)
+
+@Immutable
+data class TagScopeTab(
     val scopeId: Int,
     val label: String,
     val type: TagType?
 )
 
+@Immutable
+data class TagTabChunkState(
+    val items: List<Tag> = emptyList(),
+    val loading: Boolean = false,
+    val loadingMore: Boolean = false,
+    val hasMore: Boolean = true,
+    val signature: TagFilterPolicy.QuerySignature? = null
+)
+
+class ManageTagsViewModel(
+    private val container: MetaContainer
+) : ViewModel() {
+    private val _tabStates = MutableStateFlow<Map<Int, TagTabChunkState>>(emptyMap())
+    val tabStates: StateFlow<Map<Int, TagTabChunkState>> = _tabStates.asStateFlow()
+
+    private val _counts = MutableStateFlow(0 to 0)
+    val counts: StateFlow<Pair<Int, Int>> = _counts.asStateFlow()
+
+    private val loadJobs = HashMap<Int, Job>()
+
+    init {
+        refreshCounts()
+    }
+
+    fun refreshCounts() {
+        viewModelScope.launch {
+            _counts.value = runCatching { container.database.getFilteredTagCounts() }.getOrDefault(0 to 0)
+        }
+    }
+
+    fun ensureLoaded(
+        tab: TagScopeTab,
+        query: String,
+        sortByName: Boolean,
+        minCount: Int,
+        revision: Int,
+        debounce: Boolean
+    ) {
+        val signature = TagFilterPolicy.QuerySignature.create(
+            rawQuery = query,
+            scopeId = tab.scopeId,
+            sortByName = sortByName,
+            minCount = minCount,
+            dataRevision = revision
+        )
+        val existing = _tabStates.value[tab.scopeId]
+        if (!TagFilterPolicy.shouldReload(existing?.signature, signature)) {
+            return
+        }
+        loadJobs[tab.scopeId]?.cancel()
+        loadJobs[tab.scopeId] = viewModelScope.launch {
+            if (debounce) {
+                val waitMs = TagFilterPolicy.resolveDebounceDelayMs(userTyping = query.isNotBlank())
+                if (waitMs > 0L) delay(waitMs)
+            }
+            _tabStates.update { map ->
+                val prev = map[tab.scopeId] ?: TagTabChunkState()
+                map + (tab.scopeId to prev.copy(loading = true, loadingMore = false))
+            }
+            val chunk = queryChunk(tab, query, sortByName, minCount, offset = 0)
+            _tabStates.update { map ->
+                map + (tab.scopeId to TagTabChunkState(
+                    items = chunk,
+                    loading = false,
+                    loadingMore = false,
+                    hasMore = chunk.size >= TagFilterPolicy.PAGE_SIZE,
+                    signature = signature
+                ))
+            }
+        }
+    }
+
+    fun loadMore(
+        tab: TagScopeTab,
+        query: String,
+        sortByName: Boolean,
+        minCount: Int
+    ) {
+        val cur = _tabStates.value[tab.scopeId] ?: return
+        if (cur.loading || cur.loadingMore || !cur.hasMore) return
+        val offset = cur.items.size
+        _tabStates.update { map ->
+            map + (tab.scopeId to cur.copy(loadingMore = true))
+        }
+        viewModelScope.launch {
+            val extra = queryChunk(tab, query, sortByName, minCount, offset = offset)
+            _tabStates.update { map ->
+                val latest = map[tab.scopeId] ?: return@update map
+                val merged = (latest.items + extra).distinctBy { it.type.id to it.id }
+                map + (tab.scopeId to latest.copy(
+                    items = merged,
+                    loadingMore = false,
+                    hasMore = extra.size >= TagFilterPolicy.PAGE_SIZE
+                ))
+            }
+        }
+    }
+
+    fun toggleTagStatus(
+        tab: TagScopeTab,
+        tag: Tag,
+        query: String,
+        sortByName: Boolean,
+        minCount: Int,
+        nextRevision: Int
+    ) {
+        viewModelScope.launch {
+            if (tab.scopeId == TagFilterPolicy.SCOPE_ONLINE) {
+                val ok = runCatching { container.api.updateOnlineBlacklist(tag.id, add = false) }.getOrDefault(false)
+                if (!ok) return@launch
+                container.database.setOnlineTagBlacklisted(tag.id, false)
+                container.notifyTagFiltersChanged()
+                refreshCounts()
+                invalidateAndReloadScope(
+                    TagScopeTab(TagFilterPolicy.SCOPE_ONLINE, "Online", null),
+                    query,
+                    sortByName,
+                    minCount,
+                    nextRevision
+                )
+            } else {
+                val nextStatus = tag.status.nextCycle()
+                container.database.updateTagStatus(tag, nextStatus)
+                container.notifyTagFiltersChanged()
+                refreshCounts()
+                _tabStates.update { map ->
+                    val updatedMap = map.toMutableMap()
+                    for ((scopeId, state) in map) {
+                        if (scopeId == TagFilterPolicy.SCOPE_APPLIED || scopeId == TagFilterPolicy.SCOPE_ONLINE) {
+                            continue
+                        }
+                        val idx = state.items.indexOfFirst { it.id == tag.id && it.type == tag.type }
+                        if (idx >= 0) {
+                            val copied = state.items.toMutableList()
+                            copied[idx] = copied[idx].copy(status = nextStatus)
+                            updatedMap[scopeId] = state.copy(items = copied)
+                        }
+                    }
+                    updatedMap
+                }
+                invalidateAndReloadScope(
+                    TagScopeTab(TagFilterPolicy.SCOPE_APPLIED, "Applied", null),
+                    query,
+                    sortByName,
+                    minCount,
+                    nextRevision
+                )
+            }
+        }
+    }
+
+    fun resetAllLocalTags(
+        activeTab: TagScopeTab,
+        query: String,
+        sortByName: Boolean,
+        minCount: Int,
+        nextRevision: Int,
+        onDone: () -> Unit
+    ) {
+        viewModelScope.launch {
+            container.database.resetAllTagStatuses()
+            container.notifyTagFiltersChanged()
+            refreshCounts()
+            _tabStates.value = emptyMap()
+            ensureLoaded(activeTab, query, sortByName, minCount, nextRevision, debounce = false)
+            onDone()
+        }
+    }
+
+    private fun invalidateAndReloadScope(
+        targetTab: TagScopeTab,
+        query: String,
+        sortByName: Boolean,
+        minCount: Int,
+        nextRevision: Int
+    ) {
+        _tabStates.update { map ->
+            val prev = map[targetTab.scopeId]
+            if (prev != null) {
+                map + (targetTab.scopeId to prev.copy(signature = null))
+            } else {
+                map
+            }
+        }
+        ensureLoaded(targetTab, query, sortByName, minCount, nextRevision, debounce = false)
+    }
+
+    private suspend fun queryChunk(
+        tab: TagScopeTab,
+        query: String,
+        sortByName: Boolean,
+        minCount: Int,
+        offset: Int
+    ): List<Tag> {
+        return container.database.queryTagsPaged(
+            query = query,
+            type = tab.type,
+            onlyApplied = tab.scopeId == TagFilterPolicy.SCOPE_APPLIED,
+            onlyOnline = tab.scopeId == TagFilterPolicy.SCOPE_ONLINE,
+            sortByName = sortByName,
+            minCount = if (tab.scopeId == TagFilterPolicy.SCOPE_APPLIED || tab.scopeId == TagFilterPolicy.SCOPE_ONLINE) {
+                0
+            } else {
+                minCount
+            },
+            limit = TagFilterPolicy.PAGE_SIZE,
+            offset = offset
+        )
+    }
+
+    class Factory(private val container: MetaContainer) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return ManageTagsViewModel(container) as T
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ManageTagsScreen(
     container: MetaContainer,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onGoHome: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val viewModel: ManageTagsViewModel = viewModel(factory = ManageTagsViewModel.Factory(container))
     val account by container.loginManager.accountState.collectAsState()
     val minCount by container.searchHistoryStore.tagMinCount.collectAsState()
     val sortByName by container.searchHistoryStore.tagSortByName.collectAsState()
+    val tabStates by viewModel.tabStates.collectAsState()
+    val counts by viewModel.counts.collectAsState()
+    val tagFilterRevision by container.tagFilterRevision.collectAsState()
 
     val tabs = remember(account.isSignedIn) {
         buildList {
             add(TagScopeTab(TagFilterPolicy.SCOPE_APPLIED, "Applied", null))
-            if (account.isSignedIn) {
-                add(TagScopeTab(TagFilterPolicy.SCOPE_ONLINE, "Online", null))
-            }
             add(TagScopeTab(TagType.TAG.id, "Tags", TagType.TAG))
             add(TagScopeTab(TagType.ARTIST.id, "Artists", TagType.ARTIST))
             add(TagScopeTab(TagType.CHARACTER.id, "Characters", TagType.CHARACTER))
@@ -100,68 +343,36 @@ fun ManageTagsScreen(
             add(TagScopeTab(TagType.GROUP.id, "Groups", TagType.GROUP))
             add(TagScopeTab(TagType.LANGUAGE.id, "Languages", TagType.LANGUAGE))
             add(TagScopeTab(TagType.CATEGORY.id, "Categories", TagType.CATEGORY))
+            if (account.isSignedIn) {
+                add(TagScopeTab(TagFilterPolicy.SCOPE_ONLINE, "Online", null))
+            }
         }
     }
 
-    var selectedTab by remember { mutableStateOf(tabs.first()) }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabs.size })
+    val tabRowState = rememberLazyListState()
+    val activeTab = tabs[pagerState.currentPage.coerceIn(0, tabs.lastIndex)]
+
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var tags by remember { mutableStateOf<List<Tag>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var includedCount by remember { mutableIntStateOf(0) }
-    var avoidedCount by remember { mutableIntStateOf(0) }
-    var revision by remember { mutableIntStateOf(0) }
-    var generation by remember { mutableIntStateOf(0) }
     var showMinCountSheet by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    var localRevision by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(revision) {
-        val (acc, av) = container.database.getFilteredTagCounts()
-        includedCount = acc
-        avoidedCount = av
+    val effectiveRevision = (tagFilterRevision.toInt() + localRevision)
+
+    LaunchedEffect(pagerState.currentPage) {
+        tabRowState.animateScrollToItem(pagerState.currentPage.coerceIn(0, tabs.lastIndex))
     }
 
-    LaunchedEffect(selectedTab, searchQuery, sortByName, minCount, revision) {
-        val nextGen = generation + 1
-        generation = nextGen
-        val waitMs = TagFilterPolicy.resolveDebounceDelayMs(userTyping = searchQuery.isNotBlank())
-        if (waitMs > 0L) delay(waitMs)
-        loading = true
-        val normalized = TagFilterPolicy.normalizeQuery(searchQuery)
-        val result = when (selectedTab.scopeId) {
-            TagFilterPolicy.SCOPE_APPLIED -> {
-                val filtered = container.database.getFilteredTags(includeAvoided = true)
-                val qFiltered = if (normalized.isEmpty()) {
-                    filtered
-                } else {
-                    filtered.filter { it.name.contains(normalized, ignoreCase = true) }
-                }
-                if (sortByName) qFiltered.sortedBy { it.name.lowercase() } else qFiltered.sortedByDescending { it.count }
-            }
-            TagFilterPolicy.SCOPE_ONLINE -> {
-                container.database.queryTags(
-                    query = normalized,
-                    type = null,
-                    onlineOnly = true,
-                    sortByName = sortByName,
-                    minCount = 0,
-                    limit = 500
-                )
-            }
-            else -> {
-                container.database.queryTags(
-                    query = normalized,
-                    type = selectedTab.type,
-                    onlineOnly = false,
-                    sortByName = sortByName,
-                    minCount = minCount,
-                    limit = 500
-                )
-            }
+    LaunchedEffect(pagerState.currentPage, searchQuery, sortByName, minCount, effectiveRevision, tabs) {
+        val currentIdx = pagerState.currentPage.coerceIn(0, tabs.lastIndex)
+        viewModel.ensureLoaded(tabs[currentIdx], searchQuery, sortByName, minCount, effectiveRevision, debounce = true)
+        if (currentIdx - 1 >= 0) {
+            viewModel.ensureLoaded(tabs[currentIdx - 1], searchQuery, sortByName, minCount, effectiveRevision, debounce = false)
         }
-        if (TagFilterPolicy.shouldApplyResult(nextGen, generation, destroyed = false)) {
-            tags = result
-            loading = false
+        if (currentIdx + 1 <= tabs.lastIndex) {
+            viewModel.ensureLoaded(tabs[currentIdx + 1], searchQuery, sortByName, minCount, effectiveRevision, debounce = false)
         }
     }
 
@@ -175,7 +386,7 @@ fun ManageTagsScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             FluentTopBar(
                 title = "Manage Tags",
-                subtitle = "$includedCount included · $avoidedCount avoided",
+                subtitle = "${counts.first} included · ${counts.second} avoided",
                 onBack = onBack,
                 actions = {
                     FluentIconButton(
@@ -214,180 +425,106 @@ fun ManageTagsScreen(
             )
 
             LazyRow(
+                state = tabRowState,
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(tabs, key = { it.scopeId }, contentType = { "tag_tab" }) { tab ->
+                itemsIndexed(tabs, key = { _, tab -> tab.scopeId }, contentType = { _, _ -> "tag_tab" }) { index, tab ->
                     FluentChip(
                         label = tab.label,
-                        selected = selectedTab.scopeId == tab.scopeId,
-                        onClick = { selectedTab = tab }
-                    )
-                }
-            }
-
-            AnimatedVisibility(
-                visible = searchOpen,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Filter ${selectedTab.label.lowercase()}...") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    trailingIcon = {
-                        FluentIconButton(
-                            iconRes = R.drawable.ic_close,
-                            contentDescription = "Close search",
-                            onClick = {
-                                searchQuery = ""
-                                searchOpen = false
-                            },
-                            size = 36.dp,
-                            iconSize = 18.dp
-                        )
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                )
-            }
-
-            when {
-                loading && tags.isEmpty() -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = fluent.accent)
-                    }
-                }
-                tags.isEmpty() -> {
-                    FluentEmptyState(
-                        title = "No tags found",
-                        subtitle = if (selectedTab.scopeId == TagFilterPolicy.SCOPE_APPLIED) {
-                            "Switch to another category tab to include or avoid tags."
-                        } else {
-                            "Try lowering the minimum count threshold or clearing the search filter."
-                        }
-                    )
-                }
-                else -> {
-                    val listState = rememberLazyListState()
-                    val uniqueTags = remember(tags) { tags.distinctBy { it.type.id to it.id } }
-                    Box(modifier = Modifier.weight(1f)) {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(
-                                start = 14.dp,
-                                end = 14.dp,
-                                top = 6.dp,
-                                bottom = 96.dp
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(uniqueTags, key = { "${it.type.id}_${it.id}" }, contentType = { "tag_row" }) { tag ->
-                                val bg = when (tag.status) {
-                                    TagStatus.ACCEPTED -> fluent.accentContainer
-                                    TagStatus.AVOIDED -> fluent.danger.copy(alpha = 0.16f)
-                                    TagStatus.DEFAULT -> fluent.surface
-                                }
-                                val border = when (tag.status) {
-                                    TagStatus.ACCEPTED -> fluent.accent
-                                    TagStatus.AVOIDED -> fluent.danger
-                                    TagStatus.DEFAULT -> fluent.border
-                                }
-                                val statusLabel = when {
-                                    selectedTab.scopeId == TagFilterPolicy.SCOPE_ONLINE -> "Online Blacklist"
-                                    tag.status == TagStatus.ACCEPTED -> "+ Included"
-                                    tag.status == TagStatus.AVOIDED -> "- Avoided"
-                                    else -> "Tap to filter"
-                                }
-                                Surface(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            scope.launch {
-                                                if (selectedTab.scopeId == TagFilterPolicy.SCOPE_ONLINE) {
-                                                    val ok = runCatching {
-                                                        container.api.updateOnlineBlacklist(tag.id, add = false)
-                                                    }.getOrDefault(false)
-                                                    if (ok) {
-                                                        container.database.setOnlineTagBlacklisted(tag.id, false)
-                                                        revision++
-                                                    }
-                                                } else {
-                                                    val next = tag.status.nextCycle()
-                                                    container.database.updateTagStatus(tag, next)
-                                                    revision++
-                                                }
-                                            }
-                                        },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = bg,
-                                    border = BorderStroke(1.dp, border)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = tag.name,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = fluent.textPrimary
-                                            )
-                                            Text(
-                                                text = "${tag.type.single} · ${tag.count} galleries",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = fluent.textSecondary
-                                            )
-                                        }
-                                        Text(
-                                            text = statusLabel,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = when (tag.status) {
-                                                TagStatus.ACCEPTED -> fluent.accent
-                                                TagStatus.AVOIDED -> fluent.danger
-                                                TagStatus.DEFAULT -> fluent.textTertiary
-                                            }
-                                        )
-                                    }
+                        selected = pagerState.currentPage == index,
+                        onClick = {
+                            scope.launch {
+                                if (TagFilterPolicy.shouldAnimateTabTransition(pagerState.currentPage, index)) {
+                                    pagerState.animateScrollToPage(index)
+                                } else {
+                                    pagerState.scrollToPage(index)
                                 }
                             }
                         }
-                        FluentListFastScroller(
-                            listState = listState,
-                            itemCount = uniqueTags.size,
-                            bottomPadding = 84.dp,
-                            bubbleLabelForIndex = { idx ->
-                                val t = uniqueTags.getOrNull(idx)
-                                if (sortByName) {
-                                    t?.name?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
-                                } else {
-                                    t?.let { "${it.count}" } ?: ""
-                                }
-                            },
-                            modifier = Modifier.align(Alignment.CenterEnd)
+                    )
+                }
+            }
+
+            FluentInlineSearchBar(
+                visible = searchOpen,
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                placeholder = "Filter ${activeTab.label.lowercase()}...",
+                onClose = {
+                    searchQuery = ""
+                    searchOpen = false
+                }
+            )
+
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                modifier = Modifier.weight(1f)
+            ) { pageIndex ->
+                val pageTab = tabs[pageIndex]
+                val chunkState = tabStates[pageTab.scopeId] ?: TagTabChunkState(loading = true)
+                TagScopeGridPage(
+                    tab = pageTab,
+                    chunkState = chunkState,
+                    sortByName = sortByName,
+                    onRequestLoadMore = {
+                        viewModel.loadMore(pageTab, searchQuery, sortByName, minCount)
+                    },
+                    onTagClick = { tag ->
+                        localRevision++
+                        viewModel.toggleTagStatus(
+                            tab = pageTab,
+                            tag = tag,
+                            query = searchQuery,
+                            sortByName = sortByName,
+                            minCount = minCount,
+                            nextRevision = effectiveRevision + 1
                         )
                     }
-                }
+                )
             }
         }
 
-        FloatingMonetActionButton(
-            visible = !searchOpen,
-            iconRes = R.drawable.ic_search,
-            contentDescription = "Search tags",
-            onClick = { searchOpen = true },
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 20.dp)
-        )
+                .padding(end = 16.dp, bottom = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(HomeFabShape)
+                    .background(fluent.surfaceElevated)
+                    .border(BorderStroke(1.dp, fluent.accent), HomeFabShape)
+                    .clickable(onClick = onGoHome),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Home,
+                    contentDescription = "Return to Home",
+                    tint = fluent.accent,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            FloatingMonetActionButton(
+                visible = true,
+                iconRes = if (searchOpen) R.drawable.ic_close else R.drawable.ic_search,
+                contentDescription = if (searchOpen) "Close tag search" else "Search tags",
+                onClick = {
+                    if (searchOpen) {
+                        searchQuery = ""
+                        searchOpen = false
+                    } else {
+                        searchOpen = true
+                    }
+                }
+            )
+        }
     }
 
     if (showMinCountSheet) {
@@ -443,12 +580,174 @@ fun ManageTagsScreen(
             destructive = true,
             onDismiss = { showResetConfirm = false },
             onConfirm = {
-                scope.launch {
-                    container.database.resetAllTagStatuses()
-                    revision++
-                    Toast.makeText(context, "All local tag filters cleared", Toast.LENGTH_SHORT).show()
-                }
+                localRevision++
+                viewModel.resetAllLocalTags(
+                    activeTab = activeTab,
+                    query = searchQuery,
+                    sortByName = sortByName,
+                    minCount = minCount,
+                    nextRevision = effectiveRevision + 1,
+                    onDone = {
+                        Toast.makeText(context, "All local tag filters cleared", Toast.LENGTH_SHORT).show()
+                    }
+                )
             }
         )
+    }
+}
+
+@Composable
+private fun TagScopeGridPage(
+    tab: TagScopeTab,
+    chunkState: TagTabChunkState,
+    sortByName: Boolean,
+    onRequestLoadMore: () -> Unit,
+    onTagClick: (Tag) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val gridState = rememberLazyGridState()
+    val tags = chunkState.items
+
+    val shouldLoadMore by remember(tags.size, chunkState.loadingMore, chunkState.hasMore) {
+        derivedStateOf {
+            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            TagFilterPolicy.shouldPrefetchNextChunk(
+                lastVisibleIndex = lastVisible,
+                totalLoaded = tags.size,
+                isLoadingMore = chunkState.loadingMore,
+                hasMore = chunkState.hasMore
+            )
+        }
+    }
+
+    LaunchedEffect(shouldLoadMore) {
+        if (shouldLoadMore) {
+            onRequestLoadMore()
+        }
+    }
+
+    when {
+        chunkState.loading && tags.isEmpty() -> {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = fluent.accent)
+            }
+        }
+        tags.isEmpty() -> {
+            FluentEmptyState(
+                title = "No tags found",
+                subtitle = if (tab.scopeId == TagFilterPolicy.SCOPE_APPLIED) {
+                    "Swipe to another category tab to include or avoid tags."
+                } else {
+                    "Try lowering the minimum count threshold or clearing the search filter."
+                }
+            )
+        }
+        else -> {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (chunkState.loading) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp),
+                            color = fluent.accent,
+                            trackColor = fluent.border
+                        )
+                    }
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        state = gridState,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(
+                            start = 12.dp,
+                            end = 12.dp,
+                            top = 6.dp,
+                            bottom = 148.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(
+                            items = tags,
+                            key = { "${it.type.id}_${it.id}" },
+                            contentType = { "tag_grid_card" }
+                        ) { tag ->
+                            val bg = when (tag.status) {
+                                TagStatus.ACCEPTED -> fluent.accentContainer
+                                TagStatus.AVOIDED -> fluent.danger.copy(alpha = 0.16f)
+                                TagStatus.DEFAULT -> fluent.surface
+                            }
+                            val borderColor = when (tag.status) {
+                                TagStatus.ACCEPTED -> fluent.accent
+                                TagStatus.AVOIDED -> fluent.danger
+                                TagStatus.DEFAULT -> fluent.border
+                            }
+                            val statusText = when {
+                                tab.scopeId == TagFilterPolicy.SCOPE_ONLINE -> "Online"
+                                tag.status == TagStatus.ACCEPTED -> "+ Included"
+                                tag.status == TagStatus.AVOIDED -> "− Avoided"
+                                else -> tag.type.single
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(TagCardShape)
+                                    .background(bg)
+                                    .border(BorderStroke(1.dp, borderColor), TagCardShape)
+                                    .clickable { onTagClick(tag) }
+                                    .padding(horizontal = 11.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = tag.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${tag.count}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = fluent.textSecondary
+                                    )
+                                    Text(
+                                        text = statusText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = when (tag.status) {
+                                            TagStatus.ACCEPTED -> fluent.accent
+                                            TagStatus.AVOIDED -> fluent.danger
+                                            TagStatus.DEFAULT -> fluent.textTertiary
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                FluentGridFastScroller(
+                    gridState = gridState,
+                    itemCount = tags.size,
+                    bottomPadding = 140.dp,
+                    bubbleLabelForIndex = { idx ->
+                        val t = tags.getOrNull(idx)
+                        if (sortByName) {
+                            t?.name?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
+                        } else {
+                            t?.let { "${it.count}" } ?: ""
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.CenterEnd)
+                )
+            }
+        }
     }
 }

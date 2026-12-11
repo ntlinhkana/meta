@@ -1,9 +1,18 @@
 package com.kana.meta.core.policy
 
+import com.kana.meta.core.model.TagType
+
 object TagFilterPolicy {
     const val SCOPE_APPLIED: Int = -1
     const val SCOPE_ONLINE: Int = -2
     const val TYPING_DEBOUNCE_MS: Long = 120L
+    const val PAGE_SIZE: Int = 160
+    const val PREFETCH_TAIL_THRESHOLD: Int = 24
+
+    data class PagedSqlQuery(
+        val sql: String,
+        val args: List<String>
+    )
 
     data class QuerySignature(
         val normalizedQuery: String,
@@ -39,4 +48,61 @@ object TagFilterPolicy {
 
     fun resolveDebounceDelayMs(userTyping: Boolean): Long =
         if (userTyping) TYPING_DEBOUNCE_MS else 0L
+
+    fun shouldPrefetchNextChunk(
+        lastVisibleIndex: Int,
+        totalLoaded: Int,
+        isLoadingMore: Boolean,
+        hasMore: Boolean
+    ): Boolean {
+        if (!hasMore || isLoadingMore || totalLoaded <= 0) return false
+        return lastVisibleIndex >= (totalLoaded - PREFETCH_TAIL_THRESHOLD).coerceAtLeast(0)
+    }
+
+    fun shouldAnimateTabTransition(currentPage: Int, targetPage: Int): Boolean {
+        return kotlin.math.abs(targetPage - currentPage) <= 1
+    }
+
+    fun buildPagedSql(
+        query: String,
+        type: TagType?,
+        onlyApplied: Boolean,
+        onlyOnline: Boolean,
+        sortByName: Boolean,
+        minCount: Int,
+        limit: Int,
+        offset: Int
+    ): PagedSqlQuery {
+        val sb = StringBuilder("SELECT * FROM Tags WHERE 1=1 ")
+        val args = ArrayList<String>(4)
+        if (onlyOnline) {
+            sb.append("AND online=1 ")
+        } else if (onlyApplied) {
+            sb.append("AND status!=0 ")
+        } else if (type != null) {
+            sb.append("AND type=? ")
+            args.add(type.id.toString())
+            if (minCount > 0) {
+                sb.append("AND count>=? ")
+                args.add(minCount.toString())
+            }
+        }
+        val trimmed = normalizeQuery(query)
+        if (trimmed.isNotEmpty()) {
+            sb.append("AND name LIKE ? ")
+            args.add("%$trimmed%")
+        }
+        sb.append("ORDER BY ")
+        if (!sortByName) sb.append("count DESC, ")
+        sb.append("name ASC ")
+        val safeLimit = limit.coerceAtLeast(0)
+        val safeOffset = offset.coerceAtLeast(0)
+        if (safeLimit > 0) {
+            sb.append("LIMIT ").append(safeLimit)
+            if (safeOffset > 0) {
+                sb.append(" OFFSET ").append(safeOffset)
+            }
+        }
+        return PagedSqlQuery(sql = sb.toString().trim(), args = args)
+    }
 }

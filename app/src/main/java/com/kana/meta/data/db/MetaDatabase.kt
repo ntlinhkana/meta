@@ -279,31 +279,38 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         sortByName: Boolean,
         minCount: Int,
         limit: Int = 500
+    ): List<Tag> = queryTagsPaged(
+        query = query,
+        type = type,
+        onlyApplied = !onlineOnly && type == null,
+        onlyOnline = onlineOnly,
+        sortByName = sortByName,
+        minCount = minCount,
+        limit = limit,
+        offset = 0
+    )
+
+    suspend fun queryTagsPaged(
+        query: String,
+        type: TagType?,
+        onlyApplied: Boolean,
+        onlyOnline: Boolean,
+        sortByName: Boolean,
+        minCount: Int,
+        limit: Int,
+        offset: Int
     ): List<Tag> = withContext(Dispatchers.IO) {
-        val sb = StringBuilder("SELECT * FROM Tags WHERE 1=1 ")
-        val args = mutableListOf<String>()
-        if (type != null) {
-            sb.append("AND type=? ")
-            args.add(type.id.toString())
-            sb.append("AND count>=? ")
-            args.add(minCount.toString())
-        }
-        if (onlineOnly) {
-            sb.append("AND online=1 ")
-        }
-        if (!onlineOnly && type == null) {
-            sb.append("AND status!=0 ")
-        }
-        val trimmed = query.trim()
-        if (trimmed.isNotEmpty()) {
-            sb.append("AND name LIKE ? ")
-            args.add("%$trimmed%")
-        }
-        sb.append("ORDER BY ")
-        if (!sortByName) sb.append("count DESC, ")
-        sb.append("name ASC ")
-        if (limit > 0) sb.append("LIMIT $limit")
-        db.rawQuery(sb.toString(), args.toTypedArray()).use { c ->
+        val built = com.kana.meta.core.policy.TagFilterPolicy.buildPagedSql(
+            query = query,
+            type = type,
+            onlyApplied = onlyApplied,
+            onlyOnline = onlyOnline,
+            sortByName = sortByName,
+            minCount = minCount,
+            limit = limit,
+            offset = offset
+        )
+        db.rawQuery(built.sql, built.args.toTypedArray()).use { c ->
             val out = ArrayList<Tag>(c.count)
             while (c.moveToNext()) out.add(readTagRow(c))
             out

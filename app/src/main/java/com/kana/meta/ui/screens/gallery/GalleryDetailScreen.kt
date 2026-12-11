@@ -36,8 +36,13 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -68,6 +73,8 @@ import coil3.compose.AsyncImagePainter
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.size.Precision
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kana.meta.R
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
@@ -77,6 +84,7 @@ import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.GalleryDownloadTileState
 import com.kana.meta.core.policy.GalleryTagClassifier
+import com.kana.meta.core.policy.ResumeProgressPolicy
 import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.UrlUtils
@@ -88,9 +96,14 @@ import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.RandomHistorySheet
 import com.kana.meta.ui.components.RangeDownloadSheet
 import com.kana.meta.ui.components.ReadingStatusSheet
+import com.kana.meta.ui.components.ResumeOrJumpSheet
 import com.kana.meta.ui.components.VectorLanguageFlag
+import com.kana.meta.ui.components.monetGradientBrush
+import com.kana.meta.ui.components.tactilePressScale
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -106,7 +119,7 @@ fun GalleryDetailScreen(
     initialLocalPath: String?,
     randomMode: String,
     onBack: () -> Unit,
-    onOpenReader: (galleryId: Int, pageOneBased: Int, localPath: String?) -> Unit,
+    onOpenReader: (galleryId: Int, pageOneBased: Int, localPath: String?, protectedJump: Boolean) -> Unit,
     onOpenComments: (galleryId: Int, title: String) -> Unit,
     onOpenRelated: (galleryId: Int, title: String) -> Unit,
     onOpenGallery: (GallerySummary) -> Unit,
@@ -118,6 +131,7 @@ fun GalleryDetailScreen(
     val settings by container.settingsStore.state.collectAsState()
     val account by container.loginManager.accountState.collectAsState()
     val downloadsMap by container.downloadRepository.downloads.collectAsState()
+    val randomHistory by container.randomHistoryStore.items.collectAsState()
 
     var activeId by rememberSaveable(initialGalleryId) { mutableIntStateOf(initialGalleryId) }
     var activeLocalPath by rememberSaveable(initialLocalPath) { mutableStateOf(initialLocalPath?.takeIf { it.isNotBlank() }) }
@@ -138,6 +152,8 @@ fun GalleryDetailScreen(
 
     var showRangeSheet by remember { mutableStateOf(false) }
     var showStatusSheet by remember { mutableStateOf(false) }
+    var showRandomHistorySheet by remember { mutableStateOf(false) }
+    var pendingJumpPage by remember { mutableStateOf<Int?>(null) }
     var shuffleFabVisible by remember { mutableStateOf(true) }
     var shuffling by remember { mutableStateOf(false) }
 
@@ -171,10 +187,9 @@ fun GalleryDetailScreen(
             related = loaded.related
             loading = false
             container.database.upsertGallery(loaded)
-            container.database.addHistory(
-                summary = loaded.toSummary(settings.titleType),
-                configuredCap = settings.effectiveHistoryCap
-            )
+            if (isRandomSession) {
+                container.randomHistoryStore.record(loaded, settings.titleType)
+            }
             isFavorite = container.database.isFavorite(loaded.id) || loaded.onlineFavorite
             resumePage = container.database.getResumePage(loaded.id)
             currentStatus = container.database.getStatusForGallery(loaded.id)
@@ -209,6 +224,15 @@ fun GalleryDetailScreen(
 
     LaunchedEffect(activeId, activeLocalPath, forceOnline) {
         loadGalleryById(activeId, activeLocalPath, forceOnline)
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        val loadedId = detail?.id ?: activeId
+        if (loadedId > 0) {
+            scope.launch {
+                resumePage = container.database.getResumePage(loadedId)
+            }
+        }
     }
 
     LaunchedEffect(gridState) {
@@ -330,6 +354,7 @@ fun GalleryDetailScreen(
                     activeId = next.id
                     related = next.related
                     container.database.upsertGallery(next)
+                    container.randomHistoryStore.record(next, settings.titleType)
                     isFavorite = container.database.isFavorite(next.id) || next.onlineFavorite
                     resumePage = container.database.getResumePage(next.id)
                     currentStatus = container.database.getStatusForGallery(next.id)
@@ -353,6 +378,37 @@ fun GalleryDetailScreen(
                 title = if (currentDetail != null) "#${currentDetail.id}" else "Gallery",
                 onBack = onBack,
                 actions = {
+                    if (isRandomSession) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { showRandomHistorySheet = true },
+                            shape = RoundedCornerShape(12.dp),
+                            color = fluent.surface,
+                            border = BorderStroke(1.dp, fluent.border)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = "Random roll history",
+                                    tint = fluent.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                if (randomHistory.isNotEmpty()) {
+                                    Text(
+                                        text = randomHistory.size.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
                     FluentIconButton(
                         iconRes = if (isFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border,
                         contentDescription = if (isFavorite) "Remove favorite" else "Add favorite",
@@ -407,7 +463,7 @@ fun GalleryDetailScreen(
                                 creator = creator,
                                 currentStatus = currentStatus,
                                 onCoverClick = {
-                                    onOpenReader(currentDetail.id, resumePage, currentDetail.localFolderPath)
+                                    onOpenReader(currentDetail.id, resumePage, currentDetail.localFolderPath, false)
                                 },
                                 onCopyTitle = {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -429,6 +485,19 @@ fun GalleryDetailScreen(
                             )
                         }
 
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "read_cta_row", contentType = "read_cta") {
+                            ReadResumeCtaRow(
+                                resumePage = resumePage,
+                                totalPages = currentDetail.pageCount.coerceAtLeast(currentDetail.pages.size),
+                                onResumeOrStart = {
+                                    onOpenReader(currentDetail.id, resumePage, currentDetail.localFolderPath, false)
+                                },
+                                onStartFromPageOne = {
+                                    onOpenReader(currentDetail.id, 1, currentDetail.localFolderPath, true)
+                                }
+                            )
+                        }
+
                         item(span = { GridItemSpan(maxLineSpan) }, key = "action_tiles", contentType = "actions") {
                             ActionTilesRow(
                                 resumePage = resumePage,
@@ -436,7 +505,7 @@ fun GalleryDetailScreen(
                                 commentCount = commentCount,
                                 hasStatus = currentStatus != null,
                                 onRead = {
-                                    onOpenReader(currentDetail.id, resumePage, currentDetail.localFolderPath)
+                                    onOpenReader(currentDetail.id, resumePage, currentDetail.localFolderPath, false)
                                 },
                                 onDownloadClick = { handleDownloadTileClick() },
                                 onDownloadLongClick = { showRangeSheet = true },
@@ -508,7 +577,11 @@ fun GalleryDetailScreen(
                             PagePreviewThumb(
                                 page = pageItem,
                                 onClick = {
-                                    onOpenReader(currentDetail.id, pageItem.index, currentDetail.localFolderPath)
+                                    if (ResumeProgressPolicy.shouldPromptBeforeOpeningPage(resumePage, pageItem.index)) {
+                                        pendingJumpPage = pageItem.index
+                                    } else {
+                                        onOpenReader(currentDetail.id, pageItem.index, currentDetail.localFolderPath, false)
+                                    }
                                 }
                             )
                         }
@@ -598,6 +671,162 @@ fun GalleryDetailScreen(
                 }
             }
         )
+    }
+
+    val jumpTarget = pendingJumpPage
+    if (jumpTarget != null && currentDetail != null) {
+        ResumeOrJumpSheet(
+            savedResumePage = resumePage,
+            tappedPage = jumpTarget,
+            totalPages = currentDetail.pageCount.coerceAtLeast(currentDetail.pages.size),
+            onDismiss = { pendingJumpPage = null },
+            onContinueSaved = {
+                onOpenReader(currentDetail.id, resumePage, currentDetail.localFolderPath, false)
+            },
+            onOpenTappedProtected = {
+                onOpenReader(currentDetail.id, jumpTarget, currentDetail.localFolderPath, true)
+            }
+        )
+    }
+
+    if (showRandomHistorySheet) {
+        RandomHistorySheet(
+            items = randomHistory,
+            activeGalleryId = activeId,
+            onDismiss = { showRandomHistorySheet = false },
+            onSelectItem = { item ->
+                activeLocalPath = null
+                forceOnline = false
+                activeId = item.id
+            },
+            onClearHistory = {
+                container.randomHistoryStore.clearAll()
+            }
+        )
+    }
+}
+
+@Composable
+private fun ReadResumeCtaRow(
+    resumePage: Int,
+    totalPages: Int,
+    onResumeOrStart: () -> Unit,
+    onStartFromPageOne: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val primaryInteraction = remember { MutableInteractionSource() }
+    val p1Interaction = remember { MutableInteractionSource() }
+    val safeTotal = totalPages.coerceAtLeast(1)
+    val clampedResume = resumePage.coerceIn(1, safeTotal)
+    val ctaShape = RoundedCornerShape(14.dp)
+
+    if (resumePage <= 1) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+                .tactilePressScale(primaryInteraction, 0.98f)
+                .clip(ctaShape)
+                .background(monetGradientBrush(fluent))
+                .clickable(interactionSource = primaryInteraction, indication = null, onClick = onResumeOrStart),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = fluent.onAccent,
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    text = "Start Reading",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.onAccent
+                )
+            }
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(50.dp)
+                    .tactilePressScale(primaryInteraction, 0.98f)
+                    .clip(ctaShape)
+                    .background(monetGradientBrush(fluent))
+                    .clickable(interactionSource = primaryInteraction, indication = null, onClick = onResumeOrStart)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = fluent.onAccent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Resume · Page $clampedResume of $safeTotal",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.onAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { (clampedResume.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    color = fluent.onAccent.copy(alpha = 0.9f),
+                    trackColor = fluent.onAccent.copy(alpha = 0.24f)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .width(72.dp)
+                    .height(50.dp)
+                    .tactilePressScale(p1Interaction, 0.96f)
+                    .clip(ctaShape)
+                    .background(fluent.surfaceElevated)
+                    .border(BorderStroke(1.dp, fluent.border), ctaShape)
+                    .clickable(interactionSource = p1Interaction, indication = null, onClick = onStartFromPageOne),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoStories,
+                        contentDescription = "Start from page 1",
+                        tint = fluent.accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "P.1",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary
+                    )
+                }
+            }
+        }
     }
 }
 

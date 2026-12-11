@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -42,7 +43,6 @@ import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.SortType
-import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.ui.components.ChangePageSheet
 import com.kana.meta.ui.components.ErgonomicPageSwitcher
 import com.kana.meta.ui.components.FluentChip
@@ -51,6 +51,7 @@ import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -64,6 +65,8 @@ fun HomeTab(
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val avoidedIds by viewModel.avoidedTagIds.collectAsState()
     val revealedIds by viewModel.revealedGalleryIds.collectAsState()
+    val tagFilterRevision by viewModel.container.tagFilterRevision.collectAsState()
+    val isTabActive = LocalTabActive.current
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val columns = (if (isLandscape) settings.colLandMain else settings.colPortMain).coerceIn(1, 6)
@@ -71,23 +74,11 @@ fun HomeTab(
     val gridState = rememberLazyGridState()
     var showJumpSheet by remember { mutableStateOf(false) }
 
-    LaunchedEffect(gridState) {
-        val controller = ScrollFabVisibilityController(thresholdPx = 28)
-        var prevIndex = 0
-        var prevOffset = 0
-        snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
-            .distinctUntilChanged()
-            .collect { (idx, off) ->
-                if (idx == 0 && off == 0) {
-                    controller.forceVisible()
-                } else {
-                    val dy = if (idx == prevIndex) off - prevOffset else (idx - prevIndex) * 140
-                    controller.onScrolled(dy)
-                }
-                prevIndex = idx
-                prevOffset = off
-                viewModel.setSearchFabVisible(controller.isVisible)
-            }
+    LaunchedEffect(isTabActive, tagFilterRevision) {
+        if (isTabActive) {
+            viewModel.setSearchFabVisible(true)
+            viewModel.syncHomeWithTagFilterRevisionIfNeeded()
+        }
     }
 
     LaunchedEffect(gridState, settings.infiniteScrollHome, state.page, state.totalPages, state.loading) {
@@ -149,6 +140,16 @@ fun HomeTab(
         }
 
         Spacer(Modifier.height(6.dp))
+
+        if (state.loading && state.galleries.isNotEmpty()) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp),
+                color = fluent.accent,
+                trackColor = fluent.border
+            )
+        }
 
         PullToRefreshBox(
             isRefreshing = state.refreshing,

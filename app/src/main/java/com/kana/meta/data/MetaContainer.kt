@@ -13,6 +13,7 @@ import com.kana.meta.data.network.HttpClientProvider
 import com.kana.meta.data.network.NetworkMonitor
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.prefs.MetaAuthStore
+import com.kana.meta.data.prefs.RandomHistoryStore
 import com.kana.meta.data.prefs.SearchHistoryStore
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.storage.BackupManager
@@ -26,6 +27,10 @@ import com.kana.meta.data.sync.RandomGalleryPool
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class MetaContainer private constructor(val appContext: Context) {
@@ -34,7 +39,15 @@ class MetaContainer private constructor(val appContext: Context) {
     val settingsStore: SettingsStore = SettingsStore(appContext)
     val authStore: MetaAuthStore = MetaAuthStore(appContext)
     val searchHistoryStore: SearchHistoryStore = SearchHistoryStore(appContext)
+    val randomHistoryStore: RandomHistoryStore = RandomHistoryStore(appContext)
     val storageTree: StorageTree = StorageTree(appContext, settingsStore)
+
+    private val _tagFilterRevision = MutableStateFlow(0L)
+    val tagFilterRevision: StateFlow<Long> = _tagFilterRevision.asStateFlow()
+
+    fun notifyTagFiltersChanged() {
+        _tagFilterRevision.update { it + 1L }
+    }
     val databaseHelper: EntriesDatabaseHelper = EntriesDatabaseHelper(appContext)
     val database: MetaDatabase = MetaDatabase(databaseHelper)
     val networkMonitor: NetworkMonitor = NetworkMonitor(appContext, settingsStore)

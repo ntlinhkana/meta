@@ -62,6 +62,7 @@ import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.LocalSortAndFolderSheet
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
@@ -182,11 +183,6 @@ fun DownloadedTab(
                         onClick = { showSortSheet = true }
                     )
                     FluentIconButton(
-                        iconRes = R.drawable.ic_folder,
-                        contentDescription = "Storage folder",
-                        onClick = { showSortSheet = true }
-                    )
-                    FluentIconButton(
                         iconRes = R.drawable.ic_refresh,
                         contentDescription = "Rescan library",
                         onClick = { viewModel.loadDownloaded(forceRescan = true) }
@@ -195,44 +191,13 @@ fun DownloadedTab(
             )
         }
 
-        AnimatedVisibility(
+        FluentInlineSearchBar(
             visible = searchOpen && !state.selectionMode,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
-        ) {
-            OutlinedTextField(
-                value = filterText,
-                onValueChange = { filterText = it },
-                placeholder = { Text("Search downloaded title, artist, tag, #ID...") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                leadingIcon = {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_search),
-                        contentDescription = null,
-                        tint = fluent.accent
-                    )
-                },
-                trailingIcon = {
-                    FluentIconButton(
-                        iconRes = R.drawable.ic_close,
-                        contentDescription = "Clear or close search",
-                        onClick = {
-                            if (filterText.isNotEmpty()) {
-                                filterText = ""
-                            } else {
-                                onCloseSearch()
-                            }
-                        },
-                        size = 36.dp,
-                        iconSize = 18.dp
-                    )
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
-            )
-        }
+            query = filterText,
+            onQueryChange = { filterText = it },
+            placeholder = "Search downloaded title, artist, tag, #ID...",
+            onClose = onCloseSearch
+        )
 
         when {
             state.loading && state.items.isEmpty() && activeDownloads.isEmpty() -> {

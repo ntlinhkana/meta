@@ -74,6 +74,9 @@ import com.kana.meta.R
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.policy.ReaderHudScrollStateMachine
+import com.kana.meta.core.policy.ResumeProgressPolicy
+import com.kana.meta.core.policy.ResumeSessionState
+import com.kana.meta.core.policy.ResumeUpdateDecision
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.storage.SaveImageResult
 import com.kana.meta.ui.components.FluentEmptyState
@@ -93,6 +96,7 @@ fun ReaderScreen(
     galleryId: Int,
     startPageOneBased: Int,
     localPath: String?,
+    protectedJump: Boolean = false,
     volumeKeyEvents: SharedFlow<Int>,
     onBack: () -> Unit
 ) {
@@ -110,6 +114,8 @@ fun ReaderScreen(
         mutableIntStateOf((startPageOneBased - 1).coerceAtLeast(0))
     }
     var bookmarkedPage by remember(galleryId) { mutableIntStateOf(0) }
+    var resumeSession by remember(galleryId) { mutableStateOf<ResumeSessionState?>(null) }
+    var isScrubbing by remember { mutableStateOf(false) }
     var moreMenuExpanded by remember { mutableStateOf(false) }
 
     val hudMachine = remember { ReaderHudScrollStateMachine() }
@@ -139,10 +145,23 @@ fun ReaderScreen(
         loaded.onSuccess { d ->
             detail = d
             loading = false
-            bookmarkedPage = container.database.getResumePage(d.id)
+            val dbResume = container.database.getResumePage(d.id)
+            bookmarkedPage = dbResume
             val clamped = (startPageOneBased - 1).coerceIn(0, (d.pages.size - 1).coerceAtLeast(0))
             currentPageZero = clamped
+            resumeSession = ResumeProgressPolicy.initialSession(
+                savedResumePage = dbResume,
+                openedPage = clamped + 1,
+                startInProtectedJump = protectedJump
+            )
             hudState = hudMachine.reset(isWebtoon = isWebtoon, startsInTopSpacer = clamped == 0)
+            if (d.id > 0) {
+                container.database.upsertGallery(d)
+                container.database.addHistory(
+                    summary = d.toSummary(settings.titleType),
+                    configuredCap = settings.effectiveHistoryCap
+                )
+            }
         }.onFailure { err ->
             loading = false
             errorMessage = err.message ?: "Unable to load pages"
@@ -182,8 +201,10 @@ fun ReaderScreen(
                     .show(WindowInsetsCompat.Type.systemBars())
             }
             val d = detail
-            if (d != null && d.id > 0) {
-                val savePage = (currentPageZero + 1).coerceIn(1, d.pages.size.coerceAtLeast(1))
+            val session = resumeSession
+            if (d != null && d.id > 0 && session != null) {
+                val savePage = ResumeProgressPolicy.resolveFinalResumeOnExit(session)
+                    .coerceIn(1, d.pages.size.coerceAtLeast(1))
                 scope.launch { container.database.setResumePage(d.id, savePage) }
             }
         }
@@ -209,7 +230,7 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(currentPageZero, pages.size, settings.offscreenLimit) {
+    LaunchedEffect(currentPageZero, pages.size, settings.offscreenLimit, isScrubbing) {
         val d = detail ?: return@LaunchedEffect
         if (pages.isEmpty()) return@LaunchedEffect
         prefetcher.prefetchWindow(
@@ -218,8 +239,20 @@ fun ReaderScreen(
             currentZeroBased = currentPageZero,
             offscreenAhead = settings.offscreenLimit
         )
-        if (d.id > 0) {
-            container.database.setResumePage(d.id, (currentPageZero + 1).coerceIn(1, pages.size))
+        val session = resumeSession ?: return@LaunchedEffect
+        if (d.id > 0 && !isScrubbing) {
+            val newPageOneBased = (currentPageZero + 1).coerceIn(1, pages.size)
+            val decision = ResumeProgressPolicy.evaluateInReaderPageChange(
+                state = session,
+                newPage = newPageOneBased,
+                isExplicitBookmark = false,
+                isUserScrubbing = false
+            )
+            resumeSession = decision.nextState
+            if (decision is ResumeUpdateDecision.CommitNewResume) {
+                bookmarkedPage = decision.newResumePage
+                container.database.setResumePage(d.id, decision.newResumePage)
+            }
         }
     }
 
@@ -431,6 +464,14 @@ fun ReaderScreen(
                         onClick = {
                             val p = currentPageZero + 1
                             bookmarkedPage = p
+                            resumeSession?.let { cur ->
+                                val dec = ResumeProgressPolicy.evaluateInReaderPageChange(
+                                    state = cur,
+                                    newPage = p,
+                                    isExplicitBookmark = true
+                                )
+                                resumeSession = dec.nextState
+                            }
                             scope.launch {
                                 container.database.setResumePage(detail?.id ?: galleryId, p)
                             }
@@ -557,7 +598,21 @@ fun ReaderScreen(
                         )
                         Slider(
                             value = (currentPageZero + 1).toFloat(),
-                            onValueChange = { v -> jumpToPageZero(v.roundToInt() - 1) },
+                            onValueChange = { v ->
+                                isScrubbing = true
+                                val targetOneBased = v.roundToInt().coerceIn(1, totalPages)
+                                resumeSession?.let { cur ->
+                                    resumeSession = ResumeProgressPolicy.evaluateInReaderPageChange(
+                                        state = cur,
+                                        newPage = targetOneBased,
+                                        isUserScrubbing = true
+                                    ).nextState
+                                }
+                                jumpToPageZero(targetOneBased - 1)
+                            },
+                            onValueChangeFinished = {
+                                isScrubbing = false
+                            },
                             valueRange = 1f..totalPages.toFloat().coerceAtLeast(1f),
                             modifier = Modifier.weight(1f),
                             colors = SliderDefaults.colors(

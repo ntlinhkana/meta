@@ -12,7 +12,7 @@ object MetaRoutes {
     const val FEED_SUB = "feed_sub?query={query}&sort={sort}&title={title}"
     const val GALLERY_DETAIL = "gallery/{id}?localPath={localPath}&randomMode={randomMode}"
     const val RELATED_GALLERIES = "related/{id}?title={title}"
-    const val READER = "reader/{id}?page={page}&localPath={localPath}"
+    const val READER = "reader/{id}?page={page}&localPath={localPath}&protectedJump={protectedJump}"
     const val MANAGE_TAGS = "manage_tags"
     const val COMMENTS = "comments/{id}?title={title}"
     const val USER_PROFILE = "profile/{userId}?slug={slug}&username={username}"
@@ -70,9 +70,10 @@ object MetaRoutes {
     fun reader(
         id: Int,
         page: Int = 1,
-        localPath: String? = null
+        localPath: String? = null,
+        protectedJump: Boolean = false
     ): String {
-        return "reader/$id?page=${page.coerceAtLeast(1)}&localPath=${encodeArg(localPath)}"
+        return "reader/$id?page=${page.coerceAtLeast(1)}&localPath=${encodeArg(localPath)}&protectedJump=$protectedJump"
     }
 
     fun comments(id: Int, title: String = "Comments"): String {
