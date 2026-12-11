@@ -20,3 +20,6 @@ build/
 /keystore.properties
 *.log
 *.tmp
+CODEBASE_ARCHITECTURE.md
+META_CHANGELOG_AND_IMPROVEMENTS.md
+LEGACY_DATA_AUDIT.md
