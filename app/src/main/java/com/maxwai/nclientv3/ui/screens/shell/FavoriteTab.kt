@@ -51,6 +51,7 @@ import com.maxwai.nclientv3.ui.components.FluentEmptyState
 import com.maxwai.nclientv3.ui.components.FluentGalleryCard
 import com.maxwai.nclientv3.ui.components.FluentIconButton
 import com.maxwai.nclientv3.ui.components.FluentTopBar
+import com.maxwai.nclientv3.ui.components.rememberMainShellBottomPadding
 import com.maxwai.nclientv3.ui.theme.LocalFluentColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -236,6 +237,7 @@ fun FavoriteTab(
                 )
             }
             else -> {
+                val bottomPadding = rememberMainShellBottomPadding(extra = 8.dp)
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
                     state = gridState,
@@ -244,7 +246,7 @@ fun FavoriteTab(
                         start = 12.dp,
                         end = 12.dp,
                         top = 4.dp,
-                        bottom = 112.dp
+                        bottom = bottomPadding
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -261,7 +263,7 @@ fun FavoriteTab(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 8.dp),
+                                    .padding(top = 6.dp, bottom = 2.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 ErgonomicPageSwitcher(

@@ -24,11 +24,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,14 +48,20 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.maxwai.nclientv3.R
 import com.maxwai.nclientv3.ui.theme.LocalFluentColors
+
+val FluentBottomBarRowHeight: Dp = 58.dp
+val FluentBottomBarCradleProtrusion: Dp = 16.dp
+val FluentBottomBarContentClearance: Dp = 74.dp
 
 enum class MainShellTab(
     val label: String,
@@ -67,6 +74,12 @@ enum class MainShellTab(
 }
 
 @Composable
+fun rememberMainShellBottomPadding(extra: Dp = 0.dp): Dp {
+    val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    return FluentBottomBarContentClearance + navInset + extra
+}
+
+@Composable
 fun FluentBottomNavBar(
     activeTab: MainShellTab,
     onSelectTab: (MainShellTab) -> Unit,
@@ -75,18 +88,19 @@ fun FluentBottomNavBar(
 ) {
     val fluent = LocalFluentColors.current
     val randomInteraction = remember { MutableInteractionSource() }
+    val navBarInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val totalHeight = FluentBottomBarCradleProtrusion + FluentBottomBarRowHeight + navBarInset
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .height(74.dp),
+            .height(totalHeight),
         contentAlignment = Alignment.BottomCenter
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(58.dp)
+                .height(FluentBottomBarRowHeight + navBarInset)
                 .align(Alignment.BottomCenter)
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -94,7 +108,7 @@ fun FluentBottomNavBar(
                 val h = size.height
                 val centerX = w / 2f
                 val cradleHalf = 46.dp.toPx()
-                val cradleDepth = 20.dp.toPx()
+                val cradleDepth = 22.dp.toPx()
 
                 val fillPath = Path().apply {
                     moveTo(0f, 0f)
@@ -140,7 +154,9 @@ fun FluentBottomNavBar(
 
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .height(FluentBottomBarRowHeight)
+                    .align(Alignment.TopCenter)
                     .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -175,7 +191,6 @@ fun FluentBottomNavBar(
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .offset(y = 2.dp)
                 .size(52.dp)
                 .tactilePressScale(randomInteraction, 0.91f)
                 .shadow(elevation = 10.dp, shape = CircleShape, clip = false)
@@ -210,16 +225,16 @@ private fun BottomNavTabItem(
     val interactionSource = remember { MutableInteractionSource() }
     val fg by animateColorAsState(
         targetValue = if (selected) fluent.accent else fluent.textSecondary,
-        animationSpec = tween(160),
+        animationSpec = tween(150),
         label = "tabFg"
     )
     val pillBg by animateColorAsState(
         targetValue = if (selected) fluent.accentContainer.copy(alpha = 0.72f) else Color.Transparent,
-        animationSpec = tween(160),
+        animationSpec = tween(150),
         label = "tabPill"
     )
     val iconScale by animateFloatAsState(
-        targetValue = if (selected) 1.08f else 1f,
+        targetValue = if (selected) 1.07f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
@@ -268,7 +283,8 @@ fun FloatingMonetActionButton(
     @DrawableRes iconRes: Int,
     contentDescription: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(16.dp)
 ) {
     val fluent = LocalFluentColors.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -278,7 +294,7 @@ fun FloatingMonetActionButton(
         visible = visible,
         modifier = modifier,
         enter = fadeIn(tween(170, easing = easing)) +
-            scaleIn(tween(190, easing = easing), initialScale = 0.82f) +
+            scaleIn(tween(190, easing = easing), initialScale = 0.84f) +
             slideInVertically(tween(190, easing = easing)) { it / 2 },
         exit = fadeOut(tween(140, easing = easing)) +
             scaleOut(tween(150, easing = easing), targetScale = 0.84f) +
@@ -287,11 +303,11 @@ fun FloatingMonetActionButton(
         Box(
             modifier = Modifier
                 .size(54.dp)
-                .tactilePressScale(interactionSource, 0.91f)
-                .shadow(elevation = 10.dp, shape = CircleShape, clip = false)
-                .clip(CircleShape)
+                .tactilePressScale(interactionSource, 0.92f)
+                .shadow(elevation = 10.dp, shape = shape, clip = false)
+                .clip(shape)
                 .background(monetGradientBrush(fluent))
-                .border(width = 1.25.dp, color = Color.White.copy(alpha = 0.28f), shape = CircleShape)
+                .border(width = 1.25.dp, color = Color.White.copy(alpha = 0.28f), shape = shape)
                 .clickable(
                     interactionSource = interactionSource,
                     indication = null,

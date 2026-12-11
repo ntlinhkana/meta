@@ -83,6 +83,7 @@ import com.maxwai.nclientv3.ui.components.FluentChip
 import com.maxwai.nclientv3.ui.components.FluentSlider
 import com.maxwai.nclientv3.ui.components.FluentSwitch
 import com.maxwai.nclientv3.ui.components.FluentTopBar
+import com.maxwai.nclientv3.ui.components.rememberMainShellBottomPadding
 import com.maxwai.nclientv3.ui.theme.LocalFluentColors
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -209,13 +210,14 @@ fun SettingsTab(
                 .padding(horizontal = 14.dp, vertical = 4.dp)
         )
 
+        val bottomPadding = rememberMainShellBottomPadding(extra = 12.dp)
         LazyColumn(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(
                 start = 14.dp,
                 end = 14.dp,
                 top = 8.dp,
-                bottom = 116.dp
+                bottom = bottomPadding
             ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {

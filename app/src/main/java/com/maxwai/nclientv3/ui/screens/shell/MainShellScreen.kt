@@ -111,7 +111,7 @@ fun MainShellScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 16.dp, bottom = 78.dp)
+                .padding(end = 16.dp, bottom = 72.dp)
         )
 
         FluentBottomNavBar(
