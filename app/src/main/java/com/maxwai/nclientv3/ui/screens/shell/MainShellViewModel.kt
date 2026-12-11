@@ -1,5 +1,6 @@
 package com.maxwai.nclientv3.ui.screens.shell
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -21,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+@Immutable
 data class HomeTabUiState(
     val galleries: List<GallerySummary> = emptyList(),
     val sort: SortType = SortType.POPULAR_WEEKLY,
@@ -33,6 +35,7 @@ data class HomeTabUiState(
     val loadedLanguage: Language = Language.ALL
 )
 
+@Immutable
 data class FavoriteTabUiState(
     val galleries: List<GallerySummary> = emptyList(),
     val page: Int = 1,
@@ -43,6 +46,7 @@ data class FavoriteTabUiState(
     val loadedOnce: Boolean = false
 )
 
+@Immutable
 data class DownloadedTabUiState(
     val items: List<LocalGalleryItem> = emptyList(),
     val availableFolders: List<String> = emptyList(),
@@ -211,7 +215,7 @@ class MainShellViewModel(
                 } else {
                     feedPage.galleries
                 }
-                val enriched = enrichStatusColors(filtered)
+                val enriched = enrichStatusColors(filtered).distinctBy { it.id }
                 _homeState.update { prev ->
                     val merged = if (append && page > prev.page) {
                         (prev.galleries + enriched).distinctBy { it.id }
@@ -262,7 +266,7 @@ class MainShellViewModel(
                     offset = (safePage - 1) * pageSize
                 )
             }.getOrDefault(emptyList())
-            val enriched = enrichStatusColors(list)
+            val enriched = enrichStatusColors(list).distinctBy { it.id }
             _favoriteState.update { prev ->
                 val merged = if (append && safePage > prev.page) {
                     (prev.galleries + enriched).distinctBy { it.id }

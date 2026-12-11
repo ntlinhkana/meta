@@ -2,7 +2,7 @@ package com.maxwai.nclientv3.ui.screens.shell
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -13,10 +13,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.maxwai.nclientv3.R
 import com.maxwai.nclientv3.core.model.GallerySummary
 import com.maxwai.nclientv3.core.model.LocalGalleryItem
@@ -25,6 +34,7 @@ import com.maxwai.nclientv3.ui.components.FluentBottomNavBar
 import com.maxwai.nclientv3.ui.components.MainShellTab
 import com.maxwai.nclientv3.ui.theme.LocalFluentColors
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun MainShellScreen(
     viewModel: MainShellViewModel,
@@ -50,6 +60,13 @@ fun MainShellScreen(
     val searchFabVisible by viewModel.searchFabVisible.collectAsState()
     val toastMsg by viewModel.toastMessage.collectAsState()
 
+    val mountedTabs = remember {
+        mutableStateMapOf<MainShellTab, Boolean>(MainShellTab.HOME to true)
+    }
+    if (mountedTabs[activeTab] != true) {
+        mountedTabs[activeTab] = true
+    }
+
     LaunchedEffect(toastMsg) {
         val msg = toastMsg ?: return@LaunchedEffect
         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
@@ -68,38 +85,62 @@ fun MainShellScreen(
             .fillMaxSize()
             .background(fluent.canvas)
     ) {
-        Crossfade(
-            targetState = activeTab,
-            animationSpec = tween(durationMillis = 130),
-            label = "mainShellCrossfade",
-            modifier = Modifier.fillMaxSize()
-        ) { tab ->
-            when (tab) {
-                MainShellTab.HOME -> HomeTab(
-                    viewModel = viewModel,
-                    onOpenGallery = onOpenGallery
+        MainShellTab.entries.forEach { tab ->
+            if (mountedTabs[tab] == true) {
+                val isSelected = activeTab == tab
+                val tabAlpha by animateFloatAsState(
+                    targetValue = if (isSelected) 1f else 0f,
+                    animationSpec = tween(durationMillis = 120),
+                    label = "tabAlpha_${tab.name}"
                 )
-                MainShellTab.FAVORITE -> FavoriteTab(
-                    viewModel = viewModel,
-                    onOpenGallery = onOpenGallery,
-                    onOpenRandomFavorite = onOpenRandomFavorite
-                )
-                MainShellTab.DOWNLOADED -> DownloadedTab(
-                    viewModel = viewModel,
-                    onOpenLocalGallery = onOpenLocalGallery,
-                    onOpenOriginalGallery = onOpenGalleryById
-                )
-                MainShellTab.SETTINGS -> SettingsTab(
-                    viewModel = viewModel,
-                    onOpenLogin = onOpenLogin,
-                    onOpenApiKey = onOpenApiKey,
-                    onOpenUserProfile = onOpenUserProfile,
-                    onOpenManageTags = onOpenManageTags,
-                    onOpenStatusViewer = onOpenStatusViewer,
-                    onOpenStatusManager = onOpenStatusManager,
-                    onOpenHistory = onOpenHistory,
-                    onOpenOnboarding = onOpenOnboarding
-                )
+                val baseModifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(if (isSelected) 1f else 0f)
+                    .graphicsLayer { alpha = tabAlpha }
+                    .focusProperties { canFocus = isSelected }
+                val gatedModifier = if (isSelected) {
+                    baseModifier
+                } else {
+                    baseModifier
+                        .clearAndSetSemantics {}
+                        .pointerInput(tab) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                }
+                Box(modifier = gatedModifier) {
+                    when (tab) {
+                        MainShellTab.HOME -> HomeTab(
+                            viewModel = viewModel,
+                            onOpenGallery = onOpenGallery
+                        )
+                        MainShellTab.FAVORITE -> FavoriteTab(
+                            viewModel = viewModel,
+                            onOpenGallery = onOpenGallery,
+                            onOpenRandomFavorite = onOpenRandomFavorite
+                        )
+                        MainShellTab.DOWNLOADED -> DownloadedTab(
+                            viewModel = viewModel,
+                            onOpenLocalGallery = onOpenLocalGallery,
+                            onOpenOriginalGallery = onOpenGalleryById
+                        )
+                        MainShellTab.SETTINGS -> SettingsTab(
+                            viewModel = viewModel,
+                            onOpenLogin = onOpenLogin,
+                            onOpenApiKey = onOpenApiKey,
+                            onOpenUserProfile = onOpenUserProfile,
+                            onOpenManageTags = onOpenManageTags,
+                            onOpenStatusViewer = onOpenStatusViewer,
+                            onOpenStatusManager = onOpenStatusManager,
+                            onOpenHistory = onOpenHistory,
+                            onOpenOnboarding = onOpenOnboarding
+                        )
+                    }
+                }
             }
         }
 
@@ -110,6 +151,7 @@ fun MainShellScreen(
             onClick = onOpenSearch,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
+                .zIndex(2f)
                 .navigationBarsPadding()
                 .padding(end = 16.dp, bottom = 72.dp)
         )
@@ -118,7 +160,9 @@ fun MainShellScreen(
             activeTab = activeTab,
             onSelectTab = { viewModel.selectTab(it) },
             onRandomClick = onOpenRandomGallery,
-            modifier = Modifier.align(Alignment.BottomCenter)
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .zIndex(3f)
         )
     }
 }

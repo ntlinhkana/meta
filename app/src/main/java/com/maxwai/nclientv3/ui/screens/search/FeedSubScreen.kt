@@ -108,7 +108,7 @@ fun FeedSubScreen(
                 )
             }
             res.onSuccess { feed ->
-                galleries = feed.galleries
+                galleries = feed.galleries.distinctBy { it.id }
                 page = feed.page
                 totalPages = feed.totalPages.coerceAtLeast(1)
                 loading = false
@@ -209,7 +209,7 @@ fun FeedSubScreen(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(SortType.entries, key = { it.prefValue }) { itemSort ->
+                items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { itemSort ->
                     FluentChip(
                         label = itemSort.displayLabel,
                         selected = sort == itemSort,
@@ -261,7 +261,7 @@ fun FeedSubScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            items(galleries, key = { it.id }) { gallery ->
+                            items(galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                                 FluentGalleryCard(
                                     gallery = gallery,
                                     showTitles = settings.showTitles,
@@ -269,7 +269,7 @@ fun FeedSubScreen(
                                 )
                             }
                             if (totalPages > 1) {
-                                item(span = { GridItemSpan(maxLineSpan) }, key = "sub_pager") {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "sub_pager", contentType = "pager") {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()

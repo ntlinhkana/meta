@@ -135,8 +135,14 @@ fun UserProfileScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (!p.avatarUrl.isNullOrBlank()) {
+                                        val avatarReq = remember(context, p.avatarUrl) {
+                                            ImageRequest.Builder(context)
+                                                .data(p.avatarUrl)
+                                                .size(160, 160)
+                                                .build()
+                                        }
                                         AsyncImage(
-                                            model = ImageRequest.Builder(context).data(p.avatarUrl).build(),
+                                            model = avatarReq,
                                             contentDescription = p.username,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -236,7 +242,13 @@ fun UserProfileScreen(
                                     color = fluent.textPrimary
                                 )
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    items(p.recentFavorites, key = { it.id }) { fav ->
+                                    items(p.recentFavorites.distinctBy { it.id }, key = { it.id }, contentType = { "recent_fav" }) { fav ->
+                                        val favReq = remember(context, fav.thumbnailUrl) {
+                                            ImageRequest.Builder(context)
+                                                .data(fav.thumbnailUrl)
+                                                .size(320, 448)
+                                                .build()
+                                        }
                                         Surface(
                                             modifier = Modifier
                                                 .width(136.dp)
@@ -254,7 +266,7 @@ fun UserProfileScreen(
                                                         .background(fluent.sunken)
                                                 ) {
                                                     AsyncImage(
-                                                        model = ImageRequest.Builder(context).data(fav.thumbnailUrl).build(),
+                                                        model = favReq,
                                                         contentDescription = fav.title,
                                                         contentScale = ContentScale.Fit,
                                                         modifier = Modifier.fillMaxSize()
@@ -284,7 +296,7 @@ fun UserProfileScreen(
                                 color = fluent.textPrimary
                             )
                         }
-                        items(p.recentComments, key = { it.commentId }) { rc ->
+                        items(p.recentComments.distinctBy { it.commentId }, key = { it.commentId }, contentType = { "recent_comment" }) { rc ->
                             FluentCard(onClick = { onOpenGalleryById(rc.galleryId) }) {
                                 Text(
                                     text = rc.galleryTitle,

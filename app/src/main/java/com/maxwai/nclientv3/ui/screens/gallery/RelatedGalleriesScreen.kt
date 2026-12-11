@@ -175,7 +175,7 @@ fun RelatedGalleriesScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(items, key = { it.id }) { gallery ->
+                    items(items, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                         FluentGalleryCard(
                             gallery = gallery,
                             showTitles = settings.showTitles,
@@ -183,7 +183,7 @@ fun RelatedGalleriesScreen(
                         )
                     }
                     if (loadingMore) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "rel_loading") {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "rel_loading", contentType = "loading") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -194,7 +194,7 @@ fun RelatedGalleriesScreen(
                             }
                         }
                     } else if (hasMore) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "rel_more_btn") {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "rel_more_btn", contentType = "load_more") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()

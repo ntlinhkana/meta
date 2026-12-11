@@ -234,7 +234,7 @@ fun SearchScreen(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(SortType.entries, key = { it.prefValue }) { sort ->
+            items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { sort ->
                 FluentChip(
                     label = sort.displayLabel,
                     selected = selectedSort == sort,
@@ -346,7 +346,7 @@ fun SearchScreen(
                                 color = fluent.textPrimary
                             )
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(AdvancedCategories, key = { it.first.id }) { (type, label) ->
+                                items(AdvancedCategories, key = { it.first.id }, contentType = { "cat_chip" }) { (type, label) ->
                                     FluentChip(
                                         label = label,
                                         selected = activeCategory == type,
@@ -462,7 +462,7 @@ fun SearchScreen(
                                 )
                             }
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(Ranges.TimeUnit.entries, key = { it.code }) { unit ->
+                                items(Ranges.TimeUnit.entries, key = { it.code }, contentType = { "unit_chip" }) { unit ->
                                     FluentChip(
                                         label = unit.label,
                                         selected = minDateUnit == unit && maxDateUnit == unit,
@@ -495,7 +495,7 @@ fun SearchScreen(
                         }
                     }
                 }
-                items(recentSearches, key = { it.rawValue }) { item ->
+                items(recentSearches.distinctBy { it.rawValue }, key = { it.rawValue }, contentType = { "recent_search" }) { item ->
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()

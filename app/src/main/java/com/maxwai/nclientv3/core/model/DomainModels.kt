@@ -1,12 +1,15 @@
 package com.maxwai.nclientv3.core.model
 
+import androidx.compose.runtime.Immutable
 import java.util.Locale
 
+@Immutable
 data class Size(
     val width: Int = 0,
     val height: Int = 0
 )
 
+@Immutable
 data class Tag(
     val id: Int,
     val name: String,
@@ -22,6 +25,7 @@ data class Tag(
     }
 }
 
+@Immutable
 data class TagList(
     val tagsByType: Map<TagType, List<Tag>> = emptyMap()
 ) {
@@ -86,6 +90,7 @@ data class TagList(
     }
 }
 
+@Immutable
 data class Page(
     val index: Int,
     val imageUrl: String,
@@ -95,6 +100,7 @@ data class Page(
     val localPath: String? = null
 )
 
+@Immutable
 data class GallerySummary(
     val id: Int,
     val mediaId: Int = 0,
@@ -116,6 +122,7 @@ data class GallerySummary(
         get() = tags.primaryParody()
 }
 
+@Immutable
 data class GalleryDetail(
     val id: Int,
     val mediaId: Int,
@@ -169,6 +176,7 @@ interface SortableLocalItem {
     val sortGroup: String
 }
 
+@Immutable
 data class LocalGalleryItem(
     val id: Int,
     val folderPath: String,
@@ -202,6 +210,7 @@ data class LocalGalleryItem(
     )
 }
 
+@Immutable
 data class Ranges(
     val fromPage: Int = UNDEFINED,
     val toPage: Int = UNDEFINED,
@@ -247,6 +256,7 @@ data class Ranges(
     }
 }
 
+@Immutable
 data class CommentItem(
     val id: Int,
     val galleryId: Int,
@@ -260,6 +270,7 @@ data class CommentItem(
     val body: String
 )
 
+@Immutable
 data class RecentFavoriteItem(
     val id: Int,
     val mediaId: Int,
@@ -268,6 +279,7 @@ data class RecentFavoriteItem(
     val pageCount: Int
 )
 
+@Immutable
 data class RecentCommentItem(
     val commentId: Int,
     val galleryId: Int,
@@ -277,6 +289,7 @@ data class RecentCommentItem(
     val body: String
 )
 
+@Immutable
 data class UserProfileData(
     val id: Int,
     val username: String,
@@ -291,6 +304,7 @@ data class UserProfileData(
     val recentComments: List<RecentCommentItem>
 )
 
+@Immutable
 data class ReadingStatus(
     val name: String,
     val colorArgb: Int
@@ -300,12 +314,14 @@ data class ReadingStatus(
     }
 }
 
+@Immutable
 data class FeedPage(
     val galleries: List<GallerySummary>,
     val page: Int,
     val totalPages: Int
 )
 
+@Immutable
 data class ActiveDownloadState(
     val galleryId: Int,
     val title: String,

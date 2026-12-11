@@ -139,7 +139,7 @@ fun HomeTab(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(SortType.entries, key = { it.prefValue }) { sort ->
+            items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { sort ->
                 FluentChip(
                     label = sort.displayLabel,
                     selected = state.sort == sort,
@@ -192,7 +192,7 @@ fun HomeTab(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(state.galleries, key = { it.id }) { gallery ->
+                        items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                             val hasAvoided = avoidedIds.isNotEmpty() &&
                                 gallery.tags.allTags.any { it.id in avoidedIds }
                             FluentGalleryCard(
@@ -206,7 +206,7 @@ fun HomeTab(
                         }
 
                         if (!settings.infiniteScrollHome && state.totalPages > 1) {
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "home_pager") {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "home_pager", contentType = "pager") {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()

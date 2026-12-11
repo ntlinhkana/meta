@@ -251,7 +251,7 @@ fun FavoriteTab(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(state.galleries, key = { it.id }) { gallery ->
+                    items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                         FluentGalleryCard(
                             gallery = gallery,
                             showTitles = settings.showTitles,
@@ -259,7 +259,7 @@ fun FavoriteTab(
                         )
                     }
                     if (!settings.infiniteScrollFavorite && state.totalPages > 1) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "fav_pager") {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "fav_pager", contentType = "pager") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()

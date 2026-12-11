@@ -88,7 +88,7 @@ fun StatusViewerScreen(
             return@LaunchedEffect
         }
         loading = true
-        galleries = container.database.getGalleriesForStatus(activeStatus, settings.titleType)
+        galleries = container.database.getGalleriesForStatus(activeStatus, settings.titleType).distinctBy { it.id }
         loading = false
     }
 
@@ -117,7 +117,7 @@ fun StatusViewerScreen(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(statuses, key = { it.name }) { st ->
+                items(statuses, key = { it.name }, contentType = { "status_chip" }) { st ->
                     FluentChip(
                         label = st.name,
                         selected = activeStatus.equals(st.name, ignoreCase = true),
@@ -155,7 +155,7 @@ fun StatusViewerScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(galleries, key = { it.id }) { gallery ->
+                    items(galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                         FluentGalleryCard(
                             gallery = gallery,
                             showTitles = settings.showTitles,
@@ -220,7 +220,7 @@ fun StatusManagerScreen(
                 contentPadding = PaddingValues(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(statuses, key = { it.name }) { status ->
+                items(statuses, key = { it.name }, contentType = { "status_row" }) { status ->
                     Surface(
                         onClick = { onOpenStatusViewer(status.name) },
                         shape = RoundedCornerShape(14.dp),

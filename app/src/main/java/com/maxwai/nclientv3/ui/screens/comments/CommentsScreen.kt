@@ -76,7 +76,7 @@ fun CommentsScreen(
             errorMessage = null
             runCatching { container.api.fetchComments(galleryId, targetPage) }
                 .onSuccess { res ->
-                    comments = res.comments
+                    comments = res.comments.distinctBy { it.id }
                     page = res.page
                     totalPages = res.totalPages.coerceAtLeast(1)
                     totalCount = res.totalCount
@@ -138,7 +138,7 @@ fun CommentsScreen(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(comments, key = { it.id }) { comment ->
+                    items(comments, key = { it.id }, contentType = { "comment_card" }) { comment ->
                         CommentCard(
                             comment = comment,
                             onPosterClick = {
@@ -153,7 +153,7 @@ fun CommentsScreen(
                         )
                     }
                     if (totalPages > 1) {
-                        item(key = "comments_pager") {
+                        item(key = "comments_pager", contentType = "pager") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -209,8 +209,14 @@ private fun CommentCard(
                 contentAlignment = Alignment.Center
             ) {
                 if (!comment.posterAvatarUrl.isNullOrBlank()) {
+                    val avatarReq = remember(context, comment.posterAvatarUrl) {
+                        ImageRequest.Builder(context)
+                            .data(comment.posterAvatarUrl)
+                            .size(96, 96)
+                            .build()
+                    }
                     AsyncImage(
-                        model = ImageRequest.Builder(context).data(comment.posterAvatarUrl).build(),
+                        model = avatarReq,
                         contentDescription = comment.posterUsername,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

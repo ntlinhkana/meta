@@ -229,7 +229,8 @@ fun DownloadedTab(
                         items(
                             items = activeDownloads,
                             key = { "active_${it.galleryId}" },
-                            span = { GridItemSpan(maxLineSpan) }
+                            span = { GridItemSpan(maxLineSpan) },
+                            contentType = { "active_download" }
                         ) { active ->
                             ActiveDownloadCompactCard(
                                 item = active,
@@ -240,7 +241,7 @@ fun DownloadedTab(
                         }
                     }
 
-                    items(state.items, key = { it.folderPath }) { localItem ->
+                    items(state.items, key = { it.folderPath }, contentType = { "local_gallery_card" }) { localItem ->
                         val isSelected = localItem.folderPath in state.selectedPaths
                         FluentGalleryCard(
                             gallery = localItem.toSummary(),
@@ -324,8 +325,14 @@ private fun ActiveDownloadCompactCard(
                     .background(fluent.sunken)
             ) {
                 if (item.thumbnailUrl.isNotBlank()) {
+                    val thumbReq = remember(context, item.thumbnailUrl) {
+                        ImageRequest.Builder(context)
+                            .data(item.thumbnailUrl)
+                            .size(140, 196)
+                            .build()
+                    }
                     AsyncImage(
-                        model = ImageRequest.Builder(context).data(item.thumbnailUrl).build(),
+                        model = thumbReq,
                         contentDescription = item.title,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()

@@ -238,8 +238,14 @@ fun SettingsTab(
                             ) {
                                 val avatarUrl = account.identity?.avatarUrl
                                 if (!avatarUrl.isNullOrBlank()) {
+                                    val avatarReq = remember(context, avatarUrl) {
+                                        ImageRequest.Builder(context)
+                                            .data(avatarUrl)
+                                            .size(128, 128)
+                                            .build()
+                                    }
                                     AsyncImage(
-                                        model = ImageRequest.Builder(context).data(avatarUrl).build(),
+                                        model = avatarReq,
                                         contentDescription = account.identity?.username,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()

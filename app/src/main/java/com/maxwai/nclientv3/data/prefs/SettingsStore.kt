@@ -3,6 +3,7 @@ package com.maxwai.nclientv3.data.prefs
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import androidx.compose.runtime.Immutable
 import com.maxwai.nclientv3.core.model.DataUsageType
 import com.maxwai.nclientv3.core.model.Language
 import com.maxwai.nclientv3.core.model.LocalSortConfig
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 
+@Immutable
 data class MetaSettingsSnapshot(
     val themeMode: ThemeMode,
     val lastDarkThemePref: String,

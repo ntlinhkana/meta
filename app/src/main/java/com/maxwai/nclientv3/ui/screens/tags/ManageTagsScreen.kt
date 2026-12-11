@@ -216,7 +216,7 @@ fun ManageTagsScreen(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(tabs, key = { it.scopeId }) { tab ->
+                items(tabs, key = { it.scopeId }, contentType = { "tag_tab" }) { tab ->
                     FluentChip(
                         label = tab.label,
                         selected = selectedTab.scopeId == tab.scopeId,
@@ -281,7 +281,7 @@ fun ManageTagsScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(tags, key = { "${it.type.id}_${it.id}" }) { tag ->
+                        items(tags.distinctBy { it.type.id to it.id }, key = { "${it.type.id}_${it.id}" }, contentType = { "tag_row" }) { tag ->
                             val bg = when (tag.status) {
                                 TagStatus.ACCEPTED -> fluent.accentContainer
                                 TagStatus.AVOIDED -> fluent.danger.copy(alpha = 0.16f)

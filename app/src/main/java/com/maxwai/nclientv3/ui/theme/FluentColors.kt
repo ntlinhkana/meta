@@ -2,16 +2,13 @@ package com.maxwai.nclientv3.ui.theme
 
 import android.content.Context
 import android.os.Build
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import com.maxwai.nclientv3.core.model.ThemeMode
 
@@ -76,7 +73,7 @@ fun resolveRawFluentTokens(context: Context, mode: ThemeMode): FluentColorTokens
             danger = Color(0xFFD92D20),
             success = Color(0xFF12805C),
             warning = Color(0xFFB56B00),
-            navBarBg = Color(0xF7FFFFFF),
+            navBarBg = Color(0xFAFFFFFF),
             navBarStroke = Color(0x220F172A),
             themeMode = ThemeMode.LIGHT
         )
@@ -98,7 +95,7 @@ fun resolveRawFluentTokens(context: Context, mode: ThemeMode): FluentColorTokens
             danger = Color(0xFFFF6B6B),
             success = Color(0xFF34D399),
             warning = Color(0xFFFBBF24),
-            navBarBg = Color(0xF71A1E25),
+            navBarBg = Color(0xFA1A1E25),
             navBarStroke = Color(0x24FFFFFF),
             themeMode = ThemeMode.DARK
         )
@@ -120,37 +117,11 @@ fun resolveRawFluentTokens(context: Context, mode: ThemeMode): FluentColorTokens
             danger = Color(0xFFFF6B6B),
             success = Color(0xFF34D399),
             warning = Color(0xFFFBBF24),
-            navBarBg = Color(0xF708090C),
+            navBarBg = Color(0xFA08090C),
             navBarStroke = Color(0x28FFFFFF),
             themeMode = ThemeMode.AMOLED
         )
     }
-}
-
-@Composable
-fun animateFluentColors(target: FluentColorTokens): FluentColorTokens {
-    val spec = tween<Color>(durationMillis = 200)
-    return FluentColorTokens(
-        canvas = animateColorAsState(target.canvas, spec, label = "canvas").value,
-        surface = animateColorAsState(target.surface, spec, label = "surface").value,
-        surfaceElevated = animateColorAsState(target.surfaceElevated, spec, label = "surfaceElevated").value,
-        sunken = animateColorAsState(target.sunken, spec, label = "sunken").value,
-        border = animateColorAsState(target.border, spec, label = "border").value,
-        borderStrong = animateColorAsState(target.borderStrong, spec, label = "borderStrong").value,
-        textPrimary = animateColorAsState(target.textPrimary, spec, label = "textPrimary").value,
-        textSecondary = animateColorAsState(target.textSecondary, spec, label = "textSecondary").value,
-        textTertiary = animateColorAsState(target.textTertiary, spec, label = "textTertiary").value,
-        accent = animateColorAsState(target.accent, spec, label = "accent").value,
-        accentSecondary = animateColorAsState(target.accentSecondary, spec, label = "accentSecondary").value,
-        accentContainer = animateColorAsState(target.accentContainer, spec, label = "accentContainer").value,
-        onAccent = animateColorAsState(target.onAccent, spec, label = "onAccent").value,
-        danger = animateColorAsState(target.danger, spec, label = "danger").value,
-        success = animateColorAsState(target.success, spec, label = "success").value,
-        warning = animateColorAsState(target.warning, spec, label = "warning").value,
-        navBarBg = animateColorAsState(target.navBarBg, spec, label = "navBarBg").value,
-        navBarStroke = animateColorAsState(target.navBarStroke, spec, label = "navBarStroke").value,
-        themeMode = target.themeMode
-    )
 }
 
 fun buildMaterialColorScheme(tokens: FluentColorTokens): ColorScheme {
@@ -205,7 +176,7 @@ fun buildMaterialColorScheme(tokens: FluentColorTokens): ColorScheme {
     }
 }
 
-val LocalFluentColors = staticCompositionLocalOf {
+val LocalFluentColors = compositionLocalOf {
     FluentColorTokens(
         canvas = Color(0xFF121418),
         surface = Color(0xFF1B1F26),
@@ -223,7 +194,7 @@ val LocalFluentColors = staticCompositionLocalOf {
         danger = Color(0xFFFF6B6B),
         success = Color(0xFF34D399),
         warning = Color(0xFFFBBF24),
-        navBarBg = Color(0xF71A1E25),
+        navBarBg = Color(0xFA1A1E25),
         navBarStroke = Color(0x24FFFFFF),
         themeMode = ThemeMode.DARK
     )

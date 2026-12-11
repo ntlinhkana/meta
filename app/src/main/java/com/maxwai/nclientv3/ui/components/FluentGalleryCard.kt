@@ -46,7 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
-import coil3.request.crossfade
+import coil3.size.Precision
 import com.maxwai.nclientv3.R
 import com.maxwai.nclientv3.core.model.GallerySummary
 import com.maxwai.nclientv3.core.model.Language
@@ -89,6 +89,16 @@ fun FluentGalleryCard(
         }
     }
 
+    val imageRequest = remember(context, imageModel) {
+        imageModel?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .size(400, 560)
+                .precision(Precision.INEXACT)
+                .build()
+        }
+    }
+
     val maskedByAvoid = isAvoided && !avoidedRevealed
     val author = remember(gallery.tags) { gallery.authorDisplay }
     val parody = remember(gallery.tags) { gallery.parodyDisplay }
@@ -120,12 +130,9 @@ fun FluentGalleryCard(
                 .aspectRatio(100f / 140f)
                 .background(fluent.sunken)
         ) {
-            if (imageModel != null) {
+            if (imageRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(imageModel)
-                        .crossfade(120)
-                        .build(),
+                    model = imageRequest,
                     contentDescription = gallery.title,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier

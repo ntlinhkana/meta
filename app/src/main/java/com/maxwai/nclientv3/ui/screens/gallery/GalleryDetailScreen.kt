@@ -64,7 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
-import coil3.request.crossfade
+import coil3.size.Precision
 import com.maxwai.nclientv3.R
 import com.maxwai.nclientv3.core.model.GalleryDetail
 import com.maxwai.nclientv3.core.model.GallerySummary
@@ -395,7 +395,7 @@ fun GalleryDetailScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "hero_card") {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "hero_card", contentType = "hero") {
                             HeroDetailCard(
                                 detail = currentDetail,
                                 displayTitle = displayTitle,
@@ -419,7 +419,7 @@ fun GalleryDetailScreen(
                             )
                         }
 
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "action_tiles") {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "action_tiles", contentType = "actions") {
                             ActionTilesRow(
                                 resumePage = resumePage,
                                 downloadState = downloadTileState,
@@ -447,7 +447,7 @@ fun GalleryDetailScreen(
                         }
 
                         if (!currentDetail.tags.isEmpty()) {
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "tags_card") {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "tags_card", contentType = "tags") {
                                 GalleryTagsSection(
                                     detail = currentDetail,
                                     onTagClick = { tag ->
@@ -458,7 +458,7 @@ fun GalleryDetailScreen(
                             }
                         }
 
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "preview_header") {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "preview_header", contentType = "preview_header") {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -494,7 +494,7 @@ fun GalleryDetailScreen(
                             }
                         }
 
-                        items(currentDetail.pages, key = { "page_${it.index}" }) { pageItem ->
+                        items(currentDetail.pages, key = { "page_${it.index}" }, contentType = { "page_thumb" }) { pageItem ->
                             PagePreviewThumb(
                                 page = pageItem,
                                 onClick = {
@@ -504,7 +504,7 @@ fun GalleryDetailScreen(
                         }
 
                         if (related.isNotEmpty()) {
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "related_section") {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "related_section", contentType = "related_carousel") {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -526,7 +526,7 @@ fun GalleryDetailScreen(
                                         }
                                     }
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        items(related, key = { "rel_${it.id}" }) { rel ->
+                                        items(related.distinctBy { it.id }, key = { "rel_${it.id}" }, contentType = { "related_card" }) { rel ->
                                             FluentGalleryCard(
                                                 gallery = rel,
                                                 showTitles = true,
@@ -609,6 +609,14 @@ private fun HeroDetailCard(
         if (detail.isLocal && !raw.startsWith("http")) File(raw) else raw
     }
 
+    val coverRequest = remember(context, coverModel) {
+        ImageRequest.Builder(context)
+            .data(coverModel)
+            .size(480, 672)
+            .precision(Precision.INEXACT)
+            .build()
+    }
+
     FluentCard {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -624,10 +632,7 @@ private fun HeroDetailCard(
                     .clickable(onClick = onCoverClick)
             ) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(coverModel)
-                        .crossfade(120)
-                        .build(),
+                    model = coverRequest,
                     contentDescription = displayTitle,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
@@ -1004,6 +1009,13 @@ private fun PagePreviewThumb(
             100f / 140f
         }
     }
+    val thumbRequest = remember(context, model) {
+        ImageRequest.Builder(context)
+            .data(model)
+            .size(480, 672)
+            .precision(Precision.INEXACT)
+            .build()
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1014,11 +1026,7 @@ private fun PagePreviewThumb(
             .clickable(onClick = onClick)
     ) {
         AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(model)
-                .size(480, 672)
-                .crossfade(100)
-                .build(),
+            model = thumbRequest,
             contentDescription = "Page ${page.index}",
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize()

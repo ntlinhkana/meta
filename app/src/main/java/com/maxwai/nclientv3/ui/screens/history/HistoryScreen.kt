@@ -54,7 +54,7 @@ fun HistoryScreen(
 
     suspend fun reload() {
         loading = true
-        items = container.database.getHistory(limit = 1000)
+        items = container.database.getHistory(limit = 1000).distinctBy { it.id }
         loading = false
     }
 
@@ -102,7 +102,7 @@ fun HistoryScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(items, key = { it.id }) { gallery ->
+                    items(items, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                         FluentGalleryCard(
                             gallery = gallery,
                             showTitles = settings.showTitles,
