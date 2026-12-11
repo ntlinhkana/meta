@@ -17,6 +17,8 @@ import androidx.recyclerview.widget.RecyclerView;
 import androidx.viewpager2.adapter.FragmentStateAdapter;
 import androidx.viewpager2.widget.ViewPager2;
 
+import com.google.android.material.tabs.TabLayout;
+import com.google.android.material.tabs.TabLayoutMediator;
 import com.maxwai.nclientv3.adapters.TagsAdapter;
 import com.maxwai.nclientv3.components.activities.GeneralActivity;
 import com.maxwai.nclientv3.components.widgets.CustomGridLayoutManager;
@@ -25,10 +27,9 @@ import com.maxwai.nclientv3.settings.DefaultDialogs;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.Login;
 import com.maxwai.nclientv3.settings.TagV2;
+import com.maxwai.nclientv3.utility.FluentDialogs;
 import com.maxwai.nclientv3.utility.LogUtility;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.google.android.material.tabs.TabLayout;
-import com.google.android.material.tabs.TabLayoutMediator;
+import com.maxwai.nclientv3.utility.Utility;
 
 import java.util.List;
 import java.util.Objects;
@@ -50,6 +51,9 @@ public class TagFilterActivity extends GeneralActivity {
         setSupportActionBar(toolbar);
         ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
         actionBar.setDisplayHomeAsUpEnabled(true);
+        actionBar.setDisplayShowTitleEnabled(true);
+        actionBar.setTitle(R.string.meta_hub_manage_tags);
+        Global.setTint(this, toolbar.getNavigationIcon());
 
         TagTypePageAdapter mTagTypePageAdapter = new TagTypePageAdapter(this);
         mViewPager = findViewById(R.id.container);
@@ -62,12 +66,14 @@ public class TagFilterActivity extends GeneralActivity {
             @Override
             public void onPageSelected(int position) {
                 TagTypePage page = getFragment(position);
-                if (page != null) {
-                    ((TagsAdapter) Objects.requireNonNull(page.getRecyclerView().getAdapter())).addItem();
+                if (page != null && page.getRecyclerView() != null) {
+                    RecyclerView.Adapter<?> raw = page.getRecyclerView().getAdapter();
+                    if (raw instanceof TagsAdapter) {
+                        ((TagsAdapter) raw).addItem();
+                    }
                 }
             }
         });
-
 
         new TabLayoutMediator(tabLayout, mViewPager, (tab, position) -> {
             int id = 0;
@@ -96,7 +102,7 @@ public class TagFilterActivity extends GeneralActivity {
             }
             tab.setText(id);
         }).attach();
-        mViewPager.setCurrentItem(getPage());
+        mViewPager.setCurrentItem(getPage(), false);
     }
 
     @Nullable
@@ -141,6 +147,7 @@ public class TagFilterActivity extends GeneralActivity {
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
         getMenuInflater().inflate(R.menu.menu_tag_filter, menu);
+        Utility.tintMenu(this, menu);
         updateSortItem(menu.findItem(R.id.sort_by_name));
         searchView = (androidx.appcompat.widget.SearchView) menu.findItem(R.id.search).getActionView();
         Objects.requireNonNull(searchView).setOnQueryTextListener(new androidx.appcompat.widget.SearchView.OnQueryTextListener() {
@@ -162,31 +169,46 @@ public class TagFilterActivity extends GeneralActivity {
     }
 
     private void createDialog() {
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
-        builder.setTitle(R.string.are_you_sure).setMessage(getString(R.string.clear_this_list)).setIcon(R.drawable.ic_help);
-        builder.setPositiveButton(R.string.yes, (dialog, which) -> {
-            TagTypePage page = getActualFragment();
-            if (page != null) {
-                page.reset();
-
+        FluentDialogs.showConfirmSheet(
+            this,
+            R.drawable.ic_help,
+            R.string.are_you_sure,
+            getString(R.string.clear_this_list),
+            null,
+            R.string.yes,
+            true,
+            () -> {
+                TagTypePage page = getActualFragment();
+                if (page != null) {
+                    page.reset();
+                }
             }
-        }).setNegativeButton(R.string.no, null).setCancelable(true);
-        builder.show();
+        );
     }
 
     @Override
     public boolean onOptionsItemSelected(MenuItem item) {
         int id = item.getItemId();
+        if (id == android.R.id.home) {
+            finish();
+            return true;
+        }
         TagTypePage page = getActualFragment();
-        if (id == R.id.reset_tags) createDialog();
-        else if (id == R.id.set_min_count) minCountBuild();
-        else if (id == R.id.sort_by_name) {
+        if (id == R.id.reset_tags) {
+            createDialog();
+            return true;
+        } else if (id == R.id.set_min_count) {
+            minCountBuild();
+            return true;
+        } else if (id == R.id.sort_by_name) {
             TagV2.updateSortByName(this);
             updateSortItem(item);
-            if (page != null)
-                page.refilter(searchView.getQuery().toString());
+            if (page != null) {
+                String currentQuery = searchView != null ? searchView.getQuery().toString() : "";
+                page.refilter(currentQuery);
+            }
+            return true;
         }
-
         return super.onOptionsItemSelected(item);
     }
 
@@ -208,7 +230,6 @@ public class TagFilterActivity extends GeneralActivity {
         });
         DefaultDialogs.pageChangerDialog(builder);
     }
-
 
     @Override
     public void onConfigurationChanged(@NonNull Configuration newConfig) {
@@ -233,7 +254,6 @@ public class TagFilterActivity extends GeneralActivity {
             }
         }
     }
-
 
     static class TagTypePageAdapter extends FragmentStateAdapter {
 

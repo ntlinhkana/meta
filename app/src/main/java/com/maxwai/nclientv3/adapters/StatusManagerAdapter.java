@@ -2,6 +2,7 @@ package com.maxwai.nclientv3.adapters;
 
 import android.app.Activity;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -16,70 +17,111 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.google.android.material.card.MaterialCardView;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.maxwai.nclientv3.R;
+import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.components.status.Status;
 import com.maxwai.nclientv3.components.status.StatusManager;
-import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.utility.FluentDialogs;
-import com.maxwai.nclientv3.utility.Utility;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.maxwai.nclientv3.utility.FluentMotion;
+import com.maxwai.nclientv3.utility.ThemeHelper;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import yuku.ambilwarna.AmbilWarnaDialog;
 
 public class StatusManagerAdapter extends RecyclerView.Adapter<StatusManagerAdapter.ViewHolder> {
+    public interface CountListener {
+        void onCountChanged(int count);
+    }
+
     private final List<Status> statusList;
+    private final Map<String, Integer> statusCounts = new HashMap<>();
     private final Activity activity;
     private int newColor;
+    @Nullable
+    private CountListener countListener;
 
     public StatusManagerAdapter(Activity activity) {
         statusList = StatusManager.toList();
         this.activity = activity;
+        refreshCounts();
+    }
+
+    public void setCountListener(@Nullable CountListener listener) {
+        this.countListener = listener;
+    }
+
+    public void openCreateDialog() {
+        updateStatus(null);
+    }
+
+    private void refreshCounts() {
+        statusCounts.clear();
+        for (Status s : statusList) {
+            statusCounts.put(s.name, Queries.StatusMangaTable.getCountPerStatus(s.name));
+        }
     }
 
     @NonNull
     @Override
     public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-        int resId = R.layout.entry_status;
-        View view = LayoutInflater.from(activity).inflate(resId, parent, false);
+        View view = LayoutInflater.from(activity).inflate(R.layout.entry_status, parent, false);
         return new ViewHolder(view);
     }
 
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
-        if (holder.getBindingAdapterPosition() == statusList.size()) {
-            holder.name.setText(R.string.add);
-            holder.color.setVisibility(View.INVISIBLE);
-            holder.color.setBackgroundColor(Color.TRANSPARENT);
-            holder.cancel.setImageResource(R.drawable.ic_add);
-            Global.setTint(activity, holder.cancel.getDrawable());
-            holder.cancel.setOnClickListener(null);
-            holder.master.setOnClickListener(v -> updateStatus(null));
-            return;
-        }
-        Status status = statusList.get(holder.getBindingAdapterPosition());
+        int adapterPos = holder.getBindingAdapterPosition();
+        if (adapterPos == RecyclerView.NO_POSITION || adapterPos >= statusList.size()) return;
+        Status status = statusList.get(adapterPos);
         holder.name.setText(status.name);
-        holder.color.setVisibility(View.VISIBLE);
-        holder.color.setBackgroundColor(status.opaqueColor());
 
-        holder.cancel.setImageResource(R.drawable.ic_close);
-        holder.master.setOnClickListener(v -> updateStatus(status));
-        holder.cancel.setOnClickListener(v -> {
-            StatusManager.remove(status);
-            notifyItemRemoved(statusList.indexOf(status));
-            statusList.remove(status);
-        });
+        Integer countVal = statusCounts.get(status.name);
+        int count = countVal != null ? countVal : 0;
+        holder.count.setText(activity.getString(R.string.meta_status_count_items, count));
+
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(status.opaqueColor());
+        dot.setStroke(ThemeHelper.dp(activity, 1),
+            ThemeHelper.resolveColor(activity, R.attr.metaBorderStrong, activity.getColor(R.color.meta_border_strong)));
+        holder.color.setBackground(dot);
+
+        FluentMotion.attachPressScale(holder.master, 0.98f);
+        View.OnClickListener editClick = v -> updateStatus(status);
+        holder.master.setOnClickListener(editClick);
+        holder.edit.setOnClickListener(editClick);
+        holder.cancel.setOnClickListener(v -> confirmDelete(status));
+    }
+
+    private void confirmDelete(@NonNull Status status) {
+        FluentDialogs.showConfirmSheet(
+            activity,
+            R.drawable.ic_delete,
+            R.string.meta_status_delete_title,
+            activity.getString(R.string.meta_status_delete_msg, status.name),
+            null,
+            R.string.delete,
+            true,
+            () -> {
+                int idx = statusList.indexOf(status);
+                if (idx < 0) return;
+                StatusManager.remove(status);
+                statusList.remove(idx);
+                statusCounts.remove(status.name);
+                notifyItemRemoved(idx);
+                if (countListener != null) countListener.onCountChanged(statusList.size());
+            }
+        );
     }
 
     @Override
     public int getItemCount() {
-        return statusList.size() + 1;
-    }
-
-    @Override
-    public int getItemViewType(int position) {
-        return position == statusList.size() ? 1 : 0;
+        return statusList.size();
     }
 
     private void updateStatus(@Nullable Status status) {
@@ -118,45 +160,53 @@ public class StatusManagerAdapter extends RecyclerView.Adapter<StatusManagerAdap
         builder.setView(layout);
         builder.setTitle(status == null ? R.string.create_new_status : R.string.update_status);
         builder.setPositiveButton(R.string.ok, (dialog, which) -> {
-            String newName = name.getText().toString();
+            String newName = name.getText().toString().trim();
             if (newName.length() < 2) {
                 Toast.makeText(activity, R.string.name_too_short, Toast.LENGTH_SHORT).show();
                 return;
             }
-            if (StatusManager.getByName(newName) != null && status != null &&  !newName.equals(status.name)) {
+            if (StatusManager.getByName(newName) != null && (status == null || !newName.equals(status.name))) {
                 Toast.makeText(activity, R.string.duplicated_name, Toast.LENGTH_SHORT).show();
                 return;
             }
-            Status newStatus = StatusManager.updateStatus(status, name.getText().toString(), newColor);
+            Status newStatus = StatusManager.updateStatus(status, newName, newColor);
             if (status == null) {
                 statusList.add(newStatus);
                 statusList.sort((o1, o2) -> o1.name.compareToIgnoreCase(o2.name));
+                statusCounts.put(newStatus.name, Queries.StatusMangaTable.getCountPerStatus(newStatus.name));
                 int index = statusList.indexOf(newStatus);
                 notifyItemInserted(index);
+                if (countListener != null) countListener.onCountChanged(statusList.size());
             } else {
                 int oldIndex = statusList.indexOf(status);
-                statusList.set(oldIndex, newStatus);
-                statusList.sort((o1, o2) -> o1.name.compareToIgnoreCase(o2.name));
-                int newIndex = statusList.indexOf(newStatus);
-                notifyItemMoved(oldIndex, newIndex);
-                notifyItemChanged(newIndex);
+                if (oldIndex >= 0) {
+                    statusCounts.remove(status.name);
+                    statusList.set(oldIndex, newStatus);
+                    statusList.sort((o1, o2) -> o1.name.compareToIgnoreCase(o2.name));
+                    statusCounts.put(newStatus.name, Queries.StatusMangaTable.getCountPerStatus(newStatus.name));
+                    int newIndex = statusList.indexOf(newStatus);
+                    notifyItemMoved(oldIndex, newIndex);
+                    notifyItemChanged(newIndex);
+                }
             }
-
         });
         builder.setNegativeButton(R.string.cancel, null);
         builder.show();
     }
 
-
     public static class ViewHolder extends RecyclerView.ViewHolder {
-        final LinearLayout master;
-        final Button color;
+        final MaterialCardView master;
+        final View color;
+        final ImageButton edit;
         final ImageButton cancel;
         final TextView name;
+        final TextView count;
 
         public ViewHolder(@NonNull View itemView) {
             super(itemView);
             name = itemView.findViewById(R.id.name);
+            count = itemView.findViewById(R.id.status_count);
+            edit = itemView.findViewById(R.id.editButton);
             cancel = itemView.findViewById(R.id.cancelButton);
             color = itemView.findViewById(R.id.color);
             master = itemView.findViewById(R.id.master_layout);

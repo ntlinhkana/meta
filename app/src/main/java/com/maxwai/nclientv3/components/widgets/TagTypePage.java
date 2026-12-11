@@ -16,12 +16,14 @@ import com.maxwai.nclientv3.TagFilterActivity;
 import com.maxwai.nclientv3.adapters.TagsAdapter;
 import com.maxwai.nclientv3.api.enums.TagType;
 import com.maxwai.nclientv3.async.ScrapeTags;
+import com.maxwai.nclientv3.components.views.FluentEmptyStateView;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.TagV2;
 
 public class TagTypePage extends Fragment {
     private TagType type;
     private RecyclerView recyclerView;
+    private FluentEmptyStateView emptyState;
     private TagFilterActivity activity;
     private String query;
     private TagsAdapter adapter;
@@ -64,41 +66,70 @@ public class TagTypePage extends Fragment {
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, ViewGroup container,
                              Bundle savedInstanceState) {
-
         activity = (TagFilterActivity) getActivity();
         type = TagType.values[requireArguments().getInt("TAGTYPE")];
         View rootView = inflater.inflate(R.layout.fragment_tag_filter, container, false);
         recyclerView = rootView.findViewById(R.id.recycler);
+        emptyState = rootView.findViewById(R.id.empty_state);
+        if (emptyState != null) {
+            boolean appliedTab = type.equals(TagType.UNKNOWN);
+            emptyState.configure(
+                R.drawable.ic_hashtag,
+                appliedTab ? R.string.meta_empty_applied_tags_title : R.string.meta_empty_tags_title,
+                appliedTab ? R.string.meta_empty_applied_tags_sub : R.string.meta_empty_tags_sub,
+                0,
+                null
+            );
+        }
         Global.applyFastScroller(recyclerView);
         loadTags();
         return rootView;
     }
 
+    @Override
+    public void onDestroyView() {
+        if (adapter != null) {
+            adapter.close();
+        }
+        super.onDestroyView();
+    }
+
     public void loadTags() {
-        recyclerView.setLayoutManager(new CustomGridLayoutManager(activity, getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE ? 4 : 2));
+        recyclerView.setLayoutManager(new CustomGridLayoutManager(
+            activity,
+            getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE ? 4 : 2
+        ));
         if (type.equals(TagType.UNKNOWN)) adapter = new TagsAdapter(activity, query, false);
         else if (type.equals(TagType.CATEGORY)) adapter = new TagsAdapter(activity, query, true);
         else adapter = new TagsAdapter(activity, query, type);
+        adapter.setCountListener(this::updateEmptyState);
         recyclerView.setAdapter(adapter);
     }
 
+    private void updateEmptyState(int count) {
+        if (emptyState == null || !isAdded()) return;
+        emptyState.setVisibleAnimated(count == 0);
+    }
+
     public void refilter(String newText) {
-        if (activity != null) activity.runOnUiThread(() -> adapter.getFilter().filter(newText));
+        this.query = newText;
+        if (activity != null && adapter != null) {
+            activity.runOnUiThread(() -> adapter.getFilter().filter(newText));
+        }
     }
 
     public void reset() {
-        if (type.equals(TagType.UNKNOWN)) TagV2.resetAllStatus();
-        else if (!type.equals(TagType.CATEGORY)) {
+        if (type.equals(TagType.UNKNOWN)) {
+            TagV2.resetAllStatus();
+        } else if (!type.equals(TagType.CATEGORY)) {
             ScrapeTags.startWork(activity);
         }
-        Activity activity = getActivity();
-        if (activity == null || adapter == null) return;
-        activity.runOnUiThread(adapter::notifyDataSetChanged);
-
+        Activity act = getActivity();
+        if (act == null || adapter == null) return;
+        refilter(query);
     }
 
     public void changeSize() {
         refilter(query);
     }
 }
-

@@ -9,26 +9,37 @@ import com.maxwai.nclientv3.StatusViewerActivity;
 import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.components.status.StatusManager;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * A [FragmentPagerAdapter] that returns a fragment corresponding to
- * one of the sections/tabs/pages.
- */
 public class SectionsPagerAdapter extends FragmentStateAdapter {
-    final List<String> statuses;
+    private List<String> statuses;
 
     public SectionsPagerAdapter(StatusViewerActivity context) {
         super(context.getSupportFragmentManager(), context.getLifecycle());
-        statuses = StatusManager.getNames();
+        statuses = new ArrayList<>(StatusManager.getNames());
+    }
+
+    public boolean refreshStatuses() {
+        List<String> latest = StatusManager.getNames();
+        if (latest.equals(statuses)) return false;
+        statuses = new ArrayList<>(latest);
+        return true;
+    }
+
+    @Nullable
+    public String getStatusName(int position) {
+        if (position < 0 || position >= statuses.size()) return null;
+        return statuses.get(position);
     }
 
     @Nullable
     public CharSequence getPageTitle(int position) {
+        if (position < 0 || position >= statuses.size()) return "";
         String status = statuses.get(position);
         int count = Queries.StatusMangaTable.getCountPerStatus(status);
-        return String.format(Locale.US, "%s - %d", status, count);
+        return String.format(Locale.US, "%s · %d", status, count);
     }
 
     @NonNull

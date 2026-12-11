@@ -11,5 +11,10 @@
         android:id="@+id/sort_by_name"
         android:icon="@drawable/ic_access_time"
         android:title="@string/sort_by_title"
-        app:showAsAction="ifRoom|collapseActionView" />
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/manage_statuses"
+        android:icon="@drawable/ic_mode_edit"
+        android:title="@string/manage_statuses"
+        app:showAsAction="ifRoom" />
 </menu>

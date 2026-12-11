@@ -13,17 +13,16 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.adapters.StatusViewerAdapter;
+import com.maxwai.nclientv3.components.views.FluentEmptyStateView;
 import com.maxwai.nclientv3.components.widgets.CustomGridLayoutManager;
 import com.maxwai.nclientv3.settings.Global;
 
-/**
- * A placeholder fragment containing a simple view.
- */
 public class PlaceholderFragment extends Fragment {
 
     private StatusViewerAdapter adapter = null;
     private RecyclerView recycler;
     private SwipeRefreshLayout refresher;
+    private FluentEmptyStateView emptyState;
 
     public static PlaceholderFragment newInstance(String statusName) {
         PlaceholderFragment fragment = new PlaceholderFragment();
@@ -59,19 +58,43 @@ public class PlaceholderFragment extends Fragment {
         View root = inflater.inflate(R.layout.fragment_status_viewer, container, false);
         recycler = root.findViewById(R.id.recycler);
         refresher = root.findViewById(R.id.refresher);
+        emptyState = root.findViewById(R.id.empty_state);
+        if (emptyState != null) {
+            emptyState.configure(
+                R.drawable.ic_bookmark_border,
+                R.string.meta_empty_status_title,
+                R.string.meta_empty_status_sub,
+                0,
+                null
+            );
+        }
         adapter = new StatusViewerAdapter(getActivity(), requireArguments().getString("STATUS_NAME"));
+        adapter.setCountListener(this::updateEmptyState);
         refresher.setOnRefreshListener(() -> {
             adapter.reloadGalleries();
             refresher.setRefreshing(false);
         });
         Global.applyFastScroller(recycler);
         updateColumnCount(getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
+        updateEmptyState(adapter.getItemCount());
         return root;
+    }
+
+    @Override
+    public void onDestroyView() {
+        if (adapter != null) {
+            adapter.close();
+        }
+        super.onDestroyView();
+    }
+
+    private void updateEmptyState(int count) {
+        if (emptyState == null || !isAdded()) return;
+        emptyState.setVisibleAnimated(count == 0);
     }
 
     public void changeQuery(String newQuery) {
         if (adapter != null) adapter.setQuery(newQuery);
-
     }
 
     public void changeSort(boolean byTitle) {
@@ -79,7 +102,6 @@ public class PlaceholderFragment extends Fragment {
     }
 
     public void reload(String query, boolean sortByTitle) {
-        if (adapter != null)
-            adapter.update(query, sortByTitle);
+        if (adapter != null) adapter.update(query, sortByTitle);
     }
 }

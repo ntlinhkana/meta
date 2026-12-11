@@ -249,4 +249,15 @@
     <string name="meta_empty_status_title">Nothing in this status</string>
     <string name="meta_empty_status_sub">Assign this status from any gallery detail page.</string>
     <string name="meta_open_original_gallery">Open gallery detail</string>
+    <string name="meta_empty_statuses_title">No custom statuses</string>
+    <string name="meta_empty_statuses_sub">Create statuses like Reading, Completed, or Plan to Read to organize your library.</string>
+    <string name="meta_status_count_items">%d galleries</string>
+    <string name="meta_status_delete_title">Delete status?</string>
+    <string name="meta_status_delete_msg">Remove "%s" from your statuses? Galleries will remain in your library without this status.</string>
+    <string name="meta_history_count_items">%d recent galleries</string>
+    <string name="meta_history_clear_title">Clear reading history?</string>
+    <string name="meta_history_clear_msg">This removes all recently opened galleries from your local reading history.</string>
+    <string name="meta_tags_blacklist_msg">Add "%s" to your nhentai account online blacklist?</string>
+    <string name="meta_empty_applied_tags_title">No active tag filters</string>
+    <string name="meta_empty_applied_tags_sub">Switch to Tags, Artists, or Parodies to include or blacklist tags globally.</string>
 </resources>

@@ -16,17 +16,15 @@ import com.maxwai.nclientv3.GalleryActivity;
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.api.components.Gallery;
 import com.maxwai.nclientv3.async.database.Queries;
-import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.ImageDownloadUtility;
 import com.maxwai.nclientv3.utility.LogUtility;
 
-import org.json.JSONException;
-
-import java.io.IOException;
-import java.util.Locale;
-
 public class StatusViewerAdapter extends RecyclerView.Adapter<GenericAdapter.ViewHolder> {
+    public interface CountListener {
+        void onCountChanged(int count);
+    }
+
     private final String statusName;
     private final Activity context;
     @NonNull
@@ -34,11 +32,24 @@ public class StatusViewerAdapter extends RecyclerView.Adapter<GenericAdapter.Vie
     private boolean sortByTitle = false;
     @Nullable
     private Cursor galleries = null;
+    @Nullable
+    private CountListener countListener;
 
     public StatusViewerAdapter(Activity context, String statusName) {
         this.statusName = statusName;
         this.context = context;
         reloadGalleries();
+    }
+
+    public void setCountListener(@Nullable CountListener listener) {
+        this.countListener = listener;
+    }
+
+    public void close() {
+        if (galleries != null) {
+            galleries.close();
+            galleries = null;
+        }
     }
 
     @NonNull
@@ -103,7 +114,11 @@ public class StatusViewerAdapter extends RecyclerView.Adapter<GenericAdapter.Vie
     public void setGalleries(@Nullable Cursor galleries) {
         if (this.galleries != null) this.galleries.close();
         this.galleries = galleries;
-        context.runOnUiThread(this::notifyDataSetChanged);
+        int count = getItemCount();
+        context.runOnUiThread(() -> {
+            notifyDataSetChanged();
+            if (countListener != null) countListener.onCountChanged(count);
+        });
     }
 
     public void reloadGalleries() {
