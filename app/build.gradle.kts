@@ -168,7 +168,7 @@ dependencies {
     implementation("androidx.biometric:biometric:1.4.0")
     implementation("com.google.android.material:material:1.14.0")
 
-    implementation("com.github.bumptech.glide:glide:5.0.7") {
+    implementation("com.github.bumptech.glide:glide:5.0.10") {
         exclude(group = "com.android.support")
     }
     implementation("com.github.bumptech.glide:okhttp3-integration:5.0.7@aar")
