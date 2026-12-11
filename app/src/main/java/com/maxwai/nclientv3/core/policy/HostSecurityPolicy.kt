@@ -19,4 +19,18 @@ object HostSecurityPolicy {
     fun isKnownNhentaiDomain(host: String?): Boolean {
         return isSiteHost(host, UrlUtils.baseHost())
     }
+
+    fun isAllowedChallengeNavigationUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        val uri = runCatching { java.net.URI(rawUrl.trim()) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
+        if (scheme != "https" && scheme != "http") return false
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+        return isKnownNhentaiDomain(host) ||
+            belongsToSite(host, "cloudflare.com") ||
+            belongsToSite(host, "hcaptcha.com") ||
+            belongsToSite(host, "recaptcha.net") ||
+            belongsToSite(host, "google.com") ||
+            belongsToSite(host, "gstatic.com")
+    }
 }

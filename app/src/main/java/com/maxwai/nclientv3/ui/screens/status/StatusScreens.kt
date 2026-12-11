@@ -1,0 +1,301 @@
+package com.maxwai.nclientv3.ui.screens.status
+
+import android.content.res.Configuration
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.maxwai.nclientv3.R
+import com.maxwai.nclientv3.core.model.GallerySummary
+import com.maxwai.nclientv3.core.model.ReadingStatus
+import com.maxwai.nclientv3.data.MetaContainer
+import com.maxwai.nclientv3.ui.components.ConfirmActionSheet
+import com.maxwai.nclientv3.ui.components.FluentChip
+import com.maxwai.nclientv3.ui.components.FluentEmptyState
+import com.maxwai.nclientv3.ui.components.FluentGalleryCard
+import com.maxwai.nclientv3.ui.components.FluentIconButton
+import com.maxwai.nclientv3.ui.components.FluentTopBar
+import com.maxwai.nclientv3.ui.components.ReadingStatusSheet
+import com.maxwai.nclientv3.ui.theme.LocalFluentColors
+import kotlinx.coroutines.launch
+
+@Composable
+fun StatusViewerScreen(
+    container: MetaContainer,
+    initialStatusName: String,
+    onBack: () -> Unit,
+    onOpenGallery: (GallerySummary) -> Unit,
+    onOpenStatusManager: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val settings by container.settingsStore.state.collectAsState()
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val columns = (if (isLandscape) settings.colLandStatus else settings.colPortStatus).coerceIn(1, 6)
+
+    var statuses by remember { mutableStateOf<List<ReadingStatus>>(emptyList()) }
+    var activeStatus by remember { mutableStateOf(initialStatusName) }
+    var galleries by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        val loaded = container.database.getAllStatuses()
+        statuses = loaded
+        if (activeStatus.isBlank() && loaded.isNotEmpty()) {
+            activeStatus = loaded.first().name
+        }
+    }
+
+    LaunchedEffect(activeStatus, settings.titleType) {
+        if (activeStatus.isBlank()) {
+            galleries = emptyList()
+            loading = false
+            return@LaunchedEffect
+        }
+        loading = true
+        galleries = container.database.getGalleriesForStatus(activeStatus, settings.titleType)
+        loading = false
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(fluent.canvas)
+            .navigationBarsPadding()
+    ) {
+        FluentTopBar(
+            title = "Status Viewer",
+            subtitle = activeStatus.ifBlank { null },
+            onBack = onBack,
+            actions = {
+                FluentIconButton(
+                    iconRes = R.drawable.ic_mode_edit,
+                    contentDescription = "Manage statuses",
+                    onClick = onOpenStatusManager
+                )
+            }
+        )
+
+        if (statuses.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(statuses, key = { it.name }) { st ->
+                    FluentChip(
+                        label = st.name,
+                        selected = activeStatus.equals(st.name, ignoreCase = true),
+                        onClick = { activeStatus = st.name }
+                    )
+                }
+            }
+        }
+
+        when {
+            loading -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = fluent.accent)
+                }
+            }
+            statuses.isEmpty() -> {
+                FluentEmptyState(
+                    title = "No statuses created",
+                    subtitle = "Create reading statuses like Reading, Completed, or Plan to Read.",
+                    actionLabel = "Manage Statuses",
+                    onAction = onOpenStatusManager
+                )
+            }
+            galleries.isEmpty() -> {
+                FluentEmptyState(
+                    title = "No galleries in $activeStatus",
+                    subtitle = "Assign galleries to this status from any Gallery Detail page."
+                )
+            }
+            else -> {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(galleries, key = { it.id }) { gallery ->
+                        FluentGalleryCard(
+                            gallery = gallery,
+                            showTitles = settings.showTitles,
+                            onClick = { onOpenGallery(gallery) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StatusManagerScreen(
+    container: MetaContainer,
+    onBack: () -> Unit,
+    onOpenStatusViewer: (String) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val scope = rememberCoroutineScope()
+
+    var statuses by remember { mutableStateOf<List<ReadingStatus>>(emptyList()) }
+    var counts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var showCreateSheet by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<ReadingStatus?>(null) }
+
+    suspend fun reload() {
+        statuses = container.database.getAllStatuses()
+        counts = container.database.getStatusCounts()
+    }
+
+    LaunchedEffect(Unit) { reload() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(fluent.canvas)
+            .navigationBarsPadding()
+    ) {
+        FluentTopBar(
+            title = "Manage Statuses",
+            onBack = onBack,
+            actions = {
+                FluentIconButton(
+                    iconRes = R.drawable.ic_add,
+                    contentDescription = "New status",
+                    onClick = { showCreateSheet = true }
+                )
+            }
+        )
+
+        if (statuses.isEmpty()) {
+            FluentEmptyState(
+                title = "No reading statuses",
+                subtitle = "Tap + to create your first custom reading status with a Fluent color.",
+                actionLabel = "Create Status",
+                onAction = { showCreateSheet = true }
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(statuses, key = { it.name }) { status ->
+                    Surface(
+                        onClick = { onOpenStatusViewer(status.name) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = fluent.surface,
+                        border = BorderStroke(1.dp, fluent.border)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(status.colorArgb))
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = status.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.textPrimary
+                                )
+                                Text(
+                                    text = "${counts[status.name] ?: 0} galleries",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = fluent.textSecondary
+                                )
+                            }
+                            FluentIconButton(
+                                iconRes = R.drawable.ic_delete,
+                                contentDescription = "Delete status",
+                                tint = fluent.danger,
+                                onClick = { pendingDelete = status }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateSheet) {
+        ReadingStatusSheet(
+            statuses = statuses,
+            currentStatusName = null,
+            onDismiss = { showCreateSheet = false },
+            onSelectStatus = { picked ->
+                if (picked != null) onOpenStatusViewer(picked.name)
+            },
+            onCreateStatus = { name, colorArgb ->
+                scope.launch {
+                    container.database.upsertStatus(ReadingStatus(name, colorArgb))
+                    reload()
+                }
+            }
+        )
+    }
+
+    pendingDelete?.let { target ->
+        ConfirmActionSheet(
+            title = "Delete Status",
+            message = "Delete \"${target.name}\" and unassign it from all galleries?",
+            confirmLabel = "Delete",
+            destructive = true,
+            onDismiss = { pendingDelete = null },
+            onConfirm = {
+                scope.launch {
+                    container.database.deleteStatus(target.name)
+                    reload()
+                }
+            }
+        )
+    }
+}

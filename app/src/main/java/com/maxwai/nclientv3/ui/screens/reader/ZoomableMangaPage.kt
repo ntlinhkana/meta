@@ -1,0 +1,261 @@
+package com.maxwai.nclientv3.ui.screens.reader
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import coil3.compose.SubcomposeAsyncImage
+import com.maxwai.nclientv3.core.model.Page
+import com.maxwai.nclientv3.ui.theme.LocalFluentColors
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+@Composable
+fun ZoomableMangaPage(
+    galleryId: Int,
+    page: Page,
+    initialScale: Float,
+    webtoonMode: Boolean,
+    edgeTapZonesEnabled: Boolean,
+    onTapLeftEdge: () -> Unit,
+    onTapRightEdge: () -> Unit,
+    onTapCenter: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var retryNonce by remember(galleryId, page.index) { mutableIntStateOf(0) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    val scaleAnim = remember(galleryId, page.index) { Animatable(initialScale.coerceIn(1f, 4f)) }
+    var offsetX by remember(galleryId, page.index) { mutableFloatStateOf(0f) }
+    var offsetY by remember(galleryId, page.index) { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(initialScale) {
+        if (abs(scaleAnim.value - initialScale.coerceIn(1f, 4f)) > 0.05f && scaleAnim.value <= 1.05f) {
+            scaleAnim.snapTo(initialScale.coerceIn(1f, 4f))
+        }
+    }
+
+    fun clampOffsets(rawX: Float, rawY: Float, s: Float): Pair<Float, Float> {
+        val maxX = ((viewportSize.width * (s - 1f)) / 2f).coerceAtLeast(0f)
+        val maxY = ((viewportSize.height * (s - 1f)) / 2f).coerceAtLeast(0f)
+        return rawX.coerceIn(-maxX, maxX) to rawY.coerceIn(-maxY, maxY)
+    }
+
+    val request = remember(galleryId, page.index, page.imageUrl, page.localPath, retryNonce) {
+        ReaderImageRequestFactory.buildRequest(context, galleryId, page)
+    }
+
+    val aspectRatio = remember(page.width, page.height) {
+        if (page.width > 0 && page.height > 0) {
+            (page.width.toFloat() / page.height.toFloat()).coerceIn(0.25f, 3.0f)
+        } else {
+            0.71f
+        }
+    }
+
+    val containerModifier = if (webtoonMode) {
+        modifier
+            .fillMaxWidth()
+            .aspectRatio(aspectRatio)
+            .heightIn(min = 240.dp)
+    } else {
+        modifier.fillMaxSize()
+    }
+
+    Box(
+        modifier = containerModifier
+            .onSizeChanged { viewportSize = it }
+            .pointerInput(galleryId, page.index, edgeTapZonesEnabled) {
+                detectTapGestures(
+                    onDoubleTap = { tapOffset ->
+                        scope.launch {
+                            val current = scaleAnim.value
+                            if (current > 1.25f) {
+                                offsetX = 0f
+                                offsetY = 0f
+                                scaleAnim.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                )
+                            } else {
+                                val target = 2.4f
+                                val cx = viewportSize.width / 2f
+                                val cy = viewportSize.height / 2f
+                                val nx = (cx - tapOffset.x) * (target - 1f)
+                                val ny = (cy - tapOffset.y) * (target - 1f)
+                                val (clampedX, clampedY) = clampOffsets(nx, ny, target)
+                                offsetX = clampedX
+                                offsetY = clampedY
+                                scaleAnim.animateTo(
+                                    targetValue = target,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                )
+                            }
+                        }
+                    },
+                    onTap = { tapOffset ->
+                        val w = viewportSize.width.toFloat().coerceAtLeast(1f)
+                        val relX = tapOffset.x / w
+                        if (edgeTapZonesEnabled && scaleAnim.value <= 1.05f && !webtoonMode) {
+                            when {
+                                relX < 0.20f -> onTapLeftEdge()
+                                relX > 0.80f -> onTapRightEdge()
+                                else -> onTapCenter()
+                            }
+                        } else {
+                            onTapCenter()
+                        }
+                    }
+                )
+            }
+            .pointerInput(galleryId, page.index, webtoonMode) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pointerCount = event.changes.count { it.pressed }
+                        val zoomChange = event.calculateZoom()
+                        val panChange = event.calculatePan()
+
+                        if (pointerCount >= 2 || zoomChange != 1f) {
+                            val prevScale = scaleAnim.value
+                            val nextScale = (prevScale * zoomChange).coerceIn(1f, 8f)
+                            val centroid = event.calculateCentroid(useCurrent = true)
+                            val cx = viewportSize.width / 2f
+                            val cy = viewportSize.height / 2f
+                            val scaleRatio = nextScale / prevScale.coerceAtLeast(0.01f)
+                            val targetX = (offsetX + panChange.x) * scaleRatio + (cx - centroid.x) * (scaleRatio - 1f)
+                            val targetY = (offsetY + panChange.y) * scaleRatio + (cy - centroid.y) * (scaleRatio - 1f)
+                            val (clampedX, clampedY) = clampOffsets(targetX, targetY, nextScale)
+                            offsetX = if (nextScale <= 1.02f) 0f else clampedX
+                            offsetY = if (nextScale <= 1.02f) 0f else clampedY
+                            scope.launch { scaleAnim.snapTo(nextScale) }
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        } else if (scaleAnim.value > 1.04f && panChange != Offset.Zero) {
+                            val s = scaleAnim.value
+                            val maxX = ((viewportSize.width * (s - 1f)) / 2f).coerceAtLeast(0f)
+                            val maxY = ((viewportSize.height * (s - 1f)) / 2f).coerceAtLeast(0f)
+                            val atLeftEdge = offsetX >= maxX - 1f && panChange.x > 0f
+                            val atRightEdge = offsetX <= -maxX + 1f && panChange.x < 0f
+                            val atTopEdge = offsetY >= maxY - 1f && panChange.y > 0f
+                            val atBottomEdge = offsetY <= -maxY + 1f && panChange.y < 0f
+                            val shouldReleaseToPager = if (webtoonMode) {
+                                abs(panChange.y) > abs(panChange.x) && (atTopEdge || atBottomEdge)
+                            } else {
+                                abs(panChange.x) > abs(panChange.y) && (atLeftEdge || atRightEdge)
+                            }
+                            if (!shouldReleaseToPager) {
+                                val (clampedX, clampedY) = clampOffsets(offsetX + panChange.x, offsetY + panChange.y, s)
+                                offsetX = clampedX
+                                offsetY = clampedY
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        SubcomposeAsyncImage(
+            model = request,
+            contentDescription = "Page ${page.index}",
+            contentScale = if (webtoonMode) ContentScale.FillWidth else ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = scaleAnim.value
+                    scaleY = scaleAnim.value
+                    translationX = offsetX
+                    translationY = offsetY
+                },
+            loading = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Transparent),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(color = fluent.accent, strokeWidth = 2.5.dp)
+                        Text(
+                            text = "Page ${page.index}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = fluent.textSecondary
+                        )
+                    }
+                }
+            },
+            error = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Failed to load page ${page.index}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = fluent.textSecondary
+                        )
+                        OutlinedButton(
+                            onClick = { retryNonce++ },
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Retry")
+                        }
+                    }
+                }
+            }
+        )
+    }
+}
