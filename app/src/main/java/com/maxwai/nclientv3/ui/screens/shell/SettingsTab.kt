@@ -1,10 +1,13 @@
 package com.maxwai.nclientv3.ui.screens.shell
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatDelegate
@@ -821,6 +824,26 @@ fun SettingsTab(
                             title = "Re-run Setup Wizard",
                             subtitle = "Configure login, sort, language, tags, and reader defaults",
                             onClick = onOpenOnboarding
+                        )
+                        SettingsDivider()
+                        SettingsActionRow(
+                            iconRes = R.drawable.ic_content_copy,
+                            title = "Copy Diagnostic Info",
+                            subtitle = "Copy version, theme, storage root, and auth diagnostics to clipboard",
+                            onClick = {
+                                val report = buildString {
+                                    appendLine("Meta ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) [${BuildConfig.APPLICATION_ID}]")
+                                    appendLine("Android SDK: ${Build.VERSION.SDK_INT} (${Build.MANUFACTURER} ${Build.MODEL})")
+                                    appendLine("Theme: ${settings.themeMode.name}, ReadingMode: ${settings.readingMode.name}, RTL: ${settings.useRtl}")
+                                    appendLine("DefaultSort: ${settings.defaultSortType.prefValue}, FeedLang: ${settings.feedLanguage.name}")
+                                    appendLine("StorageRoot: ${settings.savePath}")
+                                    appendLine("CacheSize: ${FormattingUtils.formatByteSize(cacheSizeBytes)}")
+                                    appendLine("Auth: signedIn=${account.isSignedIn}, apiKeyValid=${account.hasValidApiKey}")
+                                }
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("Meta Diagnostics", report))
+                                viewModel.showToast("Diagnostic info copied to clipboard")
+                            }
                         )
                         SettingsDivider()
                         Row(

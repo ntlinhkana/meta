@@ -25,6 +25,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +59,18 @@ fun LoginScreen(
     val context = LocalContext.current
     val loginUrl = remember { "${UrlUtils.baseUrl()}login/" }
     var currentUrl by remember { mutableStateOf(loginUrl) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef?.let { wv ->
+                wv.stopLoading()
+                wv.loadUrl("about:blank")
+                wv.destroy()
+            }
+            webViewRef = null
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -75,6 +88,7 @@ fun LoginScreen(
                     contentDescription = "Complete sign in",
                     tint = fluent.accent,
                     onClick = {
+                        runCatching { CookieManager.getInstance().flush() }
                         val imported = container.httpProvider.importWebViewCookies()
                         container.loginManager.onWebViewLoginCompleted()
                         Toast.makeText(
@@ -94,6 +108,7 @@ fun LoginScreen(
                 .fillMaxWidth(),
             factory = { ctx ->
                 WebView(ctx).apply {
+                    webViewRef = this
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     CookieManager.getInstance().setAcceptCookie(true)
@@ -111,6 +126,7 @@ fun LoginScreen(
                             if (!url.isNullOrBlank()) currentUrl = url
                             val cookies = CookieManager.getInstance().getCookie(UrlUtils.baseUrl()).orEmpty()
                             if (cookies.contains("sessionid=")) {
+                                runCatching { CookieManager.getInstance().flush() }
                                 container.httpProvider.importWebViewCookies()
                                 container.loginManager.onWebViewLoginCompleted()
                             }
@@ -260,6 +276,18 @@ fun CloudflareChallengeOverlay(
     val challenge by container.cloudflareBridge.activeChallenge.collectAsState()
     val active = challenge ?: return
     val fluent = LocalFluentColors.current
+    var challengeWebView by remember(active.url) { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(active.url) {
+        onDispose {
+            challengeWebView?.let { wv ->
+                wv.stopLoading()
+                wv.loadUrl("about:blank")
+                wv.destroy()
+            }
+            challengeWebView = null
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -278,6 +306,7 @@ fun CloudflareChallengeOverlay(
                         contentDescription = "Done",
                         tint = fluent.accent,
                         onClick = {
+                            runCatching { CookieManager.getInstance().flush() }
                             container.httpProvider.importWebViewCookies()
                             container.cloudflareBridge.complete(true)
                         }
@@ -290,6 +319,7 @@ fun CloudflareChallengeOverlay(
                     .fillMaxWidth(),
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        challengeWebView = this
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         CookieManager.getInstance().setAcceptCookie(true)
@@ -306,6 +336,7 @@ fun CloudflareChallengeOverlay(
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 val cookies = CookieManager.getInstance().getCookie(UrlUtils.baseUrl()).orEmpty()
                                 if (cookies.contains("cf_clearance=")) {
+                                    runCatching { CookieManager.getInstance().flush() }
                                     container.httpProvider.importWebViewCookies()
                                     container.cloudflareBridge.complete(true)
                                 }

@@ -163,7 +163,7 @@ fun MetaNavHost(
                 navArgument("advanced") { type = NavType.BoolType; defaultValue = false }
             )
         ) { entry ->
-            val q = entry.arguments?.getString("query").orEmpty()
+            val q = MetaRoutes.decodeArg(entry.arguments?.getString("query"))
             val s = SortType.fromPreferenceValue(entry.arguments?.getString("sort"))
             val adv = entry.arguments?.getBoolean("advanced") ?: false
             SearchScreen(
@@ -189,9 +189,9 @@ fun MetaNavHost(
                 navArgument("title") { type = NavType.StringType; defaultValue = "" }
             )
         ) { entry ->
-            val q = entry.arguments?.getString("query").orEmpty()
+            val q = MetaRoutes.decodeArg(entry.arguments?.getString("query"))
             val s = SortType.fromPreferenceValue(entry.arguments?.getString("sort"))
-            val t = entry.arguments?.getString("title").orEmpty()
+            val t = MetaRoutes.decodeArg(entry.arguments?.getString("title"))
             FeedSubScreen(
                 container = container,
                 query = q,
@@ -216,7 +216,7 @@ fun MetaNavHost(
             )
         ) { entry ->
             val id = entry.arguments?.getInt("id") ?: 0
-            val localPath = entry.arguments?.getString("localPath").orEmpty()
+            val localPath = MetaRoutes.decodeArg(entry.arguments?.getString("localPath"))
             val randomMode = entry.arguments?.getString("randomMode").orEmpty()
             GalleryDetailScreen(
                 container = container,
@@ -250,7 +250,7 @@ fun MetaNavHost(
             )
         ) { entry ->
             val id = entry.arguments?.getInt("id") ?: 0
-            val title = entry.arguments?.getString("title").orEmpty()
+            val title = MetaRoutes.decodeArg(entry.arguments?.getString("title"))
             RelatedGalleriesScreen(
                 container = container,
                 seedGalleryId = id,
@@ -272,7 +272,7 @@ fun MetaNavHost(
         ) { entry ->
             val id = entry.arguments?.getInt("id") ?: 0
             val page = entry.arguments?.getInt("page") ?: 1
-            val localPath = entry.arguments?.getString("localPath").orEmpty()
+            val localPath = MetaRoutes.decodeArg(entry.arguments?.getString("localPath"))
             ReaderScreen(
                 container = container,
                 galleryId = id,
@@ -298,7 +298,7 @@ fun MetaNavHost(
             )
         ) { entry ->
             val id = entry.arguments?.getInt("id") ?: 0
-            val title = entry.arguments?.getString("title").orEmpty()
+            val title = MetaRoutes.decodeArg(entry.arguments?.getString("title"))
             CommentsScreen(
                 container = container,
                 galleryId = id,
@@ -319,8 +319,8 @@ fun MetaNavHost(
             )
         ) { entry ->
             val uid = entry.arguments?.getInt("userId") ?: 0
-            val slug = entry.arguments?.getString("slug").orEmpty()
-            val username = entry.arguments?.getString("username").orEmpty()
+            val slug = MetaRoutes.decodeArg(entry.arguments?.getString("slug"))
+            val username = MetaRoutes.decodeArg(entry.arguments?.getString("username"))
             UserProfileScreen(
                 container = container,
                 userId = uid,
@@ -342,7 +342,7 @@ fun MetaNavHost(
                 navArgument("statusName") { type = NavType.StringType; defaultValue = "" }
             )
         ) { entry ->
-            val statusName = entry.arguments?.getString("statusName").orEmpty()
+            val statusName = MetaRoutes.decodeArg(entry.arguments?.getString("statusName"))
             StatusViewerScreen(
                 container = container,
                 initialStatusName = statusName,

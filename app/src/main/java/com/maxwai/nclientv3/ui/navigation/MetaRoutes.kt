@@ -1,8 +1,8 @@
 package com.maxwai.nclientv3.ui.navigation
 
 import com.maxwai.nclientv3.core.model.SortType
-import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.Base64
 
 object MetaRoutes {
     const val PIN_LOCK = "pin_lock"
@@ -22,9 +22,21 @@ object MetaRoutes {
     const val LOGIN = "login"
     const val API_KEY = "api_key"
 
-    private fun enc(raw: String): String {
-        if (raw.isEmpty()) return ""
-        return URLEncoder.encode(raw, StandardCharsets.UTF_8.name())
+    private const val B64_PREFIX = "b64_"
+
+    fun encodeArg(raw: String?): String {
+        if (raw.isNullOrEmpty()) return ""
+        val bytes = raw.toByteArray(StandardCharsets.UTF_8)
+        return B64_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    }
+
+    fun decodeArg(encoded: String?): String {
+        if (encoded.isNullOrEmpty()) return ""
+        if (!encoded.startsWith(B64_PREFIX)) return encoded
+        val payload = encoded.substring(B64_PREFIX.length)
+        return runCatching {
+            String(Base64.getUrlDecoder().decode(payload), StandardCharsets.UTF_8)
+        }.getOrDefault(encoded)
     }
 
     fun search(
@@ -32,7 +44,7 @@ object MetaRoutes {
         sort: SortType = SortType.RECENT_ALL_TIME,
         openAdvanced: Boolean = false
     ): String {
-        return "search?query=${enc(query)}&sort=${sort.prefValue}&advanced=$openAdvanced"
+        return "search?query=${encodeArg(query)}&sort=${sort.prefValue}&advanced=$openAdvanced"
     }
 
     fun feedSub(
@@ -40,7 +52,7 @@ object MetaRoutes {
         sort: SortType = SortType.RECENT_ALL_TIME,
         title: String = query
     ): String {
-        return "feed_sub?query=${enc(query)}&sort=${sort.prefValue}&title=${enc(title)}"
+        return "feed_sub?query=${encodeArg(query)}&sort=${sort.prefValue}&title=${encodeArg(title)}"
     }
 
     fun galleryDetail(
@@ -48,11 +60,11 @@ object MetaRoutes {
         localPath: String? = null,
         randomMode: String = "NONE"
     ): String {
-        return "gallery/$id?localPath=${enc(localPath.orEmpty())}&randomMode=$randomMode"
+        return "gallery/$id?localPath=${encodeArg(localPath)}&randomMode=$randomMode"
     }
 
     fun relatedGalleries(id: Int, title: String = "Related"): String {
-        return "related/$id?title=${enc(title)}"
+        return "related/$id?title=${encodeArg(title)}"
     }
 
     fun reader(
@@ -60,18 +72,18 @@ object MetaRoutes {
         page: Int = 1,
         localPath: String? = null
     ): String {
-        return "reader/$id?page=${page.coerceAtLeast(1)}&localPath=${enc(localPath.orEmpty())}"
+        return "reader/$id?page=${page.coerceAtLeast(1)}&localPath=${encodeArg(localPath)}"
     }
 
     fun comments(id: Int, title: String = "Comments"): String {
-        return "comments/$id?title=${enc(title)}"
+        return "comments/$id?title=${encodeArg(title)}"
     }
 
     fun userProfile(userId: Int, slug: String, username: String = slug): String {
-        return "profile/$userId?slug=${enc(slug)}&username=${enc(username)}"
+        return "profile/$userId?slug=${encodeArg(slug)}&username=${encodeArg(username)}"
     }
 
     fun statusViewer(statusName: String = ""): String {
-        return "status_viewer?statusName=${enc(statusName)}"
+        return "status_viewer?statusName=${encodeArg(statusName)}"
     }
 }

@@ -404,6 +404,11 @@ fun GalleryDetailScreen(
                                 onCoverClick = {
                                     onOpenReader(currentDetail.id, resumePage, currentDetail.localFolderPath)
                                 },
+                                onCopyTitle = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("Gallery Title", displayTitle))
+                                    Toast.makeText(context, "Title copied", Toast.LENGTH_SHORT).show()
+                                },
                                 onCopyId = {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     cm.setPrimaryClip(ClipData.newPlainText("Gallery ID", currentDetail.id.toString()))
@@ -591,6 +596,7 @@ fun GalleryDetailScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HeroDetailCard(
     detail: GalleryDetail,
@@ -598,6 +604,7 @@ private fun HeroDetailCard(
     creator: String,
     currentStatus: ReadingStatus?,
     onCoverClick: () -> Unit,
+    onCopyTitle: () -> Unit,
     onCopyId: () -> Unit,
     onOpenStatusSheet: () -> Unit,
     onGoOnline: (() -> Unit)?
@@ -647,7 +654,11 @@ private fun HeroDetailCard(
                     text = displayTitle,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = fluent.textPrimary
+                    color = fluent.textPrimary,
+                    modifier = Modifier.combinedClickable(
+                        onClick = {},
+                        onLongClick = onCopyTitle
+                    )
                 )
                 Text(
                     text = creator,
