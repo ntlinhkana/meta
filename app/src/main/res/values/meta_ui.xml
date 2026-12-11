@@ -260,4 +260,8 @@
     <string name="meta_tags_blacklist_msg">Add "%s" to your nhentai account online blacklist?</string>
     <string name="meta_empty_applied_tags_title">No active tag filters</string>
     <string name="meta_empty_applied_tags_sub">Switch to Tags, Artists, or Parodies to include or blacklist tags globally.</string>
+    <string name="meta_comment_delete_title">Delete comment?</string>
+    <string name="meta_comment_delete_msg">This comment will be removed permanently.</string>
+    <string name="meta_comments_offline_sub">Check your internet connection and try again.</string>
+    <string name="meta_profile_error_sub">Check your internet connection or try again in a moment.</string>
 </resources>

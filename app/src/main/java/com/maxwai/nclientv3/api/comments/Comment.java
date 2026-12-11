@@ -108,4 +108,8 @@ public class Comment implements Parcelable {
     public Uri getAvatarUrl() {
         return poster.getAvatarUrl();
     }
+
+    public boolean isStaff() {
+        return poster != null && (poster.isStaff() || poster.isSuperuser());
+    }
 }

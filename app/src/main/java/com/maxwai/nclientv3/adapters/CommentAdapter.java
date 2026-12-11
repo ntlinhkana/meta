@@ -18,6 +18,7 @@ import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.api.comments.Comment;
 import com.maxwai.nclientv3.settings.AuthRequest;
 import com.maxwai.nclientv3.settings.Login;
+import com.maxwai.nclientv3.utility.FluentDialogs;
 import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.ImageDownloadUtility;
 import com.maxwai.nclientv3.utility.Utility;
@@ -70,6 +71,9 @@ public class CommentAdapter extends RecyclerView.Adapter<CommentAdapter.ViewHold
         });
         holder.close.setVisibility(c.getPosterId() != userId ? View.GONE : View.VISIBLE);
         holder.user.setText(c.getUsername());
+        if (holder.staffBadge != null) {
+            holder.staffBadge.setVisibility(c.isStaff() ? View.VISIBLE : View.GONE);
+        }
         View.OnClickListener openProfile = v -> com.maxwai.nclientv3.UserProfileActivity.start(
             context, c.getPosterId(), c.getPosterSlug(), c.getUsername());
         holder.user.setOnClickListener(openProfile);
@@ -81,34 +85,44 @@ public class CommentAdapter extends RecyclerView.Adapter<CommentAdapter.ViewHold
         });
         holder.body.setText(c.getComment());
         holder.date.setText(format.format(c.getPostDate()));
-        holder.close.setOnClickListener(v -> {
-            String refererUrl = String.format(Locale.US, Utility.getBaseUrl() + "g/%d/", galleryId);
-            String submitUrl = String.format(Locale.US, Utility.getBaseUrl() + "api/v2/comments/%d/delete", c.getId());
-            new AuthRequest(refererUrl, submitUrl, new Callback() {
-                @Override
-                public void onFailure(@NonNull Call call, @NonNull IOException e) {
-
-                }
-
-                @Override
-                public void onResponse(@NonNull Call call, @NonNull Response response) throws IOException {
-                    try (response) {
-                        ResponseBody body = response.body();
-                        if (body == null || !body.string().contains("true")) return;
-                    }
-                    if (context instanceof com.maxwai.nclientv3.CommentActivity) {
-                        ((com.maxwai.nclientv3.CommentActivity) context).removeComment(c.getId());
-                    }
-                    context.runOnUiThread(() -> {
-                        int index = indexOfComment(c.getId());
-                        if (index < 0) return;
-                        comments.remove(index);
-                        notifyItemRemoved(index);
-                    });
-                }
-            }).setMethod("POST", AuthRequest.EMPTY_BODY).start();
-        });
+        holder.close.setOnClickListener(v -> FluentDialogs.showConfirmSheet(
+            context,
+            R.drawable.ic_delete,
+            R.string.meta_comment_delete_title,
+            context.getString(R.string.meta_comment_delete_msg),
+            null,
+            R.string.delete,
+            true,
+            () -> deleteComment(c)
+        ));
         ImageDownloadUtility.loadAvatar(context, c.getAvatarUrl(), c.getUsername(), holder.userImage);
+    }
+
+    private void deleteComment(@NonNull Comment c) {
+        String refererUrl = String.format(Locale.US, Utility.getBaseUrl() + "g/%d/", galleryId);
+        String submitUrl = String.format(Locale.US, Utility.getBaseUrl() + "api/v2/comments/%d/delete", c.getId());
+        new AuthRequest(refererUrl, submitUrl, new Callback() {
+            @Override
+            public void onFailure(@NonNull Call call, @NonNull IOException e) {
+            }
+
+            @Override
+            public void onResponse(@NonNull Call call, @NonNull Response response) throws IOException {
+                try (response) {
+                    ResponseBody body = response.body();
+                    if (body == null || !body.string().contains("true")) return;
+                }
+                if (context instanceof com.maxwai.nclientv3.CommentActivity) {
+                    ((com.maxwai.nclientv3.CommentActivity) context).removeComment(c.getId());
+                }
+                context.runOnUiThread(() -> {
+                    int index = indexOfComment(c.getId());
+                    if (index < 0) return;
+                    comments.remove(index);
+                    notifyItemRemoved(index);
+                });
+            }
+        }).setMethod("POST", AuthRequest.EMPTY_BODY).start();
     }
 
     @Override
@@ -134,6 +148,7 @@ public class CommentAdapter extends RecyclerView.Adapter<CommentAdapter.ViewHold
         final ImageButton userImage;
         final ImageButton close;
         final TextView user;
+        final TextView staffBadge;
         final TextView body;
         final TextView date;
         final ConstraintLayout layout;
@@ -144,6 +159,7 @@ public class CommentAdapter extends RecyclerView.Adapter<CommentAdapter.ViewHold
             userImage = v.findViewById(R.id.propic);
             close = v.findViewById(R.id.close);
             user = v.findViewById(R.id.username);
+            staffBadge = v.findViewById(R.id.staff_badge);
             body = v.findViewById(R.id.body);
             date = v.findViewById(R.id.date);
         }

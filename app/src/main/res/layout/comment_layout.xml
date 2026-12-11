@@ -26,7 +26,6 @@
         android:paddingEnd="12dp"
         android:paddingBottom="11dp">
 
-        <!-- Circular Poster Avatar (40dp, circle-cropped via Glide + Monet monogram fallback) -->
         <ImageButton
             android:id="@+id/propic"
             android:layout_width="40dp"
@@ -41,20 +40,44 @@
             app:layout_constraintTop_toTopOf="parent"
             tools:srcCompat="@drawable/ic_person" />
 
-        <TextView
-            android:id="@+id/username"
+        <LinearLayout
+            android:id="@+id/header_name_row"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="10dp"
             android:layout_marginEnd="8dp"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:textColor="?attr/metaTextPrimary"
-            android:textSize="13.5sp"
-            android:textStyle="bold"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
             app:layout_constraintEnd_toStartOf="@+id/date"
             app:layout_constraintStart_toEndOf="@+id/propic"
-            app:layout_constraintTop_toTopOf="@+id/propic" />
+            app:layout_constraintTop_toTopOf="@+id/propic">
+
+            <TextView
+                android:id="@+id/username"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="?attr/metaTextPrimary"
+                android:textSize="13.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/staff_badge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_meta_parody_pill"
+                android:paddingStart="6dp"
+                android:paddingTop="1dp"
+                android:paddingEnd="6dp"
+                android:paddingBottom="1dp"
+                android:text="@string/staff"
+                android:textColor="?attr/colorPrimary"
+                android:textSize="10sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/date"
@@ -62,8 +85,9 @@
             android:layout_height="wrap_content"
             android:textColor="?attr/metaTextMuted"
             android:textSize="11sp"
-            app:layout_constraintBaseline_toBaselineOf="@+id/username"
-            app:layout_constraintEnd_toStartOf="@+id/close" />
+            app:layout_constraintBottom_toBottomOf="@+id/header_name_row"
+            app:layout_constraintEnd_toStartOf="@+id/close"
+            app:layout_constraintTop_toTopOf="@+id/header_name_row" />
 
         <ImageButton
             android:id="@+id/close"
@@ -93,6 +117,6 @@
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toEndOf="@+id/propic"
-            app:layout_constraintTop_toBottomOf="@+id/username" />
+            app:layout_constraintTop_toBottomOf="@+id/header_name_row" />
     </androidx.constraintlayout.widget.ConstraintLayout>
 </com.google.android.material.card.MaterialCardView>

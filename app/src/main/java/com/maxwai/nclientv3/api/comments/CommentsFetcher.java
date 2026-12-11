@@ -22,15 +22,13 @@ import okhttp3.ResponseBody;
 
 public class CommentsFetcher extends Thread {
     private static final String COMMENT_API_URL = Utility.getBaseUrl() + "api/v2/galleries/%d/comments?page=%d&per_page=%d";
-    /**
-     * The API caps per_page at 50, so pagination has to follow the same step.
-     */
     public static final int COMMENTS_PER_PAGE = 50;
     private final int id;
     private final CommentActivity commentActivity;
     private final int page;
     private final List<Comment> comments = new ArrayList<>();
     private int numPages = -1;
+    private boolean failed = false;
 
     public CommentsFetcher(CommentActivity commentActivity, int id) {
         this(commentActivity, id, 1);
@@ -53,9 +51,11 @@ public class CommentsFetcher extends Thread {
         CommentAdapter commentAdapter = new CommentAdapter(commentActivity, comments, id);
         commentActivity.setAdapter(commentAdapter);
         commentActivity.runOnUiThread(() -> {
+            if (commentActivity.isFinishing() || commentActivity.isDestroyed()) return;
             commentActivity.getRecycler().setAdapter(commentAdapter);
             commentActivity.getRefresher().setRefreshing(false);
             if (numPages > 0) commentActivity.updatePagination(numPages);
+            commentActivity.onCommentsLoaded(comments.size(), failed);
         });
     }
 
@@ -66,10 +66,12 @@ public class CommentsFetcher extends Thread {
             LogUtility.d("Comments response code:", response.code());
             ResponseBody body = response.body();
             if (body == null) {
+                failed = true;
                 LogUtility.e("Response body is null");
                 return;
             }
             if (!response.isSuccessful()) {
+                failed = true;
                 LogUtility.e("Comments request failed:", response.code(), body.string());
                 return;
             }
@@ -78,13 +80,11 @@ public class CommentsFetcher extends Thread {
             }
             LogUtility.d("Loaded", comments.size(), "comments of", numPages, "pages");
         } catch (NullPointerException | IOException e) {
+            failed = true;
             LogUtility.e("Error getting comments", e);
         }
     }
 
-    /**
-     * Reads the paginated envelope: {"result": [...], "num_pages": n, "per_page": n, "total": n}
-     */
     private void readPage(JsonReader reader) throws IOException {
         if (reader.peek() != JsonToken.BEGIN_OBJECT) {
             LogUtility.e("Unexpected JSON token:", reader.peek());

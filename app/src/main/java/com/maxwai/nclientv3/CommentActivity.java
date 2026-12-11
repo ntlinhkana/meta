@@ -19,10 +19,12 @@ import com.maxwai.nclientv3.api.comments.Comment;
 import com.maxwai.nclientv3.api.comments.CommentCountFetcher;
 import com.maxwai.nclientv3.api.comments.CommentsFetcher;
 import com.maxwai.nclientv3.components.activities.BaseActivity;
+import com.maxwai.nclientv3.components.views.FluentEmptyStateView;
 import com.maxwai.nclientv3.components.views.PageSwitcher;
 import com.maxwai.nclientv3.settings.AuthRequest;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.Login;
+import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
 
@@ -39,15 +41,12 @@ import okhttp3.MediaType;
 import okhttp3.RequestBody;
 import okhttp3.Response;
 
-
 public class CommentActivity extends BaseActivity {
     private static final int MINIUM_MESSAGE_LENGHT = 10;
     private CommentAdapter adapter;
     private PageSwitcher pageSwitcher;
+    private FluentEmptyStateView emptyState;
     private int galleryId;
-    /**
-     * Comments of the page currently shown; the API paginates server side.
-     */
     private List<Comment> comments;
 
     @Override
@@ -61,22 +60,15 @@ public class CommentActivity extends BaseActivity {
         actionBar.setDisplayShowTitleEnabled(true);
         actionBar.setTitle(R.string.comments);
         Global.setTint(this, toolbar.getNavigationIcon());
-        View sortStrip = findViewById(R.id.meta_sort_strip);
-        if (sortStrip != null) sortStrip.setVisibility(View.GONE);
+
         int id = getIntent().getIntExtra(getPackageName() + ".GALLERYID", -1);
         if (id == -1) {
             finish();
             return;
         }
         galleryId = id;
+        emptyState = findViewById(R.id.empty_state);
         pageSwitcher = findViewById(R.id.page_switcher);
-        if (pageSwitcher.getLayoutParams() instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) {
-            androidx.constraintlayout.widget.ConstraintLayout.LayoutParams lp =
-                (androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) pageSwitcher.getLayoutParams();
-            lp.bottomMargin = ThemeHelper.dp(this, 10);
-            lp.setMarginEnd(ThemeHelper.dp(this, 12));
-            pageSwitcher.setLayoutParams(lp);
-        }
         pageSwitcher.setOnVisibilityChangedListener(() ->
             ThemeHelper.updateFeedBottomPadding(recycler, pageSwitcher, false));
         pageSwitcher.setChanger(new PageSwitcher.DefaultPageChanger() {
@@ -92,9 +84,12 @@ public class CommentActivity extends BaseActivity {
             pageSwitcher.setActualPage(1);
             loadComments(1);
         });
+
         EditText commentText = findViewById(R.id.commentText);
         findViewById(R.id.card).setVisibility(Login.isLogged() ? View.VISIBLE : View.GONE);
-        findViewById(R.id.sendButton).setOnClickListener(v -> {
+        View sendButton = findViewById(R.id.sendButton);
+        FluentMotion.attachPressScale(sendButton, 0.92f);
+        sendButton.setOnClickListener(v -> {
             if (commentText.getText().toString().length() < MINIUM_MESSAGE_LENGHT) {
                 Toast.makeText(this, getString(R.string.minimum_comment_length, MINIUM_MESSAGE_LENGHT), Toast.LENGTH_SHORT).show();
                 return;
@@ -107,34 +102,41 @@ public class CommentActivity extends BaseActivity {
             new AuthRequest(refererUrl, submitUrl, new Callback() {
                 @Override
                 public void onFailure(@NonNull Call call, @NonNull IOException e) {
+                    runOnUiThread(() -> Toast.makeText(CommentActivity.this,
+                        R.string.unable_to_connect_to_the_site, Toast.LENGTH_SHORT).show());
                 }
 
                 @Override
                 public void onResponse(@NonNull Call call, @NonNull Response response) throws IOException {
-                    try (JsonReader reader = new JsonReader(response.body().charStream())) {
-                        Comment comment = null;
-                        reader.beginObject();
-                        while (reader.peek() != JsonToken.END_OBJECT) {
-                            if ("comment".equals(reader.nextName())) {
-                                comment = new Comment(reader);
-                            } else {
-                                reader.skipValue();
+                    try (response) {
+                        if (response.body() == null) return;
+                        try (JsonReader reader = new JsonReader(response.body().charStream())) {
+                            Comment comment = null;
+                            reader.beginObject();
+                            while (reader.peek() != JsonToken.END_OBJECT) {
+                                if ("comment".equals(reader.nextName())) {
+                                    comment = new Comment(reader);
+                                } else {
+                                    reader.skipValue();
+                                }
                             }
-                        }
-                        if (comment != null && adapter != null) {
-                            if (comments == null) {
-                                comments = new ArrayList<>();
-                            }
-                            comments.add(0, comment);
-                            adapter.addComment(comment);
-                            if (pageSwitcher.getActualPage() > 1) {
-                                pageSwitcher.setActualPage(1);
+                            if (comment != null && adapter != null) {
+                                if (comments == null) {
+                                    comments = new ArrayList<>();
+                                }
+                                comments.add(0, comment);
+                                adapter.addComment(comment);
+                                runOnUiThread(() -> onCommentsLoaded(comments.size(), false));
+                                if (pageSwitcher.getActualPage() > 1) {
+                                    runOnUiThread(() -> pageSwitcher.setActualPage(1));
+                                }
                             }
                         }
                     }
                 }
             }).setMethod("POST", body).start();
         });
+
         changeLayout(getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
         ThemeHelper.updateFeedBottomPadding(recycler, pageSwitcher, false);
         Global.applyFastScroller(recycler);
@@ -144,7 +146,37 @@ public class CommentActivity extends BaseActivity {
     }
 
     private void loadComments(int page) {
+        if (emptyState != null) emptyState.setVisibleAnimated(false);
         new CommentsFetcher(CommentActivity.this, galleryId, page).start();
+    }
+
+    public void onCommentsLoaded(int count, boolean failed) {
+        if (emptyState == null) return;
+        if (count == 0) {
+            if (failed) {
+                emptyState.configure(
+                    R.drawable.ic_chat_bubble,
+                    R.string.unable_to_connect_to_the_site,
+                    R.string.meta_comments_offline_sub,
+                    R.string.retry,
+                    v -> {
+                        refresher.setRefreshing(true);
+                        refreshCurrentPage();
+                    }
+                );
+            } else {
+                emptyState.configure(
+                    R.drawable.ic_chat_bubble,
+                    R.string.meta_empty_comments_title,
+                    R.string.meta_empty_comments_sub,
+                    0,
+                    null
+                );
+            }
+            emptyState.setVisibleAnimated(true);
+        } else {
+            emptyState.setVisibleAnimated(false);
+        }
     }
 
     public void refreshCurrentPage() {
@@ -154,6 +186,7 @@ public class CommentActivity extends BaseActivity {
     public void removeComment(int commentId) {
         if (comments != null) {
             comments.removeIf(c -> c.getId() == commentId);
+            runOnUiThread(() -> onCommentsLoaded(comments.size(), false));
         }
     }
 

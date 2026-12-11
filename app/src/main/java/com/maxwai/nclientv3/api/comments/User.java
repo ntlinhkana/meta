@@ -96,4 +96,12 @@ public class User implements Parcelable {
     public String getSlug() {
         return slug;
     }
+
+    public boolean isStaff() {
+        return isStaff;
+    }
+
+    public boolean isSuperuser() {
+        return isSuperuser;
+    }
 }

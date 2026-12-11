@@ -1,6 +1,7 @@
 package com.maxwai.nclientv3;
 
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.format.DateUtils;
@@ -26,33 +27,42 @@ import com.maxwai.nclientv3.api.components.GenericGallery;
 import com.maxwai.nclientv3.api.users.UserProfile;
 import com.maxwai.nclientv3.api.users.UserProfileFetcher;
 import com.maxwai.nclientv3.components.activities.GeneralActivity;
+import com.maxwai.nclientv3.components.views.FluentEmptyStateView;
+import com.maxwai.nclientv3.loginapi.User;
 import com.maxwai.nclientv3.settings.Global;
+import com.maxwai.nclientv3.settings.Login;
+import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.ImageDownloadUtility;
+import com.maxwai.nclientv3.utility.ThemeHelper;
 
 import java.util.Date;
 import java.util.List;
 import java.util.Objects;
 
-/**
- * Shows another user's public profile, reached by tapping their name or avatar on a comment.
- */
 public class UserProfileActivity extends GeneralActivity {
     public static final String EXTRA_USER_ID = ".USERID";
     public static final String EXTRA_SLUG = ".SLUG";
     public static final String EXTRA_USERNAME = ".USERNAME";
 
+    private int userId;
+    private String slug;
     private ImageView avatar;
-    private TextView username, joined, staffBadge, aboutTitle, about;
-    private TextView favoriteTagsTitle, favoritesTitle, commentsTitle;
+    private TextView username;
+    private TextView joined;
+    private TextView staffBadge;
+    private TextView aboutTitle;
+    private View aboutCard;
+    private TextView about;
+    private TextView favoriteTagsTitle;
+    private TextView favoritesTitle;
+    private TextView commentsTitle;
     private ChipGroup favoriteTags;
-    private RecyclerView recentFavorites, recentComments;
+    private RecyclerView recentFavorites;
+    private RecyclerView recentComments;
     private ProgressBar progress;
-    private TextView error;
+    private View scroller;
+    private FluentEmptyStateView errorState;
 
-    /**
-     * Opens the profile of a comment's poster. Both the id and the slug are required by the
-     * API, and both come straight off the comment's poster object.
-     */
     public static void start(@NonNull android.content.Context context, int userId, String slug, String username) {
         if (userId <= 0 || slug == null || slug.isEmpty()) return;
         Intent intent = new Intent(context, UserProfileActivity.class);
@@ -67,12 +77,19 @@ public class UserProfileActivity extends GeneralActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_user_profile);
 
-        int userId = getIntent().getIntExtra(getPackageName() + EXTRA_USER_ID, -1);
-        String slug = getIntent().getStringExtra(getPackageName() + EXTRA_SLUG);
+        userId = getIntent().getIntExtra(getPackageName() + EXTRA_USER_ID, -1);
+        slug = getIntent().getStringExtra(getPackageName() + EXTRA_SLUG);
         String initialName = getIntent().getStringExtra(getPackageName() + EXTRA_USERNAME);
-        if (userId <= 0 || slug == null) {
-            finish();
-            return;
+        if (userId <= 0 || slug == null || slug.isEmpty()) {
+            User current = Login.getUser();
+            if (current != null && current.getId() > 0 && current.getCodename() != null && !current.getCodename().isEmpty()) {
+                userId = current.getId();
+                slug = current.getCodename();
+                initialName = current.getUsername();
+            } else {
+                finish();
+                return;
+            }
         }
 
         Toolbar toolbar = findViewById(R.id.toolbar);
@@ -80,36 +97,65 @@ public class UserProfileActivity extends GeneralActivity {
         ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
         actionBar.setDisplayHomeAsUpEnabled(true);
         actionBar.setTitle(R.string.user_profile);
+        Global.setTint(this, toolbar.getNavigationIcon());
 
         findViews();
-        if (initialName != null) username.setText(initialName);
+        if (initialName != null) {
+            username.setText(initialName);
+            ImageDownloadUtility.loadAvatar(this, null, initialName, avatar);
+        }
 
         recentFavorites.setLayoutManager(
             new LinearLayoutManager(this, RecyclerView.HORIZONTAL, false));
         recentComments.setLayoutManager(new LinearLayoutManager(this));
 
+        if (errorState != null) {
+            errorState.configure(
+                R.drawable.ic_person,
+                R.string.unable_to_load_profile,
+                R.string.meta_profile_error_sub,
+                R.string.retry,
+                v -> fetchProfile()
+            );
+        }
+
+        fetchProfile();
+    }
+
+    private void fetchProfile() {
+        if (errorState != null) errorState.setVisibleAnimated(false);
+        if (scroller != null) scroller.setVisibility(View.VISIBLE);
+        if (progress != null) progress.setVisibility(View.VISIBLE);
         new UserProfileFetcher(userId, slug, new UserProfileFetcher.Response() {
             @Override
             public void onSuccess(@NonNull UserProfile profile) {
-                runOnUiThread(() -> bind(profile));
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        bind(profile);
+                    }
+                });
             }
 
             @Override
             public void onFailure(Exception e) {
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     progress.setVisibility(View.GONE);
-                    error.setVisibility(View.VISIBLE);
+                    if (scroller != null) scroller.setVisibility(View.GONE);
+                    if (errorState != null) errorState.setVisibleAnimated(true);
                 });
             }
         }).start();
     }
 
     private void findViews() {
+        scroller = findViewById(R.id.scroller);
         avatar = findViewById(R.id.avatar);
         username = findViewById(R.id.username);
         joined = findViewById(R.id.joined);
         staffBadge = findViewById(R.id.staff_badge);
         aboutTitle = findViewById(R.id.about_title);
+        aboutCard = findViewById(R.id.about_card);
         about = findViewById(R.id.about);
         favoriteTagsTitle = findViewById(R.id.favorite_tags_title);
         favoriteTags = findViewById(R.id.favorite_tags);
@@ -118,22 +164,20 @@ public class UserProfileActivity extends GeneralActivity {
         commentsTitle = findViewById(R.id.recent_comments_title);
         recentComments = findViewById(R.id.recent_comments);
         progress = findViewById(R.id.progress);
-        error = findViewById(R.id.error);
+        errorState = findViewById(R.id.error_state);
     }
 
     private void bind(@NonNull UserProfile profile) {
         progress.setVisibility(View.GONE);
-        error.setVisibility(View.GONE);
+        if (errorState != null) errorState.setVisibleAnimated(false);
+        if (scroller != null) scroller.setVisibility(View.VISIBLE);
 
         username.setText(profile.getUsername());
         staffBadge.setVisibility(profile.isStaff() || profile.isSuperuser() ? View.VISIBLE : View.GONE);
         bindJoinDate(profile.getDateJoined());
 
         Uri avatarUrl = profile.getAvatarUrl();
-        if (avatarUrl == null || Global.getDownloadPolicy() == Global.DataUsageType.NONE)
-            ImageDownloadUtility.loadImage(R.drawable.ic_person, avatar);
-        else
-            ImageDownloadUtility.loadImage(this, avatarUrl, avatar);
+        ImageDownloadUtility.loadAvatar(this, avatarUrl, profile.getUsername(), avatar);
 
         bindAbout(profile.getAbout());
         bindFavoriteTags(profile.getFavoriteTags());
@@ -141,9 +185,6 @@ public class UserProfileActivity extends GeneralActivity {
         bindRecentComments(profile.getRecentComments());
     }
 
-    /**
-     * Mirrors the website: a relative age plus the absolute date, e.g. "1 month ago (7/10/2026)".
-     */
     private void bindJoinDate(Date dateJoined) {
         if (dateJoined == null) {
             joined.setVisibility(View.GONE);
@@ -157,51 +198,60 @@ public class UserProfileActivity extends GeneralActivity {
     }
 
     private void bindAbout(String text) {
-        boolean has = text != null;
+        boolean has = text != null && !text.trim().isEmpty();
         aboutTitle.setVisibility(has ? View.VISIBLE : View.GONE);
-        about.setVisibility(has ? View.VISIBLE : View.GONE);
-        if (has) about.setText(text);
+        if (aboutCard != null) aboutCard.setVisibility(has ? View.VISIBLE : View.GONE);
+        if (has) about.setText(text.trim());
     }
 
     private void bindFavoriteTags(List<String> tags) {
         favoriteTags.removeAllViews();
-        boolean has = !tags.isEmpty();
+        boolean has = tags != null && !tags.isEmpty();
         favoriteTagsTitle.setVisibility(has ? View.VISIBLE : View.GONE);
         favoriteTags.setVisibility(has ? View.VISIBLE : View.GONE);
+        if (!has) return;
+        int surface = ThemeHelper.resolveColor(this, R.attr.metaSurface, getColor(R.color.meta_surface));
+        int border = ThemeHelper.resolveColor(this, R.attr.metaBorder, getColor(R.color.meta_border));
+        int textPrimary = ThemeHelper.resolveColor(this, R.attr.metaTextPrimary, getColor(R.color.meta_text_primary));
         for (String tag : tags) {
-            Chip chip = (Chip) getLayoutInflater().inflate(R.layout.chip_layout, favoriteTags, false);
+            Chip chip = new Chip(this);
             chip.setText(tag);
             chip.setClickable(false);
+            chip.setCheckable(false);
+            chip.setChipBackgroundColor(ColorStateList.valueOf(surface));
+            chip.setChipStrokeColor(ColorStateList.valueOf(border));
+            chip.setChipStrokeWidth(ThemeHelper.dp(this, 1));
+            chip.setTextColor(textPrimary);
+            chip.setTextSize(12.5f);
+            chip.setEnsureMinTouchTargetSize(false);
             favoriteTags.addView(chip);
         }
     }
 
     private void bindRecentFavorites(List<UserProfile.RecentFavorite> favorites) {
-        boolean has = !favorites.isEmpty();
+        boolean has = favorites != null && !favorites.isEmpty();
         favoritesTitle.setVisibility(View.VISIBLE);
         recentFavorites.setVisibility(has ? View.VISIBLE : View.GONE);
         if (!has) {
             favoritesTitle.setText(R.string.no_recent_favorites);
             return;
         }
+        favoritesTitle.setText(R.string.recent_favorites);
         recentFavorites.setAdapter(new RecentFavoriteAdapter(this, favorites, this::openGallery));
     }
 
     private void bindRecentComments(List<UserProfile.RecentComment> comments) {
-        boolean has = !comments.isEmpty();
+        boolean has = comments != null && !comments.isEmpty();
         commentsTitle.setVisibility(View.VISIBLE);
         recentComments.setVisibility(has ? View.VISIBLE : View.GONE);
         if (!has) {
             commentsTitle.setText(R.string.no_recent_comments);
             return;
         }
+        commentsTitle.setText(R.string.recent_comments);
         recentComments.setAdapter(new RecentCommentAdapter(this, comments, this::openGallery));
     }
 
-    /**
-     * Only the gallery id travels with a favourite or a comment, so resolve it to a full
-     * gallery before handing it to GalleryActivity.
-     */
     private void openGallery(int galleryId) {
         InspectorV3.galleryInspector(this, galleryId, new InspectorV3.DefaultInspectorResponse() {
             @Override
@@ -212,7 +262,10 @@ public class UserProfileActivity extends GeneralActivity {
                 }
                 Intent intent = new Intent(UserProfileActivity.this, GalleryActivity.class);
                 intent.putExtra(getPackageName() + ".GALLERY", galleries.get(0));
-                runOnUiThread(() -> startActivity(intent));
+                runOnUiThread(() -> {
+                    startActivity(intent);
+                    FluentMotion.applyGalleryOpenTransition(UserProfileActivity.this);
+                });
             }
 
             @Override

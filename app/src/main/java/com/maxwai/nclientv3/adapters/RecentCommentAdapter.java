@@ -11,6 +11,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.api.users.UserProfile;
+import com.maxwai.nclientv3.utility.FluentMotion;
 
 import java.text.DateFormat;
 import java.util.ArrayList;
@@ -41,6 +42,7 @@ public class RecentCommentAdapter extends RecyclerView.Adapter<RecentCommentAdap
         holder.galleryTitle.setText(comment.getGalleryTitle());
         holder.body.setText(comment.getBody());
         holder.date.setText(comment.getPostDate() == null ? "" : format.format(comment.getPostDate()));
+        FluentMotion.attachPressScale(holder.master, 0.98f);
         holder.master.setOnClickListener(v -> listener.onGalleryClick(comment.getGalleryId()));
     }
 
@@ -51,7 +53,9 @@ public class RecentCommentAdapter extends RecyclerView.Adapter<RecentCommentAdap
 
     public static class ViewHolder extends RecyclerView.ViewHolder {
         final View master;
-        final TextView galleryTitle, body, date;
+        final TextView galleryTitle;
+        final TextView body;
+        final TextView date;
 
         ViewHolder(@NonNull View v) {
             super(v);

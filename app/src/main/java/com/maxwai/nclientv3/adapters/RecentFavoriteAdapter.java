@@ -13,6 +13,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.api.users.UserProfile;
 import com.maxwai.nclientv3.settings.Global;
+import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.ImageDownloadUtility;
 
 import java.util.ArrayList;
@@ -41,11 +42,13 @@ public class RecentFavoriteAdapter extends RecyclerView.Adapter<RecentFavoriteAd
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
         UserProfile.RecentFavorite favorite = favorites.get(position);
         holder.title.setText(favorite.getTitle());
+        FluentMotion.attachPressScale(holder.master, 0.97f);
         holder.master.setOnClickListener(v -> listener.onGalleryClick(favorite.getId()));
-        if (favorite.getThumbnail() == null || Global.getDownloadPolicy() == Global.DataUsageType.NONE)
+        if (favorite.getThumbnail() == null || Global.getDownloadPolicy() == Global.DataUsageType.NONE) {
             ImageDownloadUtility.loadImage(R.mipmap.ic_launcher, holder.thumbnail);
-        else
+        } else {
             ImageDownloadUtility.loadImage(context, favorite.getThumbnail(), holder.thumbnail);
+        }
     }
 
     @Override
