@@ -30,7 +30,9 @@ android {
             create("release") {
                 keyAlias = keystoreProperties["keyAlias"] as String
                 keyPassword = keystoreProperties["keyPassword"] as String
-                storeFile = File(keystoreProperties["storeFile"] as String)
+                val rawStorePath = keystoreProperties["storeFile"] as String
+                val candidateFile = File(rawStorePath)
+                storeFile = if (candidateFile.isAbsolute) candidateFile else rootProject.file(rawStorePath)
                 storePassword = keystoreProperties["storePassword"] as String
             }
         }
@@ -226,7 +228,8 @@ abstract class CreateRenamedApk : DefaultTask() {
         if (!suffix.get().contains("_debug")) {
             val releaseFolder =
                 apkFolder.get().asFile.parentFile.parentFile.resolve("release").resolve(newName)
-            newFile.copyTo(releaseFolder)
+            releaseFolder.parentFile?.mkdirs()
+            newFile.copyTo(releaseFolder, overwrite = true)
         }
     }
 }
