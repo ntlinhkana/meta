@@ -154,6 +154,8 @@ public class FavoriteTabFragment extends Fragment implements FavoriteAdapter.Fav
         if (pageSwitcher.getLayoutParams() instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) {
             androidx.constraintlayout.widget.ConstraintLayout.LayoutParams lp =
                 (androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) pageSwitcher.getLayoutParams();
+            lp.bottomMargin = ThemeHelper.dp(requireContext(), 72);
+            lp.setMarginStart(ThemeHelper.dp(requireContext(), 10));
             lp.setMarginEnd(ThemeHelper.dp(requireContext(), 74));
             pageSwitcher.setLayoutParams(lp);
         }
@@ -163,7 +165,7 @@ public class FavoriteTabFragment extends Fragment implements FavoriteAdapter.Fav
 
         int savedPage = viewModel.getFavoritePage();
         String savedQuery = viewModel.getFavoriteQuery();
-        pageSwitcher.setPages(Math.max(1, calculatePages(savedQuery)), savedPage);
+        pageSwitcher.syncPages(Math.max(1, calculatePages(savedQuery)), savedPage);
         pageSwitcher.setChanger(new PageSwitcher.DefaultPageChanger() {
             @Override
             public void pageChanged() {

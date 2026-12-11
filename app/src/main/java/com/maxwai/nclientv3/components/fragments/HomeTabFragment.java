@@ -180,6 +180,14 @@ public class HomeTabFragment extends Fragment {
     }
 
     private void setupPageSwitcher() {
+        if (pageSwitcher.getLayoutParams() instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) {
+            androidx.constraintlayout.widget.ConstraintLayout.LayoutParams lp =
+                (androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) pageSwitcher.getLayoutParams();
+            lp.bottomMargin = ThemeHelper.dp(requireContext(), 72);
+            lp.setMarginStart(ThemeHelper.dp(requireContext(), 10));
+            lp.setMarginEnd(ThemeHelper.dp(requireContext(), 74));
+            pageSwitcher.setLayoutParams(lp);
+        }
         pageSwitcher.setOnVisibilityChangedListener(() ->
             ThemeHelper.updateFeedBottomPadding(recycler, pageSwitcher, true));
         ThemeHelper.updateFeedBottomPadding(recycler, pageSwitcher, true);

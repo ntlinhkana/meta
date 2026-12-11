@@ -463,7 +463,7 @@ public class MainActivity extends BaseActivity {
         boolean enableRefineSearch = (modeType == ModeType.SEARCH || modeType == ModeType.TAG || modeType == ModeType.BOOKMARK);
         if (recycler != null) {
             int side = ThemeHelper.dp(this, 6);
-            recycler.setPadding(side, ThemeHelper.dp(this, 4), side, ThemeHelper.dp(this, enableRefineSearch ? 76 : 16));
+            recycler.setPadding(side, ThemeHelper.dp(this, 4), side, ThemeHelper.dp(this, enableRefineSearch ? 78 : 20));
         }
         if (pageSwitcher != null) {
             if (pageSwitcher.getLayoutParams() instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) {
@@ -474,9 +474,8 @@ public class MainActivity extends BaseActivity {
                 lp.setMarginEnd(ThemeHelper.dp(this, enableRefineSearch ? 74 : 12));
                 pageSwitcher.setLayoutParams(lp);
             }
-            pageSwitcher.setOnVisibilityChangedListener(() ->
-                ThemeHelper.updateFeedBottomPadding(recycler, pageSwitcher, false));
-            ThemeHelper.updateFeedBottomPadding(recycler, pageSwitcher, false);
+            pageSwitcher.setOnVisibilityChangedListener(() -> updateSubFeedBottomPadding(enableRefineSearch));
+            updateSubFeedBottomPadding(enableRefineSearch);
         }
 
         setupSubRefineSearchUi(enableRefineSearch);
@@ -529,21 +528,40 @@ public class MainActivity extends BaseActivity {
         }
     }
 
+    private void updateSubFeedBottomPadding(boolean hasFloatingSearchFab) {
+        if (recycler == null) return;
+        boolean switcherVisible = pageSwitcher != null && pageSwitcher.getVisibility() == View.VISIBLE;
+        int bottomDp = (switcherVisible || hasFloatingSearchFab) ? 78 : 20;
+        recycler.setPadding(
+            recycler.getPaddingLeft(),
+            recycler.getPaddingTop(),
+            recycler.getPaddingRight(),
+            ThemeHelper.dp(this, bottomDp)
+        );
+    }
+
     private void startSubRequest(@NonNull InspectorV3 source, boolean reset, int targetPage) {
         if (inspector != null) {
             inspector.cancel();
         }
         final int requestGen = subScreenViewModel.nextRequestGeneration();
-        InspectorV3 next = source.cloneInspector(this, createSubInspectorResponse(requestGen, reset, targetPage));
+        final InspectorV3[] ref = new InspectorV3[1];
+        InspectorV3 next = source.cloneInspector(this, createSubInspectorResponse(requestGen, reset, targetPage, ref));
         if (modeType == ModeType.SEARCH || modeType == ModeType.TAG) {
             next.setSortType(activeSort);
         }
         next.setPage(Math.max(1, targetPage));
+        ref[0] = next;
         inspector = next;
         inspector.start();
     }
 
-    private InspectorV3.InspectorResponse createSubInspectorResponse(int requestGen, boolean reset, int requestedPage) {
+    private InspectorV3.InspectorResponse createSubInspectorResponse(
+        int requestGen,
+        boolean reset,
+        int requestedPage,
+        @NonNull InspectorV3[] inspectorRef
+    ) {
         return new InspectorV3.DefaultInspectorResponse() {
             @Override
             public void onStart() {
@@ -559,7 +577,8 @@ public class MainActivity extends BaseActivity {
             public void onSuccess(List<GenericGallery> galleries) {
                 super.onSuccess(galleries);
                 if (subScreenViewModel == null || requestGen != subScreenViewModel.getRequestGeneration()) return;
-                int totalPages = inspector != null ? Math.max(1, inspector.getPageCount()) : Math.max(1, requestedPage);
+                InspectorV3 completed = inspectorRef[0] != null ? inspectorRef[0] : inspector;
+                int totalPages = completed != null ? Math.max(1, completed.getPageCount()) : Math.max(1, requestedPage);
                 if (reset) {
                     subScreenViewModel.setFeed(galleries, activeSort, requestedPage, totalPages);
                 } else {
@@ -1056,10 +1075,10 @@ public class MainActivity extends BaseActivity {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed() || pageSwitcher == null) return;
             pageSwitcher.syncPages(totalPage, actualPage);
-            if (!PageSwitcher.shouldShow(totalPage, Global.isInfiniteScrollMain())) {
-                pageSwitcher.setVisibility(View.GONE);
-            }
-            ThemeHelper.updateFeedBottomPadding(recycler, pageSwitcher, false);
+            boolean visible = PageSwitcher.shouldShow(totalPage, Global.isInfiniteScrollMain());
+            pageSwitcher.setVisibility(visible ? View.VISIBLE : View.GONE);
+            boolean hasRefineFab = subSearchFab != null && subSearchFab.getVisibility() == View.VISIBLE;
+            updateSubFeedBottomPadding(hasRefineFab);
         });
     }
 

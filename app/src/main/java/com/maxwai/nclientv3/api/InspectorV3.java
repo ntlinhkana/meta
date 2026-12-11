@@ -495,9 +495,24 @@ public class InspectorV3 extends Thread implements Parcelable {
         for (int i = 0; i < results.length(); i++) {
             galleries.add(SimpleGallery.fromV2ListItem(context.get(), results.getJSONObject(i)));
         }
-        pageCount = json.optInt("num_pages", Math.max(1, page));
+        pageCount = computePageCount(
+            json.optInt("num_pages", -1),
+            json.optInt("total", -1),
+            json.optInt("per_page", -1),
+            page
+        );
         if (Global.isExactTagMatch())
             filterDocumentTags();
+    }
+
+    public static int computePageCount(int numPages, int total, int perPage, int currentPage) {
+        if (numPages > 0) {
+            return numPages;
+        }
+        if (total > 0 && perPage > 0) {
+            return (int) Math.ceil(total / (double) perPage);
+        }
+        return Math.max(1, currentPage);
     }
 
     public void setSortType(SortType sortType) {
