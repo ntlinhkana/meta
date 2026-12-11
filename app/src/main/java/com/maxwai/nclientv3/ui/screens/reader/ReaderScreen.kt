@@ -231,13 +231,18 @@ fun ReaderScreen(
             }
     }
 
-    LaunchedEffect(pagerState.isScrollInProgress, isListMode) {
-        if (!isListMode && pagerState.isScrollInProgress) {
-            hudState = hudMachine.onPagerDragStarted(suppressed = false)
-        }
+    LaunchedEffect(pagerState, isListMode) {
+        if (isListMode) return@LaunchedEffect
+        snapshotFlow { pagerState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                if (scrolling) {
+                    hudState = hudMachine.onPagerDragStarted(suppressed = false)
+                }
+            }
     }
 
-    LaunchedEffect(listState, isListMode, isWebtoon, measuredTopBarPx, pages.size) {
+    LaunchedEffect(listState, isListMode, isWebtoon, pages.size) {
         if (!isListMode || pages.isEmpty()) return@LaunchedEffect
         snapshotFlow {
             Triple(
@@ -249,10 +254,11 @@ fun ReaderScreen(
             val pageIdx = if (isWebtoon) (firstIdx - 1).coerceAtLeast(0) else firstIdx
             currentPageZero = pageIdx.coerceIn(0, pages.lastIndex)
             if (isWebtoon) {
+                val topPx = measuredTopBarPx
                 val inSpacer = ReaderHudScrollStateMachine.isInTopSpacerZone(
                     firstVisibleIndex = firstIdx,
                     firstVisibleScrollOffsetPx = firstOffset,
-                    measuredTopBarHeightPx = measuredTopBarPx
+                    measuredTopBarHeightPx = topPx
                 )
                 hudState = hudMachine.onSpacerZoneChanged(
                     nowInSpacerZone = inSpacer,
@@ -324,15 +330,20 @@ fun ReaderScreen(
                         verticalArrangement = Arrangement.spacedBy(if (isWebtoon) 0.dp else 10.dp)
                     ) {
                         if (isWebtoon) {
-                            item(key = "webtoon_top_spacer") {
+                            item(key = "webtoon_top_spacer", contentType = "webtoon_spacer") {
                                 Spacer(Modifier.height(topBarHeightDp))
                             }
                         }
-                        itemsIndexed(pages, key = { _, p -> "reader_page_${p.index}" }) { _, pageItem ->
+                        itemsIndexed(
+                            items = pages,
+                            key = { _, p -> "reader_page_${p.index}" },
+                            contentType = { _, _ -> "reader_page" }
+                        ) { _, pageItem ->
                             ZoomableMangaPage(
                                 galleryId = activeGalleryId,
                                 page = pageItem,
                                 initialScale = initialScale,
+                                inVerticalList = true,
                                 webtoonMode = isWebtoon,
                                 edgeTapZonesEnabled = settings.edgeTapZones,
                                 onTapLeftEdge = { jumpToPageZero(currentPageZero - 1) },
@@ -353,6 +364,7 @@ fun ReaderScreen(
                             galleryId = activeGalleryId,
                             page = pageItem,
                             initialScale = initialScale,
+                            inVerticalList = false,
                             webtoonMode = false,
                             edgeTapZonesEnabled = settings.edgeTapZones,
                             onTapLeftEdge = {
@@ -381,7 +393,11 @@ fun ReaderScreen(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .onSizeChanged { measuredTopBarPx = it.height },
+                    .onSizeChanged { size ->
+                        if (size.height > 0 && kotlin.math.abs(size.height - measuredTopBarPx) > 2) {
+                            measuredTopBarPx = size.height
+                        }
+                    },
                 color = fluent.navBarBg.copy(alpha = 0.94f),
                 border = BorderStroke(0.75.dp, fluent.navBarStroke)
             ) {

@@ -3,7 +3,6 @@ package com.maxwai.nclientv3.ui.screens.reader
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -35,7 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -44,17 +42,21 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
 import com.maxwai.nclientv3.core.model.Page
 import com.maxwai.nclientv3.ui.theme.LocalFluentColors
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+
+private const val FALLBACK_PAGE_ASPECT_RATIO: Float = 100f / 141f
 
 @Composable
 fun ZoomableMangaPage(
     galleryId: Int,
     page: Page,
     initialScale: Float,
+    inVerticalList: Boolean,
     webtoonMode: Boolean,
     edgeTapZonesEnabled: Boolean,
     onTapLeftEdge: () -> Unit,
@@ -68,13 +70,26 @@ fun ZoomableMangaPage(
 
     var retryNonce by remember(galleryId, page.index) { mutableIntStateOf(0) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var imageState by remember(galleryId, page.index, retryNonce) {
+        mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
+    }
+    var resolvedRatio by remember(galleryId, page.index, page.width, page.height) {
+        val initial = if (page.width > 0 && page.height > 0) {
+            (page.width.toFloat() / page.height.toFloat()).coerceIn(0.25f, 3.0f)
+        } else {
+            FALLBACK_PAGE_ASPECT_RATIO
+        }
+        mutableFloatStateOf(initial)
+    }
+
     val scaleAnim = remember(galleryId, page.index) { Animatable(initialScale.coerceIn(1f, 4f)) }
     var offsetX by remember(galleryId, page.index) { mutableFloatStateOf(0f) }
     var offsetY by remember(galleryId, page.index) { mutableFloatStateOf(0f) }
 
     LaunchedEffect(initialScale) {
-        if (abs(scaleAnim.value - initialScale.coerceIn(1f, 4f)) > 0.05f && scaleAnim.value <= 1.05f) {
-            scaleAnim.snapTo(initialScale.coerceIn(1f, 4f))
+        val target = initialScale.coerceIn(1f, 4f)
+        if (abs(scaleAnim.value - target) > 0.05f && scaleAnim.value <= 1.05f) {
+            scaleAnim.snapTo(target)
         }
     }
 
@@ -84,22 +99,19 @@ fun ZoomableMangaPage(
         return rawX.coerceIn(-maxX, maxX) to rawY.coerceIn(-maxY, maxY)
     }
 
-    val request = remember(galleryId, page.index, page.imageUrl, page.localPath, retryNonce) {
-        ReaderImageRequestFactory.buildRequest(context, galleryId, page)
+    val request = remember(context, galleryId, page.index, page.imageUrl, page.localPath, retryNonce) {
+        ReaderImageRequestFactory.buildRequest(
+            context = context,
+            galleryId = galleryId,
+            page = page,
+            bypassMemoryCache = retryNonce > 0
+        )
     }
 
-    val aspectRatio = remember(page.width, page.height) {
-        if (page.width > 0 && page.height > 0) {
-            (page.width.toFloat() / page.height.toFloat()).coerceIn(0.25f, 3.0f)
-        } else {
-            0.71f
-        }
-    }
-
-    val containerModifier = if (webtoonMode) {
+    val containerModifier = if (inVerticalList) {
         modifier
             .fillMaxWidth()
-            .aspectRatio(aspectRatio)
+            .aspectRatio(resolvedRatio)
             .heightIn(min = 240.dp)
     } else {
         modifier.fillMaxSize()
@@ -107,8 +119,10 @@ fun ZoomableMangaPage(
 
     Box(
         modifier = containerModifier
-            .onSizeChanged { viewportSize = it }
-            .pointerInput(galleryId, page.index, edgeTapZonesEnabled) {
+            .onSizeChanged { newSize ->
+                if (newSize != viewportSize) viewportSize = newSize
+            }
+            .pointerInput(galleryId, page.index, edgeTapZonesEnabled, inVerticalList) {
                 detectTapGestures(
                     onDoubleTap = { tapOffset ->
                         scope.launch {
@@ -139,7 +153,7 @@ fun ZoomableMangaPage(
                     onTap = { tapOffset ->
                         val w = viewportSize.width.toFloat().coerceAtLeast(1f)
                         val relX = tapOffset.x / w
-                        if (edgeTapZonesEnabled && scaleAnim.value <= 1.05f && !webtoonMode) {
+                        if (edgeTapZonesEnabled && scaleAnim.value <= 1.05f && !inVerticalList) {
                             when {
                                 relX < 0.20f -> onTapLeftEdge()
                                 relX > 0.80f -> onTapRightEdge()
@@ -151,7 +165,7 @@ fun ZoomableMangaPage(
                     }
                 )
             }
-            .pointerInput(galleryId, page.index, webtoonMode) {
+            .pointerInput(galleryId, page.index, inVerticalList) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     do {
@@ -174,7 +188,7 @@ fun ZoomableMangaPage(
                             offsetY = if (nextScale <= 1.02f) 0f else clampedY
                             scope.launch { scaleAnim.snapTo(nextScale) }
                             event.changes.forEach { if (it.positionChanged()) it.consume() }
-                        } else if (scaleAnim.value > 1.04f && panChange != Offset.Zero) {
+                        } else if (scaleAnim.value > 1.02f && panChange != Offset.Zero) {
                             val s = scaleAnim.value
                             val maxX = ((viewportSize.width * (s - 1f)) / 2f).coerceAtLeast(0f)
                             val maxY = ((viewportSize.height * (s - 1f)) / 2f).coerceAtLeast(0f)
@@ -182,12 +196,12 @@ fun ZoomableMangaPage(
                             val atRightEdge = offsetX <= -maxX + 1f && panChange.x < 0f
                             val atTopEdge = offsetY >= maxY - 1f && panChange.y > 0f
                             val atBottomEdge = offsetY <= -maxY + 1f && panChange.y < 0f
-                            val shouldReleaseToPager = if (webtoonMode) {
+                            val shouldReleaseToParent = if (inVerticalList) {
                                 abs(panChange.y) > abs(panChange.x) && (atTopEdge || atBottomEdge)
                             } else {
                                 abs(panChange.x) > abs(panChange.y) && (atLeftEdge || atRightEdge)
                             }
-                            if (!shouldReleaseToPager) {
+                            if (!shouldReleaseToParent) {
                                 val (clampedX, clampedY) = clampOffsets(offsetX + panChange.x, offsetY + panChange.y, s)
                                 offsetX = clampedX
                                 offsetY = clampedY
@@ -199,10 +213,22 @@ fun ZoomableMangaPage(
             },
         contentAlignment = Alignment.Center
     ) {
-        SubcomposeAsyncImage(
+        AsyncImage(
             model = request,
             contentDescription = "Page ${page.index}",
             contentScale = if (webtoonMode) ContentScale.FillWidth else ContentScale.Fit,
+            onState = { state ->
+                imageState = state
+                if (inVerticalList && state is AsyncImagePainter.State.Success) {
+                    val intrinsic = state.painter.intrinsicSize
+                    if (intrinsic.width > 0f && intrinsic.height > 0f && page.width <= 0) {
+                        val measured = (intrinsic.width / intrinsic.height).coerceIn(0.25f, 3.0f)
+                        if (abs(measured - resolvedRatio) > 0.03f) {
+                            resolvedRatio = measured
+                        }
+                    }
+                }
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -210,52 +236,39 @@ fun ZoomableMangaPage(
                     scaleY = scaleAnim.value
                     translationX = offsetX
                     translationY = offsetY
-                },
-            loading = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Transparent),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CircularProgressIndicator(color = fluent.accent, strokeWidth = 2.5.dp)
-                        Text(
-                            text = "Page ${page.index}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = fluent.textSecondary
-                        )
-                    }
                 }
-            },
-            error = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
+        )
+
+        if (imageState is AsyncImagePainter.State.Loading || imageState is AsyncImagePainter.State.Empty) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CircularProgressIndicator(color = fluent.accent, strokeWidth = 2.5.dp)
+                Text(
+                    text = "Page ${page.index}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = fluent.textSecondary
+                )
+            }
+        } else if (imageState is AsyncImagePainter.State.Error) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Failed to load page ${page.index}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = fluent.textSecondary
+                )
+                OutlinedButton(
+                    onClick = { retryNonce++ },
+                    shape = RoundedCornerShape(10.dp)
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "Failed to load page ${page.index}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = fluent.textSecondary
-                        )
-                        OutlinedButton(
-                            onClick = { retryNonce++ },
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Retry")
-                        }
-                    }
+                    Text("Retry")
                 }
             }
-        )
+        }
     }
 }

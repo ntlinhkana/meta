@@ -9,28 +9,40 @@ import com.maxwai.nclientv3.core.model.Page
 import java.io.File
 
 object ReaderImageRequestFactory {
+    const val MAX_TEXTURE_WIDTH_PX: Int = 2048
+    const val MAX_TEXTURE_HEIGHT_PX: Int = 3840
 
     fun cacheKeyFor(galleryId: Int, page: Page): String {
         val src = page.localPath ?: page.imageUrl
         return "meta_reader_${galleryId}_${page.index}_${src.hashCode()}"
     }
 
+    fun resolveBoundedSize(
+        maxWidthPx: Int = MAX_TEXTURE_WIDTH_PX,
+        maxHeightPx: Int = MAX_TEXTURE_HEIGHT_PX
+    ): Pair<Int, Int> {
+        return maxWidthPx.coerceIn(256, MAX_TEXTURE_WIDTH_PX) to
+            maxHeightPx.coerceIn(256, MAX_TEXTURE_HEIGHT_PX)
+    }
+
     fun buildRequest(
         context: Context,
         galleryId: Int,
         page: Page,
-        maxWidthPx: Int = 1800,
-        maxHeightPx: Int = 2800
+        maxWidthPx: Int = MAX_TEXTURE_WIDTH_PX,
+        maxHeightPx: Int = MAX_TEXTURE_HEIGHT_PX,
+        bypassMemoryCache: Boolean = false
     ): ImageRequest {
         val data: Any = page.localPath?.let(::File) ?: page.imageUrl
         val key = cacheKeyFor(galleryId, page)
+        val (boundedW, boundedH) = resolveBoundedSize(maxWidthPx, maxHeightPx)
         return ImageRequest.Builder(context)
             .data(data)
             .memoryCacheKey(key)
             .diskCacheKey(key)
-            .memoryCachePolicy(CachePolicy.ENABLED)
+            .memoryCachePolicy(if (bypassMemoryCache) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
-            .size(maxWidthPx, maxHeightPx)
+            .size(boundedW, boundedH)
             .precision(Precision.INEXACT)
             .build()
     }
