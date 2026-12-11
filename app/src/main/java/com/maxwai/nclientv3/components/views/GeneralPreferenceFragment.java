@@ -547,16 +547,17 @@ public class GeneralPreferenceFragment extends PreferenceFragmentCompat {
         }
 
         {
-            Preference themeSelect = Objects.requireNonNull(findPreference(getString(R.string.preference_key_theme_select)));
+            ListPreference themeSelect = Objects.requireNonNull(findPreference(getString(R.string.preference_key_theme_select)));
+            themeSelect.setValue(ThemeHelper.getEffectiveThemeValue(act));
             themeSelect.setOnPreferenceChangeListener((preference, newValue) -> {
                 String newTheme = (String) newValue;
                 String[] availableThemes = getResources().getStringArray(R.array.theme_data);
-                assert availableThemes.length == 3;
-                if (Arrays.stream(availableThemes).noneMatch(newTheme::equals)) {
+                if (availableThemes.length < 3 || Arrays.stream(availableThemes).noneMatch(newTheme::equals)) {
                     return false;
                 }
+                themeSelect.setValue(newTheme);
                 ThemeHelper.applyThemeSwitch(act, newTheme);
-                return true;
+                return false;
             });
         }
         {

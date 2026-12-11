@@ -58,6 +58,7 @@ import com.maxwai.nclientv3.components.fragments.FavoriteTabFragment;
 import com.maxwai.nclientv3.components.fragments.HomeTabFragment;
 import com.maxwai.nclientv3.components.fragments.SettingsTabFragment;
 import com.maxwai.nclientv3.components.viewmodel.MainHostViewModel;
+import com.maxwai.nclientv3.components.viewmodel.MainSubScreenViewModel;
 import com.maxwai.nclientv3.components.views.MetaBottomNavController;
 import com.maxwai.nclientv3.components.views.PageSwitcher;
 import com.maxwai.nclientv3.components.widgets.CustomGridLayoutManager;
@@ -90,6 +91,7 @@ public class MainActivity extends BaseActivity {
     private boolean isHostMode = false;
     private boolean recreatedForTheme = false;
     private MainHostViewModel hostViewModel;
+    private MainSubScreenViewModel subScreenViewModel;
     private MetaBottomNavController bottomNavController;
     private int idOpenedGallery = -1;
 
@@ -405,9 +407,38 @@ public class MainActivity extends BaseActivity {
 
     private void setupSubScreenMode(@NonNull Intent intent) {
         setContentView(R.layout.activity_main);
+        subScreenViewModel = new ViewModelProvider(this).get(MainSubScreenViewModel.class);
         activeSort = Global.getSortType();
         selectStartMode(intent, getPackageName());
         LogUtility.d("Main sub-screen started with mode " + modeType);
+
+        boolean restoringCached = modeType != ModeType.ID && subScreenViewModel.isLoaded();
+        if (restoringCached) {
+            if (subScreenViewModel.getSortType() != null) {
+                activeSort = subScreenViewModel.getSortType();
+            }
+            currentSearchQuery = subScreenViewModel.getSearchQuery();
+            currentSearchTags.clear();
+            currentSearchTags.addAll(subScreenViewModel.getSearchTags());
+            currentSearchRanges = subScreenViewModel.getSearchRanges();
+            if (inspector != null) {
+                if (modeType == ModeType.SEARCH || modeType == ModeType.TAG) {
+                    inspector.setSortType(activeSort);
+                }
+                inspector.setPage(subScreenViewModel.getPage());
+            }
+        } else {
+            if (inspector != null && inspector.getSortType() != null) {
+                activeSort = inspector.getSortType();
+            }
+            subScreenViewModel.setSortType(activeSort);
+            subScreenViewModel.setSearchContext(
+                currentSearchQuery,
+                currentSearchTags,
+                currentSearchRanges,
+                inspector != null ? inspector.getTag() : null
+            );
+        }
 
         masterLayout = findViewById(R.id.master_layout);
         toolbar = findViewById(R.id.toolbar);
@@ -439,7 +470,8 @@ public class MainActivity extends BaseActivity {
                 androidx.constraintlayout.widget.ConstraintLayout.LayoutParams lp =
                     (androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) pageSwitcher.getLayoutParams();
                 lp.bottomMargin = ThemeHelper.dp(this, 14);
-                lp.setMarginEnd(ThemeHelper.dp(this, enableRefineSearch ? 76 : 12));
+                lp.setMarginStart(ThemeHelper.dp(this, 10));
+                lp.setMarginEnd(ThemeHelper.dp(this, enableRefineSearch ? 74 : 12));
                 pageSwitcher.setLayoutParams(lp);
             }
             pageSwitcher.setOnVisibilityChangedListener(() ->
@@ -454,9 +486,128 @@ public class MainActivity extends BaseActivity {
         refresher.setOnRefreshListener(this::refreshSubFeed);
         setSubActivityTitle();
 
-        if (inspector != null) {
-            inspector.start();
+        if (restoringCached) {
+            restoreSubFeedFromMemory();
+        } else if (inspector != null) {
+            if (modeType == ModeType.ID) {
+                inspector.start();
+            } else {
+                startSubRequest(inspector, true, Math.max(1, inspector.getPage()));
+            }
         }
+    }
+
+    private void restoreSubFeedFromMemory() {
+        List<GenericGallery> cached = subScreenViewModel.getGalleries();
+        adapter.restartDataset(cached);
+        showPageSwitcher(subScreenViewModel.getPage(), subScreenViewModel.getPageCount());
+        if (refresher != null) refresher.setRefreshing(false);
+        inspecting = false;
+        int savedPos = subScreenViewModel.getScrollPosition();
+        int savedOffset = subScreenViewModel.getScrollOffset();
+        if (savedPos > 0) {
+            recycler.post(() -> {
+                if (recycler != null && recycler.getLayoutManager() instanceof CustomGridLayoutManager) {
+                    ((CustomGridLayoutManager) recycler.getLayoutManager()).scrollToPositionWithOffset(savedPos, savedOffset);
+                }
+            });
+        }
+        TextView activeChip = sortChipViews.get(activeSort);
+        if (activeChip != null) FluentMotion.scrollChipIntoCenter(sortStrip, activeChip);
+    }
+
+    private void saveSubScrollPosition() {
+        if (isHostMode || recycler == null || subScreenViewModel == null) return;
+        if (recycler.getLayoutManager() instanceof CustomGridLayoutManager) {
+            CustomGridLayoutManager lm = (CustomGridLayoutManager) recycler.getLayoutManager();
+            int pos = lm.findFirstVisibleItemPosition();
+            View first = lm.findViewByPosition(pos);
+            int offset = first == null ? 0 : first.getTop();
+            if (pos != RecyclerView.NO_POSITION) {
+                subScreenViewModel.saveScroll(pos, offset);
+            }
+        }
+    }
+
+    private void startSubRequest(@NonNull InspectorV3 source, boolean reset, int targetPage) {
+        if (inspector != null) {
+            inspector.cancel();
+        }
+        final int requestGen = subScreenViewModel.nextRequestGeneration();
+        InspectorV3 next = source.cloneInspector(this, createSubInspectorResponse(requestGen, reset, targetPage));
+        if (modeType == ModeType.SEARCH || modeType == ModeType.TAG) {
+            next.setSortType(activeSort);
+        }
+        next.setPage(Math.max(1, targetPage));
+        inspector = next;
+        inspector.start();
+    }
+
+    private InspectorV3.InspectorResponse createSubInspectorResponse(int requestGen, boolean reset, int requestedPage) {
+        return new InspectorV3.DefaultInspectorResponse() {
+            @Override
+            public void onStart() {
+                if (subScreenViewModel == null || requestGen != subScreenViewModel.getRequestGeneration()) return;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || requestGen != subScreenViewModel.getRequestGeneration()) return;
+                    if (refresher != null) refresher.setRefreshing(true);
+                    hideError();
+                });
+            }
+
+            @Override
+            public void onSuccess(List<GenericGallery> galleries) {
+                super.onSuccess(galleries);
+                if (subScreenViewModel == null || requestGen != subScreenViewModel.getRequestGeneration()) return;
+                int totalPages = inspector != null ? Math.max(1, inspector.getPageCount()) : Math.max(1, requestedPage);
+                if (reset) {
+                    subScreenViewModel.setFeed(galleries, activeSort, requestedPage, totalPages);
+                } else {
+                    subScreenViewModel.appendGalleries(galleries, requestedPage, totalPages);
+                }
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || requestGen != subScreenViewModel.getRequestGeneration()) return;
+                    if (adapter != null) adapter.resetStatuses();
+                    if (reset) {
+                        adapter.restartDataset(galleries);
+                        showPageSwitcher(requestedPage, totalPages);
+                        if (recycler != null) recycler.smoothScrollToPosition(0);
+                    } else {
+                        adapter.addGalleries(galleries);
+                        showPageSwitcher(requestedPage, totalPages);
+                    }
+                    if (galleries.isEmpty()) {
+                        showError(R.string.no_entry_found, null);
+                    }
+                });
+            }
+
+            @Override
+            public void onFailure(Exception e) {
+                super.onFailure(e);
+                if (subScreenViewModel == null || requestGen != subScreenViewModel.getRequestGeneration()) return;
+                if (ThemeHelper.isThemeRecreationWindowActive()) return;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || isChangingConfigurations()) return;
+                    if (requestGen != subScreenViewModel.getRequestGeneration()) return;
+                    showError(R.string.unable_to_connect_to_the_site, v -> {
+                        if (inspector != null) {
+                            startSubRequest(inspector, reset, requestedPage);
+                        }
+                    });
+                });
+            }
+
+            @Override
+            public void onEnd() {
+                if (subScreenViewModel == null || requestGen != subScreenViewModel.getRequestGeneration()) return;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || requestGen != subScreenViewModel.getRequestGeneration()) return;
+                    if (refresher != null) refresher.setRefreshing(false);
+                    inspecting = false;
+                });
+            }
+        };
     }
 
     private void setupSubRefineSearchUi(boolean enabled) {
@@ -570,11 +721,11 @@ public class MainActivity extends BaseActivity {
             chip.setOnClickListener(v -> {
                 if (sort == activeSort || inspector == null) return;
                 activeSort = sort;
+                if (subScreenViewModel != null) {
+                    subScreenViewModel.setSortType(sort);
+                }
                 updateSubSortChipStyles(true);
-                inspector = inspector.cloneInspector(this, resetDataset);
-                inspector.setPage(1);
-                inspector.setSortType(sort);
-                inspector.start();
+                startSubRequest(inspector, true, 1);
             });
             sortChipContainer.addView(chip);
             sortChipViews.put(sort, chip);
@@ -633,9 +784,8 @@ public class MainActivity extends BaseActivity {
                 if (manager == null) return;
                 if (!pageSwitcher.lastPageReached() && lastGalleryReached(manager)) {
                     inspecting = true;
-                    inspector = inspector.cloneInspector(MainActivity.this, addDataset);
-                    inspector.setPage(inspector.getPage() + 1);
-                    inspector.start();
+                    int nextPage = (subScreenViewModel != null ? subScreenViewModel.getPage() : inspector.getPage()) + 1;
+                    startSubRequest(inspector, false, nextPage);
                 }
             }
         });
@@ -647,9 +797,7 @@ public class MainActivity extends BaseActivity {
             @Override
             public void pageChanged() {
                 if (inspector == null) return;
-                inspector = inspector.cloneInspector(MainActivity.this, resetDataset);
-                inspector.setPage(pageSwitcher.getActualPage());
-                inspector.start();
+                startSubRequest(inspector, true, pageSwitcher.getActualPage());
             }
         });
     }
@@ -659,9 +807,10 @@ public class MainActivity extends BaseActivity {
             refresher.setRefreshing(false);
             return;
         }
-        inspector = inspector.cloneInspector(this, resetDataset);
-        if (Global.isInfiniteScrollMain()) inspector.setPage(1);
-        inspector.start();
+        int targetPage = Global.isInfiniteScrollMain()
+            ? 1
+            : (subScreenViewModel != null ? subScreenViewModel.getPage() : Math.max(1, inspector.getPage()));
+        startSubRequest(inspector, true, targetPage);
     }
 
     private void setSubActivityTitle() {
@@ -904,10 +1053,34 @@ public class MainActivity extends BaseActivity {
 
     public void showPageSwitcher(final int actualPage, final int totalPage) {
         if (pageSwitcher == null) return;
-        pageSwitcher.setPages(totalPage, actualPage);
-        if (Global.isInfiniteScrollMain()) {
-            runOnUiThread(() -> pageSwitcher.setVisibility(View.GONE));
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || pageSwitcher == null) return;
+            pageSwitcher.syncPages(totalPage, actualPage);
+            if (!PageSwitcher.shouldShow(totalPage, Global.isInfiniteScrollMain())) {
+                pageSwitcher.setVisibility(View.GONE);
+            }
+            ThemeHelper.updateFeedBottomPadding(recycler, pageSwitcher, false);
+        });
+    }
+
+    @Override
+    protected void onPause() {
+        saveSubScrollPosition();
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (!isHostMode) {
+            saveSubScrollPosition();
+            if (inspector != null) {
+                inspector.cancel();
+            }
+            if (subScreenViewModel != null) {
+                subScreenViewModel.invalidateRequests();
+            }
         }
+        super.onDestroy();
     }
 
     @SuppressLint("NotifyDataSetChanged")
@@ -996,6 +1169,13 @@ public class MainActivity extends BaseActivity {
         if (isHostMode) return super.onOptionsItemSelected(item);
         int id = item.getItemId();
         if (id == R.id.meta_action_theme) {
+            saveSubScrollPosition();
+            if (inspector != null) {
+                inspector.cancel();
+            }
+            if (subScreenViewModel != null) {
+                subScreenViewModel.invalidateRequests();
+            }
             ThemeHelper.toggleDarkLightMode(this);
             return true;
         } else if (id == R.id.meta_action_refresh) {
@@ -1079,10 +1259,20 @@ public class MainActivity extends BaseActivity {
         @Override
         public void onFailure(Exception e) {
             super.onFailure(e);
-            showError(R.string.unable_to_connect_to_the_site, v -> {
-                if (inspector == null) return;
-                inspector = inspector.cloneInspector(MainActivity.this, inspector.getResponse());
-                inspector.start();
+            if (ThemeHelper.isThemeRecreationWindowActive() || isFinishing() || isDestroyed() || isChangingConfigurations()) {
+                return;
+            }
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || isChangingConfigurations()) return;
+                showError(R.string.unable_to_connect_to_the_site, v -> {
+                    if (inspector == null) return;
+                    if (modeType == ModeType.ID) {
+                        inspector = inspector.cloneInspector(MainActivity.this, inspector.getResponse());
+                        inspector.start();
+                    } else if (subScreenViewModel != null) {
+                        startSubRequest(inspector, true, subScreenViewModel.getPage());
+                    }
+                });
             });
         }
 

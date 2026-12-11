@@ -462,8 +462,8 @@ public class HomeTabFragment extends Fragment {
     }
 
     private void showPageSwitcher(int actualPage, int totalPage) {
-        pageSwitcher.setPages(totalPage, actualPage);
-        if (Global.isInfiniteScrollMain()) {
+        pageSwitcher.syncPages(totalPage, actualPage);
+        if (!PageSwitcher.shouldShow(totalPage, Global.isInfiniteScrollMain())) {
             pageSwitcher.setVisibility(View.GONE);
         }
         ThemeHelper.updateFeedBottomPadding(recycler, pageSwitcher, true);

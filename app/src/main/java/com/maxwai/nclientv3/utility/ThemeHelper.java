@@ -23,18 +23,53 @@ import androidx.core.graphics.drawable.DrawableCompat;
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.components.activities.CrashApplication;
 
-/**
- * Fluent UI + Android 12+ Monet theme utilities: semantic attribute lookup,
- * single-recreation Dark/Light/OLED switching without double-recreate glitches,
- * and Monet-harmonized gradient drawables for focal controls.
- */
 public final class ThemeHelper {
     private static final String PREF_LAST_DARK_THEME = "meta_last_dark_theme";
-    private static final long THEME_RECREATION_WINDOW_MS = 2000L;
+    private static final long THEME_RECREATION_WINDOW_MS = 2500L;
 
     private static volatile long themeRecreationUntilMs = 0L;
 
+    public enum ThemeSwitchAction {
+        NONE,
+        APPLY_NIGHT_MODE,
+        MANUAL_RECREATE
+    }
+
     private ThemeHelper() {
+    }
+
+    @NonNull
+    public static ThemeSwitchAction resolveSwitchAction(
+        boolean renderedDark,
+        boolean targetDark,
+        boolean wasBlackOverlay,
+        boolean targetBlackOverlay
+    ) {
+        if (renderedDark != targetDark) {
+            return ThemeSwitchAction.APPLY_NIGHT_MODE;
+        }
+        if (wasBlackOverlay != targetBlackOverlay) {
+            return ThemeSwitchAction.MANUAL_RECREATE;
+        }
+        return ThemeSwitchAction.NONE;
+    }
+
+    @NonNull
+    public static String resolveToggleTarget(
+        boolean renderedDark,
+        boolean renderedBlackOverlay,
+        @Nullable String lastDarkTheme,
+        @NonNull String lightVal,
+        @NonNull String darkVal,
+        @NonNull String blackVal
+    ) {
+        if (renderedDark) {
+            return lightVal;
+        }
+        if (blackVal.equals(lastDarkTheme)) {
+            return blackVal;
+        }
+        return darkVal;
     }
 
     public static boolean needsManualRecreate(
@@ -43,7 +78,7 @@ public final class ThemeHelper {
         boolean wasBlack,
         boolean willBeBlack
     ) {
-        return wasDark == willBeDark && wasBlack != willBeBlack;
+        return resolveSwitchAction(wasDark, willBeDark, wasBlack, willBeBlack) == ThemeSwitchAction.MANUAL_RECREATE;
     }
 
     public static void markThemeRecreationWindow() {
@@ -78,7 +113,46 @@ public final class ThemeHelper {
 
     public static boolean isOledBlackEnabled(@NonNull Context context) {
         SharedPreferences prefs = context.getSharedPreferences("Settings", Context.MODE_PRIVATE);
-        return prefs.getBoolean(context.getString(R.string.preference_key_black_theme), false);
+        String themeKey = context.getString(R.string.preference_key_theme_select);
+        String[] available = context.getResources().getStringArray(R.array.theme_data);
+        boolean blackFlag = prefs.getBoolean(context.getString(R.string.preference_key_black_theme), false);
+        if (!blackFlag) return false;
+        if (available.length >= 3) {
+            String savedTheme = prefs.getString(themeKey, "");
+            if (available[0].equals(savedTheme)) return false;
+        }
+        return isDarkThemeActive(context);
+    }
+
+    @NonNull
+    public static String getEffectiveThemeValue(@NonNull Context context) {
+        String[] available = context.getResources().getStringArray(R.array.theme_data);
+        String lightVal = available[0];
+        String darkVal = available[1];
+        String blackVal = available[2];
+        if (!isDarkThemeActive(context)) {
+            return lightVal;
+        }
+        return isOledBlackEnabled(context) ? blackVal : darkVal;
+    }
+
+    public static void syncStartupTheme(@NonNull Context context) {
+        SharedPreferences prefs = context.getSharedPreferences("Settings", Context.MODE_PRIVATE);
+        String themeKey = context.getString(R.string.preference_key_theme_select);
+        if (!prefs.contains(themeKey)) {
+            return;
+        }
+        String[] available = context.getResources().getStringArray(R.array.theme_data);
+        String savedTheme = prefs.getString(themeKey, available[0]);
+        if (savedTheme == null || savedTheme.isEmpty()) {
+            return;
+        }
+        boolean isBlack = available.length >= 3 && available[2].equals(savedTheme);
+        String blackKey = context.getString(R.string.preference_key_black_theme);
+        if (prefs.getBoolean(blackKey, false) != isBlack) {
+            prefs.edit().putBoolean(blackKey, isBlack).apply();
+        }
+        applyNightMode(context, savedTheme);
     }
 
     public static void tintWithMetaIcon(@NonNull Context context, @Nullable Drawable drawable) {
@@ -87,9 +161,6 @@ public final class ThemeHelper {
         DrawableCompat.setTint(drawable.mutate(), color);
     }
 
-    /**
-     * Toggles between Light and Dark (restoring True OLED Black if the user had OLED Black selected).
-     */
     public static void toggleDarkLightMode(@NonNull Activity activity) {
         SharedPreferences prefs = activity.getSharedPreferences("Settings", Context.MODE_PRIVATE);
         String[] themes = activity.getResources().getStringArray(R.array.theme_data);
@@ -97,55 +168,46 @@ public final class ThemeHelper {
         String darkVal = themes[1];
         String blackVal = themes[2];
 
-        String themeKey = activity.getString(R.string.preference_key_theme_select);
-        String current = prefs.getString(themeKey, isDarkThemeActive(activity) ? darkVal : lightVal);
-        boolean currentlyDark = !lightVal.equals(current)
-            && (isDarkThemeActive(activity) || blackVal.equals(current) || darkVal.equals(current));
-
-        String targetTheme;
-        if (currentlyDark) {
-            prefs.edit().putString(PREF_LAST_DARK_THEME, blackVal.equals(current) ? blackVal : darkVal).apply();
-            targetTheme = lightVal;
-        } else {
-            targetTheme = prefs.getString(PREF_LAST_DARK_THEME, darkVal);
-            if (!darkVal.equals(targetTheme) && !blackVal.equals(targetTheme)) {
-                targetTheme = darkVal;
-            }
+        boolean renderedDark = isDarkThemeActive(activity);
+        boolean renderedBlack = isOledBlackEnabled(activity);
+        if (renderedDark) {
+            prefs.edit().putString(PREF_LAST_DARK_THEME, renderedBlack ? blackVal : darkVal).commit();
         }
-
+        String lastDark = prefs.getString(PREF_LAST_DARK_THEME, darkVal);
+        String targetTheme = resolveToggleTarget(renderedDark, renderedBlack, lastDark, lightVal, darkVal, blackVal);
         applyThemeSwitch(activity, targetTheme);
     }
 
-    /**
-     * Commits the selected theme and triggers exactly ONE Activity recreation:
-     * delegates to Android's native night-mode recreation when Light <-> Dark changes,
-     * and calls Activity#recreate() ONLY when staying in night mode (Dark <-> True OLED Black).
-     */
     public static void applyThemeSwitch(@NonNull Activity activity, @NonNull String targetTheme) {
         String[] availableThemes = activity.getResources().getStringArray(R.array.theme_data);
         String lightVal = availableThemes[0];
+        String darkVal = availableThemes[1];
         String blackVal = availableThemes[2];
 
-        boolean wasDark = isDarkThemeActive(activity);
-        boolean wasBlack = isOledBlackEnabled(activity);
-        boolean willBeDark = !lightVal.equals(targetTheme);
-        boolean willBeBlack = blackVal.equals(targetTheme);
+        boolean renderedDark = isDarkThemeActive(activity);
+        boolean renderedBlack = isOledBlackEnabled(activity);
+        boolean targetDark = !lightVal.equals(targetTheme);
+        boolean targetBlack = blackVal.equals(targetTheme);
 
         SharedPreferences prefs = activity.getSharedPreferences("Settings", Context.MODE_PRIVATE);
-        prefs.edit()
+        SharedPreferences.Editor editor = prefs.edit()
             .putString(activity.getString(R.string.preference_key_theme_select), targetTheme)
-            .putBoolean(activity.getString(R.string.preference_key_black_theme), willBeBlack)
-            .commit();
+            .putBoolean(activity.getString(R.string.preference_key_black_theme), targetBlack);
+        if (targetDark) {
+            editor.putString(PREF_LAST_DARK_THEME, targetBlack ? blackVal : darkVal);
+        }
+        editor.commit();
 
-        if (wasDark == willBeDark && wasBlack == willBeBlack) {
+        ThemeSwitchAction action = resolveSwitchAction(renderedDark, targetDark, renderedBlack, targetBlack);
+        if (action == ThemeSwitchAction.NONE) {
             return;
         }
 
         markThemeRecreationWindow();
 
-        if (wasDark != willBeDark) {
+        if (action == ThemeSwitchAction.APPLY_NIGHT_MODE) {
             applyNightMode(activity, targetTheme);
-        } else if (needsManualRecreate(wasDark, willBeDark, wasBlack, willBeBlack)) {
+        } else {
             activity.recreate();
         }
     }
@@ -165,10 +227,6 @@ public final class ThemeHelper {
         }
     }
 
-    /**
-     * Creates a Monet-harmonized diagonal gradient drawable (primary -> tertiary/blended accent)
-     * with a crisp 1dp translucent highlight stroke for focal controls (center Random & floating Search).
-     */
     @NonNull
     public static GradientDrawable createMonetGradientDrawable(
         @NonNull Context context,
@@ -207,11 +265,6 @@ public final class ThemeHelper {
         return Math.round(dp * context.getResources().getDisplayMetrics().density);
     }
 
-    /**
-     * Tightly computes RecyclerView bottom padding from the exact overlapping bottom chrome
-     * (bottom nav bar + PageSwitcher when visible) plus a small breathing margin, eliminating
-     * dead blank space at the end of gallery feeds.
-     */
     public static void updateFeedBottomPadding(
         @Nullable androidx.recyclerview.widget.RecyclerView recycler,
         @Nullable View pageSwitcher,
@@ -222,9 +275,9 @@ public final class ThemeHelper {
         boolean switcherVisible = pageSwitcher != null && pageSwitcher.getVisibility() == View.VISIBLE;
         int bottomDp;
         if (hasBottomBar) {
-            bottomDp = switcherVisible ? 124 : 72;
+            bottomDp = switcherVisible ? 136 : 78;
         } else {
-            bottomDp = switcherVisible ? 68 : 16;
+            bottomDp = switcherVisible ? 80 : 20;
         }
         recycler.setPadding(
             recycler.getPaddingLeft(),

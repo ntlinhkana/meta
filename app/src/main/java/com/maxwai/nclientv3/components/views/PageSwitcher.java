@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Looper;
 import android.util.AttributeSet;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -42,12 +43,16 @@ public class PageSwitcher extends CardView {
     public PageSwitcher(@NonNull Context context, @Nullable AttributeSet attrs) {
         super(context, attrs);
         init(context);
-        setPages(0, 0);
+        syncPages(0, 0);
     }
 
     public PageSwitcher(@NonNull Context context, @Nullable AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr);
         init(context);
+    }
+
+    public static boolean shouldShow(int totalPage, boolean infiniteScroll) {
+        return totalPage > 1 && !infiniteScroll;
     }
 
     public void setChanger(@Nullable PageChanger changer) {
@@ -67,14 +72,26 @@ public class PageSwitcher extends CardView {
         }
     }
 
-    public void setPages(int totalPage, int actualPage) {
-        actualPage = Math.min(totalPage, Math.max(actualPage, 1));
-        boolean pageChanged = this.actualPage != actualPage;
-        if (this.totalPage == totalPage && !pageChanged) return;
-        this.totalPage = totalPage;
-        this.actualPage = actualPage;
-        if (pageChanged && changer != null) changer.pageChanged();
+    public void syncPages(int totalPage, int actualPage) {
+        int clampedTotal = Math.max(0, totalPage);
+        int clampedActual = clampedTotal <= 0 ? 0 : Math.min(clampedTotal, Math.max(actualPage, 1));
+        this.totalPage = clampedTotal;
+        this.actualPage = clampedActual;
         updateViews();
+    }
+
+    public void setPages(int totalPage, int actualPage) {
+        int clampedTotal = Math.max(0, totalPage);
+        int clampedActual = clampedTotal <= 0 ? 0 : Math.min(clampedTotal, Math.max(actualPage, 1));
+        int previousActual = this.actualPage;
+        boolean pageChanged = previousActual != clampedActual;
+        if (this.totalPage == clampedTotal && !pageChanged) return;
+        this.totalPage = clampedTotal;
+        this.actualPage = clampedActual;
+        updateViews();
+        if (previousActual > 0 && pageChanged && changer != null) {
+            changer.pageChanged();
+        }
     }
 
     public void setTotalPage(int totalPage) {
@@ -92,7 +109,9 @@ public class PageSwitcher extends CardView {
             applyButtonState(last, canNext);
             text.setText(String.format(Locale.US, "%d / %d", actualPage, totalPage));
         };
-        if (getContext() instanceof Activity) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            apply.run();
+        } else if (getContext() instanceof Activity) {
             ((Activity) getContext()).runOnUiThread(apply);
         } else {
             post(apply);
@@ -161,12 +180,22 @@ public class PageSwitcher extends CardView {
         return actualPage;
     }
 
+    public int getTotalPage() {
+        return totalPage;
+    }
+
     public void setActualPage(int actualPage) {
-        setPages(totalPage, actualPage);
+        int clamped = totalPage <= 0 ? Math.max(1, actualPage) : Math.min(totalPage, Math.max(actualPage, 1));
+        if (this.actualPage == clamped) return;
+        this.actualPage = clamped;
+        updateViews();
+        if (changer != null) {
+            changer.pageChanged();
+        }
     }
 
     public boolean lastPageReached() {
-        return actualPage == totalPage;
+        return totalPage > 0 && actualPage >= totalPage;
     }
 
     private void loadDialog() {

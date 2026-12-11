@@ -1,5 +1,6 @@
 package com.maxwai.nclientv3.api;
 
+import android.app.Activity;
 import android.content.Context;
 import android.os.Build;
 import android.os.Parcel;
@@ -22,6 +23,7 @@ import com.maxwai.nclientv3.api.local.LocalGallery;
 import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.utility.LogUtility;
+import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
 
 import org.json.JSONArray;
@@ -327,6 +329,24 @@ public class InspectorV3 extends Thread implements Parcelable {
         else return url.substring(0, url.lastIndexOf('=') + 1);
     }
 
+    public static boolean shouldSuppressFailure(
+        boolean cancelled,
+        boolean callCanceled,
+        boolean themeRecreating,
+        boolean activityEnding
+    ) {
+        return cancelled || callCanceled || themeRecreating || activityEnding;
+    }
+
+    private boolean isHostActivityEnding() {
+        Context ctx = context != null ? context.get() : null;
+        if (ctx instanceof Activity) {
+            Activity act = (Activity) ctx;
+            return act.isFinishing() || act.isDestroyed() || act.isChangingConfigurations();
+        }
+        return false;
+    }
+
     public void cancel() {
         cancelled = true;
         okhttp3.Call call = activeCall;
@@ -349,7 +369,9 @@ public class InspectorV3 extends Thread implements Parcelable {
             jsonResponse = response.body().string();
             return response.code() == HttpURLConnection.HTTP_OK;
         } finally {
-            activeCall = null;
+            if (activeCall == call) {
+                activeCall = null;
+            }
         }
     }
 
@@ -380,13 +402,25 @@ public class InspectorV3 extends Thread implements Parcelable {
             createDocument();
             if (cancelled) return;
             parseDocument();
-            if (!cancelled && response != null) {
+            if (!cancelled && !isHostActivityEnding() && response != null) {
                 response.onSuccess(galleries);
             }
         } catch (Exception e) {
-            if (!cancelled && response != null) response.onFailure(e);
+            okhttp3.Call call = activeCall;
+            boolean callCanceled = call != null && call.isCanceled();
+            boolean suppress = shouldSuppressFailure(
+                cancelled,
+                callCanceled,
+                ThemeHelper.isThemeRecreationWindowActive(),
+                isHostActivityEnding()
+            );
+            if (!suppress && response != null) {
+                response.onFailure(e);
+            }
         }
-        if (!cancelled && response != null) response.onEnd();
+        if (!cancelled && !isHostActivityEnding() && response != null) {
+            response.onEnd();
+        }
         LogUtility.d("Finished download: " + url);
     }
 
@@ -414,12 +448,19 @@ public class InspectorV3 extends Thread implements Parcelable {
         if (v2.has("error")) return;
 
         if (!v2.has("title") && v2.has("id")) {
+            if (cancelled) return;
             int galleryId = v2.getInt("id");
             String detailUrl = Utility.getBaseUrl() + "api/v2/galleries/" + galleryId + "?include=related,favorite";
-            try (Response resp = Global.getClient(context.get()).newCall(new Request.Builder().url(detailUrl).build()).execute()) {
+            okhttp3.Call detailCall = Global.getClient(context.get()).newCall(new Request.Builder().url(detailUrl).build());
+            activeCall = detailCall;
+            try (Response resp = detailCall.execute()) {
                 String body = resp.body().string();
                 if (resp.code() != HttpURLConnection.HTTP_OK) return;
                 v2 = new JSONObject(body);
+            } finally {
+                if (activeCall == detailCall) {
+                    activeCall = null;
+                }
             }
         }
 

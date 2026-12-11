@@ -61,10 +61,7 @@ public class CrashApplication extends Application {
         TagV2.initSortByName(this);
         DownloadGalleryV2.loadDownloads(this);
         registerActivityLifecycleCallbacks(new CustomActivityLifecycleCallback());
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            String theme = preferences.getString(getString(R.string.preference_key_theme_select), "");
-            setDarkLightTheme(theme, this);
-        }
+        ThemeHelper.syncStartupTheme(this);
     }
 
     private void afterUpdateChecks(SharedPreferences preferences, String oldVersion) {

@@ -76,7 +76,8 @@ public abstract class GeneralActivity extends AppCompatActivity {
         boolean isBlack = preferences.getBoolean(getString(R.string.preference_key_black_theme), false);
         String themeVal = preferences.getString(getString(R.string.preference_key_theme_select), "");
         String[] available = getResources().getStringArray(R.array.theme_data);
-        if (isBlack && (available.length == 0 || !available[0].equals(themeVal))) {
+        boolean nightActive = com.maxwai.nclientv3.utility.ThemeHelper.isDarkThemeActive(this);
+        if (nightActive && isBlack && available.length >= 3 && available[2].equals(themeVal)) {
             theme.applyStyle(R.style.AppTheme_Black, true);
         }
         return theme;
