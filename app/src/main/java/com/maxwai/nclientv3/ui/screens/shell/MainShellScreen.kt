@@ -10,11 +10,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -33,6 +37,7 @@ import com.maxwai.nclientv3.ui.components.FloatingMonetActionButton
 import com.maxwai.nclientv3.ui.components.FluentBottomNavBar
 import com.maxwai.nclientv3.ui.components.MainShellTab
 import com.maxwai.nclientv3.ui.theme.LocalFluentColors
+import com.maxwai.nclientv3.ui.theme.LocalTabActive
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -60,6 +65,22 @@ fun MainShellScreen(
     val searchFabVisible by viewModel.searchFabVisible.collectAsState()
     val toastMsg by viewModel.toastMessage.collectAsState()
 
+    var savedTabName by rememberSaveable { mutableStateOf(activeTab.name) }
+    var favSearchOpen by rememberSaveable { mutableStateOf(false) }
+    var downSearchOpen by rememberSaveable { mutableStateOf(false) }
+    var settingsSearchOpen by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val restored = MainShellTab.entries.firstOrNull { it.name == savedTabName }
+        if (restored != null && restored != activeTab) {
+            viewModel.selectTab(restored)
+        }
+    }
+
+    LaunchedEffect(activeTab) {
+        savedTabName = activeTab.name
+    }
+
     val mountedTabs = remember {
         mutableStateMapOf<MainShellTab, Boolean>(MainShellTab.HOME to true)
     }
@@ -73,8 +94,18 @@ fun MainShellScreen(
         viewModel.consumeToast()
     }
 
-    BackHandler(enabled = downloadedState.selectionMode || activeTab != MainShellTab.HOME) {
+    val activeInlineSearchOpen = when (activeTab) {
+        MainShellTab.HOME -> false
+        MainShellTab.FAVORITE -> favSearchOpen
+        MainShellTab.DOWNLOADED -> downSearchOpen
+        MainShellTab.SETTINGS -> settingsSearchOpen
+    }
+
+    BackHandler(enabled = activeInlineSearchOpen || downloadedState.selectionMode || activeTab != MainShellTab.HOME) {
         when {
+            activeTab == MainShellTab.FAVORITE && favSearchOpen -> favSearchOpen = false
+            activeTab == MainShellTab.DOWNLOADED && downSearchOpen -> downSearchOpen = false
+            activeTab == MainShellTab.SETTINGS && settingsSearchOpen -> settingsSearchOpen = false
             downloadedState.selectionMode -> viewModel.clearDownloadedSelection()
             activeTab != MainShellTab.HOME -> viewModel.selectTab(MainShellTab.HOME)
         }
@@ -112,43 +143,59 @@ fun MainShellScreen(
                             }
                         }
                 }
-                Box(modifier = gatedModifier) {
-                    when (tab) {
-                        MainShellTab.HOME -> HomeTab(
-                            viewModel = viewModel,
-                            onOpenGallery = onOpenGallery
-                        )
-                        MainShellTab.FAVORITE -> FavoriteTab(
-                            viewModel = viewModel,
-                            onOpenGallery = onOpenGallery,
-                            onOpenRandomFavorite = onOpenRandomFavorite
-                        )
-                        MainShellTab.DOWNLOADED -> DownloadedTab(
-                            viewModel = viewModel,
-                            onOpenLocalGallery = onOpenLocalGallery,
-                            onOpenOriginalGallery = onOpenGalleryById
-                        )
-                        MainShellTab.SETTINGS -> SettingsTab(
-                            viewModel = viewModel,
-                            onOpenLogin = onOpenLogin,
-                            onOpenApiKey = onOpenApiKey,
-                            onOpenUserProfile = onOpenUserProfile,
-                            onOpenManageTags = onOpenManageTags,
-                            onOpenStatusViewer = onOpenStatusViewer,
-                            onOpenStatusManager = onOpenStatusManager,
-                            onOpenHistory = onOpenHistory,
-                            onOpenOnboarding = onOpenOnboarding
-                        )
+                CompositionLocalProvider(LocalTabActive provides isSelected) {
+                    Box(modifier = gatedModifier) {
+                        when (tab) {
+                            MainShellTab.HOME -> HomeTab(
+                                viewModel = viewModel,
+                                onOpenGallery = onOpenGallery
+                            )
+                            MainShellTab.FAVORITE -> FavoriteTab(
+                                viewModel = viewModel,
+                                searchOpen = favSearchOpen,
+                                onCloseSearch = { favSearchOpen = false },
+                                onOpenGallery = onOpenGallery,
+                                onOpenRandomFavorite = onOpenRandomFavorite
+                            )
+                            MainShellTab.DOWNLOADED -> DownloadedTab(
+                                viewModel = viewModel,
+                                isActiveTab = isSelected,
+                                searchOpen = downSearchOpen,
+                                onCloseSearch = { downSearchOpen = false },
+                                onOpenLocalGallery = onOpenLocalGallery,
+                                onOpenOriginalGallery = onOpenGalleryById
+                            )
+                            MainShellTab.SETTINGS -> SettingsTab(
+                                viewModel = viewModel,
+                                searchOpen = settingsSearchOpen,
+                                onCloseSearch = { settingsSearchOpen = false },
+                                onOpenLogin = onOpenLogin,
+                                onOpenApiKey = onOpenApiKey,
+                                onOpenUserProfile = onOpenUserProfile,
+                                onOpenManageTags = onOpenManageTags,
+                                onOpenStatusViewer = onOpenStatusViewer,
+                                onOpenStatusManager = onOpenStatusManager,
+                                onOpenHistory = onOpenHistory,
+                                onOpenOnboarding = onOpenOnboarding
+                            )
+                        }
                     }
                 }
             }
         }
 
         FloatingMonetActionButton(
-            visible = searchFabVisible && !downloadedState.selectionMode,
-            iconRes = R.drawable.ic_search,
-            contentDescription = "Search",
-            onClick = onOpenSearch,
+            visible = (searchFabVisible || activeInlineSearchOpen) && !downloadedState.selectionMode,
+            iconRes = if (activeInlineSearchOpen) R.drawable.ic_close else R.drawable.ic_search,
+            contentDescription = if (activeInlineSearchOpen) "Close search" else "Search",
+            onClick = {
+                when (activeTab) {
+                    MainShellTab.HOME -> onOpenSearch()
+                    MainShellTab.FAVORITE -> favSearchOpen = !favSearchOpen
+                    MainShellTab.DOWNLOADED -> downSearchOpen = !downSearchOpen
+                    MainShellTab.SETTINGS -> settingsSearchOpen = !settingsSearchOpen
+                }
+            },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .zIndex(2f)

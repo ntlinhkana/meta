@@ -1,6 +1,7 @@
 package com.maxwai.nclientv3
 
 import android.content.Intent
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -13,13 +14,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.WindowCompat
 import com.maxwai.nclientv3.core.policy.DeepLinkParser
 import com.maxwai.nclientv3.core.policy.DeepLinkTarget
 import com.maxwai.nclientv3.data.MetaContainer
 import com.maxwai.nclientv3.ui.navigation.MetaNavHost
 import com.maxwai.nclientv3.ui.screens.auth.CloudflareChallengeOverlay
 import com.maxwai.nclientv3.ui.theme.MetaTheme
+import com.maxwai.nclientv3.ui.theme.resolveRawFluentTokens
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -35,6 +39,14 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
 
         container = MetaContainer.get(this)
+        val startupTheme = container.settingsStore.current.themeMode
+        val startupCanvasArgb = resolveRawFluentTokens(this, startupTheme).canvas.toArgb()
+        window.setBackgroundDrawable(ColorDrawable(startupCanvasArgb))
+        val startupInsets = WindowCompat.getInsetsController(window, window.decorView)
+        val lightSystemBars = !startupTheme.isDark
+        startupInsets.isAppearanceLightStatusBars = lightSystemBars
+        startupInsets.isAppearanceLightNavigationBars = lightSystemBars
+
         handleIncomingIntent(intent)
 
         setContent {

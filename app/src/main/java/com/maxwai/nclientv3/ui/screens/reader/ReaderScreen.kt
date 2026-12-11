@@ -52,6 +52,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -105,7 +106,7 @@ fun ReaderScreen(
     var detail by remember(galleryId, localPath) { mutableStateOf<GalleryDetail?>(null) }
     var loading by remember(galleryId, localPath) { mutableStateOf(true) }
     var errorMessage by remember(galleryId, localPath) { mutableStateOf<String?>(null) }
-    var currentPageZero by remember(galleryId, startPageOneBased) {
+    var currentPageZero by rememberSaveable(galleryId, startPageOneBased) {
         mutableIntStateOf((startPageOneBased - 1).coerceAtLeast(0))
     }
     var bookmarkedPage by remember(galleryId) { mutableIntStateOf(0) }

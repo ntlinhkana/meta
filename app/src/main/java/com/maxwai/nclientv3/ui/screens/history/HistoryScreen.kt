@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,6 +31,7 @@ import com.maxwai.nclientv3.data.MetaContainer
 import com.maxwai.nclientv3.ui.components.ConfirmActionSheet
 import com.maxwai.nclientv3.ui.components.FluentEmptyState
 import com.maxwai.nclientv3.ui.components.FluentGalleryCard
+import com.maxwai.nclientv3.ui.components.FluentGridFastScroller
 import com.maxwai.nclientv3.ui.components.FluentIconButton
 import com.maxwai.nclientv3.ui.components.FluentTopBar
 import com.maxwai.nclientv3.ui.theme.LocalFluentColors
@@ -95,20 +97,31 @@ fun HistoryScreen(
                 )
             }
             else -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(items, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
-                        FluentGalleryCard(
-                            gallery = gallery,
-                            showTitles = settings.showTitles,
-                            onClick = { onOpenGallery(gallery) }
-                        )
+                val gridState = rememberLazyGridState()
+                Box(modifier = Modifier.weight(1f)) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(columns),
+                        state = gridState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(items, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                            FluentGalleryCard(
+                                gallery = gallery,
+                                showTitles = settings.showTitles,
+                                onClick = { onOpenGallery(gallery) }
+                            )
+                        }
                     }
+                    FluentGridFastScroller(
+                        gridState = gridState,
+                        itemCount = items.size,
+                        bottomPadding = 16.dp,
+                        bubbleLabelForIndex = { idx -> "#${idx + 1}" },
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                    )
                 }
             }
         }

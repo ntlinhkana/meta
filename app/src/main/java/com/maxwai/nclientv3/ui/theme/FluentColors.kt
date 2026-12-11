@@ -73,7 +73,7 @@ fun resolveRawFluentTokens(context: Context, mode: ThemeMode): FluentColorTokens
             danger = Color(0xFFD92D20),
             success = Color(0xFF12805C),
             warning = Color(0xFFB56B00),
-            navBarBg = Color(0xFAFFFFFF),
+            navBarBg = Color(0xFFFFFFFF),
             navBarStroke = Color(0x220F172A),
             themeMode = ThemeMode.LIGHT
         )
@@ -95,7 +95,7 @@ fun resolveRawFluentTokens(context: Context, mode: ThemeMode): FluentColorTokens
             danger = Color(0xFFFF6B6B),
             success = Color(0xFF34D399),
             warning = Color(0xFFFBBF24),
-            navBarBg = Color(0xFA1A1E25),
+            navBarBg = Color(0xFF1A1E25),
             navBarStroke = Color(0x24FFFFFF),
             themeMode = ThemeMode.DARK
         )
@@ -117,7 +117,7 @@ fun resolveRawFluentTokens(context: Context, mode: ThemeMode): FluentColorTokens
             danger = Color(0xFFFF6B6B),
             success = Color(0xFF34D399),
             warning = Color(0xFFFBBF24),
-            navBarBg = Color(0xFA08090C),
+            navBarBg = Color(0xFF08090C),
             navBarStroke = Color(0x28FFFFFF),
             themeMode = ThemeMode.AMOLED
         )
@@ -194,8 +194,10 @@ val LocalFluentColors = compositionLocalOf {
         danger = Color(0xFFFF6B6B),
         success = Color(0xFF34D399),
         warning = Color(0xFFFBBF24),
-        navBarBg = Color(0xFA1A1E25),
+        navBarBg = Color(0xFF1A1E25),
         navBarStroke = Color(0x24FFFFFF),
         themeMode = ThemeMode.DARK
     )
 }
+
+val LocalTabActive = compositionLocalOf { true }

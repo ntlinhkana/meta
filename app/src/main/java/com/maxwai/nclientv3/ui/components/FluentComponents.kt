@@ -71,6 +71,7 @@ import com.maxwai.nclientv3.R
 import com.maxwai.nclientv3.core.model.Language
 import com.maxwai.nclientv3.ui.theme.FluentColorTokens
 import com.maxwai.nclientv3.ui.theme.LocalFluentColors
+import com.maxwai.nclientv3.ui.theme.LocalTabActive
 
 fun Modifier.tactilePressScale(
     interactionSource: MutableInteractionSource,
@@ -415,7 +416,8 @@ fun FluentTopBar(
 fun MonetLottieAnimation(
     @RawRes rawRes: Int,
     modifier: Modifier = Modifier,
-    iterations: Int = LottieConstants.IterateForever
+    iterations: Int = LottieConstants.IterateForever,
+    isPlaying: Boolean = LocalTabActive.current
 ) {
     val fluent = LocalFluentColors.current
     val composition by rememberLottieComposition(LottieCompositionSpec.RawRes(rawRes))
@@ -433,6 +435,7 @@ fun MonetLottieAnimation(
     )
     LottieAnimation(
         composition = composition,
+        isPlaying = isPlaying,
         iterations = iterations,
         dynamicProperties = dynamicProperties,
         modifier = modifier

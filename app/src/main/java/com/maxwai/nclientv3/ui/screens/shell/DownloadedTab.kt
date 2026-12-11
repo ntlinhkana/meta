@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -45,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,6 +60,7 @@ import com.maxwai.nclientv3.core.policy.ScrollFabVisibilityController
 import com.maxwai.nclientv3.ui.components.ConfirmActionSheet
 import com.maxwai.nclientv3.ui.components.FluentEmptyState
 import com.maxwai.nclientv3.ui.components.FluentGalleryCard
+import com.maxwai.nclientv3.ui.components.FluentGridFastScroller
 import com.maxwai.nclientv3.ui.components.FluentIconButton
 import com.maxwai.nclientv3.ui.components.FluentTopBar
 import com.maxwai.nclientv3.ui.components.LocalSortAndFolderSheet
@@ -69,12 +72,19 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 @Composable
 fun DownloadedTab(
     viewModel: MainShellViewModel,
+    isActiveTab: Boolean,
+    searchOpen: Boolean,
+    onCloseSearch: () -> Unit,
     onOpenLocalGallery: (LocalGalleryItem) -> Unit,
     onOpenOriginalGallery: (Int) -> Unit
 ) {
     val fluent = LocalFluentColors.current
     val state by viewModel.downloadedState.collectAsState()
-    val activeDownloadsMap by viewModel.container.downloadRepository.downloads.collectAsState()
+    val activeDownloadsMap = if (isActiveTab) {
+        viewModel.container.downloadRepository.downloads.collectAsState().value
+    } else {
+        emptyMap()
+    }
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -90,11 +100,17 @@ fun DownloadedTab(
             .sortedBy { it.galleryId }
     }
 
-    var filterVisible by remember { mutableStateOf(false) }
     var filterText by remember { mutableStateOf(state.query) }
     var showSortSheet by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
+
+    LaunchedEffect(searchOpen) {
+        if (!searchOpen && filterText.isNotEmpty()) {
+            filterText = ""
+            viewModel.updateDownloadedQuery("")
+        }
+    }
 
     LaunchedEffect(filterText) {
         delay(140)
@@ -161,13 +177,13 @@ fun DownloadedTab(
                 subtitle = "${state.items.size} offline${if (activeDownloads.isNotEmpty()) " · ${activeDownloads.size} active" else ""}",
                 actions = {
                     FluentIconButton(
-                        iconRes = R.drawable.ic_filter_list,
-                        contentDescription = "Filter downloaded",
-                        onClick = { filterVisible = !filterVisible }
+                        iconRes = R.drawable.ic_sort,
+                        contentDescription = "Sort downloaded",
+                        onClick = { showSortSheet = true }
                     )
                     FluentIconButton(
-                        iconRes = R.drawable.ic_sort,
-                        contentDescription = "Sort and folder",
+                        iconRes = R.drawable.ic_folder,
+                        contentDescription = "Storage folder",
                         onClick = { showSortSheet = true }
                     )
                     FluentIconButton(
@@ -180,7 +196,7 @@ fun DownloadedTab(
         }
 
         AnimatedVisibility(
-            visible = filterVisible && !state.selectionMode,
+            visible = searchOpen && !state.selectionMode,
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically()
         ) {
@@ -190,6 +206,28 @@ fun DownloadedTab(
                 placeholder = { Text("Search downloaded title, artist, tag, #ID...") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                leadingIcon = {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_search),
+                        contentDescription = null,
+                        tint = fluent.accent
+                    )
+                },
+                trailingIcon = {
+                    FluentIconButton(
+                        iconRes = R.drawable.ic_close,
+                        contentDescription = "Clear or close search",
+                        onClick = {
+                            if (filterText.isNotEmpty()) {
+                                filterText = ""
+                            } else {
+                                onCloseSearch()
+                            }
+                        },
+                        size = 36.dp,
+                        iconSize = 18.dp
+                    )
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 4.dp)
@@ -212,54 +250,66 @@ fun DownloadedTab(
             }
             else -> {
                 val bottomPadding = rememberMainShellBottomPadding(extra = 8.dp)
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
-                    state = gridState,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(
-                        start = 12.dp,
-                        end = 12.dp,
-                        top = 4.dp,
-                        bottom = bottomPadding
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (activeDownloads.isNotEmpty()) {
-                        items(
-                            items = activeDownloads,
-                            key = { "active_${it.galleryId}" },
-                            span = { GridItemSpan(maxLineSpan) },
-                            contentType = { "active_download" }
-                        ) { active ->
-                            ActiveDownloadCompactCard(
-                                item = active,
-                                onOpenOriginal = { onOpenOriginalGallery(active.galleryId) },
-                                onTogglePause = { viewModel.container.downloadRepository.togglePause(active.galleryId) },
-                                onCancel = { viewModel.container.downloadRepository.cancel(active.galleryId) }
+                Box(modifier = Modifier.weight(1f)) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(columns),
+                        state = gridState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = 12.dp,
+                            end = 12.dp,
+                            top = 4.dp,
+                            bottom = bottomPadding
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (activeDownloads.isNotEmpty()) {
+                            items(
+                                items = activeDownloads,
+                                key = { "active_${it.galleryId}" },
+                                span = { GridItemSpan(maxLineSpan) },
+                                contentType = { "active_download" }
+                            ) { active ->
+                                ActiveDownloadCompactCard(
+                                    item = active,
+                                    onOpenOriginal = { onOpenOriginalGallery(active.galleryId) },
+                                    onTogglePause = { viewModel.container.downloadRepository.togglePause(active.galleryId) },
+                                    onCancel = { viewModel.container.downloadRepository.cancel(active.galleryId) }
+                                )
+                            }
+                        }
+
+                        items(state.items, key = { it.folderPath }, contentType = { "local_gallery_card" }) { localItem ->
+                            val isSelected = localItem.folderPath in state.selectedPaths
+                            FluentGalleryCard(
+                                gallery = localItem.toSummary(),
+                                showTitles = settings.showTitles,
+                                selectionMode = state.selectionMode,
+                                selected = isSelected,
+                                onClick = {
+                                    if (state.selectionMode) {
+                                        viewModel.toggleDownloadedSelection(localItem.folderPath)
+                                    } else {
+                                        onOpenLocalGallery(localItem)
+                                    }
+                                },
+                                onLongClick = {
+                                    viewModel.toggleDownloadedSelection(localItem.folderPath)
+                                }
                             )
                         }
                     }
-
-                    items(state.items, key = { it.folderPath }, contentType = { "local_gallery_card" }) { localItem ->
-                        val isSelected = localItem.folderPath in state.selectedPaths
-                        FluentGalleryCard(
-                            gallery = localItem.toSummary(),
-                            showTitles = settings.showTitles,
-                            selectionMode = state.selectionMode,
-                            selected = isSelected,
-                            onClick = {
-                                if (state.selectionMode) {
-                                    viewModel.toggleDownloadedSelection(localItem.folderPath)
-                                } else {
-                                    onOpenLocalGallery(localItem)
-                                }
-                            },
-                            onLongClick = {
-                                viewModel.toggleDownloadedSelection(localItem.folderPath)
-                            }
-                        )
-                    }
+                    FluentGridFastScroller(
+                        gridState = gridState,
+                        itemCount = state.items.size + activeDownloads.size,
+                        bottomPadding = bottomPadding,
+                        bubbleLabelForIndex = { idx ->
+                            val localIdx = (idx - activeDownloads.size).coerceAtLeast(0)
+                            state.items.getOrNull(localIdx)?.title?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
+                        },
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                    )
                 }
             }
         }

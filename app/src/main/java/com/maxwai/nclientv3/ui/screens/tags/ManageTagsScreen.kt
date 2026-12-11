@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,6 +60,7 @@ import com.maxwai.nclientv3.ui.components.FloatingMonetActionButton
 import com.maxwai.nclientv3.ui.components.FluentChip
 import com.maxwai.nclientv3.ui.components.FluentEmptyState
 import com.maxwai.nclientv3.ui.components.FluentIconButton
+import com.maxwai.nclientv3.ui.components.FluentListFastScroller
 import com.maxwai.nclientv3.ui.components.FluentSlider
 import com.maxwai.nclientv3.ui.components.FluentTopBar
 import com.maxwai.nclientv3.ui.theme.LocalFluentColors
@@ -271,88 +273,107 @@ fun ManageTagsScreen(
                     )
                 }
                 else -> {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(
-                            start = 14.dp,
-                            end = 14.dp,
-                            top = 6.dp,
-                            bottom = 96.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(tags.distinctBy { it.type.id to it.id }, key = { "${it.type.id}_${it.id}" }, contentType = { "tag_row" }) { tag ->
-                            val bg = when (tag.status) {
-                                TagStatus.ACCEPTED -> fluent.accentContainer
-                                TagStatus.AVOIDED -> fluent.danger.copy(alpha = 0.16f)
-                                TagStatus.DEFAULT -> fluent.surface
-                            }
-                            val border = when (tag.status) {
-                                TagStatus.ACCEPTED -> fluent.accent
-                                TagStatus.AVOIDED -> fluent.danger
-                                TagStatus.DEFAULT -> fluent.border
-                            }
-                            val statusLabel = when {
-                                selectedTab.scopeId == TagFilterPolicy.SCOPE_ONLINE -> "Online Blacklist"
-                                tag.status == TagStatus.ACCEPTED -> "+ Included"
-                                tag.status == TagStatus.AVOIDED -> "- Avoided"
-                                else -> "Tap to filter"
-                            }
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        scope.launch {
-                                            if (selectedTab.scopeId == TagFilterPolicy.SCOPE_ONLINE) {
-                                                val ok = runCatching {
-                                                    container.api.updateOnlineBlacklist(tag.id, add = false)
-                                                }.getOrDefault(false)
-                                                if (ok) {
-                                                    container.database.setOnlineTagBlacklisted(tag.id, false)
+                    val listState = rememberLazyListState()
+                    val uniqueTags = remember(tags) { tags.distinctBy { it.type.id to it.id } }
+                    Box(modifier = Modifier.weight(1f)) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 14.dp,
+                                end = 14.dp,
+                                top = 6.dp,
+                                bottom = 96.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(uniqueTags, key = { "${it.type.id}_${it.id}" }, contentType = { "tag_row" }) { tag ->
+                                val bg = when (tag.status) {
+                                    TagStatus.ACCEPTED -> fluent.accentContainer
+                                    TagStatus.AVOIDED -> fluent.danger.copy(alpha = 0.16f)
+                                    TagStatus.DEFAULT -> fluent.surface
+                                }
+                                val border = when (tag.status) {
+                                    TagStatus.ACCEPTED -> fluent.accent
+                                    TagStatus.AVOIDED -> fluent.danger
+                                    TagStatus.DEFAULT -> fluent.border
+                                }
+                                val statusLabel = when {
+                                    selectedTab.scopeId == TagFilterPolicy.SCOPE_ONLINE -> "Online Blacklist"
+                                    tag.status == TagStatus.ACCEPTED -> "+ Included"
+                                    tag.status == TagStatus.AVOIDED -> "- Avoided"
+                                    else -> "Tap to filter"
+                                }
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            scope.launch {
+                                                if (selectedTab.scopeId == TagFilterPolicy.SCOPE_ONLINE) {
+                                                    val ok = runCatching {
+                                                        container.api.updateOnlineBlacklist(tag.id, add = false)
+                                                    }.getOrDefault(false)
+                                                    if (ok) {
+                                                        container.database.setOnlineTagBlacklisted(tag.id, false)
+                                                        revision++
+                                                    }
+                                                } else {
+                                                    val next = tag.status.nextCycle()
+                                                    container.database.updateTagStatus(tag, next)
                                                     revision++
                                                 }
-                                            } else {
-                                                val next = tag.status.nextCycle()
-                                                container.database.updateTagStatus(tag, next)
-                                                revision++
                                             }
-                                        }
-                                    },
-                                shape = RoundedCornerShape(12.dp),
-                                color = bg,
-                                border = BorderStroke(1.dp, border)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                        },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = bg,
+                                    border = BorderStroke(1.dp, border)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = tag.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = fluent.textPrimary
+                                            )
+                                            Text(
+                                                text = "${tag.type.single} · ${tag.count} galleries",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = fluent.textSecondary
+                                            )
+                                        }
                                         Text(
-                                            text = tag.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = fluent.textPrimary
-                                        )
-                                        Text(
-                                            text = "${tag.type.single} · ${tag.count} galleries",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = fluent.textSecondary
+                                            text = statusLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = when (tag.status) {
+                                                TagStatus.ACCEPTED -> fluent.accent
+                                                TagStatus.AVOIDED -> fluent.danger
+                                                TagStatus.DEFAULT -> fluent.textTertiary
+                                            }
                                         )
                                     }
-                                    Text(
-                                        text = statusLabel,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = when (tag.status) {
-                                            TagStatus.ACCEPTED -> fluent.accent
-                                            TagStatus.AVOIDED -> fluent.danger
-                                            TagStatus.DEFAULT -> fluent.textTertiary
-                                        }
-                                    )
                                 }
                             }
                         }
+                        FluentListFastScroller(
+                            listState = listState,
+                            itemCount = uniqueTags.size,
+                            bottomPadding = 84.dp,
+                            bubbleLabelForIndex = { idx ->
+                                val t = uniqueTags.getOrNull(idx)
+                                if (sortByName) {
+                                    t?.name?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
+                                } else {
+                                    t?.let { "${it.count}" } ?: ""
+                                }
+                            },
+                            modifier = Modifier.align(Alignment.CenterEnd)
+                        )
                     }
                 }
             }

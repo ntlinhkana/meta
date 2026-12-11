@@ -102,10 +102,15 @@ fun FluentBottomNavBar(
                 .fillMaxWidth()
                 .height(FluentBottomBarRowHeight + navBarInset)
                 .align(Alignment.BottomCenter)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
-                val h = size.height
+                val h = size.height + 4.dp.toPx()
                 val centerX = w / 2f
                 val cradleHalf = 46.dp.toPx()
                 val cradleDepth = 22.dp.toPx()

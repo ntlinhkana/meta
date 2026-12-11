@@ -83,6 +83,7 @@ import com.maxwai.nclientv3.ui.components.BackupMigrationSheet
 import com.maxwai.nclientv3.ui.components.ConfirmActionSheet
 import com.maxwai.nclientv3.ui.components.FluentCard
 import com.maxwai.nclientv3.ui.components.FluentChip
+import com.maxwai.nclientv3.ui.components.FluentIconButton
 import com.maxwai.nclientv3.ui.components.FluentSlider
 import com.maxwai.nclientv3.ui.components.FluentSwitch
 import com.maxwai.nclientv3.ui.components.FluentTopBar
@@ -110,6 +111,8 @@ private val AppLocaleChoices = listOf(
 @Composable
 fun SettingsTab(
     viewModel: MainShellViewModel,
+    searchOpen: Boolean,
+    onCloseSearch: () -> Unit,
     onOpenLogin: () -> Unit,
     onOpenApiKey: () -> Unit,
     onOpenUserProfile: (Int, String, String) -> Unit,
@@ -135,6 +138,12 @@ fun SettingsTab(
 
     LaunchedEffect(Unit) {
         cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
+    }
+
+    LaunchedEffect(searchOpen) {
+        if (!searchOpen && searchQuery.isNotEmpty()) {
+            searchQuery = ""
+        }
     }
 
     val matchedSections: Set<String>? = remember(searchQuery) {
@@ -202,16 +211,44 @@ fun SettingsTab(
     ) {
         FluentTopBar(title = "Settings")
 
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = { Text("Search settings (theme, sort, backup, zoom...)") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 4.dp)
-        )
+        AnimatedVisibility(
+            visible = searchOpen,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search settings (theme, sort, backup, zoom...)") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                leadingIcon = {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_search),
+                        contentDescription = null,
+                        tint = fluent.accent
+                    )
+                },
+                trailingIcon = {
+                    FluentIconButton(
+                        iconRes = R.drawable.ic_close,
+                        contentDescription = "Clear or close search",
+                        onClick = {
+                            if (searchQuery.isNotEmpty()) {
+                                searchQuery = ""
+                            } else {
+                                onCloseSearch()
+                            }
+                        },
+                        size = 36.dp,
+                        iconSize = 18.dp
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+            )
+        }
 
         val bottomPadding = rememberMainShellBottomPadding(extra = 12.dp)
         LazyColumn(

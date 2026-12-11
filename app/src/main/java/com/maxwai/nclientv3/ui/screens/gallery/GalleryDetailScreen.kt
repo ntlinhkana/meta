@@ -50,6 +50,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -118,9 +119,9 @@ fun GalleryDetailScreen(
     val account by container.loginManager.accountState.collectAsState()
     val downloadsMap by container.downloadRepository.downloads.collectAsState()
 
-    var activeId by remember(initialGalleryId) { mutableIntStateOf(initialGalleryId) }
-    var activeLocalPath by remember(initialLocalPath) { mutableStateOf(initialLocalPath?.takeIf { it.isNotBlank() }) }
-    var forceOnline by remember { mutableStateOf(false) }
+    var activeId by rememberSaveable(initialGalleryId) { mutableIntStateOf(initialGalleryId) }
+    var activeLocalPath by rememberSaveable(initialLocalPath) { mutableStateOf(initialLocalPath?.takeIf { it.isNotBlank() }) }
+    var forceOnline by rememberSaveable { mutableStateOf(false) }
 
     var detail by remember { mutableStateOf<GalleryDetail?>(null) }
     var related by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }

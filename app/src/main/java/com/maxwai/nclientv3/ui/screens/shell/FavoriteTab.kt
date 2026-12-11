@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -39,6 +40,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.maxwai.nclientv3.R
 import com.maxwai.nclientv3.core.model.GallerySummary
@@ -49,6 +51,7 @@ import com.maxwai.nclientv3.ui.components.FavoriteSyncSheet
 import com.maxwai.nclientv3.ui.components.FluentCard
 import com.maxwai.nclientv3.ui.components.FluentEmptyState
 import com.maxwai.nclientv3.ui.components.FluentGalleryCard
+import com.maxwai.nclientv3.ui.components.FluentGridFastScroller
 import com.maxwai.nclientv3.ui.components.FluentIconButton
 import com.maxwai.nclientv3.ui.components.FluentTopBar
 import com.maxwai.nclientv3.ui.components.rememberMainShellBottomPadding
@@ -60,6 +63,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun FavoriteTab(
     viewModel: MainShellViewModel,
+    searchOpen: Boolean,
+    onCloseSearch: () -> Unit,
     onOpenGallery: (GallerySummary) -> Unit,
     onOpenRandomFavorite: (Int) -> Unit
 ) {
@@ -73,11 +78,17 @@ fun FavoriteTab(
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val columns = (if (isLandscape) settings.colLandFavorite else settings.colPortFavorite).coerceIn(1, 6)
 
-    var filterVisible by remember { mutableStateOf(false) }
     var filterText by remember { mutableStateOf(state.query) }
     var showSyncSheet by remember { mutableStateOf(false) }
     var showJumpSheet by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
+
+    LaunchedEffect(searchOpen) {
+        if (!searchOpen && filterText.isNotEmpty()) {
+            filterText = ""
+            viewModel.loadFavorites(page = 1, query = "")
+        }
+    }
 
     LaunchedEffect(filterText) {
         delay(140)
@@ -129,11 +140,6 @@ fun FavoriteTab(
             subtitle = if (state.totalCount > 0) "${state.totalCount} saved" else null,
             actions = {
                 FluentIconButton(
-                    iconRes = R.drawable.ic_filter_list,
-                    contentDescription = "Filter favorites",
-                    onClick = { filterVisible = !filterVisible }
-                )
-                FluentIconButton(
                     iconRes = R.drawable.ic_shuffle,
                     contentDescription = "Random favorite",
                     onClick = {
@@ -161,16 +167,38 @@ fun FavoriteTab(
         )
 
         AnimatedVisibility(
-            visible = filterVisible,
+            visible = searchOpen,
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically()
         ) {
             OutlinedTextField(
                 value = filterText,
                 onValueChange = { filterText = it },
-                placeholder = { Text("Filter local favorites...") },
+                placeholder = { Text("Search favorites...") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                leadingIcon = {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_search),
+                        contentDescription = null,
+                        tint = fluent.accent
+                    )
+                },
+                trailingIcon = {
+                    FluentIconButton(
+                        iconRes = R.drawable.ic_close,
+                        contentDescription = "Clear or close search",
+                        onClick = {
+                            if (filterText.isNotEmpty()) {
+                                filterText = ""
+                            } else {
+                                onCloseSearch()
+                            }
+                        },
+                        size = 36.dp,
+                        iconSize = 18.dp
+                    )
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 4.dp)
@@ -238,43 +266,54 @@ fun FavoriteTab(
             }
             else -> {
                 val bottomPadding = rememberMainShellBottomPadding(extra = 8.dp)
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
-                    state = gridState,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(
-                        start = 12.dp,
-                        end = 12.dp,
-                        top = 4.dp,
-                        bottom = bottomPadding
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
-                        FluentGalleryCard(
-                            gallery = gallery,
-                            showTitles = settings.showTitles,
-                            onClick = { onOpenGallery(gallery) }
-                        )
-                    }
-                    if (!settings.infiniteScrollFavorite && state.totalPages > 1) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "fav_pager", contentType = "pager") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 6.dp, bottom = 2.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                ErgonomicPageSwitcher(
-                                    currentPage = state.page,
-                                    totalPages = state.totalPages,
-                                    onSelectPage = { p -> viewModel.loadFavorites(page = p) },
-                                    onOpenJumpSheet = { showJumpSheet = true }
-                                )
+                Box(modifier = Modifier.weight(1f)) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(columns),
+                        state = gridState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = 12.dp,
+                            end = 12.dp,
+                            top = 4.dp,
+                            bottom = bottomPadding
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                            FluentGalleryCard(
+                                gallery = gallery,
+                                showTitles = settings.showTitles,
+                                onClick = { onOpenGallery(gallery) }
+                            )
+                        }
+                        if (!settings.infiniteScrollFavorite && state.totalPages > 1) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "fav_pager", contentType = "pager") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp, bottom = 2.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    ErgonomicPageSwitcher(
+                                        currentPage = state.page,
+                                        totalPages = state.totalPages,
+                                        onSelectPage = { p -> viewModel.loadFavorites(page = p) },
+                                        onOpenJumpSheet = { showJumpSheet = true }
+                                    )
+                                }
                             }
                         }
                     }
+                    FluentGridFastScroller(
+                        gridState = gridState,
+                        itemCount = state.galleries.size,
+                        bottomPadding = bottomPadding,
+                        bubbleLabelForIndex = { idx ->
+                            state.galleries.getOrNull(idx)?.title?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
+                        },
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                    )
                 }
             }
         }
