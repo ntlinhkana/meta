@@ -1,7 +1,8 @@
 package com.maxwai.nclientv3.ui.navigation
 
-import android.net.Uri
 import com.maxwai.nclientv3.core.model.SortType
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 
 object MetaRoutes {
     const val PIN_LOCK = "pin_lock"
@@ -21,13 +22,17 @@ object MetaRoutes {
     const val LOGIN = "login"
     const val API_KEY = "api_key"
 
+    private fun enc(raw: String): String {
+        if (raw.isEmpty()) return ""
+        return URLEncoder.encode(raw, StandardCharsets.UTF_8.name())
+    }
+
     fun search(
         query: String = "",
         sort: SortType = SortType.RECENT_ALL_TIME,
         openAdvanced: Boolean = false
     ): String {
-        val encQ = Uri.encode(query)
-        return "search?query=$encQ&sort=${sort.prefValue}&advanced=$openAdvanced"
+        return "search?query=${enc(query)}&sort=${sort.prefValue}&advanced=$openAdvanced"
     }
 
     fun feedSub(
@@ -35,7 +40,7 @@ object MetaRoutes {
         sort: SortType = SortType.RECENT_ALL_TIME,
         title: String = query
     ): String {
-        return "feed_sub?query=${Uri.encode(query)}&sort=${sort.prefValue}&title=${Uri.encode(title)}"
+        return "feed_sub?query=${enc(query)}&sort=${sort.prefValue}&title=${enc(title)}"
     }
 
     fun galleryDetail(
@@ -43,12 +48,11 @@ object MetaRoutes {
         localPath: String? = null,
         randomMode: String = "NONE"
     ): String {
-        val encLocal = Uri.encode(localPath.orEmpty())
-        return "gallery/$id?localPath=$encLocal&randomMode=$randomMode"
+        return "gallery/$id?localPath=${enc(localPath.orEmpty())}&randomMode=$randomMode"
     }
 
     fun relatedGalleries(id: Int, title: String = "Related"): String {
-        return "related/$id?title=${Uri.encode(title)}"
+        return "related/$id?title=${enc(title)}"
     }
 
     fun reader(
@@ -56,19 +60,18 @@ object MetaRoutes {
         page: Int = 1,
         localPath: String? = null
     ): String {
-        val encLocal = Uri.encode(localPath.orEmpty())
-        return "reader/$id?page=${page.coerceAtLeast(1)}&localPath=$encLocal"
+        return "reader/$id?page=${page.coerceAtLeast(1)}&localPath=${enc(localPath.orEmpty())}"
     }
 
     fun comments(id: Int, title: String = "Comments"): String {
-        return "comments/$id?title=${Uri.encode(title)}"
+        return "comments/$id?title=${enc(title)}"
     }
 
     fun userProfile(userId: Int, slug: String, username: String = slug): String {
-        return "profile/$userId?slug=${Uri.encode(slug)}&username=${Uri.encode(username)}"
+        return "profile/$userId?slug=${enc(slug)}&username=${enc(username)}"
     }
 
     fun statusViewer(statusName: String = ""): String {
-        return "status_viewer?statusName=${Uri.encode(statusName)}"
+        return "status_viewer?statusName=${enc(statusName)}"
     }
 }
