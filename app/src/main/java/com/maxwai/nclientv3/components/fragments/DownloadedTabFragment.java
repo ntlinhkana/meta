@@ -12,6 +12,7 @@ import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.ArrayAdapter;
+import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
@@ -31,7 +32,6 @@ import androidx.transition.TransitionManager;
 import com.google.android.material.appbar.AppBarLayout;
 import com.google.android.material.chip.ChipGroup;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.google.android.material.switchmaterial.SwitchMaterial;
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.adapters.LocalAdapter;
 import com.maxwai.nclientv3.api.local.FakeInspector;
@@ -306,7 +306,7 @@ public class DownloadedTabFragment extends Fragment implements LocalAdapter.Loca
         LocalSortType sortType = Global.getLocalSortType();
         LinearLayout view = (LinearLayout) LayoutInflater.from(requireContext()).inflate(R.layout.local_sort_type, toolbar, false);
         ChipGroup group = view.findViewById(R.id.chip_group);
-        SwitchMaterial switchMaterial = view.findViewById(R.id.ascending);
+        CompoundButton switchMaterial = view.findViewById(R.id.ascending);
         group.check(group.getChildAt(sortType.type.ordinal()).getId());
         switchMaterial.setChecked(sortType.descending);
         new MaterialAlertDialogBuilder(requireContext())

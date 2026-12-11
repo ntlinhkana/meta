@@ -7,6 +7,7 @@ import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.widget.ArrayAdapter;
+import android.widget.CompoundButton;
 import android.widget.LinearLayout;
 
 import androidx.activity.OnBackPressedCallback;
@@ -26,7 +27,6 @@ import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.utility.Utility;
 import com.google.android.material.chip.ChipGroup;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.google.android.material.switchmaterial.SwitchMaterial;
 
 import java.io.File;
 import java.util.List;
@@ -207,7 +207,7 @@ public class LocalActivity extends BaseActivity {
         MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
         LinearLayout view = (LinearLayout) LayoutInflater.from(this).inflate(R.layout.local_sort_type, toolbar, false);
         ChipGroup group = view.findViewById(R.id.chip_group);
-        SwitchMaterial switchMaterial = view.findViewById(R.id.ascending);
+        CompoundButton switchMaterial = view.findViewById(R.id.ascending);
         group.check(group.getChildAt(sortType.type.ordinal()).getId());
         switchMaterial.setChecked(sortType.descending);
         builder.setView(view);

@@ -221,4 +221,32 @@
     <string name="meta_random_loading">Finding a random gallery…</string>
     <string name="meta_random_shuffle">Next random gallery</string>
     <string name="meta_random_failed">Unable to load a random gallery. Check your connection and retry.</string>
+
+    <!-- Ergonomic PageSwitcher, Fluent Sheets & Unified Empty States -->
+    <string name="meta_pager_first">First page</string>
+    <string name="meta_pager_last">Last page</string>
+    <string name="meta_sheet_download_range">Download page range</string>
+    <string name="meta_sheet_range_summary">%1$d of %2$d pages selected</string>
+    <string name="meta_sheet_range_queue">Queue Range</string>
+    <string name="meta_sheet_preset_first_10">First 10</string>
+    <string name="meta_sheet_preset_half">First Half</string>
+    <string name="meta_sheet_preset_all">All (%d)</string>
+    <string name="meta_sheet_go_page">Go to Page</string>
+    <string name="meta_sheet_first_short">First</string>
+    <string name="meta_sheet_last_short">Last</string>
+    <string name="meta_status_name_hint">Status name (e.g., Reading, Favorite)</string>
+    <string name="meta_status_custom_color">Custom</string>
+    <string name="meta_empty_comments_title">No comments yet</string>
+    <string name="meta_empty_comments_sub">Be the first to share thoughts on this gallery.</string>
+    <string name="meta_empty_favorites_title">No favorites yet</string>
+    <string name="meta_empty_favorites_sub">Tap the heart icon on any gallery or sync your nhentai account.</string>
+    <string name="meta_empty_downloaded_title">No downloaded galleries</string>
+    <string name="meta_empty_downloaded_sub">Downloaded manga and legacy NClientV3 folders will appear here for offline reading.</string>
+    <string name="meta_empty_history_title">No reading history yet</string>
+    <string name="meta_empty_history_sub">Galleries you open online will show up here for quick access.</string>
+    <string name="meta_empty_tags_title">No matching tags</string>
+    <string name="meta_empty_tags_sub">Try lowering the minimum count or searching another keyword.</string>
+    <string name="meta_empty_status_title">Nothing in this status</string>
+    <string name="meta_empty_status_sub">Assign this status from any gallery detail page.</string>
+    <string name="meta_open_original_gallery">Open gallery detail</string>
 </resources>

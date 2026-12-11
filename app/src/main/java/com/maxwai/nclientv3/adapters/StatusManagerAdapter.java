@@ -20,6 +20,7 @@ import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.components.status.Status;
 import com.maxwai.nclientv3.components.status.StatusManager;
 import com.maxwai.nclientv3.settings.Global;
+import com.maxwai.nclientv3.utility.FluentDialogs;
 import com.maxwai.nclientv3.utility.Utility;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
@@ -86,23 +87,32 @@ public class StatusManagerAdapter extends RecyclerView.Adapter<StatusManagerAdap
         LinearLayout layout = (LinearLayout) View.inflate(activity, R.layout.dialog_add_status, null);
         EditText name = layout.findViewById(R.id.name);
         Button btnColor = layout.findViewById(R.id.color);
-        int color = status == null ? Utility.RANDOM.nextInt() | 0xff000000 : status.opaqueColor();
+        LinearLayout swatchRow = layout.findViewById(R.id.status_swatch_row);
+        int color = status == null ? FluentDialogs.CURATED_STATUS_SWATCHES[0] : status.opaqueColor();
         newColor = color;
         btnColor.setBackgroundColor(color);
         name.setText(status == null ? "" : status.name);
-        btnColor.setOnClickListener(v -> new AmbilWarnaDialog(activity, color, false, new AmbilWarnaDialog.OnAmbilWarnaListener() {
+        FluentDialogs.populateColorSwatches(activity, swatchRow, newColor, chosen -> {
+            newColor = chosen;
+            btnColor.setBackgroundColor(chosen);
+        });
+        btnColor.setOnClickListener(v -> new AmbilWarnaDialog(activity, newColor, false, new AmbilWarnaDialog.OnAmbilWarnaListener() {
             @Override
             public void onCancel(AmbilWarnaDialog dialog) {
             }
 
             @Override
-            public void onOk(AmbilWarnaDialog dialog, int color) {
-                if (color == Color.WHITE || color == Color.BLACK) {
+            public void onOk(AmbilWarnaDialog dialog, int picked) {
+                if (picked == Color.WHITE || picked == Color.BLACK) {
                     Toast.makeText(activity, R.string.invalid_color_selected, Toast.LENGTH_SHORT).show();
                     return;
                 }
-                newColor = color;
-                btnColor.setBackgroundColor(color);
+                newColor = picked;
+                btnColor.setBackgroundColor(picked);
+                FluentDialogs.populateColorSwatches(activity, swatchRow, picked, chosen -> {
+                    newColor = chosen;
+                    btnColor.setBackgroundColor(chosen);
+                });
             }
         }).show());
         builder.setView(layout);

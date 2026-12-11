@@ -61,6 +61,7 @@ import com.maxwai.nclientv3.components.widgets.CustomGridLayoutManager;
 import com.maxwai.nclientv3.files.GalleryFolder;
 import com.maxwai.nclientv3.settings.Favorites;
 import com.maxwai.nclientv3.settings.Global;
+import com.maxwai.nclientv3.utility.FluentDialogs;
 import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.GalleryDownloadTileState;
 import com.maxwai.nclientv3.utility.LogUtility;
@@ -1113,10 +1114,13 @@ public class GalleryActivity extends BaseActivity {
         LinearLayout layout = (LinearLayout) View.inflate(this, R.layout.dialog_add_status, null);
         EditText name = layout.findViewById(R.id.name);
         Button btnColor = layout.findViewById(R.id.color);
-        do {
-            newStatusColor = Utility.RANDOM.nextInt() | 0xff000000;
-        } while (newStatusColor == Color.BLACK || newStatusColor == Color.WHITE);
+        LinearLayout swatchRow = layout.findViewById(R.id.status_swatch_row);
+        newStatusColor = FluentDialogs.CURATED_STATUS_SWATCHES[0];
         btnColor.setBackgroundColor(newStatusColor);
+        FluentDialogs.populateColorSwatches(this, swatchRow, newStatusColor, chosen -> {
+            newStatusColor = chosen;
+            btnColor.setBackgroundColor(chosen);
+        });
         btnColor.setOnClickListener(v -> new AmbilWarnaDialog(GalleryActivity.this, newStatusColor, false, new AmbilWarnaDialog.OnAmbilWarnaListener() {
             @Override
             public void onCancel(AmbilWarnaDialog dialog) {
@@ -1130,6 +1134,10 @@ public class GalleryActivity extends BaseActivity {
                 }
                 newStatusColor = color;
                 btnColor.setBackgroundColor(color);
+                FluentDialogs.populateColorSwatches(GalleryActivity.this, swatchRow, color, chosen -> {
+                    newStatusColor = chosen;
+                    btnColor.setBackgroundColor(chosen);
+                });
             }
         }).show());
         builder.setView(layout);
