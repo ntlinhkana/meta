@@ -122,6 +122,7 @@ fun MetaNavHost(
                 onOpenLogin = { navController.navigate(MetaRoutes.LOGIN) },
                 onOpenApiKey = { navController.navigate(MetaRoutes.API_KEY) },
                 onFinished = {
+                    shellViewModel.syncFromSettingsAndReloadHome()
                     navController.navigate(MetaRoutes.MAIN_SHELL) {
                         popUpTo(MetaRoutes.ONBOARDING) { inclusive = true }
                     }
@@ -308,6 +309,7 @@ fun MetaNavHost(
                 onBack = { navController.popBackStack() },
                 onGoHome = {
                     shellViewModel.selectTab(MainShellTab.HOME)
+                    shellViewModel.syncHomeWithTagFilterRevisionIfNeeded()
                     navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
                 }
             )

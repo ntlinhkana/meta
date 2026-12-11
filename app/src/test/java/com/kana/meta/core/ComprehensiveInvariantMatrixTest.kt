@@ -3,6 +3,7 @@ package com.kana.meta.core
 import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.ReadingMode
+import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
@@ -11,6 +12,7 @@ import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.FavoriteSyncPlanner
 import com.kana.meta.core.policy.GalleryPagesCodec
 import com.kana.meta.core.policy.HistoryPruningPolicy
+import com.kana.meta.core.policy.OnboardingDefaults
 import com.kana.meta.core.policy.RelatedQueryPlanner
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.policy.ThemePolicy
@@ -30,9 +32,17 @@ class ComprehensiveInvariantMatrixTest {
     @Test fun themeModeStartupDefaultLight() = assertEquals(ThemeMode.LIGHT, ThemePolicy.resolveStartupMode(null, false))
 
     @Test fun quickToggleLightToDark() = assertEquals(ThemeMode.DARK, ThemePolicy.resolveQuickToggleTarget(ThemeMode.LIGHT, "dark"))
-    @Test fun quickToggleLightToAmoledWhenLastWasBlack() = assertEquals(ThemeMode.AMOLED, ThemePolicy.resolveQuickToggleTarget(ThemeMode.LIGHT, "black"))
-    @Test fun quickToggleDarkToLight() = assertEquals(ThemeMode.LIGHT, ThemePolicy.resolveQuickToggleTarget(ThemeMode.DARK, "dark"))
+    @Test fun quickToggleDarkToAmoled() = assertEquals(ThemeMode.AMOLED, ThemePolicy.resolveQuickToggleTarget(ThemeMode.DARK, "dark"))
     @Test fun quickToggleAmoledToLight() = assertEquals(ThemeMode.LIGHT, ThemePolicy.resolveQuickToggleTarget(ThemeMode.AMOLED, "black"))
+    @Test fun onboardingDefaultSortAppliesImmediatelyWithoutRestart() {
+        val resolved = OnboardingDefaults.resolveHomeSortOnSettingsChange(
+            configuredDefaultSort = SortType.POPULAR_WEEKLY,
+            currentHomeSort = SortType.RECENT_ALL_TIME,
+            userManuallySelectedSort = false,
+            homeLoadedOnce = false
+        )
+        assertEquals(SortType.POPULAR_WEEKLY, resolved)
+    }
 
     @Test fun nextLastDarkPreservesAmoledThroughLight() = assertEquals("black", ThemePolicy.resolveNextLastDarkPref(ThemeMode.LIGHT, "black"))
     @Test fun nextLastDarkDefaultsToDarkThroughLight() = assertEquals("dark", ThemePolicy.resolveNextLastDarkPref(ThemeMode.LIGHT, null))

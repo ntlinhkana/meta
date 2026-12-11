@@ -79,6 +79,19 @@ object OnboardingDefaults {
         return trimmed
     }
 
+    fun resolveHomeSortOnSettingsChange(
+        configuredDefaultSort: com.kana.meta.core.model.SortType,
+        currentHomeSort: com.kana.meta.core.model.SortType,
+        userManuallySelectedSort: Boolean,
+        homeLoadedOnce: Boolean
+    ): com.kana.meta.core.model.SortType {
+        return if (!userManuallySelectedSort || !homeLoadedOnce) {
+            configuredDefaultSort
+        } else {
+            currentHomeSort
+        }
+    }
+
     fun computeQuickJumpPages(currentPage: Int, totalPages: Int): List<Int> {
         if (totalPages <= 1) return listOf(1)
         val clamped = currentPage.coerceIn(1, totalPages)

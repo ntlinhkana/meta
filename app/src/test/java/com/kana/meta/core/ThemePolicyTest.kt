@@ -22,25 +22,25 @@ class ThemePolicyTest {
     }
 
     @Test
-    fun quickToggle_allSixTransitionsWorkDeterministically() {
+    fun threeWayCycle_cyclesLightDarkAmoledLightDeterministically() {
+        assertEquals(ThemeMode.DARK, ThemePolicy.resolveCycleNextMode(ThemeMode.LIGHT))
+        assertEquals(ThemeMode.AMOLED, ThemePolicy.resolveCycleNextMode(ThemeMode.DARK))
+        assertEquals(ThemeMode.LIGHT, ThemePolicy.resolveCycleNextMode(ThemeMode.AMOLED))
+
         assertEquals(ThemeMode.DARK, ThemePolicy.resolveQuickToggleTarget(ThemeMode.LIGHT, "dark"))
-        assertEquals(ThemeMode.AMOLED, ThemePolicy.resolveQuickToggleTarget(ThemeMode.LIGHT, "black"))
-        assertEquals(ThemeMode.DARK, ThemePolicy.resolveQuickToggleTarget(ThemeMode.LIGHT, null))
-        assertEquals(ThemeMode.LIGHT, ThemePolicy.resolveQuickToggleTarget(ThemeMode.DARK, "dark"))
+        assertEquals(ThemeMode.AMOLED, ThemePolicy.resolveQuickToggleTarget(ThemeMode.DARK, "dark"))
         assertEquals(ThemeMode.LIGHT, ThemePolicy.resolveQuickToggleTarget(ThemeMode.AMOLED, "black"))
-        assertEquals(ThemeMode.LIGHT, ThemePolicy.resolveQuickToggleTarget(ThemeMode.AMOLED, "dark"))
     }
 
     @Test
-    fun lastDarkMemory_preservesAmoledAcrossLightRoundTrip() {
+    fun lastDarkMemory_recordsDarkAndAmoledWithoutAffectingThreeWayCycle() {
         val afterEnteringAmoled = ThemePolicy.resolveNextLastDarkPref(ThemeMode.AMOLED, "dark")
         assertEquals("black", afterEnteringAmoled)
 
         val afterTogglingToLight = ThemePolicy.resolveNextLastDarkPref(ThemeMode.LIGHT, afterEnteringAmoled)
         assertEquals("black", afterTogglingToLight)
 
-        val restoredMode = ThemePolicy.resolveQuickToggleTarget(ThemeMode.LIGHT, afterTogglingToLight)
-        assertEquals(ThemeMode.AMOLED, restoredMode)
+        assertEquals(ThemeMode.DARK, ThemePolicy.resolveCycleNextMode(ThemeMode.LIGHT))
     }
 
     @Test

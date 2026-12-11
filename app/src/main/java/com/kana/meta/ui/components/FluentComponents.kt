@@ -2,8 +2,10 @@ package com.kana.meta.ui.components
 
 import androidx.annotation.DrawableRes
 import androidx.annotation.RawRes
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -12,7 +14,15 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Contrast
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.LightMode
+import com.kana.meta.core.model.ThemeMode
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -598,10 +608,65 @@ fun FluentInlineSearchBar(
                     iconSize = 18.dp
                 )
             },
-            modifier = Modifier
+                modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 4.dp)
                 .focusRequester(focusRequester)
         )
+    }
+}
+
+@Composable
+fun ThemeCycleIconButton(
+    themeMode: ThemeMode,
+    onCycle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val desc = when (themeMode) {
+        ThemeMode.LIGHT -> "Theme: Light"
+        ThemeMode.DARK -> "Theme: Dark"
+        ThemeMode.AMOLED -> "Theme: AMOLED"
+    }
+    Box(
+        modifier = modifier
+            .size(42.dp)
+            .tactilePressScale(interactionSource, 0.90f)
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onCycle
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        AnimatedContent(
+            targetState = themeMode,
+            transitionSpec = {
+                (fadeIn(tween(170, easing = FastOutSlowInEasing)) +
+                    scaleIn(tween(180, easing = FastOutSlowInEasing), initialScale = 0.70f)) togetherWith
+                    (fadeOut(tween(120, easing = FastOutSlowInEasing)) +
+                        scaleOut(tween(130, easing = FastOutSlowInEasing), targetScale = 0.70f))
+            },
+            label = "themeCycleIcon"
+        ) { mode ->
+            val icon = when (mode) {
+                ThemeMode.LIGHT -> Icons.Rounded.LightMode
+                ThemeMode.DARK -> Icons.Rounded.DarkMode
+                ThemeMode.AMOLED -> Icons.Rounded.Contrast
+            }
+            val tint = when (mode) {
+                ThemeMode.LIGHT -> fluent.warning
+                ThemeMode.DARK -> fluent.accent
+                ThemeMode.AMOLED -> fluent.textPrimary
+            }
+            Icon(
+                imageVector = icon,
+                contentDescription = desc,
+                tint = tint,
+                modifier = Modifier.size(22.dp)
+            )
+        }
     }
 }

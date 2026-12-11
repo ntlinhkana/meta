@@ -107,10 +107,13 @@ class MainShellViewModel(
     private var favLoadJob: Job? = null
     private var localLoadJob: Job? = null
     private var lastAppliedTagRevision: Long = container.tagFilterRevision.value
+    private var userManuallySelectedSort: Boolean = false
 
     init {
         refreshAvoidedTagCache()
-        loadHome(page = 1, forceNetwork = true)
+        if (container.settingsStore.current.onboardingCompleted) {
+            ensureHomeInitialized()
+        }
         viewModelScope.launch {
             container.downloadRepository.completedLibraryVersion.collect { version ->
                 if (version > 0 || _downloadedState.value.loadedOnce) {
@@ -122,17 +125,53 @@ class MainShellViewModel(
             var lastLang = container.settingsStore.current.feedLanguage
             var lastDefaultSort = container.settingsStore.current.defaultSortType
             container.settingsStore.state.collect { snap ->
-                if (snap.feedLanguage != lastLang) {
+                val langChanged = snap.feedLanguage != lastLang
+                val defaultSortChanged = snap.defaultSortType != lastDefaultSort
+                if (langChanged) {
                     lastLang = snap.feedLanguage
+                }
+                if (defaultSortChanged) {
+                    lastDefaultSort = snap.defaultSortType
+                }
+                if (defaultSortChanged && (!userManuallySelectedSort || !_homeState.value.loadedOnce)) {
+                    _homeState.update { it.copy(sort = snap.defaultSortType, page = 1) }
                     if (_homeState.value.loadedOnce) {
                         loadHome(page = 1, forceNetwork = true)
                     }
-                }
-                if (snap.defaultSortType != lastDefaultSort) {
-                    lastDefaultSort = snap.defaultSortType
+                } else if (langChanged && _homeState.value.loadedOnce) {
+                    loadHome(page = 1, forceNetwork = true)
                 }
             }
         }
+    }
+
+    fun ensureHomeInitialized() {
+        val snap = container.settingsStore.current
+        if (!_homeState.value.loadedOnce && homeLoadJob == null) {
+            _homeState.update {
+                it.copy(
+                    sort = snap.defaultSortType,
+                    loadedLanguage = snap.feedLanguage,
+                    page = 1
+                )
+            }
+            loadHome(page = 1, forceNetwork = true)
+        }
+    }
+
+    fun syncFromSettingsAndReloadHome() {
+        val snap = container.settingsStore.current
+        userManuallySelectedSort = false
+        lastAppliedTagRevision = container.tagFilterRevision.value
+        _activeTab.value = MainShellTab.HOME
+        _homeState.update {
+            it.copy(
+                sort = snap.defaultSortType,
+                loadedLanguage = snap.feedLanguage,
+                page = 1
+            )
+        }
+        loadHome(page = 1, forceNetwork = true)
     }
 
     fun selectTab(tab: MainShellTab) {
@@ -184,6 +223,7 @@ class MainShellViewModel(
     }
 
     fun selectHomeSort(sort: SortType) {
+        userManuallySelectedSort = true
         if (_homeState.value.sort == sort && _homeState.value.loadedOnce) return
         _homeState.update { it.copy(sort = sort, page = 1) }
         loadHome(page = 1, forceNetwork = true)

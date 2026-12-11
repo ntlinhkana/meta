@@ -8,15 +8,16 @@ object ThemePolicy {
         return ThemeMode.fromPrefValue(themeSelectPref, blackThemeFlag)
     }
 
+    fun resolveCycleNextMode(currentMode: ThemeMode): ThemeMode {
+        return when (currentMode) {
+            ThemeMode.LIGHT -> ThemeMode.DARK
+            ThemeMode.DARK -> ThemeMode.AMOLED
+            ThemeMode.AMOLED -> ThemeMode.LIGHT
+        }
+    }
+
     fun resolveQuickToggleTarget(currentMode: ThemeMode, lastDarkPref: String?): ThemeMode {
-        if (currentMode.isDark) {
-            return ThemeMode.LIGHT
-        }
-        return if (lastDarkPref.equals(ThemeMode.AMOLED.prefValue, ignoreCase = true)) {
-            ThemeMode.AMOLED
-        } else {
-            ThemeMode.DARK
-        }
+        return resolveCycleNextMode(currentMode)
     }
 
     fun resolveNextLastDarkPref(targetMode: ThemeMode, previousLastDark: String?): String {

@@ -64,6 +64,7 @@ import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -197,10 +198,9 @@ fun FeedSubScreen(
                         )
                     }
                 }
-                FluentIconButton(
-                    iconRes = if (fluent.isDark) R.drawable.ic_meta_sun else R.drawable.ic_meta_moon,
-                    contentDescription = "Toggle Dark/Light theme",
-                    onClick = { container.settingsStore.toggleDarkLightMode() }
+                ThemeCycleIconButton(
+                    themeMode = settings.themeMode,
+                    onCycle = { container.settingsStore.toggleDarkLightMode() }
                 )
                 FluentIconButton(
                     iconRes = R.drawable.ic_refresh,

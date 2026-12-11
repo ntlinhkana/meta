@@ -51,6 +51,7 @@ import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
@@ -75,6 +76,10 @@ fun HomeTab(
 
     val gridState = rememberLazyGridState()
     var showJumpSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.ensureHomeInitialized()
+    }
 
     LaunchedEffect(isTabActive, tagFilterRevision) {
         if (isTabActive) {
@@ -115,10 +120,17 @@ fun HomeTab(
                 color = fluent.textPrimary,
                 modifier = Modifier.weight(1f)
             )
-            FluentIconButton(
-                iconRes = if (fluent.isDark) R.drawable.ic_meta_sun else R.drawable.ic_meta_moon,
-                contentDescription = "Toggle Dark/Light theme",
-                onClick = { viewModel.container.settingsStore.toggleDarkLightMode() }
+            ThemeCycleIconButton(
+                themeMode = settings.themeMode,
+                onCycle = {
+                    val next = viewModel.container.settingsStore.toggleDarkLightMode()
+                    val label = when (next) {
+                        com.kana.meta.core.model.ThemeMode.LIGHT -> "Light"
+                        com.kana.meta.core.model.ThemeMode.DARK -> "Dark"
+                        com.kana.meta.core.model.ThemeMode.AMOLED -> "AMOLED"
+                    }
+                    viewModel.showToast("Theme: $label")
+                }
             )
             FluentIconButton(
                 iconRes = R.drawable.ic_refresh,

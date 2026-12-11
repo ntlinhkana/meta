@@ -73,7 +73,6 @@ fun MainShellScreen(
     val searchFabVisible by viewModel.searchFabVisible.collectAsState()
     val toastMsg by viewModel.toastMessage.collectAsState()
 
-    var savedTabName by rememberSaveable { mutableStateOf(activeTab.name) }
     var favSearchOpen by rememberSaveable { mutableStateOf(false) }
     var downSearchOpen by rememberSaveable { mutableStateOf(false) }
     var settingsSearchOpen by rememberSaveable { mutableStateOf(false) }
@@ -84,14 +83,9 @@ fun MainShellScreen(
 
     LaunchedEffect(Unit) {
         viewModel.container.randomGalleryPool.warmUp()
-        val restored = MainShellTab.entries.firstOrNull { it.name == savedTabName }
-        if (restored != null && restored != activeTab) {
-            viewModel.selectTab(restored)
-        }
     }
 
     LaunchedEffect(activeTab) {
-        savedTabName = activeTab.name
         if (activeTab.ordinal != lastSelectedTabIndex) {
             previousTabIndex = lastSelectedTabIndex
             lastSelectedTabIndex = activeTab.ordinal

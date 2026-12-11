@@ -116,7 +116,7 @@ class SettingsStore(private val appContext: Context) {
     }
 
     fun toggleDarkLightMode(): ThemeMode {
-        val target = ThemePolicy.resolveQuickToggleTarget(current.themeMode, current.lastDarkThemePref)
+        val target = ThemePolicy.resolveCycleNextMode(current.themeMode)
         setThemeMode(target)
         return target
     }

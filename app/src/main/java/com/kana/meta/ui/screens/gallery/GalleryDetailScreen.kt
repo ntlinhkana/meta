@@ -45,12 +45,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.AutoAwesomeMosaic
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -390,14 +389,14 @@ fun GalleryDetailScreen(
                         }
 
                         item(span = { GridItemSpan(maxLineSpan) }, key = "read_cta_row", contentType = "read_cta") {
-                            ReadResumeCtaRow(
-                                resumePage = resumePage,
-                                totalPages = shownDetail.pageCount.coerceAtLeast(shownDetail.pages.size),
-                                onResumeOrStart = {
-                                    openReaderSafely(shownDetail.id, resumePage, shownDetail.localFolderPath, false)
-                                },
-                                onStartFromPageOne = {
-                                    openReaderSafely(shownDetail.id, 1, shownDetail.localFolderPath, true)
+                            StartReadingPrimaryCta(
+                                onStartReading = {
+                                    openReaderSafely(
+                                        shownDetail.id,
+                                        1,
+                                        shownDetail.localFolderPath,
+                                        protectedJump = resumePage > 1
+                                    )
                                 }
                             )
                         }
@@ -406,13 +405,21 @@ fun GalleryDetailScreen(
                             ActionTilesRow(
                                 resumePage = resumePage,
                                 downloadState = downloadTileState,
+                                relatedCount = related.size,
                                 commentCount = commentCount,
-                                hasStatus = currentStatus != null,
-                                onRead = {
-                                    openReaderSafely(shownDetail.id, resumePage, shownDetail.localFolderPath, false)
+                                onResume = {
+                                    openReaderSafely(
+                                        shownDetail.id,
+                                        resumePage.coerceAtLeast(1),
+                                        shownDetail.localFolderPath,
+                                        protectedJump = false
+                                    )
                                 },
                                 onDownloadClick = { handleDownloadTileClick() },
                                 onDownloadLongClick = { showRangeSheet = true },
+                                onRelated = {
+                                    onOpenRelated(shownDetail.id, displayTitle)
+                                },
                                 onComments = {
                                     onOpenComments(shownDetail.id, displayTitle)
                                 },
@@ -424,8 +431,7 @@ fun GalleryDetailScreen(
                                         putExtra(Intent.EXTRA_TEXT, "$displayTitle\n$url")
                                     }
                                     context.startActivity(Intent.createChooser(send, "Share gallery"))
-                                },
-                                onStatus = { showStatusSheet = true }
+                                }
                             )
                         }
 
@@ -605,125 +611,39 @@ fun GalleryDetailScreen(
 }
 
 @Composable
-private fun ReadResumeCtaRow(
-    resumePage: Int,
-    totalPages: Int,
-    onResumeOrStart: () -> Unit,
-    onStartFromPageOne: () -> Unit
+private fun StartReadingPrimaryCta(
+    onStartReading: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
     val primaryInteraction = remember { MutableInteractionSource() }
-    val p1Interaction = remember { MutableInteractionSource() }
-    val safeTotal = totalPages.coerceAtLeast(1)
-    val clampedResume = resumePage.coerceIn(1, safeTotal)
     val ctaShape = RoundedCornerShape(14.dp)
 
-    if (resumePage <= 1) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp)
-                .tactilePressScale(primaryInteraction, 0.98f)
-                .clip(ctaShape)
-                .background(monetGradientBrush(fluent))
-                .clickable(interactionSource = primaryInteraction, indication = null, onClick = onResumeOrStart),
-            contentAlignment = Alignment.Center
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = null,
-                    tint = fluent.onAccent,
-                    modifier = Modifier.size(22.dp)
-                )
-                Text(
-                    text = "Start Reading",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = fluent.onAccent
-                )
-            }
-        }
-    } else {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(50.dp)
+            .tactilePressScale(primaryInteraction, 0.98f)
+            .clip(ctaShape)
+            .background(monetGradientBrush(fluent))
+            .clickable(interactionSource = primaryInteraction, indication = null, onClick = onStartReading),
+        contentAlignment = Alignment.Center
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(50.dp)
-                    .tactilePressScale(primaryInteraction, 0.98f)
-                    .clip(ctaShape)
-                    .background(monetGradientBrush(fluent))
-                    .clickable(interactionSource = primaryInteraction, indication = null, onClick = onResumeOrStart)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = fluent.onAccent,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = "Resume · Page $clampedResume of $safeTotal",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = fluent.onAccent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                LinearProgressIndicator(
-                    progress = { (clampedResume.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(3.dp),
-                    color = fluent.onAccent.copy(alpha = 0.9f),
-                    trackColor = fluent.onAccent.copy(alpha = 0.24f)
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .width(72.dp)
-                    .height(50.dp)
-                    .tactilePressScale(p1Interaction, 0.96f)
-                    .clip(ctaShape)
-                    .background(fluent.surfaceElevated)
-                    .border(BorderStroke(1.dp, fluent.border), ctaShape)
-                    .clickable(interactionSource = p1Interaction, indication = null, onClick = onStartFromPageOne),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoStories,
-                        contentDescription = "Start from page 1",
-                        tint = fluent.accent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "P.1",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = fluent.textPrimary
-                    )
-                }
-            }
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = null,
+                tint = fluent.onAccent,
+                modifier = Modifier.size(22.dp)
+            )
+            Text(
+                text = "Start Reading",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = fluent.onAccent
+            )
         }
     }
 }
@@ -884,14 +804,14 @@ private fun HeroDetailCard(
 private fun ActionTilesRow(
     resumePage: Int,
     downloadState: GalleryDownloadTileState,
+    relatedCount: Int,
     commentCount: Int,
-    hasStatus: Boolean,
-    onRead: () -> Unit,
+    onResume: () -> Unit,
     onDownloadClick: () -> Unit,
     onDownloadLongClick: () -> Unit,
+    onRelated: () -> Unit,
     onComments: () -> Unit,
-    onShare: () -> Unit,
-    onStatus: () -> Unit
+    onShare: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
     Row(
@@ -899,10 +819,10 @@ private fun ActionTilesRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         ActionTile(
-            label = if (resumePage > 1) "P.$resumePage" else "Read",
-            iconRes = R.drawable.ic_play,
-            accent = true,
-            onClick = onRead,
+            label = if (resumePage > 1) "P.$resumePage" else "Bookmark",
+            iconRes = if (resumePage > 1) R.drawable.ic_play else R.drawable.ic_bookmark_border,
+            accent = resumePage > 1,
+            onClick = onResume,
             modifier = Modifier.weight(1f)
         )
 
@@ -996,6 +916,35 @@ private fun ActionTilesRow(
             }
         }
 
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(onClick = onRelated),
+            shape = RoundedCornerShape(14.dp),
+            color = fluent.surface,
+            border = BorderStroke(1.dp, fluent.border)
+        ) {
+            Column(
+                modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesomeMosaic,
+                    contentDescription = "Related galleries",
+                    tint = fluent.textPrimary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = if (relatedCount > 0) "Related ($relatedCount)" else "Related",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fluent.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
         ActionTile(
             label = if (commentCount >= 0) "$commentCount" else "Comments",
             iconRes = R.drawable.ic_chat_bubble,
@@ -1008,13 +957,6 @@ private fun ActionTilesRow(
             iconRes = R.drawable.ic_share,
             accent = false,
             onClick = onShare,
-            modifier = Modifier.weight(1f)
-        )
-        ActionTile(
-            label = if (hasStatus) "Status ✓" else "Status",
-            iconRes = R.drawable.ic_bookmark,
-            accent = false,
-            onClick = onStatus,
             modifier = Modifier.weight(1f)
         )
     }
