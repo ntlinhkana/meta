@@ -12,7 +12,7 @@
         android:paddingStart="6dp"
         android:paddingTop="8dp"
         android:paddingEnd="6dp"
-        android:paddingBottom="18dp"
+        android:paddingBottom="84dp"
         android:scrollbars="none" />
 
     <com.maxwai.nclientv3.components.views.FluentEmptyStateView

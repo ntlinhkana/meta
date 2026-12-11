@@ -36,10 +36,21 @@ public class DatabaseHelper extends SQLiteOpenHelper {
     @Override
     public void onCreate(SQLiteDatabase db) {
         createAllTables(db);
+        ensureTagIndices(db);
         Database.setDatabase(db);
         insertLanguageTags();
         insertCategoryTags();
         insertDefaultStatus();
+    }
+
+    private void ensureTagIndices(SQLiteDatabase db) {
+        if (db.isReadOnly()) {
+            return;
+        }
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_type_count_name ON Tags(type, count DESC, name ASC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_type_name ON Tags(type, name ASC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_status ON Tags(status)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_online ON Tags(online)");
     }
 
     private void createAllTables(SQLiteDatabase db) {
@@ -176,6 +187,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
     public void onOpen(SQLiteDatabase db) {
         super.onOpen(db);
         Database.setDatabase(db);
+        ensureTagIndices(db);
         Queries.GalleryTable.clearGalleries();
     }
 }

@@ -1,15 +1,17 @@
 package com.maxwai.nclientv3.adapters;
 
+import android.annotation.SuppressLint;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Paint;
 import android.graphics.Typeface;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.JsonWriter;
+import android.util.SparseArray;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Filter;
-import android.widget.Filterable;
 import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -32,12 +34,16 @@ import com.maxwai.nclientv3.settings.TagV2;
 import com.maxwai.nclientv3.utility.FluentDialogs;
 import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.LogUtility;
+import com.maxwai.nclientv3.utility.TagFilterPolicy;
 import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
 
 import java.io.IOException;
 import java.io.StringWriter;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import okhttp3.Call;
 import okhttp3.Callback;
@@ -47,110 +53,291 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 
-public class TagsAdapter extends RecyclerView.Adapter<TagsAdapter.ViewHolder> implements Filterable {
+public class TagsAdapter extends RecyclerView.Adapter<TagsAdapter.ViewHolder> {
+
     public interface CountListener {
         void onCountChanged(int count);
     }
 
+    public interface StatusMutationListener {
+        int onTagStatusMutated(@NonNull TagStatus previousStatus, @NonNull TagStatus nextStatus);
+    }
+
+    private static final ExecutorService QUERY_EXECUTOR = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "meta-tag-query");
+        thread.setDaemon(true);
+        return thread;
+    });
+
     @NonNull
     private final TagFilterActivity context;
     private final boolean logged = Login.isLogged();
+    @Nullable
     private final TagType type;
     private final TagMode tagMode;
-    private String lastQuery = null;
-    private Cursor cursor = null;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final AtomicInteger queryGeneration = new AtomicInteger(0);
+    private final SparseArray<TagStatus> localStatusOverrides = new SparseArray<>();
+
+    private final int accentColor;
+    private final int dangerColor;
+    private final int surfaceColor;
+    private final int borderColor;
+    private final int textPrimaryColor;
+    private final int acceptedCardBg;
+    private final int avoidedCardBg;
+    private final int onlineBorderColor;
+    private final int activeStrokePx;
+    private final int defaultStrokePx;
+    private final ColorStateList accentTint;
+    private final ColorStateList dangerTint;
+
+    @Nullable
+    private Cursor cursor;
+    private int colId = -1;
+    private int colName = -1;
+    private int colCount = -1;
+    private int colType = -1;
+    private int colStatus = -1;
+
+    @Nullable
+    private TagFilterPolicy.QuerySignature lastLoadedSignature;
+    @Nullable
+    private TagFilterPolicy.QuerySignature lastScheduledSignature;
+    @Nullable
+    private Runnable pendingQueryTask;
+    private volatile boolean closed = false;
+
     @Nullable
     private CountListener countListener;
+    @Nullable
+    private StatusMutationListener statusMutationListener;
 
-    public TagsAdapter(@NonNull TagFilterActivity cont, String query, boolean online) {
-        this.context = cont;
-        this.type = null;
-        this.tagMode = online ? TagMode.ONLINE : TagMode.OFFLINE;
-        getFilter().filter(query);
+    public TagsAdapter(@NonNull TagFilterActivity cont, boolean online) {
+        this(cont, null, online ? TagMode.ONLINE : TagMode.OFFLINE);
     }
 
-    public TagsAdapter(@NonNull TagFilterActivity cont, String query, TagType type) {
+    public TagsAdapter(@NonNull TagFilterActivity cont, @NonNull TagType type) {
+        this(cont, type, TagMode.TYPE);
+    }
+
+    private TagsAdapter(@NonNull TagFilterActivity cont, @Nullable TagType type, @NonNull TagMode mode) {
         this.context = cont;
         this.type = type;
-        this.tagMode = TagMode.TYPE;
-        getFilter().filter(query);
+        this.tagMode = mode;
+
+        this.accentColor = ThemeHelper.resolveColor(cont, androidx.appcompat.R.attr.colorPrimary, cont.getColor(R.color.colorPrimary));
+        this.dangerColor = ThemeHelper.resolveColor(cont, R.attr.metaDanger, cont.getColor(R.color.meta_danger));
+        this.surfaceColor = ThemeHelper.resolveColor(cont, R.attr.metaSurface, cont.getColor(R.color.meta_surface));
+        this.borderColor = ThemeHelper.resolveColor(cont, R.attr.metaBorder, cont.getColor(R.color.meta_border));
+        this.textPrimaryColor = ThemeHelper.resolveColor(cont, R.attr.metaTextPrimary, cont.getColor(R.color.meta_text_primary));
+        boolean dark = ThemeHelper.isDarkThemeActive(cont);
+        this.acceptedCardBg = ColorUtils.compositeColors(
+            ColorUtils.setAlphaComponent(accentColor, dark ? 42 : 24), surfaceColor);
+        this.avoidedCardBg = ColorUtils.compositeColors(
+            ColorUtils.setAlphaComponent(dangerColor, dark ? 44 : 26), surfaceColor);
+        this.onlineBorderColor = ColorUtils.setAlphaComponent(dangerColor, 140);
+        this.defaultStrokePx = ThemeHelper.dp(cont, 1);
+        this.activeStrokePx = Math.max(2, defaultStrokePx);
+        this.accentTint = ColorStateList.valueOf(accentColor);
+        this.dangerTint = ColorStateList.valueOf(dangerColor);
+
+        setHasStableIds(true);
+    }
+
+    public static void submitBackgroundTask(@NonNull Runnable task) {
+        QUERY_EXECUTOR.execute(task);
     }
 
     public void setCountListener(@Nullable CountListener listener) {
         this.countListener = listener;
     }
 
-    public void close() {
-        if (cursor != null) {
-            cursor.close();
-            cursor = null;
+    public void setStatusMutationListener(@Nullable StatusMutationListener listener) {
+        this.statusMutationListener = listener;
+    }
+
+    public void loadIfNeeded(@Nullable String rawQuery, int dataRevision, boolean userTyping, boolean forceReload) {
+        if (closed) return;
+        int scopeId = resolveScopeId();
+        int effectiveMinCount = tagMode == TagMode.TYPE ? TagV2.getMinCount() : 0;
+        TagFilterPolicy.QuerySignature nextSig = new TagFilterPolicy.QuerySignature(
+            rawQuery,
+            scopeId,
+            TagV2.isSortedByName(),
+            effectiveMinCount,
+            dataRevision
+        );
+        if (!forceReload && !TagFilterPolicy.shouldReload(lastLoadedSignature, nextSig)
+            && !TagFilterPolicy.shouldReload(lastScheduledSignature, nextSig)) {
+            return;
+        }
+        if (!forceReload && lastScheduledSignature != null && lastScheduledSignature.equals(nextSig)) {
+            return;
+        }
+        lastScheduledSignature = nextSig;
+        if (pendingQueryTask != null) {
+            mainHandler.removeCallbacks(pendingQueryTask);
+            pendingQueryTask = null;
+        }
+        final int generation = queryGeneration.incrementAndGet();
+        final String query = nextSig.getNormalizedQuery();
+        final boolean sortByName = nextSig.isSortByName();
+        final boolean online = tagMode == TagMode.ONLINE;
+
+        Runnable dispatchTask = () -> {
+            pendingQueryTask = null;
+            if (!TagFilterPolicy.shouldApplyResult(generation, queryGeneration.get(), closed)) {
+                return;
+            }
+            QUERY_EXECUTOR.execute(() -> {
+                if (!TagFilterPolicy.shouldApplyResult(generation, queryGeneration.get(), closed)) {
+                    return;
+                }
+                Cursor newCursor = Queries.TagTable.getFilterCursor(query, type, online, sortByName);
+                int newCount = newCursor.getCount();
+                mainHandler.post(() -> swapCursor(newCursor, newCount, generation, nextSig));
+            });
+        };
+
+        long delayMs = TagFilterPolicy.resolveDebounceDelayMs(userTyping);
+        if (delayMs > 0L) {
+            pendingQueryTask = dispatchTask;
+            mainHandler.postDelayed(dispatchTask, delayMs);
+        } else {
+            dispatchTask.run();
         }
     }
 
+    @SuppressLint("NotifyDataSetChanged")
+    private void swapCursor(
+        @NonNull Cursor newCursor,
+        int newCount,
+        int generation,
+        @NonNull TagFilterPolicy.QuerySignature signature
+    ) {
+        if (!TagFilterPolicy.shouldApplyResult(generation, queryGeneration.get(), closed)) {
+            if (!newCursor.isClosed()) {
+                newCursor.close();
+            }
+            return;
+        }
+        Cursor oldCursor = cursor;
+        cursor = newCursor;
+        lastLoadedSignature = signature;
+        localStatusOverrides.clear();
+        cacheColumns(newCursor);
+        notifyDataSetChanged();
+        if (oldCursor != null && !oldCursor.isClosed()) {
+            oldCursor.close();
+        }
+        if (countListener != null) {
+            countListener.onCountChanged(newCount);
+        }
+    }
+
+    private void cacheColumns(@Nullable Cursor c) {
+        if (c == null || c.isClosed()) {
+            colId = -1;
+            colName = -1;
+            colCount = -1;
+            colType = -1;
+            colStatus = -1;
+            return;
+        }
+        colId = c.getColumnIndex(Queries.TagTable.IDTAG);
+        colName = c.getColumnIndex(Queries.TagTable.NAME);
+        colCount = c.getColumnIndex(Queries.TagTable.COUNT);
+        colType = c.getColumnIndex(Queries.TagTable.TYPE);
+        colStatus = c.getColumnIndex(Queries.TagTable.STATUS);
+    }
+
+    private int resolveScopeId() {
+        if (tagMode == TagMode.OFFLINE) return TagFilterPolicy.SCOPE_APPLIED;
+        if (tagMode == TagMode.ONLINE) return TagFilterPolicy.SCOPE_ONLINE;
+        return type != null ? type.getId() : TagFilterPolicy.SCOPE_APPLIED;
+    }
+
+    public void close() {
+        closed = true;
+        queryGeneration.incrementAndGet();
+        if (pendingQueryTask != null) {
+            mainHandler.removeCallbacks(pendingQueryTask);
+            pendingQueryTask = null;
+        }
+        Cursor current = cursor;
+        cursor = null;
+        if (current != null && !current.isClosed()) {
+            current.close();
+        }
+        localStatusOverrides.clear();
+    }
+
     @Override
-    public Filter getFilter() {
-        return new Filter() {
-            @Override
-            protected FilterResults performFiltering(CharSequence constraint) {
-                FilterResults results = new FilterResults();
-                if (constraint == null) constraint = "";
-
-                lastQuery = constraint.toString();
-                Cursor tags = Queries.TagTable.getFilterCursor(lastQuery, type, tagMode == TagMode.ONLINE, TagV2.isSortedByName());
-                results.count = tags.getCount();
-                results.values = tags;
-
-                LogUtility.d(results.count + "," + results.values);
-                return results;
-            }
-
-            @Override
-            protected void publishResults(CharSequence constraint, FilterResults results) {
-                if (results.count == -1) return;
-                Cursor newCursor = (Cursor) results.values;
-                int oldCount = getItemCount();
-                int newCount = results.count;
-                if (cursor != null) cursor.close();
-                cursor = newCursor;
-                if (newCount > oldCount) notifyItemRangeInserted(oldCount, newCount - oldCount);
-                else if (newCount < oldCount) notifyItemRangeRemoved(newCount, oldCount - newCount);
-                if (Math.min(newCount, oldCount) > 0) {
-                    notifyItemRangeChanged(0, Math.min(newCount, oldCount));
-                }
-                if (countListener != null) {
-                    countListener.onCountChanged(newCount);
-                }
-            }
-        };
+    public long getItemId(int position) {
+        if (cursor == null || cursor.isClosed() || colId < 0 || !cursor.moveToPosition(position)) {
+            return RecyclerView.NO_ID;
+        }
+        return cursor.getInt(colId);
     }
 
     @NonNull
     @Override
     public TagsAdapter.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-        return new TagsAdapter.ViewHolder(LayoutInflater.from(parent.getContext()).inflate(R.layout.entry_tag_layout, parent, false));
+        View view = LayoutInflater.from(parent.getContext()).inflate(R.layout.entry_tag_layout, parent, false);
+        ViewHolder holder = new ViewHolder(view);
+        FluentMotion.attachPressScale(holder.card, 0.97f);
+        return holder;
     }
 
     @Override
     public void onBindViewHolder(@NonNull final TagsAdapter.ViewHolder holder, int position) {
-        if (cursor == null || !cursor.moveToPosition(position)) return;
-        final Tag ent = Queries.TagTable.cursorToTag(cursor);
-        holder.title.setText(ent.getName());
-        holder.count.setText(formatTagCount(ent.getCount()));
-        FluentMotion.attachPressScale(holder.card, 0.97f);
+        if (cursor == null || cursor.isClosed() || colId < 0 || !cursor.moveToPosition(position)) {
+            return;
+        }
+        int id = cursor.getInt(colId);
+        String name = cursor.getString(colName);
+        int count = cursor.getInt(colCount);
+        TagType itemType = TagType.values[cursor.getInt(colType)];
+        TagStatus dbStatus = TagStatus.values()[cursor.getInt(colStatus)];
+        TagStatus override = localStatusOverrides.get(id);
+        TagStatus currentStatus = override != null ? override : dbStatus;
 
-        TagStatus effectiveStatus = tagMode == TagMode.ONLINE ? TagStatus.AVOIDED : ent.getStatus();
-        applyVisualState(holder, effectiveStatus, logged && Login.isOnlineTags(ent));
+        final Tag ent = new Tag(name, count, id, itemType, currentStatus);
+        holder.title.setText(name);
+        holder.count.setText(formatTagCount(count));
+
+        boolean onlineBlacklisted = logged && Login.isOnlineTags(ent);
+        TagStatus effectiveStatus = tagMode == TagMode.ONLINE ? TagStatus.AVOIDED : currentStatus;
+        applyVisualState(holder, effectiveStatus, onlineBlacklisted);
 
         holder.card.setOnClickListener(v -> {
             switch (tagMode) {
                 case OFFLINE:
                 case TYPE:
-                    if (TagV2.maxTagReached() && ent.getStatus() == TagStatus.DEFAULT) {
-                        context.runOnUiThread(() -> Toast.makeText(
-                            context, context.getString(R.string.tags_max_reached, TagV2.MAXTAGS), Toast.LENGTH_LONG).show());
-                    } else {
-                        TagV2.updateStatus(ent);
-                        applyVisualState(holder, ent.getStatus(), logged && Login.isOnlineTags(ent));
+                    TagStatus prev = ent.getStatus();
+                    if (prev == TagStatus.DEFAULT && context.isMaxTagLimitReached()) {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.tags_max_reached, TagV2.MAXTAGS),
+                            Toast.LENGTH_LONG
+                        ).show();
+                        return;
+                    }
+                    TagStatus next = nextTagStatus(prev);
+                    ent.setStatus(next);
+                    localStatusOverrides.put(ent.getId(), next);
+                    applyVisualState(holder, next, logged && Login.isOnlineTags(ent));
+                    final Tag snapshot = new Tag(ent.getName(), ent.getCount(), ent.getId(), ent.getType(), next);
+                    QUERY_EXECUTOR.execute(() -> Queries.TagTable.updateTag(snapshot));
+                    if (statusMutationListener != null) {
+                        int updatedRevision = statusMutationListener.onTagStatusMutated(prev, next);
+                        if (lastLoadedSignature != null) {
+                            lastLoadedSignature = lastLoadedSignature.withDataRevision(updatedRevision);
+                        }
+                        if (lastScheduledSignature != null) {
+                            lastScheduledSignature = lastScheduledSignature.withDataRevision(updatedRevision);
+                        }
                     }
                     break;
                 case ONLINE:
@@ -173,9 +360,22 @@ public class TagsAdapter extends RecyclerView.Adapter<TagsAdapter.ViewHolder> im
         }
     }
 
+    @NonNull
+    private static TagStatus nextTagStatus(@NonNull TagStatus current) {
+        switch (current) {
+            case ACCEPTED:
+                return TagStatus.AVOIDED;
+            case AVOIDED:
+                return TagStatus.DEFAULT;
+            case DEFAULT:
+            default:
+                return TagStatus.ACCEPTED;
+        }
+    }
+
     @Override
     public int getItemCount() {
-        return cursor == null ? 0 : cursor.getCount();
+        return cursor == null || cursor.isClosed() ? 0 : cursor.getCount();
     }
 
     private void showBlacklistDialog(@NonNull final Tag tag) {
@@ -222,9 +422,15 @@ public class TagsAdapter extends RecyclerView.Adapter<TagsAdapter.ViewHolder> im
                     try (response) {
                         ResponseBody body = response.body();
                         if (body != null && body.string().contains("true")) {
-                            if (add) Login.addOnlineTag(tag);
-                            else Login.removeOnlineTag(tag);
-                            context.runOnUiThread(() -> addItem());
+                            QUERY_EXECUTOR.execute(() -> {
+                                if (add) Login.addOnlineTag(tag);
+                                else Login.removeOnlineTag(tag);
+                                mainHandler.post(() -> {
+                                    if (!closed) {
+                                        context.onOnlineBlacklistMutated();
+                                    }
+                                });
+                            });
                         }
                     }
                 }
@@ -232,52 +438,43 @@ public class TagsAdapter extends RecyclerView.Adapter<TagsAdapter.ViewHolder> im
     }
 
     private void applyVisualState(@NonNull ViewHolder holder, @NonNull TagStatus status, boolean onlineBlacklisted) {
-        int accent = ThemeHelper.resolveColor(context, androidx.appcompat.R.attr.colorPrimary, context.getColor(R.color.colorPrimary));
-        int danger = ThemeHelper.resolveColor(context, R.attr.metaDanger, context.getColor(R.color.meta_danger));
-        int surface = ThemeHelper.resolveColor(context, R.attr.metaSurface, context.getColor(R.color.meta_surface));
-        int border = ThemeHelper.resolveColor(context, R.attr.metaBorder, context.getColor(R.color.meta_border));
-        int textPrimary = ThemeHelper.resolveColor(context, R.attr.metaTextPrimary, context.getColor(R.color.meta_text_primary));
-        boolean dark = ThemeHelper.isDarkThemeActive(context);
-
         switch (status) {
             case ACCEPTED:
-                holder.card.setCardBackgroundColor(ColorUtils.compositeColors(
-                    ColorUtils.setAlphaComponent(accent, dark ? 42 : 24), surface));
-                holder.card.setStrokeColor(accent);
-                holder.card.setStrokeWidth(Math.max(2, ThemeHelper.dp(context, 1)));
+                holder.card.setCardBackgroundColor(acceptedCardBg);
+                holder.card.setStrokeColor(accentColor);
+                holder.card.setStrokeWidth(activeStrokePx);
                 holder.imgView.setVisibility(View.VISIBLE);
                 holder.imgView.setImageResource(R.drawable.ic_check);
-                holder.imgView.setImageTintList(ColorStateList.valueOf(accent));
-                holder.title.setTextColor(accent);
+                holder.imgView.setImageTintList(accentTint);
+                holder.title.setTextColor(accentColor);
                 holder.title.setTypeface(null, Typeface.BOLD);
                 holder.title.setPaintFlags(holder.title.getPaintFlags() & (~Paint.STRIKE_THRU_TEXT_FLAG));
                 break;
             case AVOIDED:
-                holder.card.setCardBackgroundColor(ColorUtils.compositeColors(
-                    ColorUtils.setAlphaComponent(danger, dark ? 44 : 26), surface));
-                holder.card.setStrokeColor(danger);
-                holder.card.setStrokeWidth(Math.max(2, ThemeHelper.dp(context, 1)));
+                holder.card.setCardBackgroundColor(avoidedCardBg);
+                holder.card.setStrokeColor(dangerColor);
+                holder.card.setStrokeWidth(activeStrokePx);
                 holder.imgView.setVisibility(View.VISIBLE);
                 holder.imgView.setImageResource(R.drawable.ic_close);
-                holder.imgView.setImageTintList(ColorStateList.valueOf(danger));
-                holder.title.setTextColor(danger);
+                holder.imgView.setImageTintList(dangerTint);
+                holder.title.setTextColor(dangerColor);
                 holder.title.setTypeface(null, Typeface.NORMAL);
                 holder.title.setPaintFlags(holder.title.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
                 break;
             case DEFAULT:
             default:
-                holder.card.setCardBackgroundColor(surface);
-                holder.card.setStrokeColor(onlineBlacklisted ? ColorUtils.setAlphaComponent(danger, 140) : border);
-                holder.card.setStrokeWidth(ThemeHelper.dp(context, 1));
+                holder.card.setCardBackgroundColor(surfaceColor);
+                holder.card.setStrokeColor(onlineBlacklisted ? onlineBorderColor : borderColor);
+                holder.card.setStrokeWidth(defaultStrokePx);
                 if (onlineBlacklisted) {
                     holder.imgView.setVisibility(View.VISIBLE);
                     holder.imgView.setImageResource(R.drawable.ic_star_border);
-                    holder.imgView.setImageTintList(ColorStateList.valueOf(danger));
+                    holder.imgView.setImageTintList(dangerTint);
                 } else {
                     holder.imgView.setVisibility(View.GONE);
                     holder.imgView.setImageDrawable(null);
                 }
-                holder.title.setTextColor(textPrimary);
+                holder.title.setTextColor(textPrimaryColor);
                 holder.title.setTypeface(null, Typeface.NORMAL);
                 holder.title.setPaintFlags(holder.title.getPaintFlags() & (~Paint.STRIKE_THRU_TEXT_FLAG));
                 break;
@@ -293,10 +490,6 @@ public class TagsAdapter extends RecyclerView.Adapter<TagsAdapter.ViewHolder> im
             return String.format(Locale.US, "%.1fK", count / 1000f);
         }
         return String.format(Locale.US, "%d", count);
-    }
-
-    public void addItem() {
-        getFilter().filter(lastQuery);
     }
 
     private enum TagMode {ONLINE, OFFLINE, TYPE}

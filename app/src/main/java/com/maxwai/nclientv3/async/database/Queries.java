@@ -295,12 +295,12 @@ public class Queries {
             "`status` TINYINT(1) NOT NULL," +
             "`online` TINYINT(1) NOT NULL DEFAULT 0);";
 
-        static final String IDTAG = "idTag";
-        static final String NAME = "name";
-        static final String TYPE = "type";
-        static final String COUNT = "count";
-        static final String STATUS = "status";
-        static final String ONLINE = "online";
+        public static final String IDTAG = "idTag";
+        public static final String NAME = "name";
+        public static final String TYPE = "type";
+        public static final String COUNT = "count";
+        public static final String STATUS = "status";
+        public static final String ONLINE = "online";
 
         /**
          * Convert a {@link Cursor} row to a {@link Tag}
@@ -341,28 +341,49 @@ public class Queries {
          * @param sortByName sort by name or by count
          */
         public static Cursor getFilterCursor(@NonNull String query, TagType type, boolean online, boolean sortByName) {
-            StringBuilder sql = new StringBuilder("SELECT * FROM ").append(TABLE_NAME);
-            sql.append(" WHERE ");
-            sql.append(COUNT).append(">=? ");
-            if (!query.isEmpty())
-                sql.append("AND ").append(NAME).append(" LIKE ?");
-            if (type != null)
-                sql.append("AND ").append(TYPE).append("=? ");
-            if (online)
-                sql.append("AND ").append(ONLINE).append("=1 ");
-            if (!online && type == null)
-                sql.append("AND ").append(STATUS).append("!=0 ");
-
-            sql.append("ORDER BY ");
-            if (!sortByName) sql.append(COUNT).append(" DESC,");
-            sql.append(NAME).append(" ASC");
-
+            StringBuilder sql = new StringBuilder("SELECT * FROM ").append(TABLE_NAME).append(" WHERE 1=1 ");
             ArrayList<String> list = new ArrayList<>();
-            list.add("" + TagV2.getMinCount());
-            if (!query.isEmpty()) list.add('%' + query + '%');
-            if (type != null) list.add("" + type.getId());
+            if (type != null) {
+                sql.append("AND ").append(TYPE).append("=? ");
+                list.add(String.valueOf(type.getId()));
+                sql.append("AND ").append(COUNT).append(">=? ");
+                list.add(String.valueOf(TagV2.getMinCount()));
+            }
+            if (online) {
+                sql.append("AND ").append(ONLINE).append("=1 ");
+            }
+            if (!online && type == null) {
+                sql.append("AND ").append(STATUS).append("!=0 ");
+            }
+            if (!query.isEmpty()) {
+                sql.append("AND ").append(NAME).append(" LIKE ? ");
+                list.add('%' + query + '%');
+            }
+            sql.append("ORDER BY ");
+            if (!sortByName) {
+                sql.append(COUNT).append(" DESC,");
+            }
+            sql.append(NAME).append(" ASC");
             LogUtility.d("FILTER URL: " + sql + ", ARGS: " + list);
             return db.rawQuery(sql.toString(), list.toArray(new String[0]));
+        }
+
+        public static int[] getFilteredStatusCounts() {
+            int accepted = 0;
+            int avoided = 0;
+            String query = "SELECT " + STATUS + ", COUNT(*) FROM " + TABLE_NAME + " WHERE " + STATUS + " != 0 GROUP BY " + STATUS;
+            try (Cursor c = db.rawQuery(query, null)) {
+                while (c.moveToNext()) {
+                    int status = c.getInt(0);
+                    int count = c.getInt(1);
+                    if (status == TagStatus.ACCEPTED.ordinal()) {
+                        accepted = count;
+                    } else if (status == TagStatus.AVOIDED.ordinal()) {
+                        avoided = count;
+                    }
+                }
+            }
+            return new int[]{accepted, avoided};
         }
 
         /**

@@ -279,4 +279,15 @@
     <string name="meta_apikey_clear_msg">Clear the saved nhentai API key from this device?</string>
     <string name="meta_apikey_step_1">1. Generate a key</string>
     <string name="meta_apikey_step_2">2. Paste &amp; verify</string>
+
+    <!-- Manage Tags modernized chrome & floating inline search -->
+    <string name="meta_tag_search_hint">Search tags, artists, parodies…</string>
+    <string name="meta_tag_search_fab">Search tags</string>
+    <string name="meta_tag_sort_popular">Popular</string>
+    <string name="meta_tag_sort_az">A–Z</string>
+    <string name="meta_tag_min_count_chip">≥ %d</string>
+    <string name="meta_tag_reset_applied_title">Clear active tag filters?</string>
+    <string name="meta_tag_reset_applied_msg">Reset all included and avoided tags back to default.</string>
+    <string name="meta_tag_refresh_db_title">Refresh tag database?</string>
+    <string name="meta_tag_refresh_db_msg">Download the latest tag database in the background.</string>
 </resources>

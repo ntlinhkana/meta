@@ -1,6 +1,5 @@
 package com.maxwai.nclientv3.components.widgets;
 
-import android.app.Activity;
 import android.content.res.Configuration;
 import android.os.Bundle;
 import android.view.LayoutInflater;
@@ -8,8 +7,10 @@ import android.view.View;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
 import androidx.recyclerview.widget.RecyclerView;
+import androidx.recyclerview.widget.SimpleItemAnimator;
 
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.TagFilterActivity;
@@ -25,7 +26,6 @@ public class TagTypePage extends Fragment {
     private RecyclerView recyclerView;
     private FluentEmptyStateView emptyState;
     private TagFilterActivity activity;
-    private String query;
     private TagsAdapter adapter;
 
     public TagTypePage() {
@@ -63,6 +63,10 @@ public class TagTypePage extends Fragment {
         return recyclerView;
     }
 
+    public TagType getTagType() {
+        return type;
+    }
+
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, ViewGroup container,
                              Bundle savedInstanceState) {
@@ -81,6 +85,18 @@ public class TagTypePage extends Fragment {
                 null
             );
         }
+        RecyclerView.ItemAnimator animator = recyclerView.getItemAnimator();
+        if (animator instanceof SimpleItemAnimator) {
+            ((SimpleItemAnimator) animator).setSupportsChangeAnimations(false);
+        }
+        recyclerView.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override
+            public void onScrolled(@NonNull RecyclerView rv, int dx, int dy) {
+                if (activity != null && isResumed()) {
+                    activity.onActiveListScrolled(dy);
+                }
+            }
+        });
         Global.applyFastScroller(recyclerView);
         loadTags();
         return rootView;
@@ -90,20 +106,26 @@ public class TagTypePage extends Fragment {
     public void onDestroyView() {
         if (adapter != null) {
             adapter.close();
+            adapter = null;
         }
+        recyclerView = null;
+        emptyState = null;
         super.onDestroyView();
     }
 
     public void loadTags() {
+        if (activity == null || recyclerView == null) return;
         recyclerView.setLayoutManager(new CustomGridLayoutManager(
             activity,
             getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE ? 4 : 2
         ));
-        if (type.equals(TagType.UNKNOWN)) adapter = new TagsAdapter(activity, query, false);
-        else if (type.equals(TagType.CATEGORY)) adapter = new TagsAdapter(activity, query, true);
-        else adapter = new TagsAdapter(activity, query, type);
+        if (type.equals(TagType.UNKNOWN)) adapter = new TagsAdapter(activity, false);
+        else if (type.equals(TagType.CATEGORY)) adapter = new TagsAdapter(activity, true);
+        else adapter = new TagsAdapter(activity, type);
         adapter.setCountListener(this::updateEmptyState);
+        adapter.setStatusMutationListener(activity::onTagStatusMutated);
         recyclerView.setAdapter(adapter);
+        adapter.loadIfNeeded(activity.getCurrentQuery(), activity.getDataRevision(), false, true);
     }
 
     private void updateEmptyState(int count) {
@@ -111,25 +133,31 @@ public class TagTypePage extends Fragment {
         emptyState.setVisibleAnimated(count == 0);
     }
 
-    public void refilter(String newText) {
-        this.query = newText;
-        if (activity != null && adapter != null) {
-            activity.runOnUiThread(() -> adapter.getFilter().filter(newText));
+    public void syncQuery(@Nullable String query, int dataRevision, boolean userTyping) {
+        if (adapter != null) {
+            adapter.loadIfNeeded(query, dataRevision, userTyping, false);
         }
     }
 
-    public void reset() {
+    public void forceReload(@Nullable String query, int dataRevision) {
+        if (adapter != null) {
+            adapter.loadIfNeeded(query, dataRevision, false, true);
+        }
+    }
+
+    public void reset(@Nullable String query, @NonNull Runnable onResetComplete) {
+        if (activity == null) return;
         if (type.equals(TagType.UNKNOWN)) {
-            TagV2.resetAllStatus();
+            TagsAdapter.submitBackgroundTask(() -> {
+                TagV2.resetAllStatus();
+                activity.runOnUiThread(() -> {
+                    if (!isAdded()) return;
+                    onResetComplete.run();
+                });
+            });
         } else if (!type.equals(TagType.CATEGORY)) {
             ScrapeTags.startWork(activity);
+            onResetComplete.run();
         }
-        Activity act = getActivity();
-        if (act == null || adapter == null) return;
-        refilter(query);
-    }
-
-    public void changeSize() {
-        refilter(query);
     }
 }
