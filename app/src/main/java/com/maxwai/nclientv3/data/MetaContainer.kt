@@ -101,7 +101,7 @@ class MetaContainer private constructor(val appContext: Context) {
             ) {
                 settingsStore.setOnboardingCompleted(true)
             }
-            val configuredHistoryCap = settingsStore.current.maxHistorySize
+            val configuredHistoryCap = settingsStore.current.effectiveHistoryCap
             if (HistoryPruningPolicy.shouldAutoRaiseStoredCap(configuredHistoryCap, histCount)) {
                 settingsStore.setMaxHistorySize(histCount.coerceAtMost(HistoryPruningPolicy.MAX_SLIDER_CAP))
             }

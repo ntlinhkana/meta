@@ -61,7 +61,7 @@ class FavoriteSyncEngine(
                 MetaLog.e("Favorite sync failed", e)
                 _state.value = FavoriteSyncUiState(
                     running = false,
-                    errorMessage = e.message ?: "Favorite sync failed"
+                    errorMessage = NhentaiApi.friendlyErrorMessage(e, "Favorite sync failed")
                 )
             } finally {
                 runningFlag.set(false)

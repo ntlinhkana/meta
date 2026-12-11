@@ -94,12 +94,12 @@ class SearchHistoryStore(appContext: Context) {
             clearSearches()
             return
         }
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) return
+        val cleaned = FormattingUtils.cleanLegacySearchHistoryEntry(query)
+        if (cleaned.isEmpty()) return
         val updated = _recentSearches.value
-            .filterNot { it.displayValue.equals(trimmed, ignoreCase = true) }
+            .filterNot { it.displayValue.equals(cleaned, ignoreCase = true) }
             .toMutableList()
-        updated.add(0, SearchHistoryItem(System.currentTimeMillis(), trimmed))
+        updated.add(0, SearchHistoryItem(System.currentTimeMillis(), cleaned))
         persistSearches(updated.take(60))
     }
 

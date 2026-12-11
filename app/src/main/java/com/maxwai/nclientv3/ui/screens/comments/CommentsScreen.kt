@@ -42,6 +42,7 @@ import com.maxwai.nclientv3.R
 import com.maxwai.nclientv3.core.model.CommentItem
 import com.maxwai.nclientv3.core.util.FormattingUtils
 import com.maxwai.nclientv3.data.MetaContainer
+import com.maxwai.nclientv3.data.network.NhentaiApi
 import com.maxwai.nclientv3.ui.components.ChangePageSheet
 import com.maxwai.nclientv3.ui.components.ErgonomicPageSwitcher
 import com.maxwai.nclientv3.ui.components.FluentCard
@@ -83,7 +84,7 @@ fun CommentsScreen(
                     loading = false
                 }
                 .onFailure { err ->
-                    errorMessage = err.message ?: "Unable to load comments"
+                    errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to load comments")
                     loading = false
                 }
         }

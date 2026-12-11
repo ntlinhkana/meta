@@ -64,6 +64,9 @@ class EntriesDatabaseHelper(private val appContext: Context) :
 
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
+        runCatching {
+            db.rawQuery("PRAGMA busy_timeout = 5000", null).use { it.moveToFirst() }
+        }
         if (!db.isReadOnly) {
             ensureTagIndices(db)
             clearOrphanedGalleries(db)

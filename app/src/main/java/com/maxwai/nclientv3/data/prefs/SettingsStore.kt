@@ -46,6 +46,7 @@ data class MetaSettingsSnapshot(
     val useAccountTags: Boolean,
     val favoriteTagLimit: Int,
     val maxHistorySize: Int,
+    val historyUnlimited: Boolean,
     val infiniteScrollHome: Boolean,
     val infiniteScrollFavorite: Boolean,
     val colPortMain: Int,
@@ -76,7 +77,10 @@ data class MetaSettingsSnapshot(
     val lastSyncMillis: Long,
     val lastTagsVersion: Int,
     val maxKnownId: Int
-)
+) {
+    val effectiveHistoryCap: Int
+        get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
+}
 
 class SettingsStore(private val appContext: Context) {
     val prefs: SharedPreferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -232,7 +236,23 @@ class SettingsStore(private val appContext: Context) {
     }
 
     fun setMaxHistorySize(cap: Int) {
-        prefs.edit().putInt(KEY_MAX_HISTORY_SIZE, cap.coerceIn(0, 1000)).apply()
+        val safePositive = cap.coerceIn(1, 1000)
+        prefs.edit()
+            .putInt(KEY_MAX_HISTORY_SIZE, safePositive)
+            .putBoolean(KEY_HISTORY_UNLIMITED, false)
+            .apply()
+        refresh()
+    }
+
+    fun setHistoryUnlimited(unlimited: Boolean) {
+        val edit = prefs.edit().putBoolean(KEY_HISTORY_UNLIMITED, unlimited)
+        if (unlimited) {
+            val safePositive = maxOf(current.maxHistorySize, 1000).coerceIn(1, 1000)
+            edit.putInt(KEY_MAX_HISTORY_SIZE, safePositive)
+        } else if (current.maxHistorySize <= 0) {
+            edit.putInt(KEY_MAX_HISTORY_SIZE, 1000)
+        }
+        edit.apply()
         refresh()
     }
 
@@ -384,6 +404,15 @@ class SettingsStore(private val appContext: Context) {
             ?.takeIf { it.isNotBlank() }
             ?: SavedImageConfig.extractDisplayLabelFromTreeUri(savedImgTree)
 
+        val rawHistoryCap = getIntSafe(KEY_MAX_HISTORY_SIZE, 25)
+        val hasExplicitUnlimited = prefs.contains(KEY_HISTORY_UNLIMITED)
+        val historyUnlimited = if (hasExplicitUnlimited) {
+            getBooleanSafe(KEY_HISTORY_UNLIMITED, false)
+        } else {
+            rawHistoryCap <= 0
+        }
+        val safeHistoryCap = if (rawHistoryCap <= 0) 1000 else rawHistoryCap.coerceIn(1, 1000)
+
         return MetaSettingsSnapshot(
             themeMode = themeMode,
             lastDarkThemePref = lastDark,
@@ -408,7 +437,8 @@ class SettingsStore(private val appContext: Context) {
             ignoreOtherTagsOnClick = getBooleanSafe(KEY_IGNORE_TAGS, true),
             useAccountTags = getBooleanSafe(KEY_USE_ACCOUNT_TAGS, false),
             favoriteTagLimit = getIntSafe(KEY_FAVORITE_LIMIT, 10).coerceIn(0, 30),
-            maxHistorySize = getIntSafe(KEY_MAX_HISTORY_SIZE, 25).coerceIn(0, 1000),
+            maxHistorySize = safeHistoryCap,
+            historyUnlimited = historyUnlimited,
             infiniteScrollHome = getBooleanSafe(KEY_INFINITE_SCROLL_MAIN, false),
             infiniteScrollFavorite = getBooleanSafe(KEY_INFINITE_SCROLL_FAVO, false),
             colPortMain = getIntSafe(KEY_COL_PORT_MAIN, 2).coerceIn(1, 6),
@@ -510,6 +540,7 @@ class SettingsStore(private val appContext: Context) {
         const val KEY_USE_ACCOUNT_TAGS: String = "use_account_tags"
         const val KEY_FAVORITE_LIMIT: String = "favorite_limit"
         const val KEY_MAX_HISTORY_SIZE: String = "max_history_size"
+        const val KEY_HISTORY_UNLIMITED: String = "meta_history_unlimited"
         const val KEY_INFINITE_SCROLL_MAIN: String = "key_infinite_scroll"
         const val KEY_INFINITE_SCROLL_FAVO: String = "infinite_scroll_favo"
         const val KEY_COL_PORT_MAIN: String = "column_port_main"

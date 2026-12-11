@@ -17,15 +17,28 @@ import com.maxwai.nclientv3.core.policy.GalleryPagesCodec
 import com.maxwai.nclientv3.core.policy.HistoryPruningPolicy
 import com.maxwai.nclientv3.core.util.UrlUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 class MetaDatabase(private val helper: EntriesDatabaseHelper) {
+    private val writeMutex = Mutex()
+
     val db: SQLiteDatabase
         get() = helper.writableDatabase
 
-    suspend fun upsertGallery(detail: GalleryDetail) = withContext(Dispatchers.IO) {
-        val d = db
+    suspend fun <T> runWrite(block: (SQLiteDatabase) -> T): T = writeMutex.withLock {
+        withContext(Dispatchers.IO) {
+            block(db)
+        }
+    }
+
+    suspend fun upsertGallery(detail: GalleryDetail) = runWrite { d ->
+        upsertGalleryInternal(d, detail)
+    }
+
+    private fun upsertGalleryInternal(d: SQLiteDatabase, detail: GalleryDetail) {
         d.beginTransaction()
         try {
             val encodedPages = GalleryPagesCodec.encodeV2Relative(
@@ -71,9 +84,9 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     }
 
     suspend fun upsertFavoriteSummaryItem(itemJson: JSONObject, sortTime: Long?, preserveSortTime: Boolean) =
-        withContext(Dispatchers.IO) {
+        runWrite { d ->
             val id = itemJson.optInt("id", -1)
-            if (id <= 0) return@withContext
+            if (id <= 0) return@runWrite
             val mediaId = itemJson.optString("media_id").toIntOrNull() ?: itemJson.optInt("media_id", 0)
             val titleObj = itemJson.optJSONObject("title")
             val eng = titleObj?.optString("english").orEmpty().ifBlank { itemJson.optString("english_title") }
@@ -82,7 +95,6 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             val favCount = itemJson.optInt("num_favorites", 0)
             val upload = itemJson.optLong("upload_date", 0L) * 1000L
 
-            val d = db
             d.beginTransaction()
             try {
                 val existingPages = d.rawQuery(
@@ -133,17 +145,17 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
     }
 
-    suspend fun addFavorite(detail: GalleryDetail) = withContext(Dispatchers.IO) {
-        upsertGallery(detail)
+    suspend fun addFavorite(detail: GalleryDetail) = runWrite { d ->
+        upsertGalleryInternal(d, detail)
         val cv = ContentValues(2).apply {
             put("id_gallery", detail.id)
             put("time", System.currentTimeMillis())
         }
-        db.insertWithOnConflict("Favorite", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        d.insertWithOnConflict("Favorite", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
     }
 
-    suspend fun removeFavorite(galleryId: Int) = withContext(Dispatchers.IO) {
-        db.delete("Favorite", "id_gallery = ?", arrayOf(galleryId.toString()))
+    suspend fun removeFavorite(galleryId: Int) = runWrite { d ->
+        d.delete("Favorite", "id_gallery = ?", arrayOf(galleryId.toString()))
     }
 
     suspend fun isFavorite(galleryId: Int): Boolean = withContext(Dispatchers.IO) {
@@ -233,8 +245,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
     }
 
-    suspend fun replaceSyncBaseline(ids: Collection<Int>) = withContext(Dispatchers.IO) {
-        val d = db
+    suspend fun replaceSyncBaseline(ids: Collection<Int>) = runWrite { d ->
         d.beginTransaction()
         try {
             d.delete("FavoriteSyncBaseline", null, null)
@@ -248,8 +259,8 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
     }
 
-    suspend fun clearSyncBaseline() = withContext(Dispatchers.IO) {
-        db.delete("FavoriteSyncBaseline", null, null)
+    suspend fun clearSyncBaseline() = runWrite { d ->
+        d.delete("FavoriteSyncBaseline", null, null)
     }
 
     suspend fun getTagsForGallery(galleryId: Int): TagList = withContext(Dispatchers.IO) {
@@ -353,7 +364,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         accepted to avoided
     }
 
-    suspend fun updateTagStatus(tag: Tag, newStatus: TagStatus) = withContext(Dispatchers.IO) {
+    suspend fun updateTagStatus(tag: Tag, newStatus: TagStatus) = runWrite { d ->
         val insertCv = ContentValues(5).apply {
             put("idTag", tag.id)
             put("name", tag.name)
@@ -361,18 +372,17 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             put("count", tag.count)
             put("status", newStatus.ordinal)
         }
-        db.insertWithOnConflict("Tags", null, insertCv, SQLiteDatabase.CONFLICT_IGNORE)
+        d.insertWithOnConflict("Tags", null, insertCv, SQLiteDatabase.CONFLICT_IGNORE)
         val upd = ContentValues(1).apply { put("status", newStatus.ordinal) }
-        db.update("Tags", upd, "idTag = ?", arrayOf(tag.id.toString()))
+        d.update("Tags", upd, "idTag = ?", arrayOf(tag.id.toString()))
     }
 
-    suspend fun resetAllTagStatuses() = withContext(Dispatchers.IO) {
+    suspend fun resetAllTagStatuses() = runWrite { d ->
         val cv = ContentValues(1).apply { put("status", TagStatus.DEFAULT.ordinal) }
-        db.update("Tags", cv, null, null)
+        d.update("Tags", cv, null, null)
     }
 
-    suspend fun setOnlineBlacklistedTags(tagIds: Set<Int>) = withContext(Dispatchers.IO) {
-        val d = db
+    suspend fun setOnlineBlacklistedTags(tagIds: Set<Int>) = runWrite { d ->
         d.beginTransaction()
         try {
             val clearCv = ContentValues(1).apply { put("online", 0) }
@@ -387,19 +397,18 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
     }
 
-    suspend fun setOnlineTagBlacklisted(tagId: Int, blacklisted: Boolean) = withContext(Dispatchers.IO) {
+    suspend fun setOnlineTagBlacklisted(tagId: Int, blacklisted: Boolean) = runWrite { d ->
         val cv = ContentValues(1).apply { put("online", if (blacklisted) 1 else 0) }
-        db.update("Tags", cv, "idTag = ?", arrayOf(tagId.toString()))
+        d.update("Tags", cv, "idTag = ?", arrayOf(tagId.toString()))
     }
 
-    suspend fun bulkUpsertScrapedTags(tags: List<Tag>) = withContext(Dispatchers.IO) {
+    suspend fun bulkUpsertScrapedTags(tags: List<Tag>) = runWrite { d ->
         val existingStatuses = HashMap<Int, Pair<Int, Int>>()
-        db.rawQuery("SELECT idTag, status, online FROM Tags WHERE status != 0 OR online = 1", null).use { c ->
+        d.rawQuery("SELECT idTag, status, online FROM Tags WHERE status != 0 OR online = 1", null).use { c ->
             while (c.moveToNext()) {
                 existingStatuses[c.getInt(0)] = c.getInt(1) to c.getInt(2)
             }
         }
-        val d = db
         val chunkSize = 5000
         var idx = 0
         while (idx < tags.size) {
@@ -430,14 +439,18 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
     }
 
+    private fun countHistoryInternal(d: SQLiteDatabase): Int {
+        return d.rawQuery("SELECT COUNT(*) FROM History", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+    }
+
     suspend fun getHistoryCount(): Int = withContext(Dispatchers.IO) {
-        db.rawQuery("SELECT COUNT(*) FROM History", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        countHistoryInternal(db)
     }
 
     suspend fun addHistory(summary: GallerySummary, configuredCap: Int, userExplicitlyLowered: Boolean = false): Int =
-        withContext(Dispatchers.IO) {
-            if (summary.id <= 0) return@withContext getHistoryCount()
-            val existingCount = getHistoryCount()
+        runWrite { d ->
+            if (summary.id <= 0) return@runWrite countHistoryInternal(d)
+            val existingCount = countHistoryInternal(d)
             val cv = ContentValues(5).apply {
                 put("id", summary.id)
                 put("mediaId", summary.mediaId)
@@ -445,25 +458,25 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                 put("thumbType", summary.thumbnailUrl)
                 put("time", System.currentTimeMillis())
             }
-            db.insertWithOnConflict("History", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-            val newCount = getHistoryCount()
+            d.insertWithOnConflict("History", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            val newCount = countHistoryInternal(d)
             val effectiveCap = HistoryPruningPolicy.computeEffectiveCap(configuredCap, existingCount, userExplicitlyLowered)
             val excess = HistoryPruningPolicy.rowsToPrune(newCount, effectiveCap)
             if (excess > 0) {
-                db.execSQL(
+                d.execSQL(
                     "DELETE FROM History WHERE id IN (SELECT id FROM History ORDER BY time ASC LIMIT ?)",
                     arrayOf(excess)
                 )
             }
-            getHistoryCount()
+            countHistoryInternal(d)
         }
 
-    suspend fun pruneHistoryToCap(cap: Int) = withContext(Dispatchers.IO) {
-        if (cap <= HistoryPruningPolicy.UNLIMITED) return@withContext
-        val current = getHistoryCount()
+    suspend fun pruneHistoryToCap(cap: Int) = runWrite { d ->
+        if (cap <= HistoryPruningPolicy.UNLIMITED) return@runWrite
+        val current = countHistoryInternal(d)
         val excess = HistoryPruningPolicy.rowsToPrune(current, cap)
         if (excess > 0) {
-            db.execSQL(
+            d.execSQL(
                 "DELETE FROM History WHERE id IN (SELECT id FROM History ORDER BY time ASC LIMIT ?)",
                 arrayOf(excess)
             )
@@ -493,8 +506,8 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
     }
 
-    suspend fun clearHistory() = withContext(Dispatchers.IO) {
-        db.delete("History", null, null)
+    suspend fun clearHistory() = runWrite { d ->
+        d.delete("History", null, null)
     }
 
     suspend fun getResumePage(galleryId: Int): Int = withContext(Dispatchers.IO) {
@@ -504,16 +517,16 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
     }
 
-    suspend fun setResumePage(galleryId: Int, pageOneBased: Int) = withContext(Dispatchers.IO) {
-        if (galleryId <= 0) return@withContext
+    suspend fun setResumePage(galleryId: Int, pageOneBased: Int) = runWrite { d ->
+        if (galleryId <= 0) return@runWrite
         if (pageOneBased <= 0) {
-            db.delete("Resume", "id_gallery = ?", arrayOf(galleryId.toString()))
+            d.delete("Resume", "id_gallery = ?", arrayOf(galleryId.toString()))
         } else {
             val cv = ContentValues(2).apply {
                 put("id_gallery", galleryId)
                 put("page", pageOneBased)
             }
-            db.insertWithOnConflict("Resume", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            d.insertWithOnConflict("Resume", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         }
     }
 
@@ -537,8 +550,11 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         map
     }
 
-    suspend fun upsertStatus(status: ReadingStatus, oldName: String? = null) = withContext(Dispatchers.IO) {
-        val d = db
+    suspend fun upsertStatus(status: ReadingStatus, oldName: String? = null) = runWrite { d ->
+        upsertStatusInternal(d, status, oldName)
+    }
+
+    private fun upsertStatusInternal(d: SQLiteDatabase, status: ReadingStatus, oldName: String? = null) {
         d.beginTransaction()
         try {
             if (oldName != null && oldName != status.name) {
@@ -563,9 +579,8 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
     }
 
-    suspend fun deleteStatus(name: String) = withContext(Dispatchers.IO) {
-        if (name == ReadingStatus.DEFAULT_NONE) return@withContext
-        val d = db
+    suspend fun deleteStatus(name: String) = runWrite { d ->
+        if (name == ReadingStatus.DEFAULT_NONE) return@runWrite
         d.beginTransaction()
         try {
             d.delete("StatusManga", "name = ?", arrayOf(name))
@@ -584,19 +599,19 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
     }
 
-    suspend fun setGalleryStatus(detail: GalleryDetail, status: ReadingStatus?) = withContext(Dispatchers.IO) {
+    suspend fun setGalleryStatus(detail: GalleryDetail, status: ReadingStatus?) = runWrite { d ->
         if (status == null || status.name == ReadingStatus.DEFAULT_NONE) {
-            db.delete("StatusManga", "gallery = ?", arrayOf(detail.id.toString()))
-            return@withContext
+            d.delete("StatusManga", "gallery = ?", arrayOf(detail.id.toString()))
+            return@runWrite
         }
-        upsertGallery(detail)
-        upsertStatus(status)
+        upsertGalleryInternal(d, detail)
+        upsertStatusInternal(d, status)
         val cv = ContentValues(3).apply {
             put("gallery", detail.id)
             put("name", status.name)
             put("time", System.currentTimeMillis())
         }
-        db.insertWithOnConflict("StatusManga", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        d.insertWithOnConflict("StatusManga", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     suspend fun getGalleriesForStatus(statusName: String, titleType: TitleType): List<GallerySummary> =
@@ -613,18 +628,18 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
 
     suspend fun addPendingDownload(detail: GalleryDetail, rangeStart: Int, rangeEnd: Int) =
-        withContext(Dispatchers.IO) {
-            upsertGallery(detail)
+        runWrite { d ->
+            upsertGalleryInternal(d, detail)
             val cv = ContentValues(3).apply {
                 put("id_gallery", detail.id)
                 put("range_start", rangeStart)
                 put("range_end", rangeEnd)
             }
-            db.insertWithOnConflict("Downloads", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            d.insertWithOnConflict("Downloads", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         }
 
-    suspend fun removePendingDownload(galleryId: Int) = withContext(Dispatchers.IO) {
-        db.delete("Downloads", "id_gallery = ?", arrayOf(galleryId.toString()))
+    suspend fun removePendingDownload(galleryId: Int) = runWrite { d ->
+        d.delete("Downloads", "id_gallery = ?", arrayOf(galleryId.toString()))
     }
 
     suspend fun isPendingDownload(galleryId: Int): Boolean = withContext(Dispatchers.IO) {

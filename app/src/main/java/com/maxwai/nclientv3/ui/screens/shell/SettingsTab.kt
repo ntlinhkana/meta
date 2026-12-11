@@ -481,20 +481,30 @@ fun SettingsTab(
                             valueLabel = "${settings.favoriteTagLimit}"
                         )
                         SettingsDivider()
-                        SettingsSubheading("Reading History Cap (0 = disabled, up to 1000)")
-                        FluentSlider(
-                            value = settings.maxHistorySize.coerceIn(0, 1000).toFloat(),
-                            onValueChange = { cap ->
-                                container.settingsStore.setMaxHistorySize(cap.roundToInt())
-                            },
-                            onValueChangeFinished = {
-                                scope.launch {
-                                    container.database.pruneHistoryToCap(settings.maxHistorySize)
-                                }
-                            },
-                            valueRange = 0f..1000f,
-                            valueLabel = "${settings.maxHistorySize}"
+                        SettingsToggleRow(
+                            title = "Unlimited Reading History",
+                            subtitle = "Keep all history without automatic pruning (legacy safe)",
+                            checked = settings.historyUnlimited,
+                            onCheckedChange = { unlimited ->
+                                container.settingsStore.setHistoryUnlimited(unlimited)
+                            }
                         )
+                        if (!settings.historyUnlimited) {
+                            SettingsSubheading("Reading History Cap (1–1000)")
+                            FluentSlider(
+                                value = settings.maxHistorySize.coerceIn(1, 1000).toFloat(),
+                                onValueChange = { cap ->
+                                    container.settingsStore.setMaxHistorySize(cap.roundToInt())
+                                },
+                                onValueChangeFinished = {
+                                    scope.launch {
+                                        container.database.pruneHistoryToCap(settings.effectiveHistoryCap)
+                                    }
+                                },
+                                valueRange = 1f..1000f,
+                                valueLabel = "${settings.maxHistorySize}"
+                            )
+                        }
                         SettingsDivider()
                         SettingsActionRow(
                             iconRes = R.drawable.ic_view_2,

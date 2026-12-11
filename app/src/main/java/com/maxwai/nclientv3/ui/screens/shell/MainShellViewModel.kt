@@ -11,6 +11,7 @@ import com.maxwai.nclientv3.core.model.LocalSortConfig
 import com.maxwai.nclientv3.core.model.SortType
 import com.maxwai.nclientv3.core.policy.LocalSortComparators
 import com.maxwai.nclientv3.data.MetaContainer
+import com.maxwai.nclientv3.data.network.NhentaiApi
 import com.maxwai.nclientv3.ui.components.MainShellTab
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -238,7 +239,7 @@ class MainShellViewModel(
                     prev.copy(
                         loading = false,
                         refreshing = false,
-                        errorMessage = err.message ?: "Unable to connect to the site"
+                        errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to connect to the site")
                     )
                 }
             }

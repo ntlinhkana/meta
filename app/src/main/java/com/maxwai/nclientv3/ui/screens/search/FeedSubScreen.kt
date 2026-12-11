@@ -54,6 +54,7 @@ import com.maxwai.nclientv3.core.model.GallerySummary
 import com.maxwai.nclientv3.core.model.SortType
 import com.maxwai.nclientv3.core.policy.ScrollFabVisibilityController
 import com.maxwai.nclientv3.data.MetaContainer
+import com.maxwai.nclientv3.data.network.NhentaiApi
 import com.maxwai.nclientv3.ui.components.ChangePageSheet
 import com.maxwai.nclientv3.ui.components.ErgonomicPageSwitcher
 import com.maxwai.nclientv3.ui.components.FloatingMonetActionButton
@@ -114,7 +115,7 @@ fun FeedSubScreen(
                 loading = false
                 refreshing = false
             }.onFailure { err ->
-                errorMessage = err.message ?: "Unable to connect to the site"
+                errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to connect to the site")
                 loading = false
                 refreshing = false
             }

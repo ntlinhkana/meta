@@ -85,7 +85,9 @@ class BackupManager(
             }
 
             var tableCount = 0
-            dbJson?.let { tableCount = importDatabaseJson(it) }
+            dbJson?.let { json ->
+                tableCount = database.runWrite { d -> importDatabaseJson(d, json) }
+            }
             settingsJson?.let {
                 importPrefsJson(settingsStore.prefs, it)
                 settingsStore.refresh()
@@ -126,8 +128,7 @@ class BackupManager(
         return root
     }
 
-    private fun importDatabaseJson(root: JSONObject): Int {
-        val db = database.db
+    private fun importDatabaseJson(db: SQLiteDatabase, root: JSONObject): Int {
         var count = 0
         db.beginTransaction()
         try {

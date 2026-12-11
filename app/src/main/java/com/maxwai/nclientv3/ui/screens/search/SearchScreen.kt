@@ -63,6 +63,7 @@ import com.maxwai.nclientv3.core.model.SortType
 import com.maxwai.nclientv3.core.model.Tag
 import com.maxwai.nclientv3.core.model.TagStatus
 import com.maxwai.nclientv3.core.model.TagType
+import com.maxwai.nclientv3.core.util.FormattingUtils
 import com.maxwai.nclientv3.data.MetaContainer
 import com.maxwai.nclientv3.ui.components.FluentCard
 import com.maxwai.nclientv3.ui.components.FluentChip
@@ -135,7 +136,7 @@ fun SearchScreen(
 
     fun executeSearch() {
         val parts = mutableListOf<String>()
-        val trimmed = queryText.trim()
+        val trimmed = FormattingUtils.cleanLegacySearchHistoryEntry(queryText)
         if (trimmed.isNotEmpty()) parts.add(trimmed)
         selectedTags.values.forEach { (tag, status) ->
             if (status == TagStatus.ACCEPTED || status == TagStatus.AVOIDED) {

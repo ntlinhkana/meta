@@ -78,6 +78,7 @@ import com.maxwai.nclientv3.core.policy.ScrollFabVisibilityController
 import com.maxwai.nclientv3.core.util.FormattingUtils
 import com.maxwai.nclientv3.core.util.UrlUtils
 import com.maxwai.nclientv3.data.MetaContainer
+import com.maxwai.nclientv3.data.network.NhentaiApi
 import com.maxwai.nclientv3.ui.components.FloatingMonetActionButton
 import com.maxwai.nclientv3.ui.components.FluentCard
 import com.maxwai.nclientv3.ui.components.FluentEmptyState
@@ -169,7 +170,7 @@ fun GalleryDetailScreen(
             container.database.upsertGallery(loaded)
             container.database.addHistory(
                 summary = loaded.toSummary(settings.titleType),
-                configuredCap = settings.maxHistorySize
+                configuredCap = settings.effectiveHistoryCap
             )
             isFavorite = container.database.isFavorite(loaded.id) || loaded.onlineFavorite
             resumePage = container.database.getResumePage(loaded.id)
@@ -199,7 +200,7 @@ fun GalleryDetailScreen(
             }
         }.onFailure { err ->
             loading = false
-            errorMessage = err.message ?: "Unable to load gallery"
+            errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to load gallery")
         }
     }
 

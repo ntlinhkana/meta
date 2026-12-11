@@ -46,6 +46,7 @@ import coil3.request.ImageRequest
 import com.maxwai.nclientv3.core.model.UserProfileData
 import com.maxwai.nclientv3.core.util.FormattingUtils
 import com.maxwai.nclientv3.data.MetaContainer
+import com.maxwai.nclientv3.data.network.NhentaiApi
 import com.maxwai.nclientv3.ui.components.FluentCard
 import com.maxwai.nclientv3.ui.components.FluentEmptyState
 import com.maxwai.nclientv3.ui.components.FluentTopBar
@@ -81,7 +82,7 @@ fun UserProfileScreen(
                     loading = false
                 }
                 .onFailure { err ->
-                    errorMessage = err.message ?: "Unable to load profile"
+                    errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to load profile")
                     loading = false
                 }
         }

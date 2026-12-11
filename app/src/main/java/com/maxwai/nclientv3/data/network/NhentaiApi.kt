@@ -17,6 +17,7 @@ import com.maxwai.nclientv3.core.model.TagStatus
 import com.maxwai.nclientv3.core.model.TagType
 import com.maxwai.nclientv3.core.model.TitleType
 import com.maxwai.nclientv3.core.model.UserProfileData
+import com.maxwai.nclientv3.core.util.FormattingUtils
 import com.maxwai.nclientv3.core.util.UrlUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -84,7 +85,7 @@ class NhentaiApi(
         ranges: Ranges? = null
     ): FeedPage {
         val parts = mutableListOf<String>()
-        val trimmed = rawQuery.trim()
+        val trimmed = FormattingUtils.cleanLegacySearchHistoryEntry(rawQuery)
         if (trimmed.isNotEmpty()) parts.add(trimmed)
         for (t in extraTags) parts.add(t.toQueryTag())
         ranges?.takeIf { !it.isDefault }?.toQuery()?.takeIf { it.isNotBlank() }?.let(parts::add)
@@ -509,9 +510,17 @@ class NhentaiApi(
         val req = Request.Builder().url(url).get().build()
         return executeCall(req).use { resp ->
             if (!resp.isSuccessful) {
-                throw HttpStatusException(resp.code, "HTTP ${resp.code} for $url", resp.header("Retry-After"))
+                val retryAfter = resp.header("Retry-After")
+                if (resp.code == 429) {
+                    throw RateLimitException(
+                        message = "Rate limited (HTTP 429) for $url",
+                        retryAfterHeader = retryAfter,
+                        retryAfterSeconds = parseRetryAfterSeconds(retryAfter)
+                    )
+                }
+                throw HttpStatusException(resp.code, "HTTP ${resp.code} for $url", retryAfter)
             }
-            resp.body?.string().orEmpty()
+            resp.body.string()
         }
     }
 
@@ -533,9 +542,43 @@ class NhentaiApi(
         })
     }
 
-    class HttpStatusException(
+    open class HttpStatusException(
         val code: Int,
         message: String,
         val retryAfterHeader: String? = null
     ) : IOException(message)
+
+    class RateLimitException(
+        message: String,
+        retryAfterHeader: String? = null,
+        val retryAfterSeconds: Int? = null
+    ) : HttpStatusException(429, message, retryAfterHeader)
+
+    companion object {
+        fun parseRetryAfterSeconds(header: String?): Int? {
+            val trimmed = header?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            return trimmed.toIntOrNull()?.takeIf { it > 0 }
+        }
+
+        fun friendlyErrorMessage(error: Throwable, fallback: String): String {
+            if (error is RateLimitException) {
+                val secs = error.retryAfterSeconds
+                return if (secs != null && secs > 0) {
+                    "Rate limited by nhentai — please wait ${secs}s and tap Retry."
+                } else {
+                    "Rate limited by nhentai — please wait a moment and tap Retry."
+                }
+            }
+            if (error is HttpStatusException && error.code == 429) {
+                val secs = parseRetryAfterSeconds(error.retryAfterHeader)
+                return if (secs != null && secs > 0) {
+                    "Rate limited by nhentai — please wait ${secs}s and tap Retry."
+                } else {
+                    "Rate limited by nhentai — please wait a moment and tap Retry."
+                }
+            }
+            return error.message?.takeIf { it.isNotBlank() } ?: fallback
+        }
+    }
 }

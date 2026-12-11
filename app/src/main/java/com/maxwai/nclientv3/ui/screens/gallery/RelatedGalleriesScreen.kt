@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import com.maxwai.nclientv3.core.model.GallerySummary
 import com.maxwai.nclientv3.data.MetaContainer
+import com.maxwai.nclientv3.data.network.NhentaiApi
 import com.maxwai.nclientv3.data.sync.RelatedGalleryPager
 import com.maxwai.nclientv3.ui.components.FluentEmptyState
 import com.maxwai.nclientv3.ui.components.FluentGalleryCard
@@ -82,7 +83,7 @@ fun RelatedGalleriesScreen(
                     loadingMore = false
                 }
                 .onFailure { err ->
-                    errorMessage = err.message ?: "Unable to load related galleries"
+                    errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to load related galleries")
                     loading = false
                     loadingMore = false
                 }
