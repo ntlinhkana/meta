@@ -1,0 +1,391 @@
+package com.kana.meta.ui.navigation
+
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.kana.meta.core.model.SortType
+import com.kana.meta.core.policy.DeepLinkTarget
+import com.kana.meta.data.MetaContainer
+import com.kana.meta.ui.components.MainShellTab
+import com.kana.meta.ui.screens.auth.ApiKeyScreen
+import com.kana.meta.ui.screens.auth.LoginScreen
+import com.kana.meta.ui.screens.comments.CommentsScreen
+import com.kana.meta.ui.screens.gallery.GalleryDetailScreen
+import com.kana.meta.ui.screens.gallery.RelatedGalleriesScreen
+import com.kana.meta.ui.screens.history.HistoryScreen
+import com.kana.meta.ui.screens.onboarding.OnboardingScreen
+import com.kana.meta.ui.screens.pin.PinLockScreen
+import com.kana.meta.ui.screens.profile.UserProfileScreen
+import com.kana.meta.ui.screens.reader.ReaderScreen
+import com.kana.meta.ui.screens.search.FeedSubScreen
+import com.kana.meta.ui.screens.search.SearchScreen
+import com.kana.meta.ui.screens.shell.MainShellScreen
+import com.kana.meta.ui.screens.shell.MainShellViewModel
+import com.kana.meta.ui.screens.status.StatusManagerScreen
+import com.kana.meta.ui.screens.status.StatusViewerScreen
+import com.kana.meta.ui.screens.tags.ManageTagsScreen
+import kotlinx.coroutines.flow.SharedFlow
+
+@Composable
+fun MetaNavHost(
+    container: MetaContainer,
+    pendingDeepLink: DeepLinkTarget?,
+    onDeepLinkConsumed: () -> Unit,
+    volumeKeyEvents: SharedFlow<Int>
+) {
+    val navController = rememberNavController()
+    val settings by container.settingsStore.state.collectAsState()
+    val shellViewModel: MainShellViewModel = viewModel(
+        factory = MainShellViewModel.Factory(container)
+    )
+
+    val startDestination = when {
+        settings.hasCredentialsLock -> MetaRoutes.PIN_LOCK
+        !settings.onboardingCompleted -> MetaRoutes.ONBOARDING
+        else -> MetaRoutes.MAIN_SHELL
+    }
+
+    LaunchedEffect(pendingDeepLink) {
+        val action = pendingDeepLink ?: return@LaunchedEffect
+        when (action) {
+            is DeepLinkTarget.Home -> {
+                shellViewModel.selectTab(MainShellTab.HOME)
+                navController.navigate(MetaRoutes.MAIN_SHELL) { launchSingleTop = true }
+            }
+            is DeepLinkTarget.Favorites -> {
+                shellViewModel.selectTab(MainShellTab.FAVORITE)
+                navController.navigate(MetaRoutes.MAIN_SHELL) { launchSingleTop = true }
+            }
+            is DeepLinkTarget.GalleryDetail -> {
+                navController.navigate(MetaRoutes.galleryDetail(action.galleryId))
+            }
+            is DeepLinkTarget.ReaderPage -> {
+                navController.navigate(MetaRoutes.reader(action.galleryId, action.pageOneBased))
+            }
+            is DeepLinkTarget.Search -> {
+                navController.navigate(MetaRoutes.feedSub(action.query, action.sort, action.query))
+            }
+            is DeepLinkTarget.TagFeed -> {
+                val q = "${action.tagType.single}:\"${action.tagSlug}\""
+                navController.navigate(MetaRoutes.feedSub(q, action.sort, action.tagSlug))
+            }
+            is DeepLinkTarget.Random -> {
+                navController.navigate(MetaRoutes.galleryDetail(0, randomMode = "RANDOM"))
+            }
+            is DeepLinkTarget.ManageTags -> {
+                navController.navigate(MetaRoutes.MANAGE_TAGS)
+            }
+        }
+        onDeepLinkConsumed()
+    }
+
+    NavHost(
+        navController = navController,
+        startDestination = startDestination,
+        enterTransition = { fadeIn(animationSpec = tween(150)) },
+        exitTransition = { fadeOut(animationSpec = tween(120)) },
+        popEnterTransition = { fadeIn(animationSpec = tween(140)) },
+        popExitTransition = { fadeOut(animationSpec = tween(120)) }
+    ) {
+        composable(MetaRoutes.PIN_LOCK) {
+            PinLockScreen(
+                onUnlocked = {
+                    val next = if (!settings.onboardingCompleted) MetaRoutes.ONBOARDING else MetaRoutes.MAIN_SHELL
+                    navController.navigate(next) {
+                        popUpTo(MetaRoutes.PIN_LOCK) { inclusive = true }
+                    }
+                }
+            )
+        }
+
+        composable(MetaRoutes.ONBOARDING) {
+            OnboardingScreen(
+                container = container,
+                onOpenLogin = { navController.navigate(MetaRoutes.LOGIN) },
+                onOpenApiKey = { navController.navigate(MetaRoutes.API_KEY) },
+                onFinished = {
+                    navController.navigate(MetaRoutes.MAIN_SHELL) {
+                        popUpTo(MetaRoutes.ONBOARDING) { inclusive = true }
+                    }
+                }
+            )
+        }
+
+        composable(MetaRoutes.MAIN_SHELL) {
+            MainShellScreen(
+                viewModel = shellViewModel,
+                onOpenGallery = { g ->
+                    navController.navigate(MetaRoutes.galleryDetail(g.id, g.localFolderPath))
+                },
+                onOpenLocalGallery = { local ->
+                    navController.navigate(MetaRoutes.galleryDetail(local.id, local.folderPath))
+                },
+                onOpenGalleryById = { id ->
+                    navController.navigate(MetaRoutes.galleryDetail(id))
+                },
+                onOpenRandomGallery = {
+                    navController.navigate(MetaRoutes.galleryDetail(0, randomMode = "RANDOM"))
+                },
+                onOpenRandomFavorite = { id ->
+                    navController.navigate(MetaRoutes.galleryDetail(id, randomMode = "RANDOM_FAVORITE"))
+                },
+                onOpenSearch = {
+                    navController.navigate(MetaRoutes.search())
+                },
+                onOpenLogin = { navController.navigate(MetaRoutes.LOGIN) },
+                onOpenApiKey = { navController.navigate(MetaRoutes.API_KEY) },
+                onOpenUserProfile = { uid, slug, username ->
+                    navController.navigate(MetaRoutes.userProfile(uid, slug, username))
+                },
+                onOpenManageTags = { navController.navigate(MetaRoutes.MANAGE_TAGS) },
+                onOpenStatusViewer = { navController.navigate(MetaRoutes.statusViewer()) },
+                onOpenStatusManager = { navController.navigate(MetaRoutes.STATUS_MANAGER) },
+                onOpenHistory = { navController.navigate(MetaRoutes.HISTORY) },
+                onOpenOnboarding = { navController.navigate(MetaRoutes.ONBOARDING) }
+            )
+        }
+
+        composable(
+            route = MetaRoutes.SEARCH,
+            arguments = listOf(
+                navArgument("query") { type = NavType.StringType; defaultValue = "" },
+                navArgument("sort") { type = NavType.StringType; defaultValue = SortType.RECENT_ALL_TIME.prefValue },
+                navArgument("advanced") { type = NavType.BoolType; defaultValue = false }
+            )
+        ) { entry ->
+            val q = MetaRoutes.decodeArg(entry.arguments?.getString("query"))
+            val s = SortType.fromPreferenceValue(entry.arguments?.getString("sort"))
+            val adv = entry.arguments?.getBoolean("advanced") ?: false
+            SearchScreen(
+                container = container,
+                initialQuery = q,
+                initialSort = s,
+                initialAdvancedOpen = adv,
+                onBack = { navController.popBackStack() },
+                onSubmitSearch = { submittedQuery, submittedSort ->
+                    navController.navigate(MetaRoutes.feedSub(submittedQuery, submittedSort, submittedQuery))
+                },
+                onOpenGalleryById = { id ->
+                    navController.navigate(MetaRoutes.galleryDetail(id))
+                }
+            )
+        }
+
+        composable(
+            route = MetaRoutes.FEED_SUB,
+            arguments = listOf(
+                navArgument("query") { type = NavType.StringType; defaultValue = "" },
+                navArgument("sort") { type = NavType.StringType; defaultValue = SortType.RECENT_ALL_TIME.prefValue },
+                navArgument("title") { type = NavType.StringType; defaultValue = "" }
+            )
+        ) { entry ->
+            val q = MetaRoutes.decodeArg(entry.arguments?.getString("query"))
+            val s = SortType.fromPreferenceValue(entry.arguments?.getString("sort"))
+            val t = MetaRoutes.decodeArg(entry.arguments?.getString("title"))
+            FeedSubScreen(
+                container = container,
+                query = q,
+                initialSort = s,
+                displayTitle = t,
+                onBack = { navController.popBackStack() },
+                onRefineSearch = { curQ, curSort ->
+                    navController.navigate(MetaRoutes.search(curQ, curSort))
+                },
+                onOpenGallery = { g ->
+                    navController.navigate(MetaRoutes.galleryDetail(g.id, g.localFolderPath))
+                }
+            )
+        }
+
+        composable(
+            route = MetaRoutes.GALLERY_DETAIL,
+            arguments = listOf(
+                navArgument("id") { type = NavType.IntType },
+                navArgument("localPath") { type = NavType.StringType; defaultValue = "" },
+                navArgument("randomMode") { type = NavType.StringType; defaultValue = "NONE" }
+            )
+        ) { entry ->
+            val id = entry.arguments?.getInt("id") ?: 0
+            val localPath = MetaRoutes.decodeArg(entry.arguments?.getString("localPath"))
+            val randomMode = entry.arguments?.getString("randomMode").orEmpty()
+            GalleryDetailScreen(
+                container = container,
+                initialGalleryId = id,
+                initialLocalPath = localPath.ifBlank { null },
+                randomMode = randomMode,
+                onBack = { navController.popBackStack() },
+                onOpenReader = { gId, page, lp ->
+                    navController.navigate(MetaRoutes.reader(gId, page, lp))
+                },
+                onOpenComments = { gId, title ->
+                    navController.navigate(MetaRoutes.comments(gId, title))
+                },
+                onOpenRelated = { gId, title ->
+                    navController.navigate(MetaRoutes.relatedGalleries(gId, title))
+                },
+                onOpenGallery = { g ->
+                    navController.navigate(MetaRoutes.galleryDetail(g.id, g.localFolderPath))
+                },
+                onOpenTagSearch = { tagQuery, label ->
+                    navController.navigate(MetaRoutes.feedSub(tagQuery, SortType.RECENT_ALL_TIME, label))
+                }
+            )
+        }
+
+        composable(
+            route = MetaRoutes.RELATED_GALLERIES,
+            arguments = listOf(
+                navArgument("id") { type = NavType.IntType },
+                navArgument("title") { type = NavType.StringType; defaultValue = "Related" }
+            )
+        ) { entry ->
+            val id = entry.arguments?.getInt("id") ?: 0
+            val title = MetaRoutes.decodeArg(entry.arguments?.getString("title"))
+            RelatedGalleriesScreen(
+                container = container,
+                seedGalleryId = id,
+                seedTitle = title,
+                onBack = { navController.popBackStack() },
+                onOpenGallery = { g ->
+                    navController.navigate(MetaRoutes.galleryDetail(g.id, g.localFolderPath))
+                }
+            )
+        }
+
+        composable(
+            route = MetaRoutes.READER,
+            arguments = listOf(
+                navArgument("id") { type = NavType.IntType },
+                navArgument("page") { type = NavType.IntType; defaultValue = 1 },
+                navArgument("localPath") { type = NavType.StringType; defaultValue = "" }
+            )
+        ) { entry ->
+            val id = entry.arguments?.getInt("id") ?: 0
+            val page = entry.arguments?.getInt("page") ?: 1
+            val localPath = MetaRoutes.decodeArg(entry.arguments?.getString("localPath"))
+            ReaderScreen(
+                container = container,
+                galleryId = id,
+                startPageOneBased = page,
+                localPath = localPath.ifBlank { null },
+                volumeKeyEvents = volumeKeyEvents,
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(MetaRoutes.MANAGE_TAGS) {
+            ManageTagsScreen(
+                container = container,
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            route = MetaRoutes.COMMENTS,
+            arguments = listOf(
+                navArgument("id") { type = NavType.IntType },
+                navArgument("title") { type = NavType.StringType; defaultValue = "Comments" }
+            )
+        ) { entry ->
+            val id = entry.arguments?.getInt("id") ?: 0
+            val title = MetaRoutes.decodeArg(entry.arguments?.getString("title"))
+            CommentsScreen(
+                container = container,
+                galleryId = id,
+                galleryTitle = title,
+                onBack = { navController.popBackStack() },
+                onOpenUserProfile = { uid, slug, username ->
+                    navController.navigate(MetaRoutes.userProfile(uid, slug, username))
+                }
+            )
+        }
+
+        composable(
+            route = MetaRoutes.USER_PROFILE,
+            arguments = listOf(
+                navArgument("userId") { type = NavType.IntType },
+                navArgument("slug") { type = NavType.StringType; defaultValue = "" },
+                navArgument("username") { type = NavType.StringType; defaultValue = "" }
+            )
+        ) { entry ->
+            val uid = entry.arguments?.getInt("userId") ?: 0
+            val slug = MetaRoutes.decodeArg(entry.arguments?.getString("slug"))
+            val username = MetaRoutes.decodeArg(entry.arguments?.getString("username"))
+            UserProfileScreen(
+                container = container,
+                userId = uid,
+                slug = slug,
+                initialUsername = username,
+                onBack = { navController.popBackStack() },
+                onOpenGalleryById = { id ->
+                    navController.navigate(MetaRoutes.galleryDetail(id))
+                },
+                onOpenTagSearch = { tagQuery, label ->
+                    navController.navigate(MetaRoutes.feedSub(tagQuery, SortType.RECENT_ALL_TIME, label))
+                }
+            )
+        }
+
+        composable(
+            route = MetaRoutes.STATUS_VIEWER,
+            arguments = listOf(
+                navArgument("statusName") { type = NavType.StringType; defaultValue = "" }
+            )
+        ) { entry ->
+            val statusName = MetaRoutes.decodeArg(entry.arguments?.getString("statusName"))
+            StatusViewerScreen(
+                container = container,
+                initialStatusName = statusName,
+                onBack = { navController.popBackStack() },
+                onOpenGallery = { g ->
+                    navController.navigate(MetaRoutes.galleryDetail(g.id, g.localFolderPath))
+                },
+                onOpenStatusManager = { navController.navigate(MetaRoutes.STATUS_MANAGER) }
+            )
+        }
+
+        composable(MetaRoutes.STATUS_MANAGER) {
+            StatusManagerScreen(
+                container = container,
+                onBack = { navController.popBackStack() },
+                onOpenStatusViewer = { name ->
+                    navController.navigate(MetaRoutes.statusViewer(name))
+                }
+            )
+        }
+
+        composable(MetaRoutes.HISTORY) {
+            HistoryScreen(
+                container = container,
+                onBack = { navController.popBackStack() },
+                onOpenGallery = { g ->
+                    navController.navigate(MetaRoutes.galleryDetail(g.id, g.localFolderPath))
+                }
+            )
+        }
+
+        composable(MetaRoutes.LOGIN) {
+            LoginScreen(
+                container = container,
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(MetaRoutes.API_KEY) {
+            ApiKeyScreen(
+                container = container,
+                onBack = { navController.popBackStack() }
+            )
+        }
+    }
+}

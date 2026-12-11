@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
     <!--
-    ./adb shell bmgr fullbackup com.maxwai.nclientv3
-    ./adb shell bmgr restore com.maxwai.nclientv3
+    ./adb shell bmgr fullbackup com.kana.meta
+    ./adb shell bmgr restore com.kana.meta
     -->
     <include
         domain="sharedpref"

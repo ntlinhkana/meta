@@ -18,10 +18,10 @@
 -keepclassmembers class * extends androidx.work.CoroutineWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
--keep class com.maxwai.nclientv3.data.download.MetaDownloadWorker { *; }
--keep class com.maxwai.nclientv3.data.download.MetaExportWorker { *; }
--keep class com.maxwai.nclientv3.data.sync.MetaScrapeTagsWorker { *; }
--keep class com.maxwai.nclientv3.components.launcher.** { *; }
+-keep class com.kana.meta.data.download.MetaDownloadWorker { *; }
+-keep class com.kana.meta.data.download.MetaExportWorker { *; }
+-keep class com.kana.meta.data.sync.MetaScrapeTagsWorker { *; }
+-keep class com.kana.meta.components.launcher.** { *; }
 
 # Coil 3 / Lottie / OkHttp / Jsoup
 -keep class com.airbnb.lottie.** { *; }

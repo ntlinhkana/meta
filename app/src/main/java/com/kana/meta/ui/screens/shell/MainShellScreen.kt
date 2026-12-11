@@ -1,0 +1,215 @@
+package com.kana.meta.ui.screens.shell
+
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import com.kana.meta.R
+import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.LocalGalleryItem
+import com.kana.meta.ui.components.FloatingMonetActionButton
+import com.kana.meta.ui.components.FluentBottomNavBar
+import com.kana.meta.ui.components.MainShellTab
+import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalTabActive
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun MainShellScreen(
+    viewModel: MainShellViewModel,
+    onOpenGallery: (GallerySummary) -> Unit,
+    onOpenLocalGallery: (LocalGalleryItem) -> Unit,
+    onOpenGalleryById: (Int) -> Unit,
+    onOpenRandomGallery: () -> Unit,
+    onOpenRandomFavorite: (Int) -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenLogin: () -> Unit,
+    onOpenApiKey: () -> Unit,
+    onOpenUserProfile: (Int, String, String) -> Unit,
+    onOpenManageTags: () -> Unit,
+    onOpenStatusViewer: () -> Unit,
+    onOpenStatusManager: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenOnboarding: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val context = LocalContext.current
+    val activeTab by viewModel.activeTab.collectAsState()
+    val downloadedState by viewModel.downloadedState.collectAsState()
+    val searchFabVisible by viewModel.searchFabVisible.collectAsState()
+    val toastMsg by viewModel.toastMessage.collectAsState()
+
+    var savedTabName by rememberSaveable { mutableStateOf(activeTab.name) }
+    var favSearchOpen by rememberSaveable { mutableStateOf(false) }
+    var downSearchOpen by rememberSaveable { mutableStateOf(false) }
+    var settingsSearchOpen by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val restored = MainShellTab.entries.firstOrNull { it.name == savedTabName }
+        if (restored != null && restored != activeTab) {
+            viewModel.selectTab(restored)
+        }
+    }
+
+    LaunchedEffect(activeTab) {
+        savedTabName = activeTab.name
+    }
+
+    val mountedTabs = remember {
+        mutableStateMapOf<MainShellTab, Boolean>(MainShellTab.HOME to true)
+    }
+    if (mountedTabs[activeTab] != true) {
+        mountedTabs[activeTab] = true
+    }
+
+    LaunchedEffect(toastMsg) {
+        val msg = toastMsg ?: return@LaunchedEffect
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        viewModel.consumeToast()
+    }
+
+    val activeInlineSearchOpen = when (activeTab) {
+        MainShellTab.HOME -> false
+        MainShellTab.FAVORITE -> favSearchOpen
+        MainShellTab.DOWNLOADED -> downSearchOpen
+        MainShellTab.SETTINGS -> settingsSearchOpen
+    }
+
+    BackHandler(enabled = activeInlineSearchOpen || downloadedState.selectionMode || activeTab != MainShellTab.HOME) {
+        when {
+            activeTab == MainShellTab.FAVORITE && favSearchOpen -> favSearchOpen = false
+            activeTab == MainShellTab.DOWNLOADED && downSearchOpen -> downSearchOpen = false
+            activeTab == MainShellTab.SETTINGS && settingsSearchOpen -> settingsSearchOpen = false
+            downloadedState.selectionMode -> viewModel.clearDownloadedSelection()
+            activeTab != MainShellTab.HOME -> viewModel.selectTab(MainShellTab.HOME)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(fluent.canvas)
+    ) {
+        MainShellTab.entries.forEach { tab ->
+            if (mountedTabs[tab] == true) {
+                val isSelected = activeTab == tab
+                val tabAlpha by animateFloatAsState(
+                    targetValue = if (isSelected) 1f else 0f,
+                    animationSpec = tween(durationMillis = 120),
+                    label = "tabAlpha_${tab.name}"
+                )
+                val baseModifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(if (isSelected) 1f else 0f)
+                    .graphicsLayer { alpha = tabAlpha }
+                    .focusProperties { canFocus = isSelected }
+                val gatedModifier = if (isSelected) {
+                    baseModifier
+                } else {
+                    baseModifier
+                        .clearAndSetSemantics {}
+                        .pointerInput(tab) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                }
+                CompositionLocalProvider(LocalTabActive provides isSelected) {
+                    Box(modifier = gatedModifier) {
+                        when (tab) {
+                            MainShellTab.HOME -> HomeTab(
+                                viewModel = viewModel,
+                                onOpenGallery = onOpenGallery
+                            )
+                            MainShellTab.FAVORITE -> FavoriteTab(
+                                viewModel = viewModel,
+                                searchOpen = favSearchOpen,
+                                onCloseSearch = { favSearchOpen = false },
+                                onOpenGallery = onOpenGallery,
+                                onOpenRandomFavorite = onOpenRandomFavorite
+                            )
+                            MainShellTab.DOWNLOADED -> DownloadedTab(
+                                viewModel = viewModel,
+                                isActiveTab = isSelected,
+                                searchOpen = downSearchOpen,
+                                onCloseSearch = { downSearchOpen = false },
+                                onOpenLocalGallery = onOpenLocalGallery,
+                                onOpenOriginalGallery = onOpenGalleryById
+                            )
+                            MainShellTab.SETTINGS -> SettingsTab(
+                                viewModel = viewModel,
+                                searchOpen = settingsSearchOpen,
+                                onCloseSearch = { settingsSearchOpen = false },
+                                onOpenLogin = onOpenLogin,
+                                onOpenApiKey = onOpenApiKey,
+                                onOpenUserProfile = onOpenUserProfile,
+                                onOpenManageTags = onOpenManageTags,
+                                onOpenStatusViewer = onOpenStatusViewer,
+                                onOpenStatusManager = onOpenStatusManager,
+                                onOpenHistory = onOpenHistory,
+                                onOpenOnboarding = onOpenOnboarding
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        FloatingMonetActionButton(
+            visible = (searchFabVisible || activeInlineSearchOpen) && !downloadedState.selectionMode,
+            iconRes = if (activeInlineSearchOpen) R.drawable.ic_close else R.drawable.ic_search,
+            contentDescription = if (activeInlineSearchOpen) "Close search" else "Search",
+            onClick = {
+                when (activeTab) {
+                    MainShellTab.HOME -> onOpenSearch()
+                    MainShellTab.FAVORITE -> favSearchOpen = !favSearchOpen
+                    MainShellTab.DOWNLOADED -> downSearchOpen = !downSearchOpen
+                    MainShellTab.SETTINGS -> settingsSearchOpen = !settingsSearchOpen
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .zIndex(2f)
+                .navigationBarsPadding()
+                .padding(end = 16.dp, bottom = 72.dp)
+        )
+
+        FluentBottomNavBar(
+            activeTab = activeTab,
+            onSelectTab = { viewModel.selectTab(it) },
+            onRandomClick = onOpenRandomGallery,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .zIndex(3f)
+        )
+    }
+}

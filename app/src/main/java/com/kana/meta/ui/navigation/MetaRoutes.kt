@@ -1,0 +1,89 @@
+package com.kana.meta.ui.navigation
+
+import com.kana.meta.core.model.SortType
+import java.nio.charset.StandardCharsets
+import java.util.Base64
+
+object MetaRoutes {
+    const val PIN_LOCK = "pin_lock"
+    const val ONBOARDING = "onboarding"
+    const val MAIN_SHELL = "main_shell"
+    const val SEARCH = "search?query={query}&sort={sort}&advanced={advanced}"
+    const val FEED_SUB = "feed_sub?query={query}&sort={sort}&title={title}"
+    const val GALLERY_DETAIL = "gallery/{id}?localPath={localPath}&randomMode={randomMode}"
+    const val RELATED_GALLERIES = "related/{id}?title={title}"
+    const val READER = "reader/{id}?page={page}&localPath={localPath}"
+    const val MANAGE_TAGS = "manage_tags"
+    const val COMMENTS = "comments/{id}?title={title}"
+    const val USER_PROFILE = "profile/{userId}?slug={slug}&username={username}"
+    const val STATUS_VIEWER = "status_viewer?statusName={statusName}"
+    const val STATUS_MANAGER = "status_manager"
+    const val HISTORY = "history"
+    const val LOGIN = "login"
+    const val API_KEY = "api_key"
+
+    private const val B64_PREFIX = "b64_"
+
+    fun encodeArg(raw: String?): String {
+        if (raw.isNullOrEmpty()) return ""
+        val bytes = raw.toByteArray(StandardCharsets.UTF_8)
+        return B64_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    }
+
+    fun decodeArg(encoded: String?): String {
+        if (encoded.isNullOrEmpty()) return ""
+        if (!encoded.startsWith(B64_PREFIX)) return encoded
+        val payload = encoded.substring(B64_PREFIX.length)
+        return runCatching {
+            String(Base64.getUrlDecoder().decode(payload), StandardCharsets.UTF_8)
+        }.getOrDefault(encoded)
+    }
+
+    fun search(
+        query: String = "",
+        sort: SortType = SortType.RECENT_ALL_TIME,
+        openAdvanced: Boolean = false
+    ): String {
+        return "search?query=${encodeArg(query)}&sort=${sort.prefValue}&advanced=$openAdvanced"
+    }
+
+    fun feedSub(
+        query: String,
+        sort: SortType = SortType.RECENT_ALL_TIME,
+        title: String = query
+    ): String {
+        return "feed_sub?query=${encodeArg(query)}&sort=${sort.prefValue}&title=${encodeArg(title)}"
+    }
+
+    fun galleryDetail(
+        id: Int,
+        localPath: String? = null,
+        randomMode: String = "NONE"
+    ): String {
+        return "gallery/$id?localPath=${encodeArg(localPath)}&randomMode=$randomMode"
+    }
+
+    fun relatedGalleries(id: Int, title: String = "Related"): String {
+        return "related/$id?title=${encodeArg(title)}"
+    }
+
+    fun reader(
+        id: Int,
+        page: Int = 1,
+        localPath: String? = null
+    ): String {
+        return "reader/$id?page=${page.coerceAtLeast(1)}&localPath=${encodeArg(localPath)}"
+    }
+
+    fun comments(id: Int, title: String = "Comments"): String {
+        return "comments/$id?title=${encodeArg(title)}"
+    }
+
+    fun userProfile(userId: Int, slug: String, username: String = slug): String {
+        return "profile/$userId?slug=${encodeArg(slug)}&username=${encodeArg(username)}"
+    }
+
+    fun statusViewer(statusName: String = ""): String {
+        return "status_viewer?statusName=${encodeArg(statusName)}"
+    }
+}

@@ -1,0 +1,497 @@
+package com.kana.meta.ui.components
+
+import androidx.annotation.DrawableRes
+import androidx.annotation.RawRes
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.airbnb.lottie.LottieProperty
+import com.airbnb.lottie.compose.LottieAnimation
+import com.airbnb.lottie.compose.LottieCompositionSpec
+import com.airbnb.lottie.compose.LottieConstants
+import com.airbnb.lottie.compose.rememberLottieComposition
+import com.airbnb.lottie.compose.rememberLottieDynamicProperties
+import com.airbnb.lottie.compose.rememberLottieDynamicProperty
+import com.kana.meta.R
+import com.kana.meta.core.model.Language
+import com.kana.meta.ui.theme.FluentColorTokens
+import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalTabActive
+
+fun Modifier.tactilePressScale(
+    interactionSource: MutableInteractionSource,
+    pressedScale: Float = 0.97f
+): Modifier = composed {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "tactileScale"
+    )
+    this.scale(scale)
+}
+
+fun monetGradientBrush(fluent: FluentColorTokens): Brush {
+    return Brush.linearGradient(
+        colors = listOf(fluent.accent, fluent.accentSecondary),
+        start = Offset(0f, 0f),
+        end = Offset(180f, 180f)
+    )
+}
+
+@Composable
+fun FluentCard(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(16.dp),
+    backgroundColor: Color = LocalFluentColors.current.surface,
+    borderColor: Color = LocalFluentColors.current.border,
+    borderWidth: Dp = 1.dp,
+    contentPadding: PaddingValues = PaddingValues(14.dp),
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val cardModifier = if (onClick != null) {
+        modifier
+            .tactilePressScale(interactionSource, 0.985f)
+            .clip(shape)
+            .background(backgroundColor)
+            .border(BorderStroke(borderWidth, borderColor), shape)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+    } else {
+        modifier
+            .clip(shape)
+            .background(backgroundColor)
+            .border(BorderStroke(borderWidth, borderColor), shape)
+    }
+    Column(
+        modifier = cardModifier.padding(contentPadding),
+        content = content
+    )
+}
+
+@Composable
+fun FluentSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val fluent = LocalFluentColors.current
+    val trackColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> fluent.sunken
+            checked -> fluent.accent
+            else -> fluent.surfaceElevated
+        },
+        animationSpec = tween(170),
+        label = "switchTrack"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> fluent.border
+            checked -> fluent.accent
+            else -> fluent.borderStrong
+        },
+        animationSpec = tween(170),
+        label = "switchBorder"
+    )
+    val thumbColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> fluent.textTertiary
+            checked -> fluent.onAccent
+            else -> fluent.textSecondary
+        },
+        animationSpec = tween(170),
+        label = "switchThumb"
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 24.dp else 4.dp,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "switchThumbOffset"
+    )
+    val thumbSize by animateDpAsState(
+        targetValue = if (checked) 20.dp else 16.dp,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "switchThumbSize"
+    )
+    Box(
+        modifier = modifier
+            .size(width = 50.dp, height = 28.dp)
+            .clip(CircleShape)
+            .background(trackColor)
+            .border(width = 1.5.dp, color = borderColor, shape = CircleShape)
+            .clickable(
+                enabled = enabled,
+                role = Role.Switch,
+                onClick = { onCheckedChange(!checked) }
+            ),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .size(thumbSize)
+                .clip(CircleShape)
+                .background(thumbColor)
+        )
+    }
+}
+
+@Composable
+fun FluentSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    valueLabel: String,
+    modifier: Modifier = Modifier,
+    steps: Int = 0,
+    onValueChangeFinished: (() -> Unit)? = null
+) {
+    val fluent = LocalFluentColors.current
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            steps = steps,
+            onValueChangeFinished = onValueChangeFinished,
+            modifier = Modifier.weight(1f),
+            colors = SliderDefaults.colors(
+                thumbColor = fluent.accent,
+                activeTrackColor = fluent.accent,
+                inactiveTrackColor = fluent.borderStrong
+            )
+        )
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = fluent.accentContainer,
+            border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.25f))
+        ) {
+            Text(
+                text = valueLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = fluent.textPrimary,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun FluentChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    @DrawableRes leadingIcon: Int? = null
+) {
+    val fluent = LocalFluentColors.current
+    val bg by animateColorAsState(
+        targetValue = if (selected) fluent.accent else fluent.surface,
+        animationSpec = tween(160),
+        label = "chipBg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) fluent.onAccent else fluent.textSecondary,
+        animationSpec = tween(160),
+        label = "chipFg"
+    )
+    val stroke by animateColorAsState(
+        targetValue = if (selected) fluent.accent else fluent.border,
+        animationSpec = tween(160),
+        label = "chipBorder"
+    )
+    val interactionSource = remember { MutableInteractionSource() }
+    Surface(
+        modifier = modifier
+            .tactilePressScale(interactionSource, 0.96f)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        color = bg,
+        border = BorderStroke(1.dp, stroke)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    painter = painterResource(leadingIcon),
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+fun FluentIconButton(
+    @DrawableRes iconRes: Int,
+    contentDescription: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tint: Color = LocalFluentColors.current.textPrimary,
+    containerColor: Color = Color.Transparent,
+    size: Dp = 42.dp,
+    iconSize: Dp = 22.dp
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = modifier
+            .size(size)
+            .tactilePressScale(interactionSource, 0.92f)
+            .clip(CircleShape)
+            .background(containerColor)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = contentDescription,
+            tint = if (enabled) tint else tint.copy(alpha = 0.35f),
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}
+
+@Composable
+fun VectorLanguageFlag(
+    language: Language,
+    modifier: Modifier = Modifier,
+    width: Dp = 20.dp,
+    height: Dp = 14.dp
+) {
+    val drawableRes = when (language) {
+        Language.ENGLISH -> R.drawable.ic_flag_gb
+        Language.JAPANESE -> R.drawable.ic_flag_jp
+        Language.CHINESE -> R.drawable.ic_flag_cn
+        Language.ALL, Language.UNKNOWN -> return
+    }
+    Image(
+        painter = painterResource(drawableRes),
+        contentDescription = language.displayName,
+        modifier = modifier
+            .size(width = width, height = height)
+            .clip(RoundedCornerShape(3.dp))
+    )
+}
+
+@Composable
+fun FluentTopBar(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    onBack: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {}
+) {
+    val fluent = LocalFluentColors.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (onBack != null) {
+            FluentIconButton(
+                iconRes = R.drawable.ic_arrow_back,
+                contentDescription = "Back",
+                onClick = onBack
+            )
+            Spacer(Modifier.width(4.dp))
+        }
+        Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall,
+                color = fluent.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = fluent.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            content = actions
+        )
+    }
+}
+
+@Composable
+fun MonetLottieAnimation(
+    @RawRes rawRes: Int,
+    modifier: Modifier = Modifier,
+    iterations: Int = LottieConstants.IterateForever,
+    isPlaying: Boolean = LocalTabActive.current
+) {
+    val fluent = LocalFluentColors.current
+    val composition by rememberLottieComposition(LottieCompositionSpec.RawRes(rawRes))
+    val dynamicProperties = rememberLottieDynamicProperties(
+        rememberLottieDynamicProperty(
+            property = LottieProperty.STROKE_COLOR,
+            value = fluent.accent.toArgb(),
+            keyPath = arrayOf("**")
+        ),
+        rememberLottieDynamicProperty(
+            property = LottieProperty.COLOR,
+            value = fluent.accentSecondary.toArgb(),
+            keyPath = arrayOf("**")
+        )
+    )
+    LottieAnimation(
+        composition = composition,
+        isPlaying = isPlaying,
+        iterations = iterations,
+        dynamicProperties = dynamicProperties,
+        modifier = modifier
+    )
+}
+
+@Composable
+fun FluentEmptyState(
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
+) {
+    val fluent = LocalFluentColors.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 32.dp, vertical = 40.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        MonetLottieAnimation(
+            rawRes = R.raw.lottie_empty_state,
+            modifier = Modifier.size(132.dp)
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            color = fluent.textPrimary,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = fluent.textSecondary,
+            textAlign = TextAlign.Center
+        )
+        if (!actionLabel.isNullOrBlank() && onAction != null) {
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = onAction,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = fluent.accent,
+                    contentColor = fluent.onAccent
+                )
+            ) {
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}

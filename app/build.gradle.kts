@@ -39,7 +39,7 @@ android {
     }
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.meta.reader"
+        applicationId = "com.kana.meta"
         versionCode =
             "%d%d%02d%02d".format(majorVersion, minorVersion, patchVersion, buildVersion).toInt()
         versionName = version
@@ -98,7 +98,7 @@ android {
             enableSplit = false
         }
     }
-    namespace = "com.maxwai.nclientv3"
+    namespace = "com.kana.meta"
     buildFeatures {
         buildConfig = true
         resValues = true

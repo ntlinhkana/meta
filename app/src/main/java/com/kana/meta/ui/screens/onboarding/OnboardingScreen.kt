@@ -1,0 +1,726 @@
+package com.kana.meta.ui.screens.onboarding
+
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.documentfile.provider.DocumentFile
+import com.kana.meta.R
+import com.kana.meta.core.model.Language
+import com.kana.meta.core.model.ReadingMode
+import com.kana.meta.core.model.SortType
+import com.kana.meta.core.model.Tag
+import com.kana.meta.core.model.TagStatus
+import com.kana.meta.core.model.TagType
+import com.kana.meta.core.policy.SavedImageConfig
+import com.kana.meta.data.MetaContainer
+import com.kana.meta.ui.components.FluentCard
+import com.kana.meta.ui.components.MonetLottieAnimation
+import com.kana.meta.ui.components.VectorLanguageFlag
+import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private val StarterOnboardingTags = listOf(
+    Tag(33172, "doujinshi", 0, TagType.CATEGORY),
+    Tag(33173, "manga", 0, TagType.CATEGORY),
+    Tag(20905, "full color", 0, TagType.TAG),
+    Tag(12227, "english", 0, TagType.LANGUAGE),
+    Tag(2937, "big breasts", 0, TagType.TAG),
+    Tag(35762, "sole female", 0, TagType.TAG),
+    Tag(35763, "sole male", 0, TagType.TAG),
+    Tag(22942, "incest", 0, TagType.TAG),
+    Tag(15658, "bondage", 0, TagType.TAG),
+    Tag(27553, "rape", 0, TagType.TAG),
+    Tag(8653, "netorare", 0, TagType.TAG),
+    Tag(19440, "lolicon", 0, TagType.TAG),
+    Tag(27473, "mosaic censorship", 0, TagType.TAG),
+    Tag(20525, "defloration", 0, TagType.TAG)
+)
+
+@Composable
+fun OnboardingScreen(
+    container: MetaContainer,
+    onOpenLogin: () -> Unit,
+    onOpenApiKey: () -> Unit,
+    onFinished: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val settings by container.settingsStore.state.collectAsState()
+    val account by container.loginManager.accountState.collectAsState()
+    val pagerState = rememberPagerState(pageCount = { 7 })
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val label = DocumentFile.fromTreeUri(context, uri)?.name ?: "Custom Folder"
+            container.settingsStore.setSavedImageCustomTree(uri.toString(), label)
+        }
+    }
+
+    fun completeOnboarding() {
+        container.settingsStore.setOnboardingCompleted(true)
+        onFinished()
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(fluent.canvas)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Step ${pagerState.currentPage + 1} of 7",
+                style = MaterialTheme.typography.labelLarge,
+                color = fluent.textSecondary
+            )
+            TextButton(onClick = { completeOnboarding() }) {
+                Text("Skip all", color = fluent.textSecondary)
+            }
+        }
+
+        LinearProgressIndicator(
+            progress = { (pagerState.currentPage + 1) / 7f },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp)),
+            color = fluent.accent,
+            trackColor = fluent.border
+        )
+
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) { step ->
+            when (step) {
+                0 -> StepAccountLogin(
+                    loggedIn = account.isSignedIn || account.hasValidApiKey,
+                    username = account.identity?.username,
+                    hasApiKey = account.hasValidApiKey,
+                    onOpenLogin = onOpenLogin,
+                    onOpenApiKey = onOpenApiKey
+                )
+                1 -> StepDefaultSort(
+                    selected = settings.defaultSortType,
+                    onSelect = { container.settingsStore.setDefaultSortType(it) }
+                )
+                2 -> StepFeedLanguage(
+                    selected = settings.feedLanguage,
+                    onSelect = { container.settingsStore.setFeedLanguage(it) }
+                )
+                3 -> StepFavoriteAvoidedTags(container = container)
+                4 -> StepPreviewDensity(
+                    selectedColumns = settings.detailPreviewColumns,
+                    onSelect = { container.settingsStore.setDetailPreviewColumns(it) }
+                )
+                5 -> StepReadingStyle(
+                    mode = settings.readingMode,
+                    useRtl = settings.useRtl,
+                    onSelectMode = { container.settingsStore.setReadingMode(it) },
+                    onSelectRtl = { container.settingsStore.setUseRtl(it) }
+                )
+                else -> StepSavedImageFolder(
+                    destination = settings.savedImageMode,
+                    customLabel = settings.savedImageTreeLabel,
+                    onSelectDestination = { dest ->
+                        if (dest == SavedImageConfig.Destination.CUSTOM_SAF) {
+                            folderPicker.launch(null)
+                        } else {
+                            container.settingsStore.setSavedImageDestination(dest)
+                        }
+                    }
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (pagerState.currentPage > 0) {
+                OutlinedButton(
+                    onClick = {
+                        scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+                    },
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Back")
+                }
+            }
+            TextButton(
+                onClick = {
+                    if (pagerState.currentPage < 6) {
+                        scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                    } else {
+                        completeOnboarding()
+                    }
+                }
+            ) {
+                Text("Skip", color = fluent.textSecondary)
+            }
+            Spacer(Modifier.weight(1f))
+            Button(
+                onClick = {
+                    if (pagerState.currentPage < 6) {
+                        scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                    } else {
+                        completeOnboarding()
+                    }
+                },
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = fluent.accent,
+                    contentColor = fluent.onAccent
+                )
+            ) {
+                Text(if (pagerState.currentPage < 6) "Next" else "Finish")
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepContainer(
+    title: String,
+    subtitle: String,
+    content: @Composable () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineMedium,
+            color = fluent.textPrimary
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = fluent.textSecondary
+        )
+        content()
+    }
+}
+
+@Composable
+private fun StepAccountLogin(
+    loggedIn: Boolean,
+    username: String?,
+    hasApiKey: Boolean,
+    onOpenLogin: () -> Unit,
+    onOpenApiKey: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    StepContainer(
+        title = "Sign in to nhentai",
+        subtitle = "Optional. Sync your favorites two-way and keep your online tag blacklist active across devices."
+    ) {
+        FluentCard {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    painter = painterResource(if (loggedIn) R.drawable.ic_check_circle else R.drawable.ic_person),
+                    contentDescription = null,
+                    tint = if (loggedIn) fluent.success else fluent.accent,
+                    modifier = Modifier.size(30.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (loggedIn) (username ?: "Signed in") else "Guest Mode",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = fluent.textPrimary
+                    )
+                    Text(
+                        text = when {
+                            loggedIn && hasApiKey -> "Web session & API key connected"
+                            loggedIn -> "Account connected"
+                            else -> "Browse freely or connect your account anytime"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = fluent.textSecondary
+                    )
+                }
+            }
+        }
+        Button(
+            onClick = onOpenLogin,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = fluent.accent,
+                contentColor = fluent.onAccent
+            )
+        ) {
+            Text("Log in via WebView")
+        }
+        OutlinedButton(
+            onClick = onOpenApiKey,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Text("Use API Key")
+        }
+    }
+}
+
+@Composable
+private fun StepDefaultSort(
+    selected: SortType,
+    onSelect: (SortType) -> Unit
+) {
+    StepContainer(
+        title = "Default Home Feed Sort",
+        subtitle = "Choose which ranking opens automatically every time you launch Meta."
+    ) {
+        SortType.entries.forEach { sort ->
+            OnboardingOptionCard(
+                title = sort.displayLabel,
+                subtitle = when (sort) {
+                    SortType.RECENT_ALL_TIME -> "Newest uploads first"
+                    SortType.POPULAR_ALL_TIME -> "Most popular of all time"
+                    SortType.POPULAR_WEEKLY -> "Top trending galleries this week"
+                    SortType.POPULAR_DAILY -> "Most popular in the last 24 hours"
+                    SortType.POPULAR_MONTH -> "Top galleries this month"
+                },
+                selected = selected == sort,
+                onClick = { onSelect(sort) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun StepFeedLanguage(
+    selected: Language,
+    onSelect: (Language) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    StepContainer(
+        title = "Preferred Feed Language",
+        subtitle = "Filter the Home feed by language automatically. You can change this anytime in Settings."
+    ) {
+        Language.selectable.forEach { lang ->
+            val isSelected = selected == lang
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { onSelect(lang) },
+                shape = RoundedCornerShape(14.dp),
+                color = if (isSelected) fluent.accentContainer else fluent.surface,
+                border = BorderStroke(1.2.dp, if (isSelected) fluent.accent else fluent.border)
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (lang == Language.ALL) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_world),
+                            contentDescription = null,
+                            tint = fluent.accent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    } else {
+                        VectorLanguageFlag(language = lang, width = 26.dp, height = 18.dp)
+                    }
+                    Text(
+                        text = lang.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = fluent.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isSelected) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_check_circle),
+                            contentDescription = null,
+                            tint = fluent.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StepFavoriteAvoidedTags(
+    container: MetaContainer
+) {
+    val fluent = LocalFluentColors.current
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<Tag>>(emptyList()) }
+    val statusOverrides = remember { mutableStateMapOf<Int, TagStatus>() }
+
+    LaunchedEffect(Unit) {
+        val existing = container.database.getFilteredTags(includeAvoided = true)
+        existing.forEach { statusOverrides[it.id] = it.status }
+    }
+
+    LaunchedEffect(query) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            searchResults = emptyList()
+        } else {
+            delay(130)
+            val hits = container.database.searchTagsAutocomplete(trimmed, 18)
+            hits.forEach { if (!statusOverrides.containsKey(it.id)) statusOverrides[it.id] = it.status }
+            searchResults = hits
+        }
+    }
+
+    val displayedTags = if (query.trim().isNotEmpty() && searchResults.isNotEmpty()) {
+        searchResults
+    } else {
+        StarterOnboardingTags
+    }
+
+    StepContainer(
+        title = "Favorite & Avoided Tags",
+        subtitle = "Tap once to Include (+), tap twice to Avoid (-), tap again to clear."
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("Search tags...") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp)
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            displayedTags.forEach { tag ->
+                val status = statusOverrides[tag.id] ?: tag.status
+                val chipBg = when (status) {
+                    TagStatus.ACCEPTED -> fluent.accentContainer
+                    TagStatus.AVOIDED -> fluent.danger.copy(alpha = 0.16f)
+                    TagStatus.DEFAULT -> fluent.surface
+                }
+                val chipBorder = when (status) {
+                    TagStatus.ACCEPTED -> fluent.accent
+                    TagStatus.AVOIDED -> fluent.danger
+                    TagStatus.DEFAULT -> fluent.border
+                }
+                val prefix = when (status) {
+                    TagStatus.ACCEPTED -> "+ "
+                    TagStatus.AVOIDED -> "- "
+                    TagStatus.DEFAULT -> ""
+                }
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            val next = status.nextCycle()
+                            statusOverrides[tag.id] = next
+                            scope.launch { container.database.updateTagStatus(tag, next) }
+                        },
+                    shape = RoundedCornerShape(10.dp),
+                    color = chipBg,
+                    border = BorderStroke(1.dp, chipBorder)
+                ) {
+                    Text(
+                        text = "$prefix${tag.name}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = fluent.textPrimary,
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepPreviewDensity(
+    selectedColumns: Int,
+    onSelect: (Int) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    StepContainer(
+        title = "Gallery Detail Preview Density",
+        subtitle = "Choose how many page thumbnails appear per row inside Gallery Detail."
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            listOf(1, 2, 3, 4).forEach { cols ->
+                val selected = selectedColumns == cols
+                val iconRes = when (cols) {
+                    1 -> R.drawable.ic_view_1
+                    2 -> R.drawable.ic_view_2
+                    3 -> R.drawable.ic_view_3
+                    else -> R.drawable.ic_view_4
+                }
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onSelect(cols) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) fluent.accentContainer else fluent.surface,
+                    border = BorderStroke(1.2.dp, if (selected) fluent.accent else fluent.border)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(iconRes),
+                            contentDescription = null,
+                            tint = if (selected) fluent.accent else fluent.textSecondary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Text(
+                            text = "$cols col",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.textPrimary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepReadingStyle(
+    mode: ReadingMode,
+    useRtl: Boolean,
+    onSelectMode: (ReadingMode) -> Unit,
+    onSelectRtl: (Boolean) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    StepContainer(
+        title = "Reading Mode & Direction",
+        subtitle = "Pick how pages turn in the reader. Reading direction applies strictly to Paged mode."
+    ) {
+        ReadingMode.entries.forEach { item ->
+            OnboardingOptionCard(
+                title = item.displayLabel,
+                subtitle = when (item) {
+                    ReadingMode.PAGED -> "Swipe horizontally one page at a time"
+                    ReadingMode.VERTICAL -> "Scroll vertically page-by-page with spacing"
+                    ReadingMode.WEBTOON -> "Continuous seamless vertical strip scrolling"
+                },
+                selected = mode == item,
+                onClick = { onSelectMode(item) }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = mode == ReadingMode.PAGED,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Paged Reading Direction",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = fluent.textSecondary,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OnboardingOptionCard(
+                        title = "Left to Right",
+                        subtitle = "Standard LTR",
+                        selected = !useRtl,
+                        onClick = { onSelectRtl(false) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OnboardingOptionCard(
+                        title = "Right to Left",
+                        subtitle = "Manga RTL",
+                        selected = useRtl,
+                        onClick = { onSelectRtl(true) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepSavedImageFolder(
+    destination: SavedImageConfig.Destination,
+    customLabel: String,
+    onSelectDestination: (SavedImageConfig.Destination) -> Unit
+) {
+    StepContainer(
+        title = "Saved Image Folder",
+        subtitle = "Choose where individual saved pages from the reader are stored."
+    ) {
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            MonetLottieAnimation(
+                rawRes = R.raw.lottie_onboarding_done,
+                iterations = 1,
+                modifier = Modifier.size(96.dp)
+            )
+        }
+        OnboardingOptionCard(
+            title = "Public Gallery (Pictures/Meta)",
+            subtitle = "Visible immediately in your device Photos & Gallery app",
+            selected = destination == SavedImageConfig.Destination.PUBLIC_GALLERY,
+            onClick = { onSelectDestination(SavedImageConfig.Destination.PUBLIC_GALLERY) }
+        )
+        OnboardingOptionCard(
+            title = "Custom Folder (SAF)",
+            subtitle = if (customLabel.isNotBlank()) "Selected: $customLabel" else "Pick any custom directory via system folder picker",
+            selected = destination == SavedImageConfig.Destination.CUSTOM_SAF,
+            onClick = { onSelectDestination(SavedImageConfig.Destination.CUSTOM_SAF) }
+        )
+        OnboardingOptionCard(
+            title = "App-Private Folder",
+            subtitle = "Stored privately inside Meta without indexing in Photos",
+            selected = destination == SavedImageConfig.Destination.APP_PRIVATE,
+            onClick = { onSelectDestination(SavedImageConfig.Destination.APP_PRIVATE) }
+        )
+    }
+}
+
+@Composable
+private fun OnboardingOptionCard(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) fluent.accentContainer else fluent.surface,
+        border = BorderStroke(1.2.dp, if (selected) fluent.accent else fluent.border)
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = fluent.textPrimary
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = fluent.textSecondary
+                )
+            }
+            if (selected) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_check_circle),
+                    contentDescription = null,
+                    tint = fluent.accent,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
