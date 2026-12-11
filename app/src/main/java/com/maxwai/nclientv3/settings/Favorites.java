@@ -124,6 +124,58 @@ public class Favorites {
         });
     }
 
+    public static void removeFavoriteOnlineOrLocal(@NonNull Context context, int galleryId,
+                                                   @NonNull UpdateCallback callback) {
+        if (galleryId <= 0) {
+            callback.onComplete(Outcome.FAILED, true);
+            return;
+        }
+        if (!Login.canAccessAuthenticatedApi(context)) {
+            Queries.FavoriteTable.removeFavorite(galleryId);
+            callback.onComplete(Outcome.LOCAL_ONLY, false);
+            return;
+        }
+        String url = String.format(Locale.US, Utility.getApiBaseUrl()
+            + "galleries/%d/favorite", galleryId);
+        Request request = new Request.Builder().url(url)
+            .method("DELETE", RequestBody.EMPTY)
+            .build();
+        Global.getClient(context).newCall(request).enqueue(new Callback() {
+            @Override
+            public void onFailure(@NonNull Call call, @NonNull IOException e) {
+                LogUtility.e("Favorite removal failed", e);
+                completeOnMain(callback, Outcome.FAILED, true);
+            }
+
+            @Override
+            public void onResponse(@NonNull Call call, @NonNull Response response) {
+                try (response) {
+                    if (response.code() == 401 || response.code() == 403) {
+                        Login.onSessionExpired(context);
+                        Queries.FavoriteTable.removeFavorite(galleryId);
+                        completeOnMain(callback, Outcome.SESSION_EXPIRED, false);
+                        return;
+                    }
+                    if (!response.isSuccessful() || response.body() == null) {
+                        completeOnMain(callback, Outcome.FAILED, true);
+                        return;
+                    }
+                    boolean remoteFavorite = new JSONObject(response.body().string())
+                        .getBoolean("favorited");
+                    if (remoteFavorite) {
+                        completeOnMain(callback, Outcome.FAILED, true);
+                        return;
+                    }
+                    Queries.FavoriteTable.removeFavorite(galleryId);
+                    completeOnMain(callback, Outcome.SYNCED, false);
+                } catch (Exception e) {
+                    LogUtility.e("Favorite removal response failed", e);
+                    completeOnMain(callback, Outcome.FAILED, true);
+                }
+            }
+        });
+    }
+
     /**
      * Turns an outcome into a message, in one place so the favorite buttons scattered across the
      * app cannot describe the same result differently. Says nothing for {@link Outcome#SYNCED} or

@@ -25,6 +25,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.material.chip.ChipGroup;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.progressindicator.CircularProgressIndicator;
 import com.maxwai.nclientv3.CopyToClipboardActivity;
 import com.maxwai.nclientv3.GalleryActivity;
 import com.maxwai.nclientv3.MainActivity;
@@ -47,12 +48,14 @@ import com.maxwai.nclientv3.files.GalleryFolder;
 import com.maxwai.nclientv3.github.chrisbanes.photoview.PhotoView;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.utility.FluentMotion;
+import com.maxwai.nclientv3.utility.GalleryDownloadTileState;
 import com.maxwai.nclientv3.utility.GalleryTagClassifier;
 import com.maxwai.nclientv3.utility.ImageDownloadUtility;
 import com.maxwai.nclientv3.utility.LogUtility;
 import com.maxwai.nclientv3.utility.PageImageSaver;
 import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
+import com.maxwai.nclientv3.utility.network.NetworkUtil;
 
 import java.io.File;
 import java.text.DateFormat;
@@ -62,6 +65,7 @@ import java.util.Locale;
 
 public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHolder> {
     private static final Object PAYLOAD_LIVE_META = new Object();
+    private static final Object PAYLOAD_DOWNLOAD_STATE = new Object();
     private static final int[] TAG_NAMES = {
         R.string.unknown,
         R.string.tag_parody_gallery,
@@ -90,6 +94,8 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
     private int resumePage = -1;
     @Nullable
     private Status currentStatus;
+    @NonNull
+    private GalleryDownloadTileState downloadState;
 
     public GalleryAdapter(GalleryActivity cont, GenericGallery gallery, int colCount) {
         this.context = cont;
@@ -98,6 +104,9 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
 
         if (gallery instanceof LocalGallery) {
             this.directory = gallery.getGalleryFolder();
+            this.downloadState = GalleryDownloadTileState.saved(gallery.getPageCount());
+        } else {
+            this.downloadState = GalleryDownloadTileState.idle();
         }
         TagList tags = GalleryCardBinder.extractTags(gallery);
         this.precomputedCreator = GalleryTagClassifier.resolveArtistOrGroup(tags);
@@ -112,13 +121,23 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
         LogUtility.d("Max maxSize: " + gallery.getMaxSize() + ", min maxSize: " + gallery.getMinSize());
     }
 
-    public void updateAsyncMeta(int resumePage, @Nullable Status status, @Nullable GalleryFolder folder) {
+    public void updateAsyncMeta(
+        int resumePage,
+        @Nullable Status status,
+        @Nullable GalleryFolder folder,
+        @NonNull GalleryDownloadTileState downloadState
+    ) {
         this.resumePage = resumePage;
         this.currentStatus = status;
-        if (folder != null) {
-            this.directory = folder;
-        }
+        this.directory = folder;
+        this.downloadState = downloadState;
         notifyItemChanged(0, PAYLOAD_LIVE_META);
+    }
+
+    public void updateDownloadState(@NonNull GalleryDownloadTileState state) {
+        if (state.equals(this.downloadState)) return;
+        this.downloadState = state;
+        notifyItemChanged(0, PAYLOAD_DOWNLOAD_STATE);
     }
 
     public void updateResumePage(int resumePage) {
@@ -178,7 +197,13 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position, @NonNull List<Object> payloads) {
         if (!payloads.isEmpty() && positionToType(holder.getBindingAdapterPosition()) == Type.TAG) {
-            bindLiveHeaderState(holder.master);
+            if (payloads.contains(PAYLOAD_LIVE_META)) {
+                bindLiveHeaderState(holder.master);
+            } else if (payloads.contains(PAYLOAD_DOWNLOAD_STATE)) {
+                bindDownloadTileState(holder.master);
+            } else {
+                bindLiveHeaderState(holder.master);
+            }
             return;
         }
         super.onBindViewHolder(holder, position, payloads);
@@ -320,43 +345,33 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
         TextView relatedLabel = root.findViewById(R.id.action_related_label);
         View commentsTile = root.findViewById(R.id.action_comments);
         View bookmarkTile = root.findViewById(R.id.action_bookmark);
+        View shareTile = root.findViewById(R.id.action_share);
         View statusPill = root.findViewById(R.id.gallery_status_pill);
 
-        boolean isOnlineValid = !gallery.isLocal() && gallery.isValid();
+        boolean hasValidId = gallery.isValid() && gallery.getId() > 0;
 
         if (dlTile != null) {
             FluentMotion.attachPressScale(dlTile, 0.95f);
-            dlTile.setEnabled(isOnlineValid);
-            dlTile.setAlpha(isOnlineValid ? 1f : 0.45f);
-            dlTile.setOnClickListener(v -> context.downloadFullGallery());
-            dlTile.setOnLongClickListener(v -> {
-                if (isOnlineValid) {
-                    context.openRangeDownload();
-                    return true;
-                }
-                return false;
-            });
+            dlTile.setEnabled(hasValidId);
+            dlTile.setAlpha(hasValidId ? 1f : 0.45f);
+            dlTile.setOnClickListener(v -> context.onDownloadTileClicked());
+            dlTile.setOnLongClickListener(v -> context.onDownloadTileLongClicked());
         }
 
         if (relatedTile != null) {
-            boolean hasTags = gallery.hasGalleryData() && !gallery.getGalleryData().getTags().getAllTagsList().isEmpty();
-            boolean hasRelated = !gallery.isLocal() && (relatedCount > 0 || hasTags);
             FluentMotion.attachPressScale(relatedTile, 0.95f);
-            relatedTile.setEnabled(hasRelated);
-            relatedTile.setAlpha(hasRelated ? 1f : 0.4f);
+            relatedTile.setEnabled(hasValidId);
+            relatedTile.setAlpha(hasValidId ? 1f : 0.4f);
             if (relatedLabel != null) {
-                relatedLabel.setText(relatedCount > 0
-                    ? context.getString(R.string.meta_gallery_action_related_count, relatedCount)
-                    : context.getString(R.string.meta_gallery_action_related));
+                relatedLabel.setText(R.string.meta_gallery_action_related);
             }
             relatedTile.setOnClickListener(v -> context.openRelatedGalleries());
         }
 
         if (commentsTile != null) {
-            boolean canComments = !gallery.isLocal() && gallery.isValid() && gallery.getId() > 0;
             FluentMotion.attachPressScale(commentsTile, 0.95f);
-            commentsTile.setEnabled(canComments);
-            commentsTile.setAlpha(canComments ? 1f : 0.4f);
+            commentsTile.setEnabled(hasValidId);
+            commentsTile.setAlpha(hasValidId ? 1f : 0.4f);
             commentsTile.setOnClickListener(v -> context.openComments());
         }
 
@@ -366,6 +381,13 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
             bookmarkTile.setEnabled(canBookmark);
             bookmarkTile.setAlpha(canBookmark ? 1f : 0.4f);
             bookmarkTile.setOnClickListener(v -> context.toggleBookmark());
+        }
+
+        if (shareTile != null) {
+            FluentMotion.attachPressScale(shareTile, 0.95f);
+            shareTile.setEnabled(hasValidId);
+            shareTile.setAlpha(hasValidId ? 1f : 0.4f);
+            shareTile.setOnClickListener(v -> context.shareCurrentGallery());
         }
 
         if (statusPill != null) {
@@ -423,34 +445,7 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
             bmLabel.setTextColor(hasBookmark ? accent : textSec);
         }
 
-        boolean savedLocally = gallery.isLocal() || directory != null;
-        boolean canGoOnline = gallery.isLocal() && gallery.isValid();
-        View offlineBadge = root.findViewById(R.id.gallery_offline_badge);
-        if (offlineBadge != null) {
-            offlineBadge.setVisibility(savedLocally ? View.VISIBLE : View.GONE);
-            offlineBadge.setClickable(canGoOnline);
-            offlineBadge.setOnClickListener(canGoOnline ? v -> context.openOnlineVersion() : null);
-        }
-        View localOnlinePill = root.findViewById(R.id.gallery_local_online_pill);
-        if (localOnlinePill != null) {
-            localOnlinePill.setVisibility(canGoOnline ? View.VISIBLE : View.GONE);
-            if (canGoOnline) {
-                FluentMotion.attachPressScale(localOnlinePill, 0.95f);
-                localOnlinePill.setOnClickListener(v -> context.openOnlineVersion());
-            } else {
-                localOnlinePill.setOnClickListener(null);
-            }
-        }
-        ImageView dlIcon = root.findViewById(R.id.action_download_icon);
-        TextView dlLabel = root.findViewById(R.id.action_download_label);
-        if (dlIcon != null) {
-            dlIcon.setImageResource(savedLocally ? R.drawable.ic_check : R.drawable.ic_meta_download);
-            dlIcon.setColorFilter(savedLocally ? accent : iconColor);
-        }
-        if (dlLabel != null) {
-            dlLabel.setText(savedLocally ? R.string.meta_gallery_action_saved : R.string.meta_gallery_action_download);
-            dlLabel.setTextColor(savedLocally ? accent : textSec);
-        }
+        bindDownloadTileState(root);
 
         View statusBar = root.findViewById(R.id.gallery_status_bar);
         View statusDot = root.findViewById(R.id.gallery_status_dot);
@@ -479,6 +474,133 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
             statusLabel.setText(hasActiveStatus
                 ? currentStatus.name
                 : context.getString(R.string.meta_gallery_no_status));
+        }
+    }
+
+    private void bindDownloadTileState(@NonNull View root) {
+        int accent = ThemeHelper.resolveColor(context, androidx.appcompat.R.attr.colorPrimary, context.getColor(R.color.colorPrimary));
+        int iconColor = ThemeHelper.resolveColor(context, R.attr.metaIcon, context.getColor(R.color.meta_icon));
+        int textSec = ThemeHelper.resolveColor(context, R.attr.metaTextSecondary, context.getColor(R.color.meta_text_secondary));
+        int border = ThemeHelper.resolveColor(context, R.attr.metaBorderStrong, context.getColor(R.color.meta_border));
+        boolean dark = ThemeHelper.isDarkThemeActive(context);
+
+        boolean savedCompleted = downloadState.phase == GalleryDownloadTileState.Phase.SAVED;
+        boolean canGoOnline = gallery.isLocal() && gallery.isValid();
+        View offlineBadge = root.findViewById(R.id.gallery_offline_badge);
+        if (offlineBadge != null) {
+            offlineBadge.setVisibility(savedCompleted ? View.VISIBLE : View.GONE);
+            offlineBadge.setClickable(canGoOnline);
+            offlineBadge.setOnClickListener(canGoOnline ? v -> context.openOnlineVersion() : null);
+        }
+
+        CircularProgressIndicator dlRing = root.findViewById(R.id.action_download_ring);
+        ImageView dlIcon = root.findViewById(R.id.action_download_icon);
+        TextView dlLabel = root.findViewById(R.id.action_download_label);
+
+        int fullIconPx = ThemeHelper.dp(context, 18);
+        int innerIconPx = ThemeHelper.dp(context, 11);
+
+        switch (downloadState.phase) {
+            case QUEUED:
+                if (dlRing != null) {
+                    dlRing.setIndicatorColor(accent);
+                    dlRing.setTrackColor(ColorUtils.setAlphaComponent(accent, dark ? 56 : 36));
+                    applyRingMode(dlRing, true);
+                }
+                if (dlIcon != null) {
+                    dlIcon.setVisibility(View.GONE);
+                }
+                if (dlLabel != null) {
+                    dlLabel.setText(R.string.meta_gallery_action_queued);
+                    dlLabel.setTextColor(accent);
+                }
+                break;
+            case DOWNLOADING:
+                if (dlRing != null) {
+                    dlRing.setIndicatorColor(accent);
+                    dlRing.setTrackColor(ColorUtils.setAlphaComponent(accent, dark ? 56 : 36));
+                    applyRingMode(dlRing, false);
+                    dlRing.setMax(100);
+                    dlRing.setProgressCompat(downloadState.progressPercent, FluentMotion.animatorsEnabled());
+                }
+                if (dlIcon != null) {
+                    resizeIcon(dlIcon, innerIconPx);
+                    dlIcon.setImageResource(R.drawable.ic_pause);
+                    dlIcon.setColorFilter(accent);
+                    dlIcon.setVisibility(View.VISIBLE);
+                }
+                if (dlLabel != null) {
+                    dlLabel.setText(String.format(Locale.US, "%d%%", downloadState.progressPercent));
+                    dlLabel.setTextColor(accent);
+                }
+                break;
+            case PAUSED:
+                if (dlRing != null) {
+                    dlRing.setIndicatorColor(iconColor);
+                    dlRing.setTrackColor(border);
+                    applyRingMode(dlRing, false);
+                    dlRing.setMax(100);
+                    dlRing.setProgressCompat(downloadState.progressPercent, false);
+                }
+                if (dlIcon != null) {
+                    resizeIcon(dlIcon, innerIconPx);
+                    dlIcon.setImageResource(R.drawable.ic_play);
+                    dlIcon.setColorFilter(iconColor);
+                    dlIcon.setVisibility(View.VISIBLE);
+                }
+                if (dlLabel != null) {
+                    dlLabel.setText(R.string.meta_gallery_action_paused);
+                    dlLabel.setTextColor(textSec);
+                }
+                break;
+            case SAVED:
+                if (dlRing != null) {
+                    dlRing.setVisibility(View.GONE);
+                }
+                if (dlIcon != null) {
+                    resizeIcon(dlIcon, fullIconPx);
+                    dlIcon.setImageResource(R.drawable.ic_check);
+                    dlIcon.setColorFilter(accent);
+                    dlIcon.setVisibility(View.VISIBLE);
+                }
+                if (dlLabel != null) {
+                    dlLabel.setText(R.string.meta_gallery_action_saved);
+                    dlLabel.setTextColor(accent);
+                }
+                break;
+            case IDLE:
+            default:
+                if (dlRing != null) {
+                    dlRing.setVisibility(View.GONE);
+                }
+                if (dlIcon != null) {
+                    resizeIcon(dlIcon, fullIconPx);
+                    dlIcon.setImageResource(R.drawable.ic_meta_download);
+                    dlIcon.setColorFilter(iconColor);
+                    dlIcon.setVisibility(View.VISIBLE);
+                }
+                if (dlLabel != null) {
+                    dlLabel.setText(R.string.meta_gallery_action_download);
+                    dlLabel.setTextColor(textSec);
+                }
+                break;
+        }
+    }
+
+    private static void applyRingMode(@NonNull CircularProgressIndicator ring, boolean wantIndeterminate) {
+        if (ring.isIndeterminate() != wantIndeterminate) {
+            ring.setVisibility(View.INVISIBLE);
+            ring.setIndeterminate(wantIndeterminate);
+        }
+        ring.setVisibility(View.VISIBLE);
+    }
+
+    private static void resizeIcon(@NonNull ImageView icon, int sizePx) {
+        ViewGroup.LayoutParams lp = icon.getLayoutParams();
+        if (lp != null && (lp.width != sizePx || lp.height != sizePx)) {
+            lp.width = sizePx;
+            lp.height = sizePx;
+            icon.setLayoutParams(lp);
         }
     }
 
@@ -676,12 +798,20 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
 
     private void loadRelatedLayout(@NonNull ViewHolder holder) {
         final RecyclerView recyclerView = holder.master.findViewById(R.id.recycler);
-        if (gallery.isLocal()) {
-            holder.master.setVisibility(View.GONE);
-            return;
+        boolean hasOnlineList = false;
+        List<SimpleGallery> onlineRelated = null;
+        if (!gallery.isLocal() && gallery instanceof Gallery) {
+            Gallery online = (Gallery) this.gallery;
+            if (online.isRelatedLoaded() && !online.getRelated().isEmpty()) {
+                hasOnlineList = true;
+                onlineRelated = online.getRelated();
+            }
         }
-        final Gallery online = (Gallery) this.gallery;
-        if (!online.isRelatedLoaded() || online.getRelated().isEmpty()) {
+        boolean showLocalOnlineEntry = gallery.isLocal()
+            && gallery.isValid()
+            && gallery.getId() > 0
+            && NetworkUtil.isOnline(context);
+        if (!hasOnlineList && !showLocalOnlineEntry) {
             holder.master.setVisibility(View.GONE);
             return;
         }
@@ -705,12 +835,17 @@ public class GalleryAdapter extends RecyclerView.Adapter<GalleryAdapter.ViewHold
             moreBtn.setOnClickListener(v -> context.openRelatedGalleries());
         }
 
-        if (recyclerView.getLayoutManager() == null) {
-            recyclerView.setLayoutManager(new CustomGridLayoutManager(context, 1, RecyclerView.HORIZONTAL, false));
+        if (hasOnlineList && onlineRelated != null) {
+            recyclerView.setVisibility(View.VISIBLE);
+            if (recyclerView.getLayoutManager() == null) {
+                recyclerView.setLayoutManager(new CustomGridLayoutManager(context, 1, RecyclerView.HORIZONTAL, false));
+            }
+            ListAdapter relatedAdapter = new ListAdapter(context);
+            relatedAdapter.addGalleries(new ArrayList<>(onlineRelated));
+            recyclerView.setAdapter(relatedAdapter);
+        } else {
+            recyclerView.setVisibility(View.GONE);
         }
-        ListAdapter relatedAdapter = new ListAdapter(context);
-        relatedAdapter.addGalleries(new ArrayList<>(online.getRelated()));
-        recyclerView.setAdapter(relatedAdapter);
     }
 
 

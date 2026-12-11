@@ -638,6 +638,16 @@ public class Queries {
             db.delete(TABLE_NAME, ID_GALLERY + "=?", new String[]{"" + id});
         }
 
+        public static boolean isDownloading(int id) {
+            if (id <= 0 || db == null) return false;
+            try (Cursor c = db.rawQuery(
+                "SELECT 1 FROM " + TABLE_NAME + " WHERE " + ID_GALLERY + "=? LIMIT 1",
+                new String[]{Integer.toString(id)}
+            )) {
+                return c.moveToFirst();
+            }
+        }
+
         public static List<GalleryDownloaderManager> getAllDownloads(Context context) {
             String q = "SELECT * FROM %s INNER JOIN %s ON %s=%s";
             String query = String.format(Locale.US, q, GalleryTable.TABLE_NAME, DownloadTable.TABLE_NAME, GalleryTable.IDGALLERY, DownloadTable.ID_GALLERY);

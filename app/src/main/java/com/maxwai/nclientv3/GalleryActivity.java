@@ -38,14 +38,21 @@ import androidx.transition.TransitionManager;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.snackbar.Snackbar;
 import com.maxwai.nclientv3.adapters.GalleryAdapter;
+import com.maxwai.nclientv3.adapters.GalleryCardBinder;
 import com.maxwai.nclientv3.api.InspectorV3;
 import com.maxwai.nclientv3.api.RandomGalleryPool;
 import com.maxwai.nclientv3.api.SimpleGallery;
 import com.maxwai.nclientv3.api.components.Gallery;
 import com.maxwai.nclientv3.api.components.GenericGallery;
+import com.maxwai.nclientv3.api.components.Tag;
+import com.maxwai.nclientv3.api.components.TagList;
+import com.maxwai.nclientv3.api.enums.Language;
 import com.maxwai.nclientv3.api.local.LocalGallery;
 import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.async.downloader.DownloadGalleryV2;
+import com.maxwai.nclientv3.async.downloader.DownloadObserver;
+import com.maxwai.nclientv3.async.downloader.DownloadQueue;
+import com.maxwai.nclientv3.async.downloader.GalleryDownloaderV2;
 import com.maxwai.nclientv3.components.activities.BaseActivity;
 import com.maxwai.nclientv3.components.status.Status;
 import com.maxwai.nclientv3.components.status.StatusManager;
@@ -55,10 +62,12 @@ import com.maxwai.nclientv3.files.GalleryFolder;
 import com.maxwai.nclientv3.settings.Favorites;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.utility.FluentMotion;
+import com.maxwai.nclientv3.utility.GalleryDownloadTileState;
 import com.maxwai.nclientv3.utility.LogUtility;
 import com.maxwai.nclientv3.utility.ScrollFabVisibilityController;
 import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
+import com.maxwai.nclientv3.utility.network.NetworkUtil;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -110,8 +119,73 @@ public class GalleryActivity extends BaseActivity {
     private String statusString;
     private int newStatusColor;
     private int currentResumePage = -1;
+    @NonNull
+    private GalleryDownloadTileState currentDownloadState = GalleryDownloadTileState.idle();
     private final AtomicInteger metadataGeneration = new AtomicInteger(0);
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
+    private final DownloadObserver downloadObserver = new DownloadObserver() {
+        @Override
+        public void triggerStartDownload(GalleryDownloaderV2 downloader) {
+            if (downloader == null || downloader.getId() != gallery.getId()) return;
+            GalleryDownloadTileState next = new GalleryDownloadTileState(
+                GalleryDownloadTileState.Phase.DOWNLOADING,
+                downloader.getPercentage(),
+                downloader.getDownloadedCount(),
+                downloader.getTotalPage()
+            );
+            postDownloadState(next, false);
+        }
+
+        @Override
+        public void triggerUpdateProgress(GalleryDownloaderV2 downloader, int reach, int total) {
+            if (downloader == null || downloader.getId() != gallery.getId()) return;
+            int pct = GalleryDownloadTileState.computePercent(reach, total);
+            GalleryDownloadTileState next = new GalleryDownloadTileState(
+                GalleryDownloadTileState.Phase.DOWNLOADING,
+                pct,
+                reach,
+                total
+            );
+            postDownloadState(next, false);
+        }
+
+        @Override
+        public void triggerEndDownload(GalleryDownloaderV2 downloader) {
+            if (downloader == null || downloader.getId() != gallery.getId()) return;
+            postDownloadState(GalleryDownloadTileState.saved(downloader.getTotalPage()), true);
+        }
+
+        @Override
+        public void triggerCancelDownload(GalleryDownloaderV2 downloader) {
+            if (downloader == null || downloader.getId() != gallery.getId()) return;
+            postDownloadState(GalleryDownloadTileState.idle(), true);
+        }
+
+        @Override
+        public void triggerPauseDownload(GalleryDownloaderV2 downloader) {
+            if (downloader == null || downloader.getId() != gallery.getId()) return;
+            GalleryDownloadTileState next = new GalleryDownloadTileState(
+                GalleryDownloadTileState.Phase.PAUSED,
+                downloader.getPercentage(),
+                downloader.getDownloadedCount(),
+                downloader.getTotalPage()
+            );
+            postDownloadState(next, false);
+        }
+    };
+
+    private void postDownloadState(@NonNull GalleryDownloadTileState state, boolean refreshDisk) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            currentDownloadState = state;
+            if (adapter != null) {
+                adapter.updateDownloadState(state);
+            }
+            if (refreshDisk) {
+                refreshAsyncMetadata();
+            }
+        });
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -146,6 +220,7 @@ public class GalleryActivity extends BaseActivity {
         refresher.setEnabled(false);
         recycler.setLayoutManager(new CustomGridLayoutManager(this, Global.getColumnCount()));
         Global.applyFastScroller(recycler);
+        DownloadQueue.addObserver(downloadObserver);
 
         if (isRandomMode) {
             setupRandomModeUi();
@@ -310,10 +385,12 @@ public class GalleryActivity extends BaseActivity {
             if (isFinishing() || isDestroyed()) return;
             this.gallery = nextGallery;
             isLocalFavorite = Favorites.isFavorite(nextGallery);
+            currentDownloadState = resolveImmediateQueueState(nextGallery);
             if (getSupportActionBar() != null) {
                 applyTitle();
             }
             adapter = new GalleryAdapter(this, nextGallery, Global.getColumnCount());
+            adapter.updateDownloadState(currentDownloadState);
             recycler.setAdapter(adapter);
             lookup();
             recycler.scrollToPosition(0);
@@ -452,6 +529,7 @@ public class GalleryActivity extends BaseActivity {
 
     @Override
     protected void onDestroy() {
+        DownloadQueue.removeObserver(downloadObserver);
         if (activeRandomCallback != null) {
             RandomGalleryPool.getInstance().cancelPending(activeRandomCallback);
             activeRandomCallback = null;
@@ -509,10 +587,12 @@ public class GalleryActivity extends BaseActivity {
 
     private void loadGallery(GenericGallery gall, int zoom) {
         this.gallery = gall;
+        currentDownloadState = resolveImmediateQueueState(gall);
         if (getSupportActionBar() != null) {
             applyTitle();
         }
         adapter = new GalleryAdapter(this, gallery, Global.getColumnCount());
+        adapter.updateDownloadState(currentDownloadState);
         recycler.setAdapter(adapter);
         lookup();
         refreshAsyncMetadata();
@@ -521,13 +601,33 @@ public class GalleryActivity extends BaseActivity {
         }
     }
 
+    @NonNull
+    private GalleryDownloadTileState resolveImmediateQueueState(@NonNull GenericGallery g) {
+        GalleryDownloaderV2 active = DownloadQueue.findById(g.getId());
+        if (active != null && active.getStatus() != GalleryDownloaderV2.Status.CANCELED) {
+            return GalleryDownloadTileState.resolve(
+                g.isLocal(),
+                active.getStatus(),
+                active.getDownloadedCount(),
+                active.getTotalPage(),
+                false,
+                0,
+                g.getPageCount()
+            );
+        }
+        return g.isLocal()
+            ? GalleryDownloadTileState.saved(g.getPageCount())
+            : GalleryDownloadTileState.idle();
+    }
+
     /**
-     * Loads resume bookmark, reading status, and local folder availability off the UI thread.
+     * Loads resume bookmark, reading status, and local folder/download completion off the UI thread.
      */
     private void refreshAsyncMetadata() {
         final int requestGen = metadataGeneration.incrementAndGet();
         final int galleryId = gallery.getId();
         final boolean localFlag = gallery instanceof LocalGallery;
+        final int expectedPages = gallery.getPageCount();
         final String title = gallery.getTitle();
         ioExecutor.execute(() -> {
             if (requestGen != metadataGeneration.get()) return;
@@ -548,12 +648,25 @@ public class GalleryActivity extends BaseActivity {
             } catch (IllegalArgumentException ignore) {
                 folder = null;
             }
+            GalleryDownloaderV2 activeDownloader = DownloadQueue.findById(galleryId);
+            boolean pendingDbDownload = galleryId > 0 && Queries.DownloadTable.isDownloading(galleryId);
+            int onDiskPages = folder != null ? folder.getPageCount() : 0;
+            GalleryDownloadTileState resolvedDownload = GalleryDownloadTileState.resolve(
+                localFlag,
+                activeDownloader != null ? activeDownloader.getStatus() : null,
+                activeDownloader != null ? activeDownloader.getDownloadedCount() : 0,
+                activeDownloader != null ? activeDownloader.getTotalPage() : 0,
+                pendingDbDownload,
+                onDiskPages,
+                expectedPages
+            );
             final GalleryFolder resolvedFolder = folder;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed() || requestGen != metadataGeneration.get()) return;
                 currentResumePage = resumePage;
+                currentDownloadState = resolvedDownload;
                 if (adapter != null) {
-                    adapter.updateAsyncMeta(resumePage, status, resolvedFolder);
+                    adapter.updateAsyncMeta(resumePage, status, resolvedFolder, resolvedDownload);
                 }
             });
         });
@@ -575,14 +688,116 @@ public class GalleryActivity extends BaseActivity {
         FluentMotion.applyChildOpenTransition(this);
     }
 
+    public void onDownloadTileClicked() {
+        if (!gallery.isValid() || gallery.getId() <= 0) return;
+        GalleryDownloaderV2 active = DownloadQueue.findById(gallery.getId());
+        switch (currentDownloadState.phase) {
+            case SAVED:
+                Toast.makeText(this, R.string.meta_gallery_download_already_saved, Toast.LENGTH_SHORT).show();
+                break;
+            case QUEUED:
+                showManageDownloadDialog(active, true);
+                break;
+            case DOWNLOADING:
+                if (active != null) {
+                    active.setStatus(GalleryDownloaderV2.Status.PAUSED);
+                    postDownloadState(
+                        new GalleryDownloadTileState(
+                            GalleryDownloadTileState.Phase.PAUSED,
+                            active.getPercentage(),
+                            active.getDownloadedCount(),
+                            active.getTotalPage()
+                        ),
+                        false
+                    );
+                }
+                break;
+            case PAUSED:
+                resumeActiveOrPendingDownload(active);
+                break;
+            case IDLE:
+            default:
+                downloadFullGallery();
+                break;
+        }
+    }
+
+    public boolean onDownloadTileLongClicked() {
+        if (!gallery.isValid() || gallery.getId() <= 0) return false;
+        GalleryDownloaderV2 active = DownloadQueue.findById(gallery.getId());
+        if (currentDownloadState.phase == GalleryDownloadTileState.Phase.QUEUED
+            || currentDownloadState.phase == GalleryDownloadTileState.Phase.DOWNLOADING
+            || currentDownloadState.phase == GalleryDownloadTileState.Phase.PAUSED) {
+            showManageDownloadDialog(active, currentDownloadState.phase != GalleryDownloadTileState.Phase.PAUSED);
+            return true;
+        }
+        if (!gallery.isLocal() && gallery instanceof Gallery) {
+            openRangeDownload();
+            return true;
+        }
+        return false;
+    }
+
+    private void resumeActiveOrPendingDownload(@Nullable GalleryDownloaderV2 active) {
+        if (active != null) {
+            active.setStatus(GalleryDownloaderV2.Status.NOT_STARTED);
+            DownloadQueue.givePriority(active);
+            DownloadGalleryV2.startWork(this);
+            postDownloadState(GalleryDownloadTileState.queued(), false);
+        } else if (!gallery.isLocal() && gallery instanceof Gallery) {
+            downloadFullGallery();
+        }
+    }
+
+    private void showManageDownloadDialog(@Nullable GalleryDownloaderV2 active, boolean canPause) {
+        String primaryLabel = getString(canPause ? R.string.meta_gallery_download_pause : R.string.meta_gallery_download_resume);
+        String cancelLabel = getString(R.string.meta_gallery_download_cancel);
+        new MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.meta_gallery_download_manage_title)
+            .setItems(new String[]{primaryLabel, cancelLabel}, (dialog, which) -> {
+                if (which == 0) {
+                    if (canPause) {
+                        if (active != null) {
+                            active.setStatus(GalleryDownloaderV2.Status.PAUSED);
+                            postDownloadState(
+                                new GalleryDownloadTileState(
+                                    GalleryDownloadTileState.Phase.PAUSED,
+                                    active.getPercentage(),
+                                    active.getDownloadedCount(),
+                                    active.getTotalPage()
+                                ),
+                                false
+                            );
+                        }
+                    } else {
+                        resumeActiveOrPendingDownload(active);
+                    }
+                } else if (which == 1) {
+                    if (active != null) {
+                        DownloadQueue.remove(active, true);
+                    } else {
+                        final int gid = gallery.getId();
+                        ioExecutor.execute(() -> Queries.DownloadTable.removeGallery(gid));
+                    }
+                    postDownloadState(GalleryDownloadTileState.idle(), true);
+                    Toast.makeText(this, R.string.meta_gallery_download_cancelled, Toast.LENGTH_SHORT).show();
+                }
+            })
+            .setNegativeButton(R.string.cancel, null)
+            .show();
+    }
+
     public void downloadFullGallery() {
         if (gallery.isLocal() || !(gallery instanceof Gallery)) return;
         if (!Global.hasStoragePermission(this)) {
             requestStorage(REQ_STORAGE_FULL_DOWNLOAD);
             return;
         }
+        if (DownloadQueue.findById(gallery.getId()) != null) {
+            return;
+        }
         DownloadGalleryV2.downloadGallery(this, (Gallery) gallery);
-        Toast.makeText(this, R.string.meta_gallery_download_queued, Toast.LENGTH_SHORT).show();
+        postDownloadState(GalleryDownloadTileState.queued(), false);
     }
 
     public void openRangeDownload() {
@@ -591,26 +806,39 @@ public class GalleryActivity extends BaseActivity {
             requestStorage(REQ_STORAGE_RANGE_DOWNLOAD);
             return;
         }
-        new RangeSelector(this, (Gallery) gallery).show();
+        new RangeSelector(this, (Gallery) gallery, () -> postDownloadState(GalleryDownloadTileState.queued(), false)).show();
+    }
+
+    public void shareCurrentGallery() {
+        if (!gallery.isValid()) return;
+        Global.shareGallery(this, gallery);
     }
 
     public void openRelatedGalleries() {
-        if (gallery.isLocal() || !(gallery instanceof Gallery)) return;
-        Gallery online = (Gallery) gallery;
-        List<com.maxwai.nclientv3.api.SimpleGallery> seed = online.isRelatedLoaded()
-            ? new ArrayList<>(online.getRelated())
+        if (!gallery.isValid() || gallery.getId() <= 0) return;
+        if (!NetworkUtil.isOnline(this) || Global.getDownloadPolicy() == Global.DataUsageType.NONE) {
+            Toast.makeText(this, R.string.meta_gallery_offline_related, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        List<SimpleGallery> seed = new ArrayList<>();
+        if (!gallery.isLocal() && gallery instanceof Gallery) {
+            Gallery online = (Gallery) gallery;
+            if (online.isRelatedLoaded()) {
+                seed.addAll(online.getRelated());
+            }
+        }
+        TagList tagList = GalleryCardBinder.extractTags(gallery);
+        List<Tag> sourceTags = tagList != null
+            ? new ArrayList<>(tagList.getAllTagsList())
             : new ArrayList<>();
-        List<com.maxwai.nclientv3.api.components.Tag> sourceTags = online.hasGalleryData()
-            ? new ArrayList<>(online.getGalleryData().getTags().getAllTagsList())
-            : new ArrayList<>();
-        if (seed.isEmpty() && sourceTags.isEmpty()) return;
+        Language sourceLanguage = GalleryCardBinder.extractLanguage(gallery, tagList);
         Intent intent = RelatedGalleriesActivity.createIntent(
             this,
-            online.getId(),
+            gallery.getId(),
             seed,
             gallery.getTitle(),
             sourceTags,
-            online.getLanguage()
+            sourceLanguage
         );
         startActivity(intent);
         FluentMotion.applyChildOpenTransition(this);
@@ -618,6 +846,10 @@ public class GalleryActivity extends BaseActivity {
 
     public void openComments() {
         if (!gallery.isValid() || gallery.getId() <= 0) return;
+        if (!NetworkUtil.isOnline(this) || Global.getDownloadPolicy() == Global.DataUsageType.NONE) {
+            Toast.makeText(this, R.string.meta_gallery_offline_comments, Toast.LENGTH_SHORT).show();
+            return;
+        }
         Intent i = new Intent(this, CommentActivity.class);
         i.putExtra(getPackageName() + ".GALLERYID", gallery.getId());
         startActivity(i);
@@ -744,11 +976,9 @@ public class GalleryActivity extends BaseActivity {
     }
 
     private void menuItemsVisible(Menu menu) {
-        boolean isValidOnline = gallery.isValid() && !isLocal;
+        boolean hasValidId = gallery.isValid() && gallery.getId() > 0;
         MenuItem fav = menu.findItem(R.id.favorite_manager);
-        if (fav != null) fav.setVisible(isValidOnline);
-        MenuItem share = menu.findItem(R.id.share);
-        if (share != null) share.setVisible(gallery.isValid());
+        if (fav != null) fav.setVisible(hasValidId);
     }
 
     @Override
@@ -768,23 +998,76 @@ public class GalleryActivity extends BaseActivity {
     @Override
     public boolean onOptionsItemSelected(final MenuItem item) {
         int id = item.getItemId();
-        if (id == R.id.share) Global.shareGallery(this, gallery);
-        else if (id == R.id.favorite_manager) {
-            boolean targetFavorite = !isLocalFavorite;
-            item.setEnabled(false);
-            Favorites.setFavorite(this, (Gallery) gallery, targetFavorite, (outcome, favorite) -> {
-                item.setEnabled(true);
-                Favorites.toastOutcome(this, outcome);
-                if (!outcome.isSuccess()) return;
-                isLocalFavorite = favorite;
-                item.setIcon(isLocalFavorite ? R.drawable.ic_favorite : R.drawable.ic_favorite_border);
-                Global.setTint(this, item.getIcon());
-            });
+        if (id == R.id.favorite_manager) {
+            toggleFavoriteMenuItem(item);
+            return true;
         } else if (id == android.R.id.home) {
             getOnBackPressedDispatcher().onBackPressed();
             return true;
         }
         return super.onOptionsItemSelected(item);
+    }
+
+    private void toggleFavoriteMenuItem(@NonNull MenuItem item) {
+        if (!gallery.isValid() || gallery.getId() <= 0) return;
+        boolean targetFavorite = !isLocalFavorite;
+        item.setEnabled(false);
+        if (gallery instanceof Gallery) {
+            Favorites.setFavorite(this, (Gallery) gallery, targetFavorite, (outcome, favorite) -> {
+                item.setEnabled(true);
+                Favorites.toastOutcome(this, outcome);
+                if (!outcome.isSuccess()) return;
+                applyFavoriteIconState(item, favorite);
+            });
+            return;
+        }
+        if (!targetFavorite) {
+            Favorites.removeFavoriteOnlineOrLocal(this, gallery.getId(), (outcome, favorite) -> {
+                item.setEnabled(true);
+                Favorites.toastOutcome(this, outcome);
+                if (!outcome.isSuccess()) return;
+                applyFavoriteIconState(item, favorite);
+            });
+            return;
+        }
+        if (!NetworkUtil.isOnline(this) || Global.getDownloadPolicy() == Global.DataUsageType.NONE) {
+            item.setEnabled(true);
+            Toast.makeText(this, R.string.meta_gallery_offline_favorite, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        InspectorV3.galleryInspector(this, gallery.getId(), new InspectorV3.DefaultInspectorResponse() {
+            @Override
+            public void onSuccess(List<GenericGallery> galleries) {
+                if (galleries == null || galleries.isEmpty() || !(galleries.get(0) instanceof Gallery)) {
+                    runOnUiThread(() -> {
+                        item.setEnabled(true);
+                        Toast.makeText(GalleryActivity.this, R.string.favorite_update_failed, Toast.LENGTH_SHORT).show();
+                    });
+                    return;
+                }
+                Gallery online = (Gallery) galleries.get(0);
+                Favorites.setFavorite(GalleryActivity.this, online, true, (outcome, favorite) -> {
+                    item.setEnabled(true);
+                    Favorites.toastOutcome(GalleryActivity.this, outcome);
+                    if (!outcome.isSuccess()) return;
+                    applyFavoriteIconState(item, favorite);
+                });
+            }
+
+            @Override
+            public void onFailure(Exception e) {
+                runOnUiThread(() -> {
+                    item.setEnabled(true);
+                    Toast.makeText(GalleryActivity.this, R.string.unable_to_connect_to_the_site, Toast.LENGTH_SHORT).show();
+                });
+            }
+        }).start();
+    }
+
+    private void applyFavoriteIconState(@NonNull MenuItem item, boolean favorite) {
+        isLocalFavorite = favorite;
+        item.setIcon(isLocalFavorite ? R.drawable.ic_favorite : R.drawable.ic_favorite_border);
+        Global.setTint(this, item.getIcon());
     }
 
     private void updateStatus() {

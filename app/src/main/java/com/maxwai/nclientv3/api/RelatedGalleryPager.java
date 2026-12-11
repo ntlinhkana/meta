@@ -5,10 +5,12 @@ import android.content.Context;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.maxwai.nclientv3.api.components.Gallery;
 import com.maxwai.nclientv3.api.components.Tag;
 import com.maxwai.nclientv3.api.components.TagList;
 import com.maxwai.nclientv3.api.enums.Language;
 import com.maxwai.nclientv3.api.enums.TagStatus;
+import com.maxwai.nclientv3.api.enums.TagType;
 import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.utility.LogUtility;
@@ -34,8 +36,9 @@ import okhttp3.ResponseBody;
 
 /**
  * Lazy, rate-limit-safe multi-tier pager for Related Galleries.
- * Seeds official gallery.getRelated() first, then lazily cascades through tag-weighted
- * /api/v2/search tiers sorted by popularity to deliver 4+ rich, deduplicated pages (~100+ items).
+ * Seeds official gallery.getRelated() first (fetching /api/v2/galleries/{id}?include=related
+ * on demand when opened from an offline LocalGallery without bundled seeds or .nomedia tags),
+ * then lazily cascades through tag-weighted /api/v2/search tiers sorted by popularity.
  */
 public final class RelatedGalleryPager {
     private static final int PAGE_TARGET_SIZE = 24;
@@ -79,13 +82,18 @@ public final class RelatedGalleryPager {
         };
 
     private final Context appContext;
+    private final int sourceGalleryId;
     private final List<SimpleGallery> officialSeed;
-    private final RelatedQueryPlanner.Plan plan;
+    private final List<Tag> sourceTags;
+    private final List<Tag> avoidedTags;
+    private Language sourceLanguage;
+    private RelatedQueryPlanner.Plan plan;
     private final boolean removeAvoided;
     private final Set<Integer> seenIds = new HashSet<>();
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
     private volatile Call activeCall;
 
+    private boolean onlineSeedAttempted = false;
     private boolean officialEmitted = false;
     private int currentTierIndex = 0;
     private int currentTierPage = 1;
@@ -99,24 +107,28 @@ public final class RelatedGalleryPager {
         @Nullable Language sourceLanguage
     ) {
         this.appContext = context.getApplicationContext();
+        this.sourceGalleryId = sourceGalleryId;
         this.officialSeed = officialSeed == null ? new ArrayList<>() : new ArrayList<>(officialSeed);
+        this.sourceTags = sourceTags == null ? new ArrayList<>() : new ArrayList<>(sourceTags);
+        this.sourceLanguage = sourceLanguage == null ? Language.UNKNOWN : sourceLanguage;
         this.removeAvoided = Global.removeAvoidedGalleries();
         this.seenIds.add(sourceGalleryId);
 
-        List<Tag> avoided = new ArrayList<>();
+        this.avoidedTags = new ArrayList<>();
         if (removeAvoided) {
-            avoided.addAll(Queries.TagTable.getAllStatus(TagStatus.AVOIDED));
+            this.avoidedTags.addAll(Queries.TagTable.getAllStatus(TagStatus.AVOIDED));
         }
-        avoided.addAll(Queries.TagTable.getAllOnlineBlacklisted());
+        this.avoidedTags.addAll(Queries.TagTable.getAllOnlineBlacklisted());
 
         this.plan = RelatedQueryPlanner.buildPlan(
             sourceGalleryId,
-            sourceTags,
-            sourceLanguage,
+            this.sourceTags,
+            this.sourceLanguage,
             Global.getOnlyLanguage(),
-            avoided
+            this.avoidedTags
         );
-        if (plan.tiers.isEmpty() && this.officialSeed.isEmpty()) {
+        boolean canFetchOnlineSeed = this.officialSeed.isEmpty() && this.sourceGalleryId > 0;
+        if (plan.tiers.isEmpty() && this.officialSeed.isEmpty() && !canFetchOnlineSeed) {
             exhausted = true;
         }
     }
@@ -144,6 +156,42 @@ public final class RelatedGalleryPager {
         }
 
         List<SimpleGallery> pageItems = new ArrayList<>(PAGE_TARGET_SIZE);
+        int requestsIssued = 0;
+        boolean rateLimited = false;
+        boolean failed = false;
+
+        if (!onlineSeedAttempted && officialSeed.isEmpty() && sourceGalleryId > 0) {
+            onlineSeedAttempted = true;
+            OnlineSeedResult seedResult = fetchOnlineSeed(sourceGalleryId);
+            requestsIssued++;
+            if (cancelled.get()) {
+                return new PageResult(new ArrayList<>(), false, false, false);
+            }
+            if (seedResult.rateLimited) {
+                onlineSeedAttempted = false;
+                rateLimited = true;
+            } else if (seedResult.failed) {
+                onlineSeedAttempted = false;
+                failed = true;
+            } else {
+                officialSeed.addAll(seedResult.related);
+                if (sourceTags.isEmpty() && !seedResult.tags.isEmpty()) {
+                    sourceTags.addAll(seedResult.tags);
+                    if (sourceLanguage == Language.UNKNOWN) {
+                        TagList tl = new TagList();
+                        tl.addTags(sourceTags);
+                        sourceLanguage = Gallery.loadLanguage(tl);
+                    }
+                    this.plan = RelatedQueryPlanner.buildPlan(
+                        sourceGalleryId,
+                        sourceTags,
+                        sourceLanguage,
+                        Global.getOnlyLanguage(),
+                        avoidedTags
+                    );
+                }
+            }
+        }
 
         if (!officialEmitted) {
             officialEmitted = true;
@@ -156,11 +204,8 @@ public final class RelatedGalleryPager {
             }
         }
 
-        int requestsIssued = 0;
-        boolean rateLimited = false;
-        boolean failed = false;
-
         while (!cancelled.get()
+            && !rateLimited
             && pageItems.size() < PAGE_TARGET_SIZE
             && requestsIssued < MAX_REQUESTS_PER_BATCH
             && currentTierIndex < plan.tiers.size()) {
@@ -207,12 +252,114 @@ public final class RelatedGalleryPager {
             }
         }
 
-        if (currentTierIndex >= plan.tiers.size() && officialEmitted) {
+        if (currentTierIndex >= plan.tiers.size() && officialEmitted && !rateLimited && (!failed || !pageItems.isEmpty())) {
             exhausted = true;
         }
 
         boolean hasMore = !exhausted && !cancelled.get();
         return new PageResult(pageItems, hasMore, rateLimited, failed);
+    }
+
+    @Nullable
+    public static Tag buildTagFromFields(int id, @Nullable String typeStr, @Nullable String name, int count) {
+        if (typeStr == null || name == null) return null;
+        String cleanName = name.trim();
+        String cleanType = typeStr.trim();
+        TagType type = TagType.typeByName(cleanType);
+        if (cleanName.isEmpty() || type == TagType.UNKNOWN) return null;
+        return new Tag(cleanName, Math.max(0, count), id, type, TagStatus.DEFAULT);
+    }
+
+    @NonNull
+    public static List<Tag> parseTagsFromV2DetailJson(@NonNull JSONObject root) {
+        List<Tag> tags = new ArrayList<>();
+        JSONArray tagsArr = root.optJSONArray("tags");
+        if (tagsArr == null) return tags;
+        for (int i = 0; i < tagsArr.length(); i++) {
+            JSONObject obj = tagsArr.optJSONObject(i);
+            if (obj == null) continue;
+            Tag parsed = buildTagFromFields(
+                obj.optInt("id", 0),
+                obj.optString("type", ""),
+                obj.optString("name", ""),
+                obj.optInt("count", 0)
+            );
+            if (parsed != null) {
+                tags.add(parsed);
+            }
+        }
+        return tags;
+    }
+
+    @NonNull
+    private OnlineSeedResult fetchOnlineSeed(int galleryId) {
+        String url = Utility.getBaseUrl() + "api/v2/galleries/" + galleryId + "?include=related";
+        Request request = new Request.Builder().url(url).build();
+        Call call = Global.getClient(appContext).newCall(request);
+        activeCall = call;
+        try (Response response = call.execute()) {
+            int code = response.code();
+            if (code == 429) {
+                return OnlineSeedResult.rateLimited();
+            }
+            if (code != 200) {
+                LogUtility.w("RelatedGalleryPager online seed HTTP " + code + " on " + url);
+                return OnlineSeedResult.failed();
+            }
+            ResponseBody body = response.body();
+            if (body == null) {
+                return OnlineSeedResult.failed();
+            }
+            JSONObject root = new JSONObject(body.string());
+            List<SimpleGallery> related = new ArrayList<>();
+            JSONArray relatedArr = root.optJSONArray("related");
+            if (relatedArr != null) {
+                for (int i = 0; i < relatedArr.length(); i++) {
+                    JSONObject obj = relatedArr.optJSONObject(i);
+                    if (obj == null) continue;
+                    try {
+                        related.add(SimpleGallery.fromV2ListItem(appContext, obj));
+                    } catch (Exception itemErr) {
+                        LogUtility.w("RelatedGalleryPager skipped malformed seed item", itemErr);
+                    }
+                }
+            }
+            List<Tag> extractedTags = parseTagsFromV2DetailJson(root);
+            return new OnlineSeedResult(related, extractedTags, false, false);
+        } catch (IOException e) {
+            if (cancelled.get()) {
+                return new OnlineSeedResult(new ArrayList<>(), new ArrayList<>(), false, false);
+            }
+            LogUtility.w("RelatedGalleryPager online seed network error", e);
+            return OnlineSeedResult.failed();
+        } catch (Exception e) {
+            LogUtility.e("RelatedGalleryPager online seed parse error", e);
+            return OnlineSeedResult.failed();
+        } finally {
+            activeCall = null;
+        }
+    }
+
+    private static final class OnlineSeedResult {
+        final List<SimpleGallery> related;
+        final List<Tag> tags;
+        final boolean rateLimited;
+        final boolean failed;
+
+        OnlineSeedResult(List<SimpleGallery> related, List<Tag> tags, boolean rateLimited, boolean failed) {
+            this.related = related;
+            this.tags = tags;
+            this.rateLimited = rateLimited;
+            this.failed = failed;
+        }
+
+        static OnlineSeedResult rateLimited() {
+            return new OnlineSeedResult(new ArrayList<>(), new ArrayList<>(), true, false);
+        }
+
+        static OnlineSeedResult failed() {
+            return new OnlineSeedResult(new ArrayList<>(), new ArrayList<>(), false, true);
+        }
     }
 
     @NonNull

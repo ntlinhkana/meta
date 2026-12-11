@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.maxwai.nclientv3.utility.LogUtility;
 
@@ -20,6 +21,22 @@ public class NetworkUtil {
     public static void setType(ConnectionType x) {
         LogUtility.d("new Status: " + x);
         type = x;
+    }
+
+    public static boolean isOnline(@Nullable Context context) {
+        if (context == null) return true;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) context.getApplicationContext()
+                .getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            Network active = cm.getActiveNetwork();
+            if (active == null) return false;
+            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (SecurityException e) {
+            LogUtility.w("Unable to inspect connectivity state", e);
+            return true;
+        }
     }
 
     private static ConnectionType getConnectivityPostLollipop(ConnectivityManager cm, Network network) {

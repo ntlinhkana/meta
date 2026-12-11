@@ -184,39 +184,6 @@
                         android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
-
-            <LinearLayout
-                android:id="@+id/gallery_local_online_pill"
-                android:layout_width="wrap_content"
-                android:layout_height="28dp"
-                android:layout_marginTop="7dp"
-                android:background="@drawable/bg_meta_fluent_card"
-                android:clickable="true"
-                android:focusable="true"
-                android:foreground="?attr/selectableItemBackground"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingStart="9dp"
-                android:paddingEnd="9dp"
-                android:visibility="gone">
-
-                <ImageView
-                    android:layout_width="13dp"
-                    android:layout_height="13dp"
-                    android:layout_marginEnd="6dp"
-                    android:importantForAccessibility="no"
-                    app:srcCompat="@drawable/ic_world"
-                    app:tint="?attr/colorPrimary" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:maxLines="1"
-                    android:text="@string/go_online"
-                    android:textColor="?attr/colorPrimary"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 
@@ -400,7 +367,7 @@
             android:visibility="gone" />
     </LinearLayout>
 
-    <!-- 4-Tile Secondary Action Bar: Download (long-press Range) · Related · Comments · Bookmark -->
+    <!-- 5-Tile Secondary Action Bar: Download (live ring) · Related · Comments · Bookmark · Share -->
     <LinearLayout
         android:id="@+id/gallery_actions_row"
         android:layout_width="match_parent"
@@ -409,12 +376,12 @@
         android:baselineAligned="false"
         android:orientation="horizontal">
 
-        <!-- Tile 1: Download -->
+        <!-- Tile 1: Download with live circular progress ring -->
         <LinearLayout
             android:id="@+id/action_download"
             android:layout_width="0dp"
-            android:layout_height="56dp"
-            android:layout_marginEnd="6dp"
+            android:layout_height="58dp"
+            android:layout_marginEnd="5dp"
             android:layout_weight="1"
             android:background="@drawable/bg_meta_fluent_card"
             android:clickable="true"
@@ -422,36 +389,52 @@
             android:foreground="?attr/selectableItemBackground"
             android:gravity="center"
             android:orientation="vertical"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp">
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp">
 
-            <ImageView
-                android:id="@+id/action_download_icon"
-                android:layout_width="18dp"
-                android:layout_height="18dp"
-                android:importantForAccessibility="no"
-                app:srcCompat="@drawable/ic_meta_download"
-                app:tint="?attr/metaIcon" />
+            <FrameLayout
+                android:layout_width="24dp"
+                android:layout_height="24dp">
+
+                <com.google.android.material.progressindicator.CircularProgressIndicator
+                    android:id="@+id/action_download_ring"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_gravity="center"
+                    android:visibility="gone"
+                    app:indicatorSize="22dp"
+                    app:trackCornerRadius="2dp"
+                    app:trackThickness="2.5dp" />
+
+                <ImageView
+                    android:id="@+id/action_download_icon"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:layout_gravity="center"
+                    android:importantForAccessibility="no"
+                    app:srcCompat="@drawable/ic_meta_download"
+                    app:tint="?attr/metaIcon" />
+            </FrameLayout>
 
             <TextView
                 android:id="@+id/action_download_label"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_marginTop="2dp"
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="@string/meta_gallery_action_download"
                 android:textColor="?attr/metaTextSecondary"
-                android:textSize="10.5sp"
+                android:textSize="9.8sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Tile 2: Related (replaces Range DL; opens RelatedGalleriesActivity) -->
+        <!-- Tile 2: Related (opens RelatedGalleriesActivity) -->
         <LinearLayout
             android:id="@+id/action_related"
             android:layout_width="0dp"
-            android:layout_height="56dp"
-            android:layout_marginEnd="6dp"
+            android:layout_height="58dp"
+            android:layout_marginEnd="5dp"
             android:layout_weight="1"
             android:background="@drawable/bg_meta_fluent_card"
             android:clickable="true"
@@ -459,13 +442,15 @@
             android:foreground="?attr/selectableItemBackground"
             android:gravity="center"
             android:orientation="vertical"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp">
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp">
 
             <ImageView
                 android:id="@+id/action_related_icon"
                 android:layout_width="18dp"
                 android:layout_height="18dp"
+                android:layout_marginTop="3dp"
+                android:layout_marginBottom="3dp"
                 android:importantForAccessibility="no"
                 app:srcCompat="@drawable/ic_burst_mode"
                 app:tint="?attr/metaIcon" />
@@ -474,21 +459,21 @@
                 android:id="@+id/action_related_label"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_marginTop="2dp"
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="@string/meta_gallery_action_related"
                 android:textColor="?attr/metaTextSecondary"
-                android:textSize="10.5sp"
+                android:textSize="9.8sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Tile 3: Comments (opens redesigned CommentActivity directly) -->
+        <!-- Tile 3: Comments (opens CommentActivity directly) -->
         <LinearLayout
             android:id="@+id/action_comments"
             android:layout_width="0dp"
-            android:layout_height="56dp"
-            android:layout_marginEnd="6dp"
+            android:layout_height="58dp"
+            android:layout_marginEnd="5dp"
             android:layout_weight="1"
             android:background="@drawable/bg_meta_fluent_card"
             android:clickable="true"
@@ -496,13 +481,15 @@
             android:foreground="?attr/selectableItemBackground"
             android:gravity="center"
             android:orientation="vertical"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp">
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp">
 
             <ImageView
                 android:id="@+id/action_comments_icon"
                 android:layout_width="18dp"
                 android:layout_height="18dp"
+                android:layout_marginTop="3dp"
+                android:layout_marginBottom="3dp"
                 android:importantForAccessibility="no"
                 app:srcCompat="@drawable/ic_chat_bubble"
                 app:tint="?attr/metaIcon" />
@@ -511,12 +498,12 @@
                 android:id="@+id/action_comments_label"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_marginTop="2dp"
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="@string/meta_gallery_action_comments"
                 android:textColor="?attr/metaTextSecondary"
-                android:textSize="10.5sp"
+                android:textSize="9.8sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
@@ -524,7 +511,8 @@
         <LinearLayout
             android:id="@+id/action_bookmark"
             android:layout_width="0dp"
-            android:layout_height="56dp"
+            android:layout_height="58dp"
+            android:layout_marginEnd="5dp"
             android:layout_weight="1"
             android:background="@drawable/bg_meta_fluent_card"
             android:clickable="true"
@@ -532,13 +520,15 @@
             android:foreground="?attr/selectableItemBackground"
             android:gravity="center"
             android:orientation="vertical"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp">
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp">
 
             <ImageView
                 android:id="@+id/action_bookmark_icon"
                 android:layout_width="18dp"
                 android:layout_height="18dp"
+                android:layout_marginTop="3dp"
+                android:layout_marginBottom="3dp"
                 android:importantForAccessibility="no"
                 app:srcCompat="@drawable/ic_bookmark_border"
                 app:tint="?attr/metaIcon" />
@@ -547,12 +537,50 @@
                 android:id="@+id/action_bookmark_label"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_marginTop="2dp"
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="@string/meta_gallery_action_bookmark"
                 android:textColor="?attr/metaTextSecondary"
-                android:textSize="10.5sp"
+                android:textSize="9.8sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Tile 5: Share -->
+        <LinearLayout
+            android:id="@+id/action_share"
+            android:layout_width="0dp"
+            android:layout_height="58dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_meta_fluent_card"
+            android:clickable="true"
+            android:focusable="true"
+            android:foreground="?attr/selectableItemBackground"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp">
+
+            <ImageView
+                android:id="@+id/action_share_icon"
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:layout_marginTop="3dp"
+                android:layout_marginBottom="3dp"
+                android:importantForAccessibility="no"
+                app:srcCompat="@drawable/ic_share"
+                app:tint="?attr/metaIcon" />
+
+            <TextView
+                android:id="@+id/action_share_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/meta_gallery_action_share"
+                android:textColor="?attr/metaTextSecondary"
+                android:textSize="9.8sp"
                 android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>

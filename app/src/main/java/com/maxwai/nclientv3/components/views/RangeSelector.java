@@ -9,6 +9,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.api.components.Gallery;
@@ -20,6 +21,10 @@ public class RangeSelector extends MaterialAlertDialogBuilder {
     private SeekBar s1, s2;
 
     public RangeSelector(@NonNull Context context, Gallery gallery) {
+        this(context, gallery, null);
+    }
+
+    public RangeSelector(@NonNull Context context, Gallery gallery, @Nullable Runnable onQueued) {
         super(context);
         this.gallery = gallery;
         View v = View.inflate(context, R.layout.range_selector, null);
@@ -29,10 +34,12 @@ public class RangeSelector extends MaterialAlertDialogBuilder {
         applyLogic(l1, true);
         applyLogic(l2, false);
         setPositiveButton(R.string.ok, (dialog, which) -> {
-            if (s1.getProgress() <= s2.getProgress())
+            if (s1.getProgress() <= s2.getProgress()) {
                 DownloadGalleryV2.downloadRange(context, gallery, s1.getProgress(), s2.getProgress());
-            else
+                if (onQueued != null) onQueued.run();
+            } else {
                 Toast.makeText(context, R.string.invalid_range_selected, Toast.LENGTH_SHORT).show();
+            }
         }).setNegativeButton(R.string.cancel, null);
         setCancelable(true);
     }

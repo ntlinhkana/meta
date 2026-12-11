@@ -108,13 +108,24 @@ public class GalleryDownloaderV2 {
         if (end == -1) end = gallery.getPageCount() - 1;
     }
 
-    private int getTotalPage() {
+    public int getTotalPage() {
         return Math.max(1, end - start + 1);
     }
 
+    public int getDownloadedCount() {
+        if (gallery == null) return 0;
+        if (status == Status.FINISHED) return getTotalPage();
+        if (!initialized) return 0;
+        return Math.max(0, getTotalPage() - urls.size());
+    }
+
     public int getPercentage() {
-        if (gallery == null || urls.isEmpty()) return 0;
-        return ((getTotalPage() - urls.size()) * 100) / getTotalPage();
+        if (gallery == null) return 0;
+        if (status == Status.FINISHED) return 100;
+        if (!initialized) return 0;
+        int total = getTotalPage();
+        if (total <= 0) return 0;
+        return (getDownloadedCount() * 100) / total;
     }
 
     private void onStart() {
@@ -215,12 +226,15 @@ public class GalleryDownloaderV2 {
 
     public void setStatus(Status status) {
         if (this.status == status) return;
+        Status previous = this.status;
         this.status = status;
         if (status == Status.CANCELED) {
             LogUtility.d("Delete 95: " + id);
             onCancel();
             Global.recursiveDelete(folder);
             Queries.DownloadTable.removeGallery(id);
+        } else if (status == Status.PAUSED && previous == Status.NOT_STARTED) {
+            onPause();
         }
     }
 
