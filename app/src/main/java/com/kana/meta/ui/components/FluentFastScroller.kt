@@ -159,7 +159,7 @@ private fun FluentFastScrollerCore(
     val travelPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
     val thumbOffsetPx = (activeFraction.coerceIn(0f, 1f) * travelPx)
 
-    val trackAlpha by animateFloatAsState(
+    val trackAlphaState = animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = tween(durationMillis = if (visible) 120 else 260),
         label = "fastScrollAlpha"
@@ -169,7 +169,7 @@ private fun FluentFastScrollerCore(
         modifier = modifier
             .fillMaxHeight()
             .padding(top = 8.dp, bottom = bottomPadding, end = 2.dp)
-            .graphicsLayer { alpha = trackAlpha },
+            .graphicsLayer { alpha = trackAlphaState.value },
         contentAlignment = Alignment.TopEnd
     ) {
         AnimatedVisibility(

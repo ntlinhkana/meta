@@ -127,7 +127,7 @@ fun MainShellScreen(
         MainShellTab.entries.forEach { tab ->
             if (mountedTabs[tab] == true) {
                 val isSelected = activeTab == tab
-                val tabAlpha by animateFloatAsState(
+                val tabAlphaState = animateFloatAsState(
                     targetValue = if (isSelected) 1f else 0f,
                     animationSpec = tween(durationMillis = 120),
                     label = "tabAlpha_${tab.name}"
@@ -135,7 +135,7 @@ fun MainShellScreen(
                 val baseModifier = Modifier
                     .fillMaxSize()
                     .zIndex(if (isSelected) 1f else 0f)
-                    .graphicsLayer { alpha = tabAlpha }
+                    .graphicsLayer { alpha = tabAlphaState.value }
                     .focusProperties { canFocus = isSelected }
                 val gatedModifier = if (isSelected) {
                     baseModifier

@@ -1,7 +1,6 @@
 package com.kana.meta.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -12,7 +11,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,13 +29,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -51,12 +48,21 @@ import com.kana.meta.core.model.Language
 import com.kana.meta.data.cache.CoverImageRequestFactory
 import com.kana.meta.ui.theme.LocalFluentColors
 
+private val CardShape = RoundedCornerShape(14.dp)
+private val PageBadgeShape = RoundedCornerShape(7.dp)
+private val ParodyPillShape = RoundedCornerShape(6.dp)
+private val PageBadgeBg = Color(0xBD0D1117)
+private val UnselectedCheckBg = Color(0x990F141D)
+private val SelectionEnter = fadeIn(tween(130)) + scaleIn(tween(150), initialScale = 0.75f)
+private val SelectionExit = fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 0.75f)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FluentGalleryCard(
     gallery: GallerySummary,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    coverModifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
     showTitles: Boolean = true,
     isAvoided: Boolean = false,
@@ -67,14 +73,7 @@ fun FluentGalleryCard(
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val cardShape = RoundedCornerShape(14.dp)
-
-    val borderColor by animateColorAsState(
-        targetValue = if (selected) fluent.accent else fluent.border,
-        animationSpec = tween(160),
-        label = "cardBorder"
-    )
+    val borderColor = if (selected) fluent.accent else fluent.border
     val borderWidth = if (selected) 2.dp else 1.dp
 
     val imageRequest = remember(context, gallery.thumbnailUrl) {
@@ -84,18 +83,15 @@ fun FluentGalleryCard(
     val maskedByAvoid = isAvoided && !avoidedRevealed
     val author = remember(gallery.tags) { gallery.authorDisplay }
     val parody = remember(gallery.tags) { gallery.parodyDisplay }
-    val hasBottomMeta = gallery.language != Language.UNKNOWN && gallery.language != Language.ALL || !parody.isNullOrBlank()
+    val hasBottomMeta = (gallery.language != Language.UNKNOWN && gallery.language != Language.ALL) || !parody.isNullOrBlank()
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .tactilePressScale(interactionSource, 0.975f)
-            .clip(cardShape)
+            .clip(CardShape)
             .background(fluent.surface)
-            .border(BorderStroke(borderWidth, borderColor), cardShape)
+            .border(BorderStroke(borderWidth, borderColor), CardShape)
             .combinedClickable(
-                interactionSource = interactionSource,
-                indication = null,
                 onClick = {
                     if (maskedByAvoid && onRevealAvoided != null) {
                         onRevealAvoided()
@@ -107,7 +103,7 @@ fun FluentGalleryCard(
             )
     ) {
         Box(
-            modifier = Modifier
+            modifier = coverModifier
                 .fillMaxWidth()
                 .aspectRatio(100f / 140f)
                 .background(fluent.sunken)
@@ -119,7 +115,7 @@ fun FluentGalleryCard(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .alpha(if (maskedByAvoid) 0.14f else 1f)
+                        .graphicsLayer { alpha = if (maskedByAvoid) 0.14f else 1f }
                 )
             }
 
@@ -138,8 +134,8 @@ fun FluentGalleryCard(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(6.dp),
-                    shape = RoundedCornerShape(7.dp),
-                    color = Color(0xBD0D1117)
+                    shape = PageBadgeShape,
+                    color = PageBadgeBg
                 ) {
                     Text(
                         text = "${gallery.pageCount}P",
@@ -180,8 +176,8 @@ fun FluentGalleryCard(
 
             androidx.compose.animation.AnimatedVisibility(
                 visible = selectionMode,
-                enter = fadeIn(tween(130)) + scaleIn(tween(150), initialScale = 0.75f),
-                exit = fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 0.75f),
+                enter = SelectionEnter,
+                exit = SelectionExit,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(6.dp)
@@ -190,7 +186,7 @@ fun FluentGalleryCard(
                     modifier = Modifier
                         .size(24.dp)
                         .clip(CircleShape)
-                        .background(if (selected) fluent.accent else Color(0x990F141D))
+                        .background(if (selected) fluent.accent else UnselectedCheckBg)
                         .border(
                             width = 1.5.dp,
                             color = if (selected) fluent.onAccent else Color.White.copy(alpha = 0.85f),
@@ -243,7 +239,7 @@ fun FluentGalleryCard(
                         VectorLanguageFlag(language = gallery.language)
                         if (!parody.isNullOrBlank()) {
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
+                                shape = ParodyPillShape,
                                 color = fluent.sunken,
                                 border = BorderStroke(0.75.dp, fluent.border)
                             ) {

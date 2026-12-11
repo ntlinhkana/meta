@@ -78,6 +78,9 @@ import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -99,7 +102,7 @@ data class TagScopeTab(
 
 @Immutable
 data class TagTabChunkState(
-    val items: List<Tag> = emptyList(),
+    val items: ImmutableList<Tag> = persistentListOf(),
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
     val hasMore: Boolean = true,
@@ -159,7 +162,7 @@ class ManageTagsViewModel(
             val chunk = queryChunk(tab, query, sortByName, minCount, offset = 0)
             _tabStates.update { map ->
                 map + (tab.scopeId to TagTabChunkState(
-                    items = chunk,
+                    items = chunk.toImmutableList(),
                     loading = false,
                     loadingMore = false,
                     hasMore = chunk.size >= TagFilterPolicy.PAGE_SIZE,
@@ -185,7 +188,7 @@ class ManageTagsViewModel(
             val extra = queryChunk(tab, query, sortByName, minCount, offset = offset)
             _tabStates.update { map ->
                 val latest = map[tab.scopeId] ?: return@update map
-                val merged = (latest.items + extra).distinctBy { it.type.id to it.id }
+                val merged = (latest.items + extra).distinctBy { it.type.id to it.id }.toImmutableList()
                 map + (tab.scopeId to latest.copy(
                     items = merged,
                     loadingMore = false,
@@ -232,7 +235,7 @@ class ManageTagsViewModel(
                         if (idx >= 0) {
                             val copied = state.items.toMutableList()
                             copied[idx] = copied[idx].copy(status = nextStatus)
-                            updatedMap[scopeId] = state.copy(items = copied)
+                            updatedMap[scopeId] = state.copy(items = copied.toImmutableList())
                         }
                     }
                     updatedMap

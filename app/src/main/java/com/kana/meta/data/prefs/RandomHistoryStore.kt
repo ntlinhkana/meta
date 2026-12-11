@@ -9,6 +9,9 @@ import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -156,8 +159,8 @@ class RandomHistoryStore(private val storageFile: File) {
     constructor(appContext: Context) : this(File(appContext.filesDir, FILE_NAME))
 
     private val lock = Any()
-    private val _items = MutableStateFlow(loadFromDisk())
-    val items: StateFlow<List<RandomHistoryItem>> = _items.asStateFlow()
+    private val _items = MutableStateFlow<ImmutableList<RandomHistoryItem>>(loadFromDisk().toImmutableList())
+    val items: StateFlow<ImmutableList<RandomHistoryItem>> = _items.asStateFlow()
 
     fun record(detail: GalleryDetail, titleType: TitleType, rolledAtMs: Long = System.currentTimeMillis()) {
         if (detail.id <= 0) return
@@ -179,7 +182,7 @@ class RandomHistoryStore(private val storageFile: File) {
 
     fun recordItem(item: RandomHistoryItem) {
         synchronized(lock) {
-            val next = RandomHistoryCodec.record(_items.value, item)
+            val next = RandomHistoryCodec.record(_items.value, item).toImmutableList()
             _items.value = next
             persistToDisk(next)
         }
@@ -187,7 +190,7 @@ class RandomHistoryStore(private val storageFile: File) {
 
     fun remove(id: Int) {
         synchronized(lock) {
-            val next = RandomHistoryCodec.removeById(_items.value, id)
+            val next = RandomHistoryCodec.removeById(_items.value, id).toImmutableList()
             _items.value = next
             persistToDisk(next)
         }
@@ -195,7 +198,7 @@ class RandomHistoryStore(private val storageFile: File) {
 
     fun clearAll() {
         synchronized(lock) {
-            _items.value = emptyList()
+            _items.value = persistentListOf()
             persistToDisk(emptyList())
         }
     }

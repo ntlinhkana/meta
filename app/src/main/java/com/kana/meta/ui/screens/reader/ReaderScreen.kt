@@ -39,8 +39,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -67,12 +65,14 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.kana.meta.R
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.ReadingMode
+import com.kana.meta.core.policy.GalleryTagClassifier
 import com.kana.meta.core.policy.ReaderHudScrollStateMachine
 import com.kana.meta.core.policy.ResumeProgressPolicy
 import com.kana.meta.core.policy.ResumeSessionState
@@ -280,7 +280,7 @@ fun ReaderScreen(
             .distinctUntilChanged()
             .collect { scrolling ->
                 if (scrolling) {
-                    hudState = hudMachine.onPagerDragStarted(suppressed = false)
+                    hudState = hudMachine.onPagerDragStarted(suppressed = isScrubbing)
                 }
             }
     }
@@ -306,10 +306,10 @@ fun ReaderScreen(
                 hudState = hudMachine.onSpacerZoneChanged(
                     nowInSpacerZone = inSpacer,
                     isUserDragging = dragging,
-                    suppressed = false
+                    suppressed = isScrubbing
                 )
                 if (dragging && firstOffset > 20) {
-                    hudState = hudMachine.onWebtoonDragPastThreshold(isDragging = true, suppressed = false)
+                    hudState = hudMachine.onWebtoonDragPastThreshold(isDragging = true, suppressed = isScrubbing)
                 }
             }
         }
@@ -459,14 +459,40 @@ fun ReaderScreen(
                         contentDescription = "Back",
                         onClick = onBack
                     )
-                    Text(
-                        text = detail?.displayTitle(settings.titleType) ?: "Gallery #$galleryId",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = fluent.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                    val creatorLabel = remember(detail?.tags) {
+                        detail?.let { GalleryTagClassifier.resolveCreator(it.tags) }.orEmpty()
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = detail?.displayTitle(settings.titleType) ?: "Gallery #$galleryId",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 15.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = fluent.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (creatorLabel.isNotBlank()) {
+                            Text(
+                                text = creatorLabel,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 18.sp
+                                ),
+                                color = fluent.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(bottom = 1.dp)
+                            )
+                        }
+                    }
                     val isCurrentBookmarked = bookmarkedPage == currentPageZero + 1
                     FluentIconButton(
                         iconRes = if (isCurrentBookmarked) R.drawable.ic_bookmark else R.drawable.ic_bookmark_border,
@@ -607,11 +633,14 @@ fun ReaderScreen(
                             enabled = currentPageZero > 0,
                             onClick = { jumpToPageZero(currentPageZero - 1) }
                         )
-                        Slider(
-                            value = (currentPageZero + 1).toFloat(),
-                            onValueChange = { v ->
+                        FluentReaderScrubber(
+                            currentPageOneBased = currentPageZero + 1,
+                            totalPages = totalPages,
+                            useRtl = settings.useRtl && !isListMode,
+                            onScrubStart = {
                                 isScrubbing = true
-                                val targetOneBased = v.roundToInt().coerceIn(1, totalPages)
+                            },
+                            onPagePreview = { targetOneBased ->
                                 resumeSession?.let { cur ->
                                     resumeSession = ResumeProgressPolicy.evaluateInReaderPageChange(
                                         state = cur,
@@ -621,16 +650,17 @@ fun ReaderScreen(
                                 }
                                 jumpToPageZero(targetOneBased - 1)
                             },
-                            onValueChangeFinished = {
+                            onScrubEnd = { targetOneBased ->
                                 isScrubbing = false
+                                resumeSession?.let { cur ->
+                                    resumeSession = ResumeProgressPolicy.evaluateInReaderPageChange(
+                                        state = cur,
+                                        newPage = targetOneBased,
+                                        isUserScrubbing = true
+                                    ).nextState
+                                }
                             },
-                            valueRange = 1f..totalPages.toFloat().coerceAtLeast(1f),
-                            modifier = Modifier.weight(1f),
-                            colors = SliderDefaults.colors(
-                                thumbColor = fluent.accent,
-                                activeTrackColor = fluent.accent,
-                                inactiveTrackColor = fluent.borderStrong
-                            )
+                            modifier = Modifier.weight(1f)
                         )
                         FluentIconButton(
                             iconRes = R.drawable.ic_keyboard_arrow_right,

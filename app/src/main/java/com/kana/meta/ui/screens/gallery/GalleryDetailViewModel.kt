@@ -10,6 +10,9 @@ import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.cache.CachedGallerySnapshot
 import com.kana.meta.data.network.NhentaiApi
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,14 +29,14 @@ data class GalleryDetailUiState(
     val activeLocalPath: String?,
     val forceOnline: Boolean = false,
     val detail: GalleryDetail? = null,
-    val related: List<GallerySummary> = emptyList(),
+    val related: ImmutableList<GallerySummary> = persistentListOf(),
     val loading: Boolean = true,
     val errorMessage: String? = null,
     val isFavorite: Boolean = false,
     val resumePage: Int = 1,
     val commentCount: Int = -1,
     val currentStatus: ReadingStatus? = null,
-    val allStatuses: List<ReadingStatus> = emptyList(),
+    val allStatuses: ImmutableList<ReadingStatus> = persistentListOf(),
     val hasPendingDbDownload: Boolean = false,
     val onDiskPageCount: Int = 0,
     val shuffling: Boolean = false
@@ -70,7 +73,7 @@ class GalleryDetailViewModel(
                 activeId = cached.detail.id,
                 activeLocalPath = cached.detail.localFolderPath ?: cleanLocal,
                 detail = cached.detail,
-                related = cached.detail.related,
+                related = cached.detail.related.toImmutableList(),
                 loading = false,
                 isFavorite = cached.isFavorite,
                 resumePage = cached.resumePage,
@@ -115,7 +118,7 @@ class GalleryDetailViewModel(
                     activeLocalPath = cached.detail.localFolderPath ?: localPath,
                     forceOnline = onlineOverride,
                     detail = cached.detail,
-                    related = cached.detail.related,
+                    related = cached.detail.related.toImmutableList(),
                     loading = false,
                     errorMessage = null,
                     isFavorite = cached.isFavorite,
@@ -191,14 +194,14 @@ class GalleryDetailViewModel(
                         activeId = loaded.id,
                         activeLocalPath = loaded.localFolderPath ?: localPath,
                         detail = loaded,
-                        related = loaded.related,
+                        related = loaded.related.toImmutableList(),
                         loading = false,
                         errorMessage = null,
                         isFavorite = isFav,
                         resumePage = resume,
                         commentCount = -1,
                         currentStatus = status,
-                        allStatuses = statuses,
+                        allStatuses = statuses.toImmutableList(),
                         hasPendingDbDownload = pendingDl,
                         onDiskPageCount = diskCount
                     )
@@ -246,7 +249,7 @@ class GalleryDetailViewModel(
                     isFavorite = isFav,
                     resumePage = resume,
                     currentStatus = status,
-                    allStatuses = statuses,
+                    allStatuses = statuses.toImmutableList(),
                     hasPendingDbDownload = pendingDl,
                     onDiskPageCount = diskCount
                 )
@@ -274,7 +277,7 @@ class GalleryDetailViewModel(
                         if (online.related.isNotEmpty()) {
                             _uiState.update { prev ->
                                 if (prev.detail?.id == loaded.id && prev.related.isEmpty()) {
-                                    prev.copy(related = online.related)
+                                    prev.copy(related = online.related.toImmutableList())
                                 } else {
                                     prev
                                 }
@@ -323,7 +326,7 @@ class GalleryDetailViewModel(
             val created = ReadingStatus(name, colorArgb)
             container.database.upsertStatus(created)
             val all = container.database.getAllStatuses()
-            _uiState.update { it.copy(allStatuses = all) }
+            _uiState.update { it.copy(allStatuses = all.toImmutableList()) }
         }
     }
 
@@ -370,7 +373,7 @@ class GalleryDetailViewModel(
                             activeLocalPath = null,
                             forceOnline = false,
                             detail = next,
-                            related = next.related,
+                            related = next.related.toImmutableList(),
                             loading = false,
                             errorMessage = null,
                             isFavorite = isFav,

@@ -13,6 +13,12 @@ import com.kana.meta.core.policy.LocalSortComparators
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.ui.components.MainShellTab
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentSetOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,7 +31,7 @@ import java.io.File
 
 @Immutable
 data class HomeTabUiState(
-    val galleries: List<GallerySummary> = emptyList(),
+    val galleries: ImmutableList<GallerySummary> = persistentListOf(),
     val sort: SortType = SortType.POPULAR_WEEKLY,
     val page: Int = 1,
     val totalPages: Int = 1,
@@ -38,7 +44,7 @@ data class HomeTabUiState(
 
 @Immutable
 data class FavoriteTabUiState(
-    val galleries: List<GallerySummary> = emptyList(),
+    val galleries: ImmutableList<GallerySummary> = persistentListOf(),
     val page: Int = 1,
     val totalPages: Int = 1,
     val totalCount: Int = 0,
@@ -49,14 +55,14 @@ data class FavoriteTabUiState(
 
 @Immutable
 data class DownloadedTabUiState(
-    val items: List<LocalGalleryItem> = emptyList(),
-    val availableFolders: List<String> = emptyList(),
+    val items: ImmutableList<LocalGalleryItem> = persistentListOf(),
+    val availableFolders: ImmutableList<String> = persistentListOf(),
     val selectedFolder: String? = null,
     val query: String = "",
     val sortConfig: LocalSortConfig = LocalSortConfig(),
     val loading: Boolean = false,
     val loadedOnce: Boolean = false,
-    val selectedPaths: Set<String> = emptySet()
+    val selectedPaths: ImmutableSet<String> = persistentSetOf()
 ) {
     val selectionMode: Boolean
         get() = selectedPaths.isNotEmpty()
@@ -235,7 +241,7 @@ class MainShellViewModel(
                         enriched
                     }
                     prev.copy(
-                        galleries = merged,
+                        galleries = merged.toImmutableList(),
                         page = feedPage.page,
                         totalPages = feedPage.totalPages.coerceAtLeast(1),
                         loading = false,
@@ -287,7 +293,7 @@ class MainShellViewModel(
                     enriched
                 }
                 prev.copy(
-                    galleries = merged,
+                    galleries = merged.toImmutableList(),
                     page = safePage,
                     totalPages = totalPages,
                     totalCount = totalCount,
@@ -353,11 +359,11 @@ class MainShellViewModel(
             )
             _downloadedState.update { prev ->
                 prev.copy(
-                    items = sorted,
-                    availableFolders = folders,
+                    items = sorted.toImmutableList(),
+                    availableFolders = folders.toImmutableList(),
                     loading = false,
                     loadedOnce = true,
-                    selectedPaths = prev.selectedPaths.intersect(sorted.map { it.folderPath }.toSet())
+                    selectedPaths = prev.selectedPaths.intersect(sorted.map { it.folderPath }.toSet()).toImmutableSet()
                 )
             }
         }
@@ -373,7 +379,7 @@ class MainShellViewModel(
         _downloadedState.update { prev ->
             prev.copy(
                 sortConfig = sort,
-                items = applyLocalFilterAndSort(prev.items, prev.query, sort)
+                items = applyLocalFilterAndSort(prev.items, prev.query, sort).toImmutableList()
             )
         }
     }
@@ -390,19 +396,19 @@ class MainShellViewModel(
             } else {
                 prev.selectedPaths + folderPath
             }
-            prev.copy(selectedPaths = next)
+            prev.copy(selectedPaths = next.toImmutableSet())
         }
     }
 
     fun selectAllDownloaded() {
         _downloadedState.update { prev ->
             val all = prev.items.map { it.folderPath }.toSet()
-            prev.copy(selectedPaths = if (prev.selectedPaths.size == all.size) emptySet() else all)
+            prev.copy(selectedPaths = if (prev.selectedPaths.size == all.size) persistentSetOf() else all.toImmutableSet())
         }
     }
 
     fun clearDownloadedSelection() {
-        _downloadedState.update { it.copy(selectedPaths = emptySet()) }
+        _downloadedState.update { it.copy(selectedPaths = persistentSetOf()) }
     }
 
     fun exportSelectedDownloaded(asPdf: Boolean) {
