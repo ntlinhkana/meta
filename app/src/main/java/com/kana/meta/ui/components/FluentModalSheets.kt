@@ -58,13 +58,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.core.model.LocalSortConfig
 import com.kana.meta.core.model.ReadingStatus
+import com.kana.meta.core.policy.ChangePageDraftPolicy
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlin.math.roundToInt
 
@@ -78,11 +82,24 @@ fun ChangePageSheet(
 ) {
     val fluent = LocalFluentColors.current
     val safeTotal = totalPages.coerceAtLeast(1)
-    var sliderPage by remember(currentPage, safeTotal) {
-        mutableFloatStateOf(currentPage.coerceIn(1, safeTotal).toFloat())
+    var draft by remember(currentPage, safeTotal) {
+        mutableStateOf(ChangePageDraftPolicy.initial(currentPage, safeTotal))
     }
-    var pageText by remember(currentPage) {
-        mutableStateOf(currentPage.coerceIn(1, safeTotal).toString())
+    var pageField by remember(currentPage, safeTotal) {
+        val initialText = currentPage.coerceIn(1, safeTotal).toString()
+        mutableStateOf(TextFieldValue(initialText, TextRange(initialText.length)))
+    }
+
+    fun applyDraft(next: com.kana.meta.core.policy.ChangePageDraftState) {
+        draft = next
+        val txt = next.draftPage.toString()
+        pageField = TextFieldValue(txt, TextRange(txt.length))
+    }
+
+    fun commitAndClose() {
+        val committed = ChangePageDraftPolicy.commit(draft)
+        onJumpToPage(committed.committedPage ?: committed.draftPage)
+        onDismiss()
     }
 
     ModalBottomSheet(
@@ -99,82 +116,175 @@ fun ChangePageSheet(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                text = "Jump to Page",
-                style = MaterialTheme.typography.titleLarge,
-                color = fluent.textPrimary
-            )
-            OutlinedTextField(
-                value = pageText,
-                onValueChange = { raw ->
-                    val filtered = raw.filter { it.isDigit() }
-                    pageText = filtered
-                    filtered.toIntOrNull()?.let { n ->
-                        sliderPage = n.coerceIn(1, safeTotal).toFloat()
-                    }
-                },
-                label = { Text("Page (1 - $safeTotal)") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Number,
-                    imeAction = ImeAction.Go
-                ),
-                keyboardActions = KeyboardActions(
-                    onGo = {
-                        val target = (pageText.toIntOrNull() ?: sliderPage.roundToInt()).coerceIn(1, safeTotal)
-                        onJumpToPage(target)
-                        onDismiss()
-                    }
-                ),
-                modifier = Modifier.fillMaxWidth()
-            )
-            FluentSlider(
-                value = sliderPage,
-                onValueChange = {
-                    sliderPage = it
-                    pageText = it.roundToInt().toString()
-                },
-                valueRange = 1f..safeTotal.toFloat(),
-                valueLabel = "${sliderPage.roundToInt()} / $safeTotal"
-            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Jump to Page",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = fluent.textPrimary
+                )
+                Text(
+                    text = "${draft.draftPage} / $safeTotal",
+                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.accent
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { applyDraft(ChangePageDraftPolicy.selectFirst(draft)) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (draft.draftPage == 1) fluent.accentContainer else fluent.surfaceElevated,
+                    border = BorderStroke(1.dp, if (draft.draftPage == 1) fluent.accent else fluent.borderStrong)
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "First (1)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.textPrimary,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = draft.draftPage > 1) {
+                            applyDraft(ChangePageDraftPolicy.stepMinus(draft))
+                        },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (draft.draftPage > 1) fluent.surfaceElevated else Color.Transparent,
+                    border = BorderStroke(
+                        1.dp,
+                        if (draft.draftPage > 1) fluent.borderStrong else fluent.border
+                    )
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_remove),
+                            contentDescription = "Previous page number",
+                            tint = if (draft.draftPage > 1) fluent.textPrimary else fluent.textSecondary.copy(alpha = 0.45f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = pageField,
+                    onValueChange = { raw ->
+                        val filtered = raw.text.filter { it.isDigit() }
+                        pageField = raw.copy(text = filtered)
+                        if (filtered.isNotEmpty()) {
+                            draft = ChangePageDraftPolicy.fromTextInput(draft, filtered)
+                        }
+                    },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.titleMedium.copy(
+                        textAlign = TextAlign.Center,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { commitAndClose() }),
+                    modifier = Modifier.weight(1f)
+                )
+
+                Surface(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = draft.draftPage < safeTotal) {
+                            applyDraft(ChangePageDraftPolicy.stepPlus(draft))
+                        },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (draft.draftPage < safeTotal) fluent.surfaceElevated else Color.Transparent,
+                    border = BorderStroke(
+                        1.dp,
+                        if (draft.draftPage < safeTotal) fluent.borderStrong else fluent.border
+                    )
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_add),
+                            contentDescription = "Next page number",
+                            tint = if (draft.draftPage < safeTotal) fluent.textPrimary else fluent.textSecondary.copy(alpha = 0.45f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { applyDraft(ChangePageDraftPolicy.selectLast(draft)) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (draft.draftPage == safeTotal) fluent.accentContainer else fluent.surfaceElevated,
+                    border = BorderStroke(1.dp, if (draft.draftPage == safeTotal) fluent.accent else fluent.borderStrong)
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Last ($safeTotal)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.textPrimary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            FluentSlider(
+                value = draft.draftPage.toFloat(),
+                onValueChange = { v -> applyDraft(ChangePageDraftPolicy.fromSlider(draft, v)) },
+                valueRange = 1f..safeTotal.toFloat(),
+                valueLabel = "${draft.draftPage} / $safeTotal"
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
-                    onClick = {
-                        onJumpToPage(1)
-                        onDismiss()
-                    },
+                    onClick = onDismiss,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("First")
-                }
-                OutlinedButton(
-                    onClick = {
-                        onJumpToPage(safeTotal)
-                        onDismiss()
-                    },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Last")
+                    Text("Cancel")
                 }
                 Button(
-                    onClick = {
-                        val target = (pageText.toIntOrNull() ?: sliderPage.roundToInt()).coerceIn(1, safeTotal)
-                        onJumpToPage(target)
-                        onDismiss()
-                    },
-                    modifier = Modifier.weight(1.3f),
+                    onClick = { commitAndClose() },
+                    modifier = Modifier.weight(1.5f),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = fluent.accent,
                         contentColor = fluent.onAccent
                     )
                 ) {
-                    Text("Go")
+                    Text("Go to Page ${draft.draftPage}")
                 }
             }
             Spacer(Modifier.height(6.dp))

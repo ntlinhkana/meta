@@ -7,7 +7,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -75,6 +74,8 @@ val LocalSharedTransitionScope = compositionLocalOf<SharedTransitionScope?> { nu
 
 val LocalAnimatedVisibilityScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
 
+val LocalSharedCoverGalleryId = compositionLocalOf<Int> { -1 }
+
 enum class FluentEmptyKind {
     HOME_OFFLINE,
     FAVORITES,
@@ -82,6 +83,7 @@ enum class FluentEmptyKind {
     SEARCH_TAGS_HISTORY
 }
 
+val SharedGalleryCoverShape = RoundedCornerShape(13.dp)
 private val SkeletonCardShape = RoundedCornerShape(14.dp)
 private val SkeletonBarShape = RoundedCornerShape(6.dp)
 private val SkeletonHeroShape = RoundedCornerShape(16.dp)
@@ -91,7 +93,8 @@ fun Modifier.metaSharedGalleryCover(
     galleryId: Int,
     enabled: Boolean = true
 ): Modifier = composed {
-    if (!enabled || galleryId <= 0 || !LocalTabActive.current) {
+    val activeSharedId = LocalSharedCoverGalleryId.current
+    if (!enabled || galleryId <= 0 || galleryId != activeSharedId || !LocalTabActive.current) {
         return@composed this
     }
     val sharedScope = LocalSharedTransitionScope.current ?: return@composed this
@@ -101,11 +104,23 @@ fun Modifier.metaSharedGalleryCover(
             sharedContentState = rememberSharedContentState(key = "gallery_cover_$galleryId"),
             animatedVisibilityScope = animScope,
             boundsTransform = { _, _ ->
-                spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                )
-            }
+                tween(durationMillis = 220, easing = FastOutSlowInEasing)
+            },
+            clipInOverlayDuringTransition = OverlayClip(SharedGalleryCoverShape),
+            zIndexInOverlay = 0f
+        )
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+fun Modifier.renderAboveSharedCoverOverlay(
+    enabled: Boolean = true
+): Modifier = composed {
+    if (!enabled) return@composed this
+    val sharedScope = LocalSharedTransitionScope.current ?: return@composed this
+    with(sharedScope) {
+        this@composed.renderInSharedTransitionScopeOverlay(
+            zIndexInOverlay = 2f
         )
     }
 }

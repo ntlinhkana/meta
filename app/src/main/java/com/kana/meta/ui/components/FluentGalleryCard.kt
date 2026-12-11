@@ -108,6 +108,7 @@ fun FluentGalleryCard(
                 .metaSharedGalleryCover(gallery.id, enabled = enableSharedCover)
                 .fillMaxWidth()
                 .aspectRatio(100f / 140f)
+                .clip(SharedGalleryCoverShape)
                 .background(fluent.sunken)
         ) {
             if (imageRequest != null) {
@@ -117,6 +118,7 @@ fun FluentGalleryCard(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
+                        .clip(SharedGalleryCoverShape)
                         .graphicsLayer { alpha = if (maskedByAvoid) 0.14f else 1f }
                 )
             }

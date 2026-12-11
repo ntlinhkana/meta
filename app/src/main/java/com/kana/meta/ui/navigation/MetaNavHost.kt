@@ -10,6 +10,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -20,6 +23,7 @@ import com.kana.meta.core.model.SortType
 import com.kana.meta.core.policy.DeepLinkTarget
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.LocalAnimatedVisibilityScope
+import com.kana.meta.ui.components.LocalSharedCoverGalleryId
 import com.kana.meta.ui.components.LocalSharedTransitionScope
 import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.screens.auth.ApiKeyScreen
@@ -54,6 +58,7 @@ fun MetaNavHost(
     val shellViewModel: MainShellViewModel = viewModel(
         factory = MainShellViewModel.Factory(container)
     )
+    var sharedCoverGalleryId by remember { mutableIntStateOf(-1) }
 
     val startDestination = when {
         settings.hasCredentialsLock -> MetaRoutes.PIN_LOCK
@@ -73,9 +78,11 @@ fun MetaNavHost(
                 navController.navigate(MetaRoutes.MAIN_SHELL) { launchSingleTop = true }
             }
             is DeepLinkTarget.GalleryDetail -> {
+                sharedCoverGalleryId = -1
                 navController.navigate(MetaRoutes.galleryDetail(action.galleryId))
             }
             is DeepLinkTarget.ReaderPage -> {
+                sharedCoverGalleryId = -1
                 navController.navigate(MetaRoutes.reader(action.galleryId, action.pageOneBased))
             }
             is DeepLinkTarget.Search -> {
@@ -86,6 +93,7 @@ fun MetaNavHost(
                 navController.navigate(MetaRoutes.feedSub(q, action.sort, action.tagSlug))
             }
             is DeepLinkTarget.Random -> {
+                sharedCoverGalleryId = -1
                 navController.navigate(MetaRoutes.galleryDetail(0, randomMode = "RANDOM"))
             }
             is DeepLinkTarget.ManageTags -> {
@@ -96,14 +104,17 @@ fun MetaNavHost(
     }
 
     SharedTransitionLayout {
-        CompositionLocalProvider(LocalSharedTransitionScope provides this) {
+        CompositionLocalProvider(
+            LocalSharedTransitionScope provides this,
+            LocalSharedCoverGalleryId provides sharedCoverGalleryId
+        ) {
             NavHost(
                 navController = navController,
                 startDestination = startDestination,
                 enterTransition = { fadeIn(animationSpec = tween(180)) },
-                exitTransition = { fadeOut(animationSpec = tween(140)) },
-                popEnterTransition = { fadeIn(animationSpec = tween(160)) },
-                popExitTransition = { fadeOut(animationSpec = tween(140)) }
+                exitTransition = { fadeOut(animationSpec = tween(180)) },
+                popEnterTransition = { fadeIn(animationSpec = tween(180)) },
+                popExitTransition = { fadeOut(animationSpec = tween(180)) }
             ) {
         composable(MetaRoutes.PIN_LOCK) {
             PinLockScreen(
@@ -135,18 +146,23 @@ fun MetaNavHost(
                 MainShellScreen(
                     viewModel = shellViewModel,
                     onOpenGallery = { g ->
+                        sharedCoverGalleryId = g.id
                         navController.navigate(MetaRoutes.galleryDetail(g.id, g.localFolderPath))
                     },
                     onOpenLocalGallery = { local ->
+                        sharedCoverGalleryId = local.id
                         navController.navigate(MetaRoutes.galleryDetail(local.id, local.folderPath))
                     },
                     onOpenGalleryById = { id ->
+                        sharedCoverGalleryId = -1
                         navController.navigate(MetaRoutes.galleryDetail(id))
                     },
                     onOpenRandomGallery = {
+                        sharedCoverGalleryId = -1
                         navController.navigate(MetaRoutes.galleryDetail(0, randomMode = "RANDOM"))
                     },
                     onOpenRandomFavorite = { id ->
+                        sharedCoverGalleryId = -1
                         navController.navigate(MetaRoutes.galleryDetail(id, randomMode = "RANDOM_FAVORITE"))
                     },
                     onOpenSearch = {
@@ -187,6 +203,7 @@ fun MetaNavHost(
                     navController.navigate(MetaRoutes.feedSub(submittedQuery, submittedSort, submittedQuery))
                 },
                 onOpenGalleryById = { id ->
+                    sharedCoverGalleryId = -1
                     navController.navigate(MetaRoutes.galleryDetail(id))
                 }
             )
@@ -214,6 +231,7 @@ fun MetaNavHost(
                         navController.navigate(MetaRoutes.search(curQ, curSort))
                     },
                     onOpenGallery = { g ->
+                        sharedCoverGalleryId = g.id
                         navController.navigate(MetaRoutes.galleryDetail(g.id, g.localFolderPath))
                     }
                 )
@@ -248,6 +266,7 @@ fun MetaNavHost(
                         navController.navigate(MetaRoutes.relatedGalleries(gId, title))
                     },
                     onOpenGallery = { g ->
+                        sharedCoverGalleryId = -1
                         navController.navigate(MetaRoutes.galleryDetail(g.id, g.localFolderPath))
                     },
                     onOpenTagSearch = { tagQuery, label ->
@@ -273,6 +292,7 @@ fun MetaNavHost(
                     seedTitle = title,
                     onBack = { navController.popBackStack() },
                     onOpenGallery = { g ->
+                        sharedCoverGalleryId = g.id
                         navController.navigate(MetaRoutes.galleryDetail(g.id, g.localFolderPath))
                     }
                 )
@@ -353,6 +373,7 @@ fun MetaNavHost(
                 initialUsername = username,
                 onBack = { navController.popBackStack() },
                 onOpenGalleryById = { id ->
+                    sharedCoverGalleryId = -1
                     navController.navigate(MetaRoutes.galleryDetail(id))
                 },
                 onOpenTagSearch = { tagQuery, label ->
@@ -374,6 +395,7 @@ fun MetaNavHost(
                     initialStatusName = statusName,
                     onBack = { navController.popBackStack() },
                     onOpenGallery = { g ->
+                        sharedCoverGalleryId = g.id
                         navController.navigate(MetaRoutes.galleryDetail(g.id, g.localFolderPath))
                     },
                     onOpenStatusManager = { navController.navigate(MetaRoutes.STATUS_MANAGER) }
@@ -397,6 +419,7 @@ fun MetaNavHost(
                     container = container,
                     onBack = { navController.popBackStack() },
                     onOpenGallery = { g ->
+                        sharedCoverGalleryId = g.id
                         navController.navigate(MetaRoutes.galleryDetail(g.id, g.localFolderPath))
                     }
                 )

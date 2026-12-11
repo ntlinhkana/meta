@@ -45,7 +45,7 @@ import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.ui.components.ChangePageSheet
-import com.kana.meta.ui.components.ErgonomicPageSwitcher
+import com.kana.meta.ui.components.FloatingPageSwitcherOverlay
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
@@ -147,9 +147,15 @@ fun CommentsScreen(
                 )
             }
             else -> {
+                Box(modifier = Modifier.weight(1f)) {
                 LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 8.dp,
+                        bottom = if (totalPages > 1) 84.dp else 8.dp
+                    ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(comments, key = { it.id }, contentType = { "comment_card" }) { comment ->
@@ -166,23 +172,16 @@ fun CommentsScreen(
                             }
                         )
                     }
-                    if (totalPages > 1) {
-                        item(key = "comments_pager", contentType = "pager") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                ErgonomicPageSwitcher(
-                                    currentPage = page,
-                                    totalPages = totalPages,
-                                    onSelectPage = { p -> loadPage(p) },
-                                    onOpenJumpSheet = { showJumpSheet = true }
-                                )
-                            }
-                        }
-                    }
+                }
+                FloatingPageSwitcherOverlay(
+                    visible = totalPages > 1,
+                    currentPage = page,
+                    totalPages = totalPages,
+                    onSelectPage = { p -> loadPage(p) },
+                    onOpenJumpSheet = { showJumpSheet = true },
+                    hostFabMode = false,
+                    renderAboveSharedCover = false
+                )
                 }
             }
         }

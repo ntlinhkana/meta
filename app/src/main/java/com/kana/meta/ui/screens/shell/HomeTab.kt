@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -44,7 +43,8 @@ import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.SortType
 import com.kana.meta.ui.components.ChangePageSheet
-import com.kana.meta.ui.components.ErgonomicPageSwitcher
+import com.kana.meta.ui.components.FloatingPageSwitcherOverlay
+import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
@@ -165,10 +165,15 @@ fun HomeTab(
             )
         }
 
+        val showFloatingPager = !settings.infiniteScrollHome &&
+            state.totalPages > 1 &&
+            state.galleries.isNotEmpty()
+
+        Box(modifier = Modifier.weight(1f)) {
         PullToRefreshBox(
             isRefreshing = state.refreshing,
             onRefresh = { viewModel.loadHome(page = 1, forceNetwork = true, isPullRefresh = true) },
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.fillMaxSize()
         ) {
             when {
                 state.loading && state.galleries.isEmpty() -> {
@@ -201,7 +206,9 @@ fun HomeTab(
                     )
                 }
                 else -> {
-                    val bottomPadding = rememberMainShellBottomPadding(extra = 8.dp)
+                    val bottomPadding = rememberMainShellBottomPadding(
+                        extra = if (showFloatingPager) FloatingPagerListClearance else 8.dp
+                    )
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
                         state = gridState,
@@ -227,29 +234,20 @@ fun HomeTab(
                                 onClick = { onOpenGallery(gallery) }
                             )
                         }
-
-                        if (!settings.infiniteScrollHome && state.totalPages > 1) {
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "home_pager", contentType = "pager") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 6.dp, bottom = 2.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    ErgonomicPageSwitcher(
-                                        currentPage = state.page,
-                                        totalPages = state.totalPages,
-                                        onSelectPage = { p ->
-                                            viewModel.loadHome(page = p, forceNetwork = true)
-                                        },
-                                        onOpenJumpSheet = { showJumpSheet = true }
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
             }
+        }
+
+        FloatingPageSwitcherOverlay(
+            visible = showFloatingPager,
+            currentPage = state.page,
+            totalPages = state.totalPages,
+            onSelectPage = { p -> viewModel.loadHome(page = p, forceNetwork = true) },
+            onOpenJumpSheet = { showJumpSheet = true },
+            hostFabMode = true,
+            renderAboveSharedCover = isTabActive
+        )
         }
     }
 

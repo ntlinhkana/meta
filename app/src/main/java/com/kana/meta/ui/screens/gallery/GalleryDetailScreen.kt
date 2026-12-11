@@ -112,6 +112,7 @@ import com.kana.meta.ui.components.RandomHistorySheet
 import com.kana.meta.ui.components.RangeDownloadSheet
 import com.kana.meta.ui.components.ReadingStatusSheet
 import com.kana.meta.ui.components.ResumeOrJumpSheet
+import com.kana.meta.ui.components.SharedGalleryCoverShape
 import com.kana.meta.ui.components.VectorLanguageFlag
 import com.kana.meta.ui.components.metaSharedGalleryCover
 import com.kana.meta.ui.components.monetGradientBrush
@@ -678,16 +679,18 @@ private fun HeroDetailCard(
                     .metaSharedGalleryCover(detail.id, enabled = enableSharedCover)
                     .width(122.dp)
                     .aspectRatio(100f / 140f)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(SharedGalleryCoverShape)
                     .background(fluent.sunken)
-                    .border(1.dp, fluent.border, RoundedCornerShape(12.dp))
+                    .border(1.dp, fluent.border, SharedGalleryCoverShape)
                     .clickable(onClick = onCoverClick)
             ) {
                 AsyncImage(
                     model = coverRequest,
                     contentDescription = displayTitle,
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(SharedGalleryCoverShape)
                 )
             }
 

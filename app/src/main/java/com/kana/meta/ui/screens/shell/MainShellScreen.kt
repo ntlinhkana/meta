@@ -43,6 +43,7 @@ import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FluentBottomNavBar
 import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.RandomWaveOverlay
+import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
 
@@ -231,6 +232,7 @@ fun MainShellScreen(
             },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
+                .renderAboveSharedCoverOverlay()
                 .zIndex(2f)
                 .navigationBarsPadding()
                 .padding(end = 16.dp, bottom = 72.dp)
@@ -246,6 +248,7 @@ fun MainShellScreen(
             onRandomButtonCenterChanged = { randomButtonCenter = it },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .renderAboveSharedCoverOverlay()
                 .zIndex(3f)
         )
 

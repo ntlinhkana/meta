@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -46,7 +45,8 @@ import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.ui.components.ChangePageSheet
-import com.kana.meta.ui.components.ErgonomicPageSwitcher
+import com.kana.meta.ui.components.FloatingPageSwitcherOverlay
+import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.FavoriteSyncSheet
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentEmptyKind
@@ -59,6 +59,7 @@ import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -244,7 +245,10 @@ fun FavoriteTab(
                 )
             }
             else -> {
-                val bottomPadding = rememberMainShellBottomPadding(extra = 8.dp)
+                val showFloatingPager = !settings.infiniteScrollFavorite && state.totalPages > 1
+                val bottomPadding = rememberMainShellBottomPadding(
+                    extra = if (showFloatingPager) FloatingPagerListClearance else 8.dp
+                )
                 Box(modifier = Modifier.weight(1f)) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
@@ -266,23 +270,6 @@ fun FavoriteTab(
                                 onClick = { onOpenGallery(gallery) }
                             )
                         }
-                        if (!settings.infiniteScrollFavorite && state.totalPages > 1) {
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "fav_pager", contentType = "pager") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 6.dp, bottom = 2.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    ErgonomicPageSwitcher(
-                                        currentPage = state.page,
-                                        totalPages = state.totalPages,
-                                        onSelectPage = { p -> viewModel.loadFavorites(page = p) },
-                                        onOpenJumpSheet = { showJumpSheet = true }
-                                    )
-                                }
-                            }
-                        }
                     }
                     FluentGridFastScroller(
                         gridState = gridState,
@@ -292,6 +279,15 @@ fun FavoriteTab(
                             state.galleries.getOrNull(idx)?.title?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
                         },
                         modifier = Modifier.align(Alignment.CenterEnd)
+                    )
+                    FloatingPageSwitcherOverlay(
+                        visible = showFloatingPager,
+                        currentPage = state.page,
+                        totalPages = state.totalPages,
+                        onSelectPage = { p -> viewModel.loadFavorites(page = p) },
+                        onOpenJumpSheet = { showJumpSheet = true },
+                        hostFabMode = true,
+                        renderAboveSharedCover = LocalTabActive.current
                     )
                 }
             }

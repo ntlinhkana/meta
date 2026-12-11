@@ -56,7 +56,8 @@ import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.ui.components.ChangePageSheet
-import com.kana.meta.ui.components.ErgonomicPageSwitcher
+import com.kana.meta.ui.components.FloatingPageSwitcherOverlay
+import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
@@ -271,7 +272,7 @@ fun FeedSubScreen(
                                 start = 12.dp,
                                 end = 12.dp,
                                 top = 4.dp,
-                                bottom = 96.dp
+                                bottom = if (totalPages > 1) 112.dp else 96.dp
                             ),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -283,28 +284,21 @@ fun FeedSubScreen(
                                     onClick = { onOpenGallery(gallery) }
                                 )
                             }
-                            if (totalPages > 1) {
-                                item(span = { GridItemSpan(maxLineSpan) }, key = "sub_pager", contentType = "pager") {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 10.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        ErgonomicPageSwitcher(
-                                            currentPage = page,
-                                            totalPages = totalPages,
-                                            onSelectPage = { p -> fetchPage(p, sort) },
-                                            onOpenJumpSheet = { showJumpSheet = true }
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
                 }
             }
         }
+
+        FloatingPageSwitcherOverlay(
+            visible = totalPages > 1 && galleries.isNotEmpty(),
+            currentPage = page,
+            totalPages = totalPages,
+            onSelectPage = { p -> fetchPage(p, sort) },
+            onOpenJumpSheet = { showJumpSheet = true },
+            hostFabMode = true,
+            hostBottomOffset = 21.dp
+        )
 
         FloatingMonetActionButton(
             visible = fabVisible,
@@ -313,6 +307,7 @@ fun FeedSubScreen(
             onClick = { onRefineSearch(query, sort) },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
+                .renderAboveSharedCoverOverlay()
                 .navigationBarsPadding()
                 .padding(end = 16.dp, bottom = 20.dp)
         )
