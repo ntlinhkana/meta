@@ -3,6 +3,7 @@ package com.maxwai.nclientv3.ui.screens.reader
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -23,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -34,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -42,6 +45,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import com.maxwai.nclientv3.core.model.Page
@@ -73,6 +77,9 @@ fun ZoomableMangaPage(
     var imageState by remember(galleryId, page.index, retryNonce) {
         mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
     }
+    var decodedTallStrip by remember(galleryId, page.index, retryNonce) {
+        mutableStateOf<DecodedTallStrip?>(null)
+    }
     var resolvedRatio by remember(galleryId, page.index, page.width, page.height) {
         val initial = if (page.width > 0 && page.height > 0) {
             (page.width.toFloat() / page.height.toFloat()).coerceIn(0.25f, 3.0f)
@@ -97,6 +104,36 @@ fun ZoomableMangaPage(
         val maxX = ((viewportSize.width * (s - 1f)) / 2f).coerceAtLeast(0f)
         val maxY = ((viewportSize.height * (s - 1f)) / 2f).coerceAtLeast(0f)
         return rawX.coerceIn(-maxX, maxX) to rawY.coerceIn(-maxY, maxY)
+    }
+
+    val cacheKey = remember(galleryId, page.index, page.imageUrl, page.localPath) {
+        ReaderImageRequestFactory.cacheKeyFor(galleryId, page)
+    }
+
+    LaunchedEffect(webtoonMode, galleryId, page.index, page.localPath, cacheKey, imageState) {
+        if (!webtoonMode) return@LaunchedEffect
+        if (decodedTallStrip != null) return@LaunchedEffect
+        val readyToInspect = !page.localPath.isNullOrBlank() || imageState is AsyncImagePainter.State.Success
+        if (!readyToInspect) return@LaunchedEffect
+        val maybeTall = WebtoonTileDecoder.decodeTilesIfTall(
+            localPath = page.localPath,
+            diskCacheKey = cacheKey,
+            imageLoader = SingletonImageLoader.get(context)
+        )
+        if (maybeTall != null) {
+            decodedTallStrip = maybeTall
+            if (maybeTall.sourceWidth > 0 && maybeTall.sourceHeight > 0) {
+                resolvedRatio = (maybeTall.sourceWidth.toFloat() / maybeTall.sourceHeight.toFloat())
+                    .coerceIn(0.05f, 3.0f)
+            }
+        }
+    }
+
+    DisposableEffect(decodedTallStrip) {
+        val currentStrip = decodedTallStrip
+        onDispose {
+            currentStrip?.recycleAll()
+        }
     }
 
     val request = remember(context, galleryId, page.index, page.imageUrl, page.localPath, retryNonce) {
@@ -213,33 +250,62 @@ fun ZoomableMangaPage(
             },
         contentAlignment = Alignment.Center
     ) {
-        AsyncImage(
-            model = request,
-            contentDescription = "Page ${page.index}",
-            contentScale = if (webtoonMode) ContentScale.FillWidth else ContentScale.Fit,
-            onState = { state ->
-                imageState = state
-                if (inVerticalList && state is AsyncImagePainter.State.Success) {
-                    val intrinsic = state.painter.intrinsicSize
-                    if (intrinsic.width > 0f && intrinsic.height > 0f && page.width <= 0) {
-                        val measured = (intrinsic.width / intrinsic.height).coerceIn(0.25f, 3.0f)
-                        if (abs(measured - resolvedRatio) > 0.03f) {
-                            resolvedRatio = measured
-                        }
+        val activeStrip = decodedTallStrip
+        if (activeStrip != null && activeStrip.tiles.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = scaleAnim.value
+                        scaleY = scaleAnim.value
+                        translationX = offsetX
+                        translationY = offsetY
+                    }
+            ) {
+                activeStrip.tiles.forEachIndexed { idx, tileBitmap ->
+                    if (!tileBitmap.isRecycled) {
+                        val tileRatio = (tileBitmap.width.toFloat() / tileBitmap.height.toFloat())
+                            .coerceIn(0.1f, 6.0f)
+                        Image(
+                            bitmap = tileBitmap.asImageBitmap(),
+                            contentDescription = "Page ${page.index} slice ${idx + 1}",
+                            contentScale = ContentScale.FillWidth,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(tileRatio)
+                        )
                     }
                 }
-            },
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = scaleAnim.value
-                    scaleY = scaleAnim.value
-                    translationX = offsetX
-                    translationY = offsetY
-                }
-        )
+            }
+        } else {
+            AsyncImage(
+                model = request,
+                contentDescription = "Page ${page.index}",
+                contentScale = if (webtoonMode) ContentScale.FillWidth else ContentScale.Fit,
+                onState = { state ->
+                    imageState = state
+                    if (inVerticalList && state is AsyncImagePainter.State.Success) {
+                        val intrinsic = state.painter.intrinsicSize
+                        if (intrinsic.width > 0f && intrinsic.height > 0f && page.width <= 0) {
+                            val measured = (intrinsic.width / intrinsic.height).coerceIn(0.25f, 3.0f)
+                            if (abs(measured - resolvedRatio) > 0.03f) {
+                                resolvedRatio = measured
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = scaleAnim.value
+                        scaleY = scaleAnim.value
+                        translationX = offsetX
+                        translationY = offsetY
+                    }
+            )
+        }
 
-        if (imageState is AsyncImagePainter.State.Loading || imageState is AsyncImagePainter.State.Empty) {
+        if (activeStrip == null && (imageState is AsyncImagePainter.State.Loading || imageState is AsyncImagePainter.State.Empty)) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -251,7 +317,7 @@ fun ZoomableMangaPage(
                     color = fluent.textSecondary
                 )
             }
-        } else if (imageState is AsyncImagePainter.State.Error) {
+        } else if (activeStrip == null && imageState is AsyncImagePainter.State.Error) {
             Column(
                 modifier = Modifier.padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,

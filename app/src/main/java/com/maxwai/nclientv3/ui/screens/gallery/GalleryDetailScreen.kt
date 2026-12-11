@@ -63,6 +63,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.size.Precision
 import com.maxwai.nclientv3.R
@@ -237,7 +239,8 @@ fun GalleryDetailScreen(
                 val start = (lastIndex - 3).coerceAtLeast(0)
                 val end = (start + 10).coerceAtMost(pages.lastIndex)
                 for (i in start..end) {
-                    val url = pages[i].localPath?.let(::File) ?: pages[i].thumbUrl ?: pages[i].imageUrl
+                    if (!pages[i].localPath.isNullOrBlank()) continue
+                    val url = pages[i].thumbUrl ?: pages[i].imageUrl
                     val req = ImageRequest.Builder(context)
                         .data(url)
                         .size(360, 504)
@@ -1011,6 +1014,10 @@ private fun PagePreviewThumb(
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
+    var retryNonce by remember(page.index, page.imageUrl, page.localPath) { mutableIntStateOf(0) }
+    var loadState by remember(page.index, retryNonce) {
+        mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
+    }
     val model = remember(page.localPath, page.thumbUrl, page.imageUrl) {
         page.localPath?.let(::File) ?: page.thumbUrl?.takeIf { it.isNotBlank() } ?: page.imageUrl
     }
@@ -1021,11 +1028,12 @@ private fun PagePreviewThumb(
             100f / 140f
         }
     }
-    val thumbRequest = remember(context, model) {
+    val thumbRequest = remember(context, model, retryNonce) {
         ImageRequest.Builder(context)
             .data(model)
             .size(480, 672)
             .precision(Precision.INEXACT)
+            .memoryCachePolicy(if (retryNonce > 0) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
             .build()
     }
     Box(
@@ -1041,8 +1049,38 @@ private fun PagePreviewThumb(
             model = thumbRequest,
             contentDescription = "Page ${page.index}",
             contentScale = ContentScale.Fit,
+            onState = { loadState = it },
             modifier = Modifier.fillMaxSize()
         )
+        if (loadState is AsyncImagePainter.State.Error) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { retryNonce++ },
+                shape = RoundedCornerShape(10.dp),
+                color = fluent.surfaceElevated.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, fluent.accent)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_refresh),
+                        contentDescription = "Retry page ${page.index}",
+                        tint = fluent.accent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Retry",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fluent.textPrimary
+                    )
+                }
+            }
+        }
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomEnd)

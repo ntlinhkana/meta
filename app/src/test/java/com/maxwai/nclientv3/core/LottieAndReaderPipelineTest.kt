@@ -2,7 +2,9 @@ package com.maxwai.nclientv3.core
 
 import com.maxwai.nclientv3.core.model.Page
 import com.maxwai.nclientv3.ui.screens.reader.ReaderImageRequestFactory
+import com.maxwai.nclientv3.ui.screens.reader.TallStripTilingPolicy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -75,5 +77,28 @@ class LottieAndReaderPipelineTest {
         val (minW, minH) = ReaderImageRequestFactory.resolveBoundedSize(10, 10)
         assertEquals(256, minW)
         assertEquals(256, minH)
+    }
+
+    @Test
+    fun tallStripTilingPolicySlicesUltraTallWebtoonAtFullReadableWidth() {
+        assertFalse(TallStripTilingPolicy.shouldTile(1200, 1700))
+        assertFalse(TallStripTilingPolicy.shouldTile(800, 3840))
+        assertTrue(TallStripTilingPolicy.shouldTile(800, 12000))
+
+        assertEquals(1, TallStripTilingPolicy.computeSampleSize(800))
+        assertEquals(1, TallStripTilingPolicy.computeSampleSize(2048))
+        assertEquals(2, TallStripTilingPolicy.computeSampleSize(4096))
+
+        val slices = TallStripTilingPolicy.computeTileSlices(800, 12000)
+        assertEquals(6, slices.size)
+        assertEquals(0, slices.first().top)
+        assertEquals(12000, slices.last().bottom)
+        for (i in slices.indices) {
+            assertEquals(800, slices[i].width)
+            assertTrue(slices[i].height in 1..TallStripTilingPolicy.TILE_HEIGHT_PX)
+            if (i > 0) {
+                assertEquals(slices[i - 1].bottom, slices[i].top)
+            }
+        }
     }
 }
