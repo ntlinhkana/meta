@@ -160,6 +160,8 @@ public final class GalleryCardBinder {
         }
 
         if (pagesView != null) {
+            pagesView.animate().cancel();
+            pagesView.setAlpha(1f);
             int pages = gallery.getPageCount();
             if (showPagesBadge && pages > 0) {
                 pagesView.setText(context.getString(R.string.meta_pages_short, pages));
@@ -222,8 +224,10 @@ public final class GalleryCardBinder {
 
         float textAlpha = Global.showTitles() ? 1f : 0f;
         if (metaBodyView != null) {
+            metaBodyView.animate().cancel();
             metaBodyView.setAlpha(textAlpha);
         } else if (titleView != null) {
+            titleView.animate().cancel();
             titleView.setAlpha(textAlpha);
         }
     }

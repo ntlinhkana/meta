@@ -213,13 +213,7 @@ public class FavoriteAdapter extends RecyclerView.Adapter<GenericAdapter.ViewHol
             if (ent.isValid()) openGallery(ent);
         });
         FluentMotion.attachPressScale(holder.itemView);
-        holder.layout.setOnLongClickListener(v -> {
-            android.view.View target = holder.metaBody != null ? holder.metaBody : holder.title;
-            float nextAlpha = target.getAlpha() == 0f ? 1f : 0f;
-            target.animate().alpha(nextAlpha).setDuration(100).start();
-            holder.pages.animate().alpha(nextAlpha).setDuration(100).start();
-            return true;
-        });
+        holder.layout.setOnLongClickListener(null);
     }
 
     private void openGallery(GenericGallery ent) {

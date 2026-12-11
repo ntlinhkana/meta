@@ -96,23 +96,15 @@ public class FavoriteActivity extends BaseActivity {
         Toolbar toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
         ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
-        actionBar.setDisplayHomeAsUpEnabled(false);
+        actionBar.setDisplayHomeAsUpEnabled(true);
         actionBar.setDisplayShowTitleEnabled(true);
         actionBar.setTitle(R.string.favorites_title);
+        Global.setTint(this, toolbar.getNavigationIcon());
         pageSwitcher = findViewById(R.id.page_switcher);
         recycler = findViewById(R.id.recycler);
         refresher = findViewById(R.id.refresher);
         refresher.setRefreshing(true);
         adapter = new FavoriteAdapter(this);
-
-        MetaBottomNavController.attach(
-            this,
-            MetaBottomNavController.Tab.FAVORITE,
-            false,
-            () -> {
-                if (recycler != null) recycler.smoothScrollToPosition(0);
-            }
-        );
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
@@ -175,14 +167,6 @@ public class FavoriteActivity extends BaseActivity {
         String query = searchView == null ? null : searchView.getQuery().toString();
         pageSwitcher.setTotalPage(calculatePages(query));
         adapter.forceReload();
-        MetaBottomNavController.attach(
-            this,
-            MetaBottomNavController.Tab.FAVORITE,
-            false,
-            () -> {
-                if (recycler != null) recycler.smoothScrollToPosition(0);
-            }
-        );
         super.onResume();
     }
 

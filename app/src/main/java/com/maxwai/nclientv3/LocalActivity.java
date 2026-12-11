@@ -55,23 +55,16 @@ public class LocalActivity extends BaseActivity {
         toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
         ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
-        actionBar.setDisplayHomeAsUpEnabled(false);
+        actionBar.setDisplayHomeAsUpEnabled(true);
         actionBar.setDisplayShowTitleEnabled(true);
         actionBar.setTitle(R.string.downloaded_manga);
+        Global.setTint(this, toolbar.getNavigationIcon());
         findViewById(R.id.page_switcher).setVisibility(View.GONE);
         recycler = findViewById(R.id.recycler);
         refresher = findViewById(R.id.refresher);
         refresher.setOnRefreshListener(() -> new FakeInspector(this, folder).execute(this));
         changeLayout(getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
         new FakeInspector(this, folder).execute(this);
-        MetaBottomNavController.attach(
-            this,
-            MetaBottomNavController.Tab.DOWNLOADED,
-            false,
-            () -> {
-                if (recycler != null) recycler.smoothScrollToPosition(0);
-            }
-        );
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -163,14 +156,6 @@ public class LocalActivity extends BaseActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        MetaBottomNavController.attach(
-            this,
-            MetaBottomNavController.Tab.DOWNLOADED,
-            false,
-            () -> {
-                if (recycler != null) recycler.smoothScrollToPosition(0);
-            }
-        );
         if (Global.MAINFOLDER != null && !Global.MAINFOLDER.equals(folder)) {
             folder = Global.MAINFOLDER;
             new FakeInspector(this, folder).execute(this);

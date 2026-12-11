@@ -25,14 +25,62 @@
             android:minHeight="52dp"
             app:contentInsetStartWithNavigation="0dp"
             app:title="@string/app_name"
-            app:titleTextColor="?attr/metaTextPrimary" />
+            app:titleTextColor="?attr/metaTextPrimary">
+
+            <LinearLayout
+                android:id="@+id/meta_sub_search_pill"
+                android:layout_width="match_parent"
+                android:layout_height="36dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_meta_search_field"
+                android:clickable="true"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="11dp"
+                android:paddingEnd="10dp"
+                android:visibility="gone">
+
+                <ImageView
+                    android:layout_width="16dp"
+                    android:layout_height="16dp"
+                    android:layout_marginEnd="8dp"
+                    android:importantForAccessibility="no"
+                    app:srcCompat="@drawable/ic_search"
+                    app:tint="?attr/metaIconMuted" />
+
+                <TextView
+                    android:id="@+id/meta_sub_search_pill_text"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="@string/meta_search_refine_hint"
+                    android:textColor="?attr/metaTextPrimary"
+                    android:textSize="13.5sp" />
+
+                <TextView
+                    android:id="@+id/meta_sub_search_pill_badge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="18dp"
+                    android:layout_marginStart="6dp"
+                    android:gravity="center"
+                    android:minWidth="18dp"
+                    android:paddingStart="5dp"
+                    android:paddingEnd="5dp"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+            </LinearLayout>
+        </androidx.appcompat.widget.Toolbar>
 
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"
             android:background="?attr/metaBorder" />
 
-        <!-- 5 Horizontal Sort Chips (visible on MainActivity Home/Search/Tag feeds) -->
         <HorizontalScrollView
             android:id="@+id/meta_sort_strip"
             android:layout_width="match_parent"
@@ -56,11 +104,5 @@
     </com.google.android.material.appbar.AppBarLayout>
 
     <include layout="@layout/content_main" />
-
-    <include
-        layout="@layout/view_meta_bottom_bar"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom" />
 
 </androidx.coordinatorlayout.widget.CoordinatorLayout>

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -14,7 +15,9 @@ import android.view.Gravity;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -27,9 +30,11 @@ import androidx.appcompat.app.AppCompatDelegate;
 import androidx.appcompat.widget.Toolbar;
 import androidx.core.graphics.ColorUtils;
 import androidx.core.os.LocaleListCompat;
+import androidx.core.widget.ImageViewCompat;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentManager;
 import androidx.fragment.app.FragmentTransaction;
+import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -61,6 +66,7 @@ import com.maxwai.nclientv3.settings.Login;
 import com.maxwai.nclientv3.settings.TagV2;
 import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.LogUtility;
+import com.maxwai.nclientv3.utility.ScrollFabVisibilityController;
 import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
 
@@ -98,6 +104,20 @@ public class MainActivity extends BaseActivity {
     private LinearLayout sortChipContainer;
     private final Map<SortType, TextView> sortChipViews = new EnumMap<>(SortType.class);
     private SortType activeSort = SortType.RECENT_ALL_TIME;
+    private String currentSearchQuery = "";
+    private final ArrayList<Tag> currentSearchTags = new ArrayList<>();
+    @Nullable
+    private Ranges currentSearchRanges = null;
+    @Nullable
+    private View subSearchPill;
+    @Nullable
+    private TextView subSearchPillText;
+    @Nullable
+    private TextView subSearchPillBadge;
+    @Nullable
+    private View subSearchFab;
+    @Nullable
+    private ScrollFabVisibilityController subSearchFabController;
 
     private final InspectorV3.InspectorResponse startGallery = new MainInspectorResponse() {
         @Override
@@ -396,6 +416,10 @@ public class MainActivity extends BaseActivity {
         pageSwitcher = findViewById(R.id.page_switcher);
         sortStrip = findViewById(R.id.meta_sort_strip);
         sortChipContainer = findViewById(R.id.meta_sort_chip_container);
+        subSearchPill = findViewById(R.id.meta_sub_search_pill);
+        subSearchPillText = findViewById(R.id.meta_sub_search_pill_text);
+        subSearchPillBadge = findViewById(R.id.meta_sub_search_pill_badge);
+        subSearchFab = findViewById(R.id.meta_sub_search_fab);
 
         setSupportActionBar(toolbar);
         ActionBar bar = Objects.requireNonNull(getSupportActionBar());
@@ -405,18 +429,17 @@ public class MainActivity extends BaseActivity {
         Global.setTint(this, toolbar.getNavigationIcon());
         toolbar.setNavigationOnClickListener(v -> finish());
 
-        View bottomDock = findViewById(R.id.meta_bottom_dock_root);
-        if (bottomDock != null) bottomDock.setVisibility(View.GONE);
+        boolean enableRefineSearch = (modeType == ModeType.SEARCH || modeType == ModeType.TAG || modeType == ModeType.BOOKMARK);
         if (recycler != null) {
             int side = ThemeHelper.dp(this, 6);
-            recycler.setPadding(side, ThemeHelper.dp(this, 4), side, ThemeHelper.dp(this, 16));
+            recycler.setPadding(side, ThemeHelper.dp(this, 4), side, ThemeHelper.dp(this, enableRefineSearch ? 76 : 16));
         }
         if (pageSwitcher != null) {
             if (pageSwitcher.getLayoutParams() instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) {
                 androidx.constraintlayout.widget.ConstraintLayout.LayoutParams lp =
                     (androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) pageSwitcher.getLayoutParams();
-                lp.bottomMargin = ThemeHelper.dp(this, 12);
-                lp.setMarginEnd(ThemeHelper.dp(this, 12));
+                lp.bottomMargin = ThemeHelper.dp(this, 14);
+                lp.setMarginEnd(ThemeHelper.dp(this, enableRefineSearch ? 76 : 12));
                 pageSwitcher.setLayoutParams(lp);
             }
             pageSwitcher.setOnVisibilityChangedListener(() ->
@@ -424,6 +447,7 @@ public class MainActivity extends BaseActivity {
             ThemeHelper.updateFeedBottomPadding(recycler, pageSwitcher, false);
         }
 
+        setupSubRefineSearchUi(enableRefineSearch);
         initializeSubSortChips();
         initializeSubRecyclerView();
         initializeSubPageSwitcher();
@@ -432,6 +456,83 @@ public class MainActivity extends BaseActivity {
 
         if (inspector != null) {
             inspector.start();
+        }
+    }
+
+    private void setupSubRefineSearchUi(boolean enabled) {
+        if (!enabled) {
+            if (subSearchPill != null) subSearchPill.setVisibility(View.GONE);
+            if (subSearchFab != null) subSearchFab.setVisibility(View.GONE);
+            return;
+        }
+        if (subSearchPill != null) {
+            subSearchPill.setVisibility(View.VISIBLE);
+            FluentMotion.attachPressScale(subSearchPill, 0.98f);
+            subSearchPill.setOnClickListener(v -> openRefineSearch());
+        }
+        if (subSearchFab != null) {
+            int onAccent = ThemeHelper.resolveColor(this,
+                com.google.android.material.R.attr.colorOnPrimary, getColor(R.color.meta_on_primary));
+            subSearchFab.setBackground(ThemeHelper.createMonetGradientDrawable(this, ThemeHelper.dp(this, 16), false));
+            ImageView fabIcon = findViewById(R.id.meta_sub_search_fab_icon);
+            if (fabIcon != null) {
+                ImageViewCompat.setImageTintList(fabIcon, ColorStateList.valueOf(onAccent));
+            }
+            FluentMotion.attachPressScale(subSearchFab, 0.93f);
+            subSearchFab.setVisibility(View.VISIBLE);
+            subSearchFab.setOnClickListener(v -> openRefineSearch());
+            int threshold = Math.max(ThemeHelper.dp(this, 12), ViewConfiguration.get(this).getScaledTouchSlop());
+            subSearchFabController = new ScrollFabVisibilityController(threshold);
+        }
+    }
+
+    private void openRefineSearch() {
+        Intent intent = SearchActivity.createRefineIntent(
+            this,
+            currentSearchQuery,
+            currentSearchTags,
+            currentSearchRanges
+        );
+        startActivity(intent);
+        FluentMotion.applyChildOpenTransition(this);
+    }
+
+    private void animateSubSearchFab(boolean show) {
+        if (subSearchFab == null) return;
+        subSearchFab.animate().cancel();
+        float hideOffset = (subSearchFab.getHeight() > 0 ? subSearchFab.getHeight() : ThemeHelper.dp(this, 52))
+            + ThemeHelper.dp(this, 24);
+        if (!FluentMotion.animatorsEnabled()) {
+            subSearchFab.setTranslationY(show ? 0f : hideOffset);
+            subSearchFab.setScaleX(show ? 1f : 0.85f);
+            subSearchFab.setScaleY(show ? 1f : 0.85f);
+            subSearchFab.setAlpha(show ? 1f : 0f);
+            subSearchFab.setClickable(show);
+            subSearchFab.setVisibility(show ? View.VISIBLE : View.INVISIBLE);
+            return;
+        }
+        FastOutSlowInInterpolator ease = new FastOutSlowInInterpolator();
+        if (show) {
+            subSearchFab.setVisibility(View.VISIBLE);
+            subSearchFab.setClickable(true);
+            subSearchFab.animate()
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .alpha(1f)
+                .setDuration(180L)
+                .setInterpolator(ease)
+                .start();
+        } else {
+            subSearchFab.setClickable(false);
+            subSearchFab.animate()
+                .translationY(hideOffset)
+                .scaleX(0.85f)
+                .scaleY(0.85f)
+                .alpha(0f)
+                .setDuration(160L)
+                .setInterpolator(ease)
+                .start();
         }
     }
 
@@ -519,6 +620,14 @@ public class MainActivity extends BaseActivity {
         recycler.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
+                if (subSearchFabController != null) {
+                    ScrollFabVisibilityController.Action fabAction = subSearchFabController.onScrolled(dy);
+                    if (fabAction == ScrollFabVisibilityController.Action.HIDE) {
+                        animateSubSearchFab(false);
+                    } else if (fabAction == ScrollFabVisibilityController.Action.SHOW) {
+                        animateSubSearchFab(true);
+                    }
+                }
                 if (inspecting || !Global.isInfiniteScrollMain() || refresher.isRefreshing() || inspector == null) return;
                 CustomGridLayoutManager manager = (CustomGridLayoutManager) recycler.getLayoutManager();
                 if (manager == null) return;
@@ -557,19 +666,53 @@ public class MainActivity extends BaseActivity {
 
     private void setSubActivityTitle() {
         ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
+        String summary;
         switch (modeType) {
             case SEARCH:
-                actionBar.setTitle(inspector != null ? inspector.getSearchTitle() : getString(R.string.search));
+                summary = inspector != null ? inspector.getSearchTitle() : "";
                 break;
             case TAG:
-                actionBar.setTitle(inspector != null && inspector.getTag() != null
+                summary = (inspector != null && inspector.getTag() != null)
                     ? inspector.getTag().getName()
-                    : getString(R.string.app_name));
+                    : "";
                 break;
             default:
-                actionBar.setTitle(R.string.app_name);
+                summary = "";
                 break;
         }
+        if (subSearchPill != null && subSearchPill.getVisibility() == View.VISIBLE) {
+            actionBar.setDisplayShowTitleEnabled(false);
+            if (subSearchPillText != null) {
+                String label = summary != null && !summary.trim().isEmpty()
+                    ? summary.trim()
+                    : (currentSearchQuery != null && !currentSearchQuery.isEmpty()
+                        ? currentSearchQuery
+                        : getString(R.string.meta_search_refine_hint));
+                subSearchPillText.setText(label);
+            }
+            if (subSearchPillBadge != null) {
+                int activeFilters = SearchActivity.countActiveFilterCount(currentSearchTags, currentSearchRanges);
+                if (activeFilters > 0) {
+                    subSearchPillBadge.setVisibility(View.VISIBLE);
+                    subSearchPillBadge.setText(String.valueOf(activeFilters));
+                    int accent = ThemeHelper.resolveColor(this,
+                        androidx.appcompat.R.attr.colorPrimary, getColor(R.color.colorPrimary));
+                    int onAccent = ThemeHelper.resolveColor(this,
+                        com.google.android.material.R.attr.colorOnPrimary, getColor(R.color.meta_on_primary));
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setShape(GradientDrawable.RECTANGLE);
+                    bg.setCornerRadius(ThemeHelper.dp(this, 9));
+                    bg.setColor(accent);
+                    subSearchPillBadge.setBackground(bg);
+                    subSearchPillBadge.setTextColor(onAccent);
+                } else {
+                    subSearchPillBadge.setVisibility(View.GONE);
+                }
+            }
+            return;
+        }
+        actionBar.setDisplayShowTitleEnabled(true);
+        actionBar.setTitle(summary != null && !summary.isEmpty() ? summary : getString(R.string.app_name));
     }
 
     private boolean lastGalleryReached(CustomGridLayoutManager manager) {
@@ -674,8 +817,12 @@ public class MainActivity extends BaseActivity {
         }
         HashSet<Tag> tags = null;
         query = query.trim();
+        currentSearchQuery = query;
+        currentSearchTags.clear();
+        currentSearchRanges = ranges;
         if (advanced && tagArrayList != null) {
             tags = new HashSet<>(tagArrayList);
+            currentSearchTags.addAll(SearchActivity.collectSelectedTags(tagArrayList));
         }
         inspector = InspectorV3.searchInspector(this, query, tags, 1, Global.getSortType(), ranges, resetDataset);
         modeType = ModeType.SEARCH;
@@ -702,6 +849,12 @@ public class MainActivity extends BaseActivity {
             Tag legacyTag = intent.getParcelableExtra(packageName + ".TAG");
             t = legacyTag;
         }
+        currentSearchQuery = "";
+        currentSearchTags.clear();
+        currentSearchRanges = null;
+        if (t != null) {
+            currentSearchTags.add(new Tag(t.getName(), t.getCount(), t.getId(), t.getType(), TagStatus.ACCEPTED));
+        }
         inspector = InspectorV3.tagInspector(this, t, 1, Global.getSortType(), resetDataset);
         modeType = ModeType.TAG;
     }
@@ -725,6 +878,9 @@ public class MainActivity extends BaseActivity {
             } catch (NumberFormatException ignored) {
             }
         }
+        currentSearchQuery = query == null ? "" : query.trim();
+        currentSearchTags.clear();
+        currentSearchRanges = null;
         inspector = InspectorV3.searchInspector(this, query, null, page, type, null, resetDataset);
         modeType = ModeType.SEARCH;
     }
@@ -738,6 +894,10 @@ public class MainActivity extends BaseActivity {
         if (datas.size() == 3) {
             sortType = SortType.findFromAddition(datas.get(2));
         }
+        currentSearchQuery = "";
+        currentSearchTags.clear();
+        currentSearchRanges = null;
+        currentSearchTags.add(new Tag(tag.getName(), tag.getCount(), tag.getId(), tag.getType(), TagStatus.ACCEPTED));
         inspector = InspectorV3.tagInspector(this, tag, 1, sortType, resetDataset);
         modeType = ModeType.TAG;
     }

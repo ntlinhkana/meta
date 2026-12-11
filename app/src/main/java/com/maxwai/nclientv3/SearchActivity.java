@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -60,7 +61,40 @@ import java.util.Map;
 
 public class SearchActivity extends GeneralActivity {
     public static final int CUSTOM_ID_START = 100000000;
+    public static final String EXTRA_INITIAL_QUERY = "com.meta.reader.SEARCH_INITIAL_QUERY";
+    public static final String EXTRA_INITIAL_TAGS = "com.meta.reader.SEARCH_INITIAL_TAGS";
+    public static final String EXTRA_INITIAL_RANGES = "com.meta.reader.SEARCH_INITIAL_RANGES";
     private static int customId = CUSTOM_ID_START;
+
+    @NonNull
+    public static Intent createRefineIntent(
+        @NonNull Context context,
+        @Nullable String query,
+        @Nullable Collection<Tag> selectedTags,
+        @Nullable Ranges ranges
+    ) {
+        Intent intent = new Intent(context, SearchActivity.class);
+        if (query != null && !query.trim().isEmpty()) {
+            intent.putExtra(EXTRA_INITIAL_QUERY, query.trim());
+        }
+        ArrayList<Tag> filtered = collectSelectedTags(selectedTags);
+        if (!filtered.isEmpty()) {
+            intent.putParcelableArrayListExtra(EXTRA_INITIAL_TAGS, filtered);
+        }
+        if (ranges != null && !ranges.isDefault()) {
+            intent.putExtra(EXTRA_INITIAL_RANGES, ranges);
+        }
+        return intent;
+    }
+
+    public static int countActiveFilterCount(@Nullable Collection<Tag> candidates, @Nullable Ranges ranges) {
+        int count = collectSelectedTags(candidates).size();
+        if (ranges != null) {
+            if (ranges.getFromPage() != Ranges.UNDEFINED || ranges.getToPage() != Ranges.UNDEFINED) count++;
+            if (ranges.getFromDate() != Ranges.UNDEFINED || ranges.getToDate() != Ranges.UNDEFINED) count++;
+        }
+        return count;
+    }
 
     private static final TagType[] ORDERED_CATEGORIES = new TagType[]{
         TagType.TAG,
@@ -217,11 +251,78 @@ public class SearchActivity extends GeneralActivity {
         initRanges();
         buildCategoryTabs();
         populateGroup();
+        applyInitialSearchState(getIntent());
         selectCategory(TagType.TAG);
         updateFilterIndicators();
         setFilterPanelOpen(false);
 
         searchInput.requestFocus();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyInitialSearchState(@Nullable Intent intent) {
+        if (intent == null) return;
+        String initialQuery = intent.getStringExtra(EXTRA_INITIAL_QUERY);
+        if (initialQuery != null && !initialQuery.isEmpty()) {
+            searchInput.setText(initialQuery);
+            searchInput.setSelection(initialQuery.length());
+        }
+
+        ArrayList<Tag> initialTags;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            initialTags = intent.getParcelableArrayListExtra(EXTRA_INITIAL_TAGS, Tag.class);
+        } else {
+            initialTags = intent.getParcelableArrayListExtra(EXTRA_INITIAL_TAGS);
+        }
+        if (initialTags != null && !initialTags.isEmpty()) {
+            for (Tag incoming : initialTags) {
+                if (incoming == null) continue;
+                TagStatus targetStatus = incoming.getStatus();
+                if (targetStatus != TagStatus.ACCEPTED && targetStatus != TagStatus.AVOIDED) continue;
+                boolean matched = false;
+                for (ChipTag ct : tags) {
+                    if (ct.getTag().getName().equalsIgnoreCase(incoming.getName())
+                        && ct.getTag().getType() == incoming.getType()) {
+                        ct.changeStatus(targetStatus);
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) {
+                    Tag copy = new Tag(incoming.getName(), incoming.getCount(), incoming.getId(), incoming.getType(), targetStatus);
+                    addChipTag(copy, true, true);
+                }
+                advanced = true;
+            }
+        }
+
+        Ranges initialRanges;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            initialRanges = intent.getParcelableExtra(EXTRA_INITIAL_RANGES, Ranges.class);
+        } else {
+            initialRanges = intent.getParcelableExtra(EXTRA_INITIAL_RANGES);
+        }
+        if (initialRanges != null && !initialRanges.isDefault()) {
+            ranges.setFromPage(initialRanges.getFromPage());
+            ranges.setToPage(initialRanges.getToPage());
+            ranges.setFromDate(initialRanges.getFromDate());
+            ranges.setToDate(initialRanges.getToDate());
+            ranges.setFromDateUnit(initialRanges.getFromDateUnit());
+            ranges.setToDateUnit(initialRanges.getToDateUnit());
+            if (fromPageBtn != null && ranges.getFromPage() != Ranges.UNDEFINED) {
+                fromPageBtn.setText(String.format(Locale.US, "%d", ranges.getFromPage()));
+            }
+            if (toPageBtn != null && ranges.getToPage() != Ranges.UNDEFINED) {
+                toPageBtn.setText(String.format(Locale.US, "%d", ranges.getToPage()));
+            }
+            if (fromDateBtn != null && ranges.getFromDate() != Ranges.UNDEFINED && ranges.getFromDateUnit() != null) {
+                fromDateBtn.setText(String.format(Locale.US, "%d %c", ranges.getFromDate(), Character.toUpperCase(ranges.getFromDateUnit().getVal())));
+            }
+            if (toDateBtn != null && ranges.getToDate() != Ranges.UNDEFINED && ranges.getToDateUnit() != null) {
+                toDateBtn.setText(String.format(Locale.US, "%d %c", ranges.getToDate(), Character.toUpperCase(ranges.getToDateUnit().getVal())));
+            }
+            advanced = true;
+        }
     }
 
     private void updateRecentHeaderVisibility() {

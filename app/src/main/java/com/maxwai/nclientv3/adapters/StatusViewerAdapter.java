@@ -83,13 +83,8 @@ public class StatusViewerAdapter extends RecyclerView.Adapter<GenericAdapter.Vie
             context.startActivity(intent);
             FluentMotion.applyGalleryOpenTransition(context);
         });
-        holder.layout.setOnLongClickListener(v -> {
-            View target = holder.metaBody != null ? holder.metaBody : holder.title;
-            float nextAlpha = target.getAlpha() == 0f ? 1f : 0f;
-            target.animate().alpha(nextAlpha).setDuration(100).start();
-            holder.pages.animate().alpha(nextAlpha).setDuration(100).start();
-            return true;
-        });
+        FluentMotion.attachPressScale(holder.itemView);
+        holder.layout.setOnLongClickListener(null);
     }
 
     @Nullable

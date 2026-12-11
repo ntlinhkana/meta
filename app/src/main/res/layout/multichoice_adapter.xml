@@ -9,7 +9,7 @@
         android:id="@+id/censor"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:background="@color/color_overlay"
+        android:background="#332F64D6"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
@@ -17,15 +17,15 @@
 
     <ImageView
         android:id="@+id/checkmark"
-        android:layout_width="32dp"
-        android:layout_height="32dp"
+        android:layout_width="28dp"
+        android:layout_height="28dp"
         android:layout_marginStart="8dp"
-        android:layout_marginLeft="8dp"
         android:layout_marginTop="8dp"
         android:contentDescription="@null"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent"
-        app:srcCompat="@drawable/ic_check_circle" />
+        app:srcCompat="@drawable/ic_check_circle"
+        app:tint="?attr/colorPrimary" />
 
 
 </androidx.constraintlayout.widget.ConstraintLayout>

@@ -103,20 +103,15 @@ public class SettingsActivity extends GeneralActivity {
         setSupportActionBar(toolbar);
         ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
         actionBar.setTitle(R.string.settings);
-        actionBar.setDisplayHomeAsUpEnabled(settingsType != SettingsActivity.Type.MAIN);
+        actionBar.setDisplayHomeAsUpEnabled(true);
         actionBar.setDisplayShowTitleEnabled(true);
-        if (settingsType != SettingsActivity.Type.MAIN) {
-            Global.setTint(this, toolbar.getNavigationIcon());
-        }
+        Global.setTint(this, toolbar.getNavigationIcon());
 
         View accountCard = findViewById(R.id.meta_account_card);
-        View bottomDock = findViewById(R.id.meta_bottom_dock_root);
         if (settingsType == SettingsActivity.Type.MAIN) {
             if (accountCard != null) accountCard.setVisibility(View.VISIBLE);
-            if (bottomDock != null) bottomDock.setVisibility(View.VISIBLE);
             bindAccountCard();
             Login.addUserListener(userListener);
-            MetaBottomNavController.attach(this, MetaBottomNavController.Tab.SETTINGS, false, null);
             getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
                 @Override
                 public void handleOnBackPressed() {
@@ -125,7 +120,6 @@ public class SettingsActivity extends GeneralActivity {
             });
         } else {
             if (accountCard != null) accountCard.setVisibility(View.GONE);
-            if (bottomDock != null) bottomDock.setVisibility(View.GONE);
         }
 
         fragment = Objects.requireNonNull((GeneralPreferenceFragment) getSupportFragmentManager().findFragmentById(R.id.fragment));
@@ -151,7 +145,6 @@ public class SettingsActivity extends GeneralActivity {
             Login.initLogin(this);
             Login.ensureUserLoaded(this);
             bindAccountCard();
-            MetaBottomNavController.attach(this, MetaBottomNavController.Tab.SETTINGS, false, null);
         }
     }
 

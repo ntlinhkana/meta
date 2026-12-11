@@ -120,13 +120,7 @@ public class ListAdapter extends RecyclerView.Adapter<GenericAdapter.ViewHolder>
         });
         FluentMotion.attachPressScale(holder.itemView);
         holder.overlay.setOnClickListener(v -> holder.overlay.setVisibility(View.GONE));
-        holder.layout.setOnLongClickListener(v -> {
-            View target = holder.metaBody != null ? holder.metaBody : holder.title;
-            float nextAlpha = target.getAlpha() == 0f ? 1f : 0f;
-            target.animate().alpha(nextAlpha).setDuration(100).start();
-            holder.pages.animate().alpha(nextAlpha).setDuration(100).start();
-            return true;
-        });
+        holder.layout.setOnLongClickListener(null);
     }
 
     public void updateColor(int id) {

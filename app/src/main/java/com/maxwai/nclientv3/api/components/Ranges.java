@@ -79,8 +79,16 @@ public class Ranges implements Parcelable {
         this.toDate = toDate;
     }
 
+    public TimeUnit getFromDateUnit() {
+        return fromDateUnit;
+    }
+
     public void setFromDateUnit(TimeUnit fromDateUnit) {
         this.fromDateUnit = fromDateUnit;
+    }
+
+    public TimeUnit getToDateUnit() {
+        return toDateUnit;
     }
 
     public void setToDateUnit(TimeUnit toDateUnit) {

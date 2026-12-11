@@ -175,10 +175,4 @@
             android:background="?attr/metaCanvas" />
     </LinearLayout>
 
-    <include
-        layout="@layout/view_meta_bottom_bar"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom" />
-
 </androidx.coordinatorlayout.widget.CoordinatorLayout>
