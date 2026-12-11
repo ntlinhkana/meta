@@ -82,7 +82,9 @@ import yuku.ambilwarna.AmbilWarnaDialog;
 
 public class GalleryActivity extends BaseActivity {
     public static final String EXTRA_RANDOM_MODE = "com.meta.reader.RANDOM_MODE";
+    public static final String EXTRA_RANDOM_FAVORITE_MODE = "com.meta.reader.RANDOM_FAVORITE_MODE";
     private static final String STATE_RANDOM_MODE = "meta_state_random_mode";
+    private static final String STATE_RANDOM_FAVORITE_MODE = "meta_state_random_favorite_mode";
     private static final String STATE_GALLERY = "meta_state_gallery";
     private static final int REQ_STORAGE_FULL_DOWNLOAD = 1;
     private static final int REQ_STORAGE_RANGE_DOWNLOAD = 2;
@@ -96,9 +98,18 @@ public class GalleryActivity extends BaseActivity {
     }
 
     @NonNull
+    public static Intent createRandomFavoriteIntent(@NonNull Context context) {
+        Intent intent = new Intent(context, GalleryActivity.class);
+        intent.putExtra(EXTRA_RANDOM_MODE, true);
+        intent.putExtra(EXTRA_RANDOM_FAVORITE_MODE, true);
+        return intent;
+    }
+
+    @NonNull
     private GenericGallery gallery = Gallery.emptyGallery();
     private boolean isLocal;
     private boolean isRandomMode;
+    private boolean isRandomFavoriteMode;
     private GalleryAdapter adapter;
     private int zoom;
     private boolean isLocalFavorite;
@@ -213,8 +224,10 @@ public class GalleryActivity extends BaseActivity {
 
         if (savedInstanceState != null) {
             isRandomMode = savedInstanceState.getBoolean(STATE_RANDOM_MODE, false);
+            isRandomFavoriteMode = savedInstanceState.getBoolean(STATE_RANDOM_FAVORITE_MODE, false);
         } else {
-            isRandomMode = getIntent().getBooleanExtra(EXTRA_RANDOM_MODE, false);
+            isRandomFavoriteMode = getIntent().getBooleanExtra(EXTRA_RANDOM_FAVORITE_MODE, false);
+            isRandomMode = isRandomFavoriteMode || getIntent().getBooleanExtra(EXTRA_RANDOM_MODE, false);
         }
 
         if (Global.useRtl()) recycler.setRotationY(180);
@@ -238,7 +251,7 @@ public class GalleryActivity extends BaseActivity {
             if (isRandomMode) {
                 isLocal = false;
                 zoom = 0;
-                actionBar.setTitle(R.string.random_manga);
+                actionBar.setTitle(isRandomFavoriteMode ? R.string.random_favorite : R.string.random_manga);
                 requestNextRandomGallery(true);
                 return;
             }
@@ -256,7 +269,7 @@ public class GalleryActivity extends BaseActivity {
         isLocal = !isRandomMode && getIntent().getBooleanExtra(getPackageName() + ".ISLOCAL", false);
         zoom = getIntent().getIntExtra(getPackageName() + ".ZOOM", 0);
         loadGallery(gallery, zoom);
-        if (isRandomMode) {
+        if (isRandomMode && !isRandomFavoriteMode) {
             RandomGalleryPool.getInstance().ensureBuffered(this);
         }
     }
@@ -265,6 +278,7 @@ public class GalleryActivity extends BaseActivity {
     protected void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putBoolean(STATE_RANDOM_MODE, isRandomMode);
+        outState.putBoolean(STATE_RANDOM_FAVORITE_MODE, isRandomFavoriteMode);
         if (gallery.isValid()) {
             outState.putParcelable(STATE_GALLERY, gallery);
         }
@@ -311,6 +325,10 @@ public class GalleryActivity extends BaseActivity {
 
     private void onShuffleClicked() {
         if (liveRandomFetchInFlight) return;
+        if (isRandomFavoriteMode) {
+            requestNextRandomFavorite(!gallery.isValid());
+            return;
+        }
         Gallery instant = RandomGalleryPool.getInstance().pollImmediate(this);
         if (instant != null) {
             swapToGallery(instant);
@@ -320,6 +338,10 @@ public class GalleryActivity extends BaseActivity {
     }
 
     private void requestNextRandomGallery(boolean initialScreen) {
+        if (isRandomFavoriteMode) {
+            requestNextRandomFavorite(initialScreen);
+            return;
+        }
         if (liveRandomFetchInFlight) return;
         dismissRandomSnackbar();
         if (initialScreen) {
@@ -374,6 +396,89 @@ public class GalleryActivity extends BaseActivity {
         RandomGalleryPool.getInstance().requestNext(this, callback);
     }
 
+    private void requestNextRandomFavorite(boolean initialScreen) {
+        if (liveRandomFetchInFlight) return;
+        dismissRandomSnackbar();
+        if (initialScreen) {
+            showRandomLoadingOverlay();
+        } else {
+            setShuffleFabLoading(true);
+        }
+        liveRandomFetchInFlight = true;
+        final int excludeId = gallery.isValid() ? gallery.getId() : -1;
+        ioExecutor.execute(() -> {
+            Gallery resolved = pickRandomFavoriteBlocking(excludeId);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                liveRandomFetchInFlight = false;
+                setShuffleFabLoading(false);
+                if (resolved != null && resolved.isValid()) {
+                    hideRandomStateOverlay();
+                    if (!gallery.isValid()) {
+                        isLocal = false;
+                        loadGallery(resolved, 0);
+                        recordHistoryAsync(resolved);
+                        supportInvalidateOptionsMenu();
+                    } else {
+                        swapToGallery(resolved);
+                    }
+                } else if (!gallery.isValid()) {
+                    showRandomErrorOverlay();
+                } else if (masterLayout != null) {
+                    randomErrorSnackbar = Snackbar.make(masterLayout, R.string.meta_random_failed, Snackbar.LENGTH_LONG);
+                    randomErrorSnackbar.setAction(R.string.retry, v -> requestNextRandomFavorite(false));
+                    randomErrorSnackbar.show();
+                }
+            });
+        });
+    }
+
+    @Nullable
+    private Gallery pickRandomFavoriteBlocking(int excludeId) {
+        int total = Queries.FavoriteTable.countFavorite();
+        if (total < 1) return null;
+        int randomIndex = Utility.RANDOM.nextInt(total);
+        if (total > 1 && excludeId > 0) {
+            for (int tries = 0; tries < 3; tries++) {
+                try (android.database.Cursor probe = Queries.FavoriteTable.getAllFavoriteGalleriesCursor("", false, 1, randomIndex)) {
+                    if (probe != null && probe.moveToFirst()) {
+                        int idIdx = probe.getColumnIndex(Queries.GalleryTable.IDGALLERY);
+                        if (idIdx >= 0 && probe.getInt(idIdx) != excludeId) break;
+                    }
+                }
+                randomIndex = Utility.RANDOM.nextInt(total);
+            }
+        }
+        try (android.database.Cursor c = Queries.FavoriteTable.getAllFavoriteGalleriesCursor("", false, 1, randomIndex)) {
+            if (c == null || !c.moveToFirst()) return null;
+            int idIdx = c.getColumnIndex(Queries.GalleryTable.IDGALLERY);
+            int pagesIdx = c.getColumnIndex(Queries.GalleryTable.PAGES);
+            if (idIdx < 0) return null;
+            int galleryId = c.getInt(idIdx);
+            String pagesStr = pagesIdx >= 0 ? c.getString(pagesIdx) : null;
+            boolean isSummary = pagesStr != null && pagesStr.startsWith(Queries.GalleryTable.FAVORITE_SUMMARY_PREFIX);
+            boolean isOldFormat = pagesStr != null && pagesStr.contains(";") && !pagesStr.contains("/");
+            if (isSummary || isOldFormat) {
+                InspectorV3 inspector = InspectorV3.galleryInspector(this, galleryId, null);
+                try {
+                    if (inspector.createDocument()) {
+                        inspector.parseDocument();
+                        List<GenericGallery> list = inspector.getGalleries();
+                        if (list != null && !list.isEmpty() && list.get(0) instanceof Gallery) {
+                            Gallery fresh = (Gallery) list.get(0);
+                            Queries.FavoriteTable.addFavorite(fresh);
+                            return fresh;
+                        }
+                    }
+                } catch (Exception e) {
+                    LogUtility.w("Random favorite online refresh failed for " + galleryId, e);
+                }
+                return null;
+            }
+            return Queries.GalleryTable.cursorToGallery(this, c);
+        }
+    }
+
     private void swapToGallery(@NonNull Gallery nextGallery) {
         metadataGeneration.incrementAndGet();
         dismissRandomSnackbar();
@@ -401,7 +506,9 @@ public class GalleryActivity extends BaseActivity {
                 scrollFabController.forceVisible();
             }
             animateShuffleFab(true);
-            RandomGalleryPool.getInstance().ensureBuffered(this);
+            if (!isRandomFavoriteMode) {
+                RandomGalleryPool.getInstance().ensureBuffered(this);
+            }
         };
 
         if (recycler != null && FluentMotion.animatorsEnabled()) {

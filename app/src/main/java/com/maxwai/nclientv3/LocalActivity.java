@@ -23,6 +23,7 @@ import com.maxwai.nclientv3.async.downloader.GalleryDownloaderV2;
 import com.maxwai.nclientv3.components.activities.BaseActivity;
 import com.maxwai.nclientv3.components.classes.MultichoiceAdapter;
 import com.maxwai.nclientv3.components.views.MetaBottomNavController;
+import com.maxwai.nclientv3.components.widgets.CustomGridLayoutManager;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.utility.Utility;
 import com.google.android.material.chip.ChipGroup;
@@ -147,6 +148,19 @@ public class LocalActivity extends BaseActivity {
         colCount = (landscape ? getLandscapeColumnCount() : getPortraitColumnCount());
         if (adapter != null) adapter.setColCount(colCount);
         super.changeLayout(landscape);
+        if (recycler != null && recycler.getLayoutManager() instanceof CustomGridLayoutManager) {
+            CustomGridLayoutManager lm = (CustomGridLayoutManager) recycler.getLayoutManager();
+            lm.setSpanSizeLookup(new CustomGridLayoutManager.SpanSizeLookup() {
+                @Override
+                public int getSpanSize(int position) {
+                    if (adapter != null && position >= 0 && position < adapter.getItemCount()
+                        && adapter.getItemViewType(position) == 1) {
+                        return lm.getSpanCount();
+                    }
+                    return 1;
+                }
+            });
+        }
     }
 
     public int getColCount() {

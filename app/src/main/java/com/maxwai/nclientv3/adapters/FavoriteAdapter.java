@@ -51,6 +51,9 @@ public class FavoriteAdapter extends RecyclerView.Adapter<GenericAdapter.ViewHol
         SwipeRefreshLayout getHostRefresher();
 
         int getActualPage();
+
+        default void onFavoriteCountUpdated(int visibleCount) {
+        }
     }
 
     private final int perPage = FavoriteActivity.getEntryPerPage();
@@ -339,6 +342,7 @@ public class FavoriteAdapter extends RecyclerView.Adapter<GenericAdapter.ViewHol
                 updateCursor(refresh.cursor);
                 rowSnapshots = refresh.rows;
                 refresh.diff.dispatchUpdatesTo(FavoriteAdapter.this);
+                host.onFavoriteCountUpdated(getItemCount());
 
                 setRefresh(false);
             }

@@ -20,11 +20,12 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.maxwai.nclientv3.GalleryActivity;
 import com.maxwai.nclientv3.LocalActivity;
 import com.maxwai.nclientv3.R;
-import com.maxwai.nclientv3.api.enums.TagType;
+import com.maxwai.nclientv3.api.InspectorV3;
+import com.maxwai.nclientv3.api.components.Gallery;
+import com.maxwai.nclientv3.api.components.GenericGallery;
 import com.maxwai.nclientv3.api.local.LocalGallery;
 import com.maxwai.nclientv3.api.local.LocalSortComparators;
 import com.maxwai.nclientv3.api.local.LocalSortType;
@@ -36,10 +37,12 @@ import com.maxwai.nclientv3.async.downloader.DownloadQueue;
 import com.maxwai.nclientv3.async.downloader.GalleryDownloaderV2;
 import com.maxwai.nclientv3.components.classes.MultichoiceAdapter;
 import com.maxwai.nclientv3.settings.Global;
+import com.maxwai.nclientv3.utility.FluentDialogs;
 import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.ImageDownloadUtility;
 import com.maxwai.nclientv3.utility.LogUtility;
 import com.maxwai.nclientv3.utility.Utility;
+import com.maxwai.nclientv3.utility.network.NetworkUtil;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -69,6 +72,9 @@ public class LocalAdapter extends MultichoiceAdapter<Object, LocalAdapter.ViewHo
         void setAdapter(LocalAdapter adapter);
 
         default void onLocalGalleriesLoaded(@NonNull List<LocalGallery> loaded, @NonNull File folder) {
+        }
+
+        default void onLocalCountUpdated(int visibleCount, int totalLocalCount, int activeDownloadCount) {
         }
     }
 
@@ -254,22 +260,28 @@ public class LocalAdapter extends MultichoiceAdapter<Object, LocalAdapter.ViewHo
     }
 
     private CopyOnWriteArrayList<Object> createHash(List<GalleryDownloaderV2> galleryDownloaders, List<LocalGallery> dataset) {
-        HashMap<String, Object> hashMap = new HashMap<>(dataset.size() + galleryDownloaders.size());
-        for (LocalGallery gall : dataset) {
-            if (gall != null && gall.getTitle().toLowerCase(Locale.US).contains(lastQuery))
-                hashMap.put(gall.getTrueTitle(), gall);
-        }
-
+        HashMap<String, GalleryDownloaderV2> activeMap = new HashMap<>(galleryDownloaders.size());
         for (GalleryDownloaderV2 gall : galleryDownloaders) {
             if (gall != null && gall.getPathTitle().toLowerCase(Locale.US).contains(lastQuery))
-                hashMap.put(gall.getTruePathTitle(), gall);
+                activeMap.put(gall.getTruePathTitle(), gall);
         }
 
-        ArrayList<Object> arr = new ArrayList<>(hashMap.values());
+        HashMap<String, LocalGallery> localMap = new HashMap<>(dataset.size());
+        for (LocalGallery gall : dataset) {
+            if (gall != null && gall.getTitle().toLowerCase(Locale.US).contains(lastQuery)
+                && !activeMap.containsKey(gall.getTrueTitle())) {
+                localMap.put(gall.getTrueTitle(), gall);
+            }
+        }
 
-        sortItems(arr);
+        ArrayList<Object> activeList = new ArrayList<>(activeMap.values());
+        ArrayList<Object> localList = new ArrayList<>(localMap.values());
+        sortItems(localList);
 
-        return new CopyOnWriteArrayList<>(arr);
+        ArrayList<Object> combined = new ArrayList<>(activeList.size() + localList.size());
+        combined.addAll(activeList);
+        combined.addAll(localList);
+        return new CopyOnWriteArrayList<>(combined);
     }
 
     private void sortItems(ArrayList<Object> arr) {
@@ -307,20 +319,17 @@ public class LocalAdapter extends MultichoiceAdapter<Object, LocalAdapter.ViewHo
 
     private void sortElements() {
         filter = createHash(galleryDownloaders, dataset);
+        notifyHostCount();
+    }
+
+    private void notifyHostCount() {
+        context.runOnUiThread(() -> host.onLocalCountUpdated(filter.size(), dataset.size(), galleryDownloaders.size()));
     }
 
     @NonNull
     @Override
     protected ViewHolder onCreateMultichoiceViewHolder(@NonNull ViewGroup parent, int viewType) {
-        int id = 0;
-        switch (viewType) {
-            case 0:
-                id = colCount == 1 ? R.layout.entry_layout_single : R.layout.entry_layout;
-                break;
-            case 1:
-                id = colCount == 1 ? R.layout.entry_download_layout : R.layout.entry_download_layout_compact;
-                break;
-        }
+        int id = viewType == 0 ? R.layout.entry_layout : R.layout.entry_download_layout;
         return new ViewHolder(LayoutInflater.from(parent.getContext()).inflate(id, parent, false));
     }
 
@@ -337,28 +346,21 @@ public class LocalAdapter extends MultichoiceAdapter<Object, LocalAdapter.ViewHo
             statusColor = Queries.StatusMangaTable.getStatus(ent.getId()).color;
             statuses.put(ent.getId(), statusColor);
         }
-        if (colCount == 1) {
-            if (holder.flag != null) holder.flag.setVisibility(View.GONE);
-            holder.title.setText(ent.getTitle());
-            holder.pages.setText(context.getString(R.string.page_count_format, ent.getPageCount()));
-            holder.title.setBackgroundColor(statusColor);
-        } else {
-            GalleryCardBinder.bindMetadata(
-                context,
-                ent,
-                holder.author,
-                holder.title,
-                holder.pages,
-                holder.flagIcon,
-                holder.flag,
-                holder.parodyPill,
-                holder.metaRow,
-                holder.statusBar,
-                holder.metaBody,
-                statusColor,
-                true
-            );
-        }
+        GalleryCardBinder.bindMetadata(
+            context,
+            ent,
+            holder.author,
+            holder.title,
+            holder.pages,
+            holder.flagIcon,
+            holder.flag,
+            holder.parodyPill,
+            holder.metaRow,
+            holder.statusBar,
+            holder.metaBody,
+            statusColor,
+            true
+        );
 
         holder.title.setOnClickListener(v -> {
             Layout layout = holder.title.getLayout();
@@ -392,36 +394,92 @@ public class LocalAdapter extends MultichoiceAdapter<Object, LocalAdapter.ViewHo
 
     private void bindDownload(@NonNull final ViewHolder holder, int position, GalleryDownloaderV2 downloader) {
         int percentage = downloader.getPercentage();
+        int done = downloader.getDownloadedCount();
+        int total = downloader.getTotalPage();
         ImageDownloadUtility.loadImage(context, downloader.getThumbnail(), holder.imgView);
         holder.title.setText(downloader.getPathTitle());
         holder.cancelButton.setOnClickListener(v -> removeDownloader(downloader));
-        switch (downloader.getStatus()) {
+        FluentMotion.attachPressScale(holder.cancelButton, 0.92f);
+        FluentMotion.attachPressScale(holder.playButton, 0.92f);
+        if (holder.openGalleryButton != null) {
+            FluentMotion.attachPressScale(holder.openGalleryButton, 0.92f);
+            boolean canOpen = downloader.getGallery() != null || downloader.getId() > 0;
+            holder.openGalleryButton.setEnabled(canOpen);
+            holder.openGalleryButton.setAlpha(canOpen ? 1f : 0.35f);
+            holder.openGalleryButton.setOnClickListener(v -> openOriginalGallery(downloader));
+        }
+        GalleryDownloaderV2.Status st = downloader.getStatus();
+        switch (st) {
             case PAUSED:
                 holder.playButton.setImageResource(R.drawable.ic_play);
                 holder.playButton.setOnClickListener(v -> {
                     downloader.setStatus(GalleryDownloaderV2.Status.NOT_STARTED);
+                    DownloadQueue.givePriority(downloader);
                     DownloadGalleryV2.startWork(context);
-                    notifyItemChanged(position);
+                    notifyItemChanged(holder.getBindingAdapterPosition());
                 });
+                holder.progress.setText(String.format(Locale.US, "%s · %d/%d",
+                    context.getString(R.string.meta_gallery_action_paused), done, total));
                 break;
             case DOWNLOADING:
                 holder.playButton.setImageResource(R.drawable.ic_pause);
                 holder.playButton.setOnClickListener(v -> {
                     downloader.setStatus(GalleryDownloaderV2.Status.PAUSED);
-                    notifyItemChanged(position);
+                    notifyItemChanged(holder.getBindingAdapterPosition());
                 });
+                holder.progress.setText(String.format(Locale.US, "%d%% · %d/%d", percentage, done, total));
                 break;
             case NOT_STARTED:
+            default:
                 holder.playButton.setImageResource(R.drawable.ic_play);
-                holder.playButton.setOnClickListener(v -> DownloadQueue.givePriority(downloader));
+                holder.playButton.setOnClickListener(v -> {
+                    DownloadQueue.givePriority(downloader);
+                    DownloadGalleryV2.startWork(context);
+                });
+                holder.progress.setText(R.string.meta_gallery_action_queued);
                 break;
         }
-        holder.progress.setText(context.getString(R.string.percentage_format, percentage));
-        holder.progress.setVisibility(downloader.getStatus() == GalleryDownloaderV2.Status.NOT_STARTED ? View.GONE : View.VISIBLE);
+        holder.progress.setVisibility(View.VISIBLE);
+        holder.progressBar.setIndeterminate(st == GalleryDownloaderV2.Status.NOT_STARTED);
         holder.progressBar.setProgress(percentage);
-        holder.progressBar.setIndeterminate(downloader.getStatus() == GalleryDownloaderV2.Status.NOT_STARTED);
-        Global.setTint(context, holder.playButton.getDrawable());
-        Global.setTint(context, holder.cancelButton.getDrawable());
+    }
+
+    private void openOriginalGallery(@NonNull GalleryDownloaderV2 downloader) {
+        Gallery loaded = downloader.getGallery();
+        if (loaded != null && loaded.isValid()) {
+            Intent intent = new Intent(context, GalleryActivity.class);
+            intent.putExtra(context.getPackageName() + ".GALLERY", loaded);
+            context.startActivity(intent);
+            FluentMotion.applyGalleryOpenTransition(context);
+            return;
+        }
+        int galleryId = downloader.getId();
+        if (galleryId <= 0) return;
+        if (!NetworkUtil.isOnline(context)) {
+            android.widget.Toast.makeText(context, R.string.unable_to_connect_to_the_site, android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        InspectorV3.galleryInspector(context, galleryId, new InspectorV3.DefaultInspectorResponse() {
+            @Override
+            public void onSuccess(List<GenericGallery> galleries) {
+                if (galleries == null || galleries.isEmpty()) return;
+                Intent intent = new Intent(context, GalleryActivity.class);
+                intent.putExtra(context.getPackageName() + ".GALLERY", galleries.get(0));
+                context.runOnUiThread(() -> {
+                    if (context.isFinishing() || context.isDestroyed()) return;
+                    context.startActivity(intent);
+                    FluentMotion.applyGalleryOpenTransition(context);
+                });
+            }
+
+            @Override
+            public void onFailure(Exception e) {
+                context.runOnUiThread(() -> {
+                    if (context.isFinishing() || context.isDestroyed()) return;
+                    android.widget.Toast.makeText(context, R.string.unable_to_connect_to_the_site, android.widget.Toast.LENGTH_SHORT).show();
+                });
+            }
+        }).start();
     }
 
     private void removeDownloader(GalleryDownloaderV2 downloader) {
@@ -431,7 +489,7 @@ public class LocalAdapter extends MultichoiceAdapter<Object, LocalAdapter.ViewHo
         DownloadQueue.remove(downloader, true);
         galleryDownloaders.remove(downloader);
         context.runOnUiThread(() -> notifyItemRemoved(position));
-
+        notifyHostCount();
     }
 
     @Override
@@ -449,22 +507,31 @@ public class LocalAdapter extends MultichoiceAdapter<Object, LocalAdapter.ViewHo
     }
 
     private void showDialogDelete() {
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(context);
-        builder.setTitle(R.string.delete_galleries).setMessage(getAllGalleries());
-        builder.setPositiveButton(R.string.yes, (dialog, which) -> {
-            ArrayList<Object> coll = new ArrayList<>(getSelected());
-            for (Object o : coll) {
-                filter.remove(o);
-                if (o instanceof LocalGallery) {
-                    dataset.remove(o);
-                    Global.recursiveDelete(((LocalGallery) o).getDirectory());
-                } else if (o instanceof GalleryDownloaderV2) {
-                    DownloadQueue.remove((GalleryDownloaderV2) o, true);
+        FluentDialogs.showConfirmSheet(
+            context,
+            R.drawable.ic_delete,
+            R.string.delete_galleries,
+            context.getString(R.string.are_you_sure),
+            getAllGalleries().trim(),
+            R.string.yes,
+            true,
+            () -> {
+                ArrayList<Object> coll = new ArrayList<>(getSelected());
+                for (Object o : coll) {
+                    filter.remove(o);
+                    if (o instanceof LocalGallery) {
+                        dataset.remove(o);
+                        Global.recursiveDelete(((LocalGallery) o).getDirectory());
+                    } else if (o instanceof GalleryDownloaderV2) {
+                        DownloadQueue.remove((GalleryDownloaderV2) o, true);
+                        galleryDownloaders.remove(o);
+                    }
                 }
+                deselectAll();
+                context.runOnUiThread(this::notifyDataSetChanged);
+                notifyHostCount();
             }
-            context.runOnUiThread(this::notifyDataSetChanged);
-        }).setNegativeButton(R.string.no, null).setCancelable(true);
-        builder.show();
+        );
     }
 
     private String getAllGalleries() {
@@ -478,29 +545,39 @@ public class LocalAdapter extends MultichoiceAdapter<Object, LocalAdapter.ViewHo
     }
 
     private void showDialogPDF() {
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(context);
-        builder.setTitle(R.string.create_pdf).setMessage(getAllGalleries());
-        builder.setPositiveButton(R.string.yes, (dialog, which) -> {
-            for (Object o : getSelected()) {
-                if (!(o instanceof LocalGallery)) continue;
-                CreatePdfOrZip.startWork(context, (LocalGallery) o, true);
+        FluentDialogs.showConfirmSheet(
+            context,
+            R.drawable.ic_pdf,
+            R.string.create_pdf,
+            null,
+            getAllGalleries().trim(),
+            R.string.yes,
+            false,
+            () -> {
+                for (Object o : getSelected()) {
+                    if (!(o instanceof LocalGallery)) continue;
+                    CreatePdfOrZip.startWork(context, (LocalGallery) o, true);
+                }
             }
-        }).setNegativeButton(R.string.no, null).setCancelable(true);
-        builder.show();
+        );
     }
 
-
     private void showDialogZip() {
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(context);
-        builder.setTitle(R.string.create_zip).setMessage(getAllGalleries());
-        builder.setPositiveButton(R.string.yes, (dialog, which) -> {
-            for (Object o : getSelected()) {
-                if (!(o instanceof LocalGallery)) continue;
-                CreatePdfOrZip.startWork(context, (LocalGallery) o, false);
+        FluentDialogs.showConfirmSheet(
+            context,
+            R.drawable.ic_archive,
+            R.string.create_zip,
+            null,
+            getAllGalleries().trim(),
+            R.string.yes,
+            false,
+            () -> {
+                for (Object o : getSelected()) {
+                    if (!(o instanceof LocalGallery)) continue;
+                    CreatePdfOrZip.startWork(context, (LocalGallery) o, false);
+                }
             }
-        }).setNegativeButton(R.string.no, null).setCancelable(true);
-        builder.show();
-
+        );
     }
 
     public boolean hasSelectedClass(Class<?> c) {
@@ -533,6 +610,7 @@ public class LocalAdapter extends MultichoiceAdapter<Object, LocalAdapter.ViewHo
                 if (results != null && results.values instanceof CopyOnWriteArrayList) {
                     filter = (CopyOnWriteArrayList<Object>) results.values;
                     context.runOnUiThread(() -> notifyDataSetChanged());
+                    notifyHostCount();
                 }
             }
         };
@@ -590,7 +668,7 @@ public class LocalAdapter extends MultichoiceAdapter<Object, LocalAdapter.ViewHo
         final View overlay, metaRow, statusBar, metaBody;
         final TextView title, pages, flag, progress, author, parodyPill;
         final ViewGroup layout;
-        final ImageButton playButton, cancelButton;
+        final ImageButton playButton, cancelButton, openGalleryButton;
         final ProgressBar progressBar;
 
         ViewHolder(View v) {
@@ -611,6 +689,7 @@ public class LocalAdapter extends MultichoiceAdapter<Object, LocalAdapter.ViewHo
             progressBar = itemView.findViewById(R.id.progressBar);
             playButton = itemView.findViewById(R.id.playButton);
             cancelButton = itemView.findViewById(R.id.cancelButton);
+            openGalleryButton = itemView.findViewById(R.id.openGalleryButton);
         }
     }
 }

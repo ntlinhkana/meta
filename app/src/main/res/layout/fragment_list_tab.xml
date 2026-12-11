@@ -99,8 +99,42 @@
             android:layout_width="match_parent"
             android:layout_height="1dp"
             android:background="?attr/metaBorder" />
+
+        <HorizontalScrollView
+            android:id="@+id/meta_list_pill_strip"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="?attr/metaCanvas"
+            android:clipToPadding="false"
+            android:paddingStart="10dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="4dp"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/meta_list_pill_container"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
     </com.google.android.material.appbar.AppBarLayout>
 
-    <include layout="@layout/content_main" />
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        app:layout_behavior="@string/appbar_scrolling_view_behavior">
+
+        <include layout="@layout/content_main" />
+
+        <com.maxwai.nclientv3.components.views.FluentEmptyStateView
+            android:id="@+id/meta_list_empty_state"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:visibility="gone" />
+    </FrameLayout>
 
 </androidx.coordinatorlayout.widget.CoordinatorLayout>

@@ -21,6 +21,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.Toolbar;
+import androidx.core.graphics.ColorUtils;
 import androidx.fragment.app.Fragment;
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 import androidx.lifecycle.ViewModelProvider;
@@ -41,11 +42,17 @@ import com.maxwai.nclientv3.async.converters.CreatePdfOrZip;
 import com.maxwai.nclientv3.async.downloader.GalleryDownloaderV2;
 import com.maxwai.nclientv3.components.classes.MultichoiceAdapter;
 import com.maxwai.nclientv3.components.viewmodel.MainHostViewModel;
+import com.maxwai.nclientv3.components.views.FluentEmptyStateView;
 import com.maxwai.nclientv3.components.widgets.CustomGridLayoutManager;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
+
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.widget.TextView;
 
 import java.io.File;
 import java.util.List;
@@ -64,10 +71,14 @@ public class DownloadedTabFragment extends Fragment implements LocalAdapter.Loca
     private ImageButton inlineSearchClear;
     private SwipeRefreshLayout refresher;
     private RecyclerView recycler;
+    private View pillStrip;
+    private LinearLayout pillContainer;
+    private FluentEmptyStateView emptyStateView;
     private LocalAdapter adapter;
     private Menu optionMenu;
     private int colCount;
     private int idGalleryPosition = -1;
+    private int totalSavedCount = 0;
     private File folder;
     private boolean inlineSearchOpen = false;
 
@@ -97,11 +108,24 @@ public class DownloadedTabFragment extends Fragment implements LocalAdapter.Loca
         inlineSearchClear = view.findViewById(R.id.meta_inline_search_clear);
         refresher = view.findViewById(R.id.refresher);
         recycler = view.findViewById(R.id.recycler);
+        pillStrip = view.findViewById(R.id.meta_list_pill_strip);
+        pillContainer = view.findViewById(R.id.meta_list_pill_container);
+        emptyStateView = view.findViewById(R.id.meta_list_empty_state);
+        if (emptyStateView != null) {
+            emptyStateView.configure(
+                R.drawable.ic_meta_download,
+                R.string.meta_empty_downloaded_title,
+                R.string.meta_empty_downloaded_sub,
+                0,
+                null
+            );
+        }
         View switcher = view.findViewById(R.id.page_switcher);
         switcher.setVisibility(View.GONE);
         ThemeHelper.updateFeedBottomPadding(recycler, switcher, true);
 
         setupToolbar();
+        setupQuickPills();
         setupInlineSearch(view);
         applyLayoutManager(getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
         Global.applyFastScroller(recycler);
@@ -285,6 +309,110 @@ public class DownloadedTabFragment extends Fragment implements LocalAdapter.Loca
         menu.findItem(R.id.start_all).setVisible(mode == MultichoiceAdapter.Mode.SELECTING && !hasGallery && hasDownloads);
         menu.findItem(R.id.pdf_all).setVisible(mode == MultichoiceAdapter.Mode.SELECTING && hasGallery && !hasDownloads && CreatePdfOrZip.hasPDFCapabilities());
         menu.findItem(R.id.zip_all).setVisible(mode == MultichoiceAdapter.Mode.SELECTING && hasGallery && !hasDownloads);
+        updateSelectionChrome(mode);
+    }
+
+    private void updateSelectionChrome(@NonNull MultichoiceAdapter.Mode mode) {
+        if (!isAdded() || toolbar == null) return;
+        if (mode == MultichoiceAdapter.Mode.SELECTING && adapter != null) {
+            int selectedCount = adapter.getSelected().size();
+            int accent = ThemeHelper.resolveColor(requireContext(),
+                androidx.appcompat.R.attr.colorPrimary, requireContext().getColor(R.color.colorPrimary));
+            boolean dark = ThemeHelper.isDarkThemeActive(requireContext());
+            toolbar.setBackgroundColor(ColorUtils.setAlphaComponent(accent, dark ? 56 : 32));
+            toolbar.setTitle(String.valueOf(selectedCount));
+            toolbar.setSubtitle(null);
+            toolbar.setNavigationIcon(R.drawable.ic_close);
+            Global.setTint(requireContext(), toolbar.getNavigationIcon());
+            toolbar.setNavigationOnClickListener(v -> {
+                if (adapter != null) adapter.deselectAll();
+            });
+            if (pillStrip != null) pillStrip.setVisibility(View.GONE);
+        } else {
+            int chrome = ThemeHelper.resolveColor(requireContext(),
+                R.attr.metaChrome, requireContext().getColor(R.color.meta_chrome));
+            toolbar.setBackgroundColor(chrome);
+            toolbar.setTitle(R.string.downloaded_manga);
+            toolbar.setSubtitle(totalSavedCount > 0 ? totalSavedCount + " " + getString(R.string.meta_gallery_action_saved).toLowerCase(java.util.Locale.US) : null);
+            toolbar.setNavigationIcon(null);
+            toolbar.setNavigationOnClickListener(null);
+            if (pillStrip != null) pillStrip.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void setupQuickPills() {
+        if (!isAdded() || pillStrip == null || pillContainer == null) return;
+        pillStrip.setVisibility(View.VISIBLE);
+        pillContainer.removeAllViews();
+
+        LocalSortType currentSort = Global.getLocalSortType();
+        String sortLabel = getString(getSortTypeNameRes(currentSort.type)) + (currentSort.descending ? " ↓" : " ↑");
+        pillContainer.addView(createQuickPill(sortLabel, true, v -> dialogSortType()));
+
+        if (Global.getUsableFolders(requireContext()).size() > 1) {
+            String folderName = folder != null && folder.getParentFile() != null
+                ? folder.getParentFile().getName()
+                : getString(R.string.choose_directory);
+            pillContainer.addView(createQuickPill(folderName, false, v -> showDialogFolderChoose()));
+        }
+
+        pillContainer.addView(createQuickPill(getString(R.string.random), false, v -> {
+            if (adapter != null) adapter.viewRandom();
+        }));
+    }
+
+    private int getSortTypeNameRes(@NonNull LocalSortType.Type type) {
+        switch (type) {
+            case DATE:
+                return R.string.download_date;
+            case PAGE_COUNT:
+                return R.string.page_count;
+            case ARTIST:
+                return R.string.artist;
+            case GROUP:
+                return R.string.group;
+            case RANDOM:
+                return R.string.random;
+            case TITLE:
+            default:
+                return R.string.title;
+        }
+    }
+
+    @NonNull
+    private TextView createQuickPill(@NonNull String text, boolean active, @NonNull View.OnClickListener click) {
+        Context ctx = requireContext();
+        int accent = ThemeHelper.resolveColor(ctx, androidx.appcompat.R.attr.colorPrimary, ctx.getColor(R.color.colorPrimary));
+        int surface = ThemeHelper.resolveColor(ctx, R.attr.metaSurface, ctx.getColor(R.color.meta_surface));
+        int border = ThemeHelper.resolveColor(ctx, R.attr.metaBorderStrong, ctx.getColor(R.color.meta_border_strong));
+        int textSec = ThemeHelper.resolveColor(ctx, R.attr.metaTextSecondary, ctx.getColor(R.color.meta_text_secondary));
+        boolean dark = ThemeHelper.isDarkThemeActive(ctx);
+
+        TextView pill = new TextView(ctx);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, ThemeHelper.dp(ctx, 30));
+        lp.setMarginEnd(ThemeHelper.dp(ctx, 7));
+        pill.setLayoutParams(lp);
+        pill.setPadding(ThemeHelper.dp(ctx, 12), 0, ThemeHelper.dp(ctx, 12), 0);
+        pill.setGravity(Gravity.CENTER);
+        pill.setSingleLine(true);
+        pill.setText(text);
+        pill.setTextSize(12f);
+        pill.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
+        pill.setTextColor(active ? accent : textSec);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(ThemeHelper.dp(ctx, 15));
+        bg.setColor(active ? ColorUtils.setAlphaComponent(accent, dark ? 44 : 28) : surface);
+        bg.setStroke(Math.max(1, ThemeHelper.dp(ctx, 1)),
+            active ? ColorUtils.setAlphaComponent(accent, dark ? 120 : 90) : border);
+        pill.setBackground(bg);
+        pill.setClickable(true);
+        pill.setFocusable(true);
+        FluentMotion.attachPressScale(pill, 0.95f);
+        pill.setOnClickListener(click);
+        return pill;
     }
 
     private void showDialogFolderChoose() {
@@ -318,6 +446,7 @@ public class DownloadedTabFragment extends Fragment implements LocalAdapter.Loca
                 LocalSortType newSort = new LocalSortType(LocalSortType.Type.values()[idx], switchMaterial.isChecked());
                 if (sortType.equals(newSort)) return;
                 Global.setLocalSortType(requireContext(), newSort);
+                setupQuickPills();
                 if (adapter != null) adapter.sortChanged();
             })
             .setNeutralButton(R.string.cancel, null)
@@ -371,6 +500,16 @@ public class DownloadedTabFragment extends Fragment implements LocalAdapter.Loca
         colCount = landscape ? Global.getColLandDownload() : Global.getColPortDownload();
         if (adapter != null) adapter.setColCount(colCount);
         CustomGridLayoutManager lm = new CustomGridLayoutManager(requireContext(), colCount);
+        lm.setSpanSizeLookup(new CustomGridLayoutManager.SpanSizeLookup() {
+            @Override
+            public int getSpanSize(int position) {
+                if (adapter != null && position >= 0 && position < adapter.getItemCount()
+                    && adapter.getItemViewType(position) == 1) {
+                    return lm.getSpanCount();
+                }
+                return 1;
+            }
+        });
         recycler.setLayoutManager(lm);
         if (adapter != null) recycler.setAdapter(adapter);
     }
@@ -438,6 +577,18 @@ public class DownloadedTabFragment extends Fragment implements LocalAdapter.Loca
     public void onLocalGalleriesLoaded(@NonNull List<LocalGallery> loaded, @NonNull File loadedFolder) {
         if (viewModel != null) {
             viewModel.setCachedLocalGalleries(loaded, loadedFolder);
+        }
+    }
+
+    @Override
+    public void onLocalCountUpdated(int visibleCount, int totalLocalCount, int activeDownloadCount) {
+        if (!isAdded()) return;
+        totalSavedCount = totalLocalCount;
+        if (adapter == null || adapter.getMode() == MultichoiceAdapter.Mode.NORMAL) {
+            updateSelectionChrome(MultichoiceAdapter.Mode.NORMAL);
+        }
+        if (emptyStateView != null) {
+            emptyStateView.setVisibleAnimated(visibleCount == 0);
         }
     }
 }

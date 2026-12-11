@@ -41,18 +41,20 @@ import androidx.transition.TransitionManager;
 import com.google.android.material.appbar.AppBarLayout;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.maxwai.nclientv3.FavoriteActivity;
+import com.maxwai.nclientv3.GalleryActivity;
 import com.maxwai.nclientv3.R;
-import com.maxwai.nclientv3.RandomFavoriteActivity;
 import com.maxwai.nclientv3.adapters.FavoriteAdapter;
 import com.maxwai.nclientv3.api.components.Gallery;
 import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.async.downloader.DownloadGalleryV2;
 import com.maxwai.nclientv3.components.viewmodel.MainHostViewModel;
+import com.maxwai.nclientv3.components.views.FluentEmptyStateView;
 import com.maxwai.nclientv3.components.views.PageSwitcher;
 import com.maxwai.nclientv3.components.widgets.CustomGridLayoutManager;
 import com.maxwai.nclientv3.settings.FavoriteSyncManager;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.Login;
+import com.maxwai.nclientv3.utility.FluentDialogs;
 import com.maxwai.nclientv3.utility.FluentMotion;
 import com.maxwai.nclientv3.utility.ThemeHelper;
 import com.maxwai.nclientv3.utility.Utility;
@@ -72,6 +74,7 @@ public class FavoriteTabFragment extends Fragment implements FavoriteAdapter.Fav
     private SwipeRefreshLayout refresher;
     private RecyclerView recycler;
     private PageSwitcher pageSwitcher;
+    private FluentEmptyStateView emptyStateView;
     private FavoriteAdapter adapter;
     private MenuItem syncItem;
     private boolean sortByTitle = false;
@@ -127,6 +130,16 @@ public class FavoriteTabFragment extends Fragment implements FavoriteAdapter.Fav
         refresher = view.findViewById(R.id.refresher);
         recycler = view.findViewById(R.id.recycler);
         pageSwitcher = view.findViewById(R.id.page_switcher);
+        emptyStateView = view.findViewById(R.id.meta_list_empty_state);
+        if (emptyStateView != null) {
+            emptyStateView.configure(
+                R.drawable.ic_favorite_border,
+                R.string.meta_empty_favorites_title,
+                R.string.meta_empty_favorites_sub,
+                R.string.favorite_sync_web,
+                v -> confirmFavoriteSync()
+            );
+        }
 
         setupToolbar();
         setupInlineSearch(view);
@@ -214,8 +227,8 @@ public class FavoriteTabFragment extends Fragment implements FavoriteAdapter.Fav
                 item.setTitle(sortByTitle ? R.string.sort_by_latest : R.string.sort_by_title);
                 return true;
             } else if (id == R.id.random_favorite) {
-                startActivity(new Intent(requireContext(), RandomFavoriteActivity.class));
-                FluentMotion.applyChildOpenTransition(requireActivity());
+                startActivity(GalleryActivity.createRandomFavoriteIntent(requireContext()));
+                FluentMotion.applyGalleryOpenTransition(requireActivity());
                 return true;
             }
             return false;
@@ -362,12 +375,16 @@ public class FavoriteTabFragment extends Fragment implements FavoriteAdapter.Fav
     }
 
     private void confirmFavoriteSync() {
-        new MaterialAlertDialogBuilder(requireContext())
-            .setTitle(R.string.favorite_sync_web)
-            .setMessage(R.string.favorite_sync_web_message)
-            .setPositiveButton(R.string.favorite_sync_confirm, (dialog, which) -> syncFavorites())
-            .setNegativeButton(R.string.cancel, null)
-            .show();
+        FluentDialogs.showConfirmSheet(
+            requireContext(),
+            R.drawable.ic_sync,
+            R.string.favorite_sync_web,
+            getString(R.string.favorite_sync_web_message),
+            null,
+            R.string.favorite_sync_confirm,
+            false,
+            this::syncFavorites
+        );
     }
 
     private void syncFavorites() {
@@ -442,16 +459,34 @@ public class FavoriteTabFragment extends Fragment implements FavoriteAdapter.Fav
     }
 
     private void showDialogDownloadAll() {
-        new MaterialAlertDialogBuilder(requireContext())
-            .setTitle(R.string.download_all_galleries_in_this_page)
-            .setIcon(R.drawable.ic_file)
-            .setNegativeButton(R.string.cancel, null)
-            .setPositiveButton(R.string.ok, (dialog, which) -> {
+        FluentDialogs.showConfirmSheet(
+            requireContext(),
+            R.drawable.ic_meta_download,
+            R.string.download_all_galleries_in_this_page,
+            getString(R.string.are_you_sure),
+            null,
+            R.string.ok,
+            false,
+            () -> {
                 for (Gallery g : adapter.getAllGalleries()) {
                     DownloadGalleryV2.downloadGallery(requireContext(), g);
                 }
-            })
-            .show();
+            }
+        );
+    }
+
+    @Override
+    public void onFavoriteCountUpdated(int visibleCount) {
+        if (!isAdded()) return;
+        int totalFav = Queries.FavoriteTable.countFavorite();
+        if (toolbar != null && !FavoriteSyncManager.isRunning()) {
+            toolbar.setSubtitle(totalFav > 0
+                ? totalFav + " " + getString(R.string.meta_gallery_action_saved).toLowerCase(java.util.Locale.US)
+                : null);
+        }
+        if (emptyStateView != null) {
+            emptyStateView.setVisibleAnimated(visibleCount == 0);
+        }
     }
 
     public void scrollToTop() {
