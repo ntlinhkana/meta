@@ -107,8 +107,13 @@ fun ReaderScreen(
     val scope = rememberCoroutineScope()
     val settings by container.settingsStore.state.collectAsState()
 
-    var detail by remember(galleryId, localPath) { mutableStateOf<GalleryDetail?>(null) }
-    var loading by remember(galleryId, localPath) { mutableStateOf(true) }
+    val cachedInitial = remember(galleryId, localPath) {
+        container.galleryDetailCache.get(galleryId)?.detail?.takeIf { d ->
+            localPath.isNullOrBlank() || d.localFolderPath == localPath
+        }
+    }
+    var detail by remember(galleryId, localPath) { mutableStateOf(cachedInitial) }
+    var loading by remember(galleryId, localPath) { mutableStateOf(cachedInitial == null) }
     var errorMessage by remember(galleryId, localPath) { mutableStateOf<String?>(null) }
     var currentPageZero by rememberSaveable(galleryId, startPageOneBased) {
         mutableIntStateOf((startPageOneBased - 1).coerceAtLeast(0))
@@ -121,8 +126,8 @@ fun ReaderScreen(
     val hudMachine = remember { ReaderHudScrollStateMachine() }
     var hudState by remember { mutableStateOf(hudMachine.state) }
     var measuredTopBarPx by remember { mutableIntStateOf(0) }
-    val prefetcher = remember(container) {
-        ReaderPagePrefetcher(context, container.httpProvider.imageLoader)
+    val dataUsageType = remember(settings.wifiUsage, settings.mobileUsage) {
+        container.networkMonitor.currentDataUsagePolicy()
     }
 
     val isWebtoon = settings.readingMode == ReadingMode.WEBTOON
@@ -130,9 +135,10 @@ fun ReaderScreen(
     val isListMode = isWebtoon || isVertical
 
     LaunchedEffect(galleryId, localPath) {
-        loading = true
+        if (detail == null) loading = true
         errorMessage = null
         val loaded = runCatching {
+            detail?.takeIf { it.pages.isNotEmpty() }?.let { return@runCatching it }
             if (!localPath.isNullOrBlank()) {
                 val local = withContext(Dispatchers.IO) {
                     container.localScanner.parseLocalFolder(File(localPath), settings.titleType)
@@ -155,6 +161,7 @@ fun ReaderScreen(
                 startInProtectedJump = protectedJump
             )
             hudState = hudMachine.reset(isWebtoon = isWebtoon, startsInTopSpacer = clamped == 0)
+            container.chapterPreloadManager.onEnterReader(d.id, d, clamped + 1)
             if (d.id > 0) {
                 container.database.upsertGallery(d)
                 container.database.addHistory(
@@ -202,10 +209,14 @@ fun ReaderScreen(
             }
             val d = detail
             val session = resumeSession
-            if (d != null && d.id > 0 && session != null) {
-                val savePage = ResumeProgressPolicy.resolveFinalResumeOnExit(session)
-                    .coerceIn(1, d.pages.size.coerceAtLeast(1))
-                scope.launch { container.database.setResumePage(d.id, savePage) }
+            if (d != null && d.id > 0) {
+                container.chapterPreloadManager.onLeaveReader(d.id)
+                if (session != null) {
+                    val savePage = ResumeProgressPolicy.resolveFinalResumeOnExit(session)
+                        .coerceIn(1, d.pages.size.coerceAtLeast(1))
+                    container.galleryDetailCache.updateBadges(galleryId = d.id, resumePage = savePage)
+                    scope.launch { container.database.setResumePage(d.id, savePage) }
+                }
             }
         }
     }
@@ -230,18 +241,15 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(currentPageZero, pages.size, settings.offscreenLimit, isScrubbing) {
+    LaunchedEffect(currentPageZero, pages.size, isScrubbing) {
         val d = detail ?: return@LaunchedEffect
         if (pages.isEmpty()) return@LaunchedEffect
-        prefetcher.prefetchWindow(
-            galleryId = d.id,
-            pages = pages,
-            currentZeroBased = currentPageZero,
-            offscreenAhead = settings.offscreenLimit
-        )
+        val newPageOneBased = (currentPageZero + 1).coerceIn(1, pages.size)
+        if (!isScrubbing) {
+            container.chapterPreloadManager.onPageChanged(d.id, newPageOneBased)
+        }
         val session = resumeSession ?: return@LaunchedEffect
         if (d.id > 0 && !isScrubbing) {
-            val newPageOneBased = (currentPageZero + 1).coerceIn(1, pages.size)
             val decision = ResumeProgressPolicy.evaluateInReaderPageChange(
                 state = session,
                 newPage = newPageOneBased,
@@ -251,6 +259,7 @@ fun ReaderScreen(
             resumeSession = decision.nextState
             if (decision is ResumeUpdateDecision.CommitNewResume) {
                 bookmarkedPage = decision.newResumePage
+                container.galleryDetailCache.updateBadges(galleryId = d.id, resumePage = decision.newResumePage)
                 container.database.setResumePage(d.id, decision.newResumePage)
             }
         }
@@ -380,6 +389,7 @@ fun ReaderScreen(
                                 inVerticalList = true,
                                 webtoonMode = isWebtoon,
                                 edgeTapZonesEnabled = settings.edgeTapZones,
+                                dataUsageType = dataUsageType,
                                 onTapLeftEdge = { jumpToPageZero(currentPageZero - 1) },
                                 onTapRightEdge = { jumpToPageZero(currentPageZero + 1) },
                                 onTapCenter = { hudState = hudMachine.onCenterImageTapped() }
@@ -401,6 +411,7 @@ fun ReaderScreen(
                             inVerticalList = false,
                             webtoonMode = false,
                             edgeTapZonesEnabled = settings.edgeTapZones,
+                            dataUsageType = dataUsageType,
                             onTapLeftEdge = {
                                 val step = if (settings.useRtl) 1 else -1
                                 jumpToPageZero(currentPageZero + step)

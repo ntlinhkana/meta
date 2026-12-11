@@ -227,6 +227,7 @@ class MainShellViewModel(
                     feedPage.galleries
                 }
                 val enriched = enrichStatusColors(filtered).distinctBy { it.id }
+                container.feedThumbnailPrefetcher.prefetchCovers("home", enriched)
                 _homeState.update { prev ->
                     val merged = if (append && page > prev.page) {
                         (prev.galleries + enriched).distinctBy { it.id }
@@ -278,6 +279,7 @@ class MainShellViewModel(
                 )
             }.getOrDefault(emptyList())
             val enriched = enrichStatusColors(list).distinctBy { it.id }
+            container.feedThumbnailPrefetcher.prefetchCovers("favorite", enriched)
             _favoriteState.update { prev ->
                 val merged = if (append && safePage > prev.page) {
                     (prev.galleries + enriched).distinctBy { it.id }

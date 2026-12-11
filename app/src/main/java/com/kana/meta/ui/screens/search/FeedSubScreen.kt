@@ -109,7 +109,9 @@ fun FeedSubScreen(
                 )
             }
             res.onSuccess { feed ->
-                galleries = feed.galleries.distinctBy { it.id }
+                val list = feed.galleries.distinctBy { it.id }
+                galleries = list
+                container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", list)
                 page = feed.page
                 totalPages = feed.totalPages.coerceAtLeast(1)
                 loading = false

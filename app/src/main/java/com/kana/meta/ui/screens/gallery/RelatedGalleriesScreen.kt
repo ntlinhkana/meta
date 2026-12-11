@@ -77,7 +77,9 @@ fun RelatedGalleriesScreen(
                     if (batch.isEmpty()) {
                         hasMore = false
                     } else {
-                        items = (items + batch).distinctBy { it.id }
+                        val merged = (items + batch).distinctBy { it.id }
+                        items = merged
+                        container.feedThumbnailPrefetcher.prefetchCovers("related", batch)
                     }
                     loading = false
                     loadingMore = false
@@ -116,8 +118,10 @@ fun RelatedGalleriesScreen(
         )
         pager = created
         items = seedDetail.related
+        container.feedThumbnailPrefetcher.prefetchCovers("related", seedDetail.related)
         val firstBatch = runCatching { created.loadNextPage() }.getOrDefault(emptyList())
         if (firstBatch.isNotEmpty()) {
+            container.feedThumbnailPrefetcher.prefetchCovers("related", firstBatch)
             items = (items + firstBatch).distinctBy { it.id }
         }
         loading = false

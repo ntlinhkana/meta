@@ -45,13 +45,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.size.Precision
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
+import com.kana.meta.data.cache.CoverImageRequestFactory
 import com.kana.meta.ui.theme.LocalFluentColors
-import java.io.File
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -79,24 +77,8 @@ fun FluentGalleryCard(
     )
     val borderWidth = if (selected) 2.dp else 1.dp
 
-    val imageModel = remember(gallery.thumbnailUrl, gallery.isLocal) {
-        val raw = gallery.thumbnailUrl
-        when {
-            raw.isBlank() -> null
-            raw.startsWith("http://") || raw.startsWith("https://") -> raw
-            raw.startsWith("file://") || raw.startsWith("content://") -> raw
-            else -> File(raw)
-        }
-    }
-
-    val imageRequest = remember(context, imageModel) {
-        imageModel?.let {
-            ImageRequest.Builder(context)
-                .data(it)
-                .size(400, 560)
-                .precision(Precision.INEXACT)
-                .build()
-        }
+    val imageRequest = remember(context, gallery.thumbnailUrl) {
+        CoverImageRequestFactory.build(context, gallery.thumbnailUrl)
     }
 
     val maskedByAvoid = isAvoided && !avoidedRevealed

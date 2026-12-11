@@ -48,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,9 +56,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.kana.meta.data.cache.CoverImageRequestFactory
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -128,109 +130,38 @@ fun GalleryDetailScreen(
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val viewModel: GalleryDetailViewModel = viewModel(
+        factory = GalleryDetailViewModel.Factory(container, initialGalleryId, initialLocalPath, randomMode)
+    )
+    val uiState by viewModel.uiState.collectAsState()
     val settings by container.settingsStore.state.collectAsState()
-    val account by container.loginManager.accountState.collectAsState()
     val downloadsMap by container.downloadRepository.downloads.collectAsState()
     val randomHistory by container.randomHistoryStore.items.collectAsState()
-
-    var activeId by rememberSaveable(initialGalleryId) { mutableIntStateOf(initialGalleryId) }
-    var activeLocalPath by rememberSaveable(initialLocalPath) { mutableStateOf(initialLocalPath?.takeIf { it.isNotBlank() }) }
-    var forceOnline by rememberSaveable { mutableStateOf(false) }
-
-    var detail by remember { mutableStateOf<GalleryDetail?>(null) }
-    var related by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    var isFavorite by remember { mutableStateOf(false) }
-    var resumePage by remember { mutableIntStateOf(1) }
-    var commentCount by remember { mutableIntStateOf(-1) }
-    var currentStatus by remember { mutableStateOf<ReadingStatus?>(null) }
-    var allStatuses by remember { mutableStateOf<List<ReadingStatus>>(emptyList()) }
-    var hasPendingDbDownload by remember { mutableStateOf(false) }
-    var onDiskPageCount by remember { mutableIntStateOf(0) }
 
     var showRangeSheet by remember { mutableStateOf(false) }
     var showStatusSheet by remember { mutableStateOf(false) }
     var showRandomHistorySheet by remember { mutableStateOf(false) }
     var pendingJumpPage by remember { mutableStateOf<Int?>(null) }
     var shuffleFabVisible by remember { mutableStateOf(true) }
-    var shuffling by remember { mutableStateOf(false) }
+    var navigatingToReader by remember { mutableStateOf(false) }
 
     val gridState = rememberLazyGridState()
     val isRandomSession = randomMode == "RANDOM" || randomMode == "RANDOM_FAVORITE"
 
-    suspend fun loadGalleryById(targetId: Int, localPath: String?, onlineOverride: Boolean) {
-        loading = true
-        errorMessage = null
-        commentCount = -1
-
-        val resolved: Result<GalleryDetail> = runCatching {
-            if (!onlineOverride && !localPath.isNullOrBlank()) {
-                val parsed = withContext(Dispatchers.IO) {
-                    container.localScanner.parseLocalFolder(File(localPath), settings.titleType)
-                }
-                if (parsed?.detail != null) {
-                    return@runCatching parsed.detail
-                }
-            }
-            if (targetId <= 0 && randomMode == "RANDOM") {
-                container.randomGalleryPool.nextRandomGallery()
-            } else {
-                container.api.fetchGalleryDetail(targetId, includeRelatedAndFav = true)
-            }
-        }
-
-        resolved.onSuccess { loaded ->
-            detail = loaded
-            activeId = loaded.id
-            related = loaded.related
-            loading = false
-            container.database.upsertGallery(loaded)
-            if (isRandomSession) {
-                container.randomHistoryStore.record(loaded, settings.titleType)
-            }
-            isFavorite = container.database.isFavorite(loaded.id) || loaded.onlineFavorite
-            resumePage = container.database.getResumePage(loaded.id)
-            currentStatus = container.database.getStatusForGallery(loaded.id)
-            allStatuses = container.database.getAllStatuses()
-            hasPendingDbDownload = container.database.isPendingDownload(loaded.id)
-            val diskFolder = withContext(Dispatchers.IO) {
-                loaded.localFolderPath?.let(::File)
-                    ?: container.storageTree.findGalleryFolder(loaded.id, loaded.titlePretty)
-            }
-            onDiskPageCount = withContext(Dispatchers.IO) {
-                container.localScanner.countOnDiskPages(diskFolder)
-            }
-            if (loaded.id > 0) {
-                scope.launch {
-                    runCatching { container.api.fetchCommentCount(loaded.id) }
-                        .onSuccess { commentCount = it }
-                }
-                if (loaded.isLocal && related.isEmpty()) {
-                    scope.launch {
-                        runCatching { container.api.fetchGalleryDetail(loaded.id, includeRelatedAndFav = true) }
-                            .onSuccess { online ->
-                                if (related.isEmpty()) related = online.related
-                            }
-                    }
-                }
-            }
-        }.onFailure { err ->
-            loading = false
-            errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to load gallery")
-        }
-    }
-
-    LaunchedEffect(activeId, activeLocalPath, forceOnline) {
-        loadGalleryById(activeId, activeLocalPath, forceOnline)
+    fun openReaderSafely(galleryId: Int, pageOneBased: Int, localPath: String?, protectedJump: Boolean) {
+        navigatingToReader = true
+        onOpenReader(galleryId, pageOneBased, localPath, protectedJump)
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        val loadedId = detail?.id ?: activeId
-        if (loadedId > 0) {
-            scope.launch {
-                resumePage = container.database.getResumePage(loadedId)
+        navigatingToReader = false
+        viewModel.refreshBadgesOnResume()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (!navigatingToReader) {
+                container.chapterPreloadManager.onLeaveDetailWithoutReader(uiState.activeId)
             }
         }
     }
@@ -254,34 +185,23 @@ fun GalleryDetailScreen(
             }
     }
 
-    LaunchedEffect(gridState, detail) {
-        val currentDetail = detail ?: return@LaunchedEffect
-        val pages = currentDetail.pages
-        if (pages.isEmpty()) return@LaunchedEffect
-        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
-            .distinctUntilChanged()
-            .collect { lastIndex ->
-                val start = (lastIndex - 3).coerceAtLeast(0)
-                val end = (start + 10).coerceAtMost(pages.lastIndex)
-                for (i in start..end) {
-                    if (!pages[i].localPath.isNullOrBlank()) continue
-                    val url = pages[i].thumbUrl ?: pages[i].imageUrl
-                    val req = ImageRequest.Builder(context)
-                        .data(url)
-                        .size(360, 504)
-                        .build()
-                    container.httpProvider.imageLoader.enqueue(req)
-                }
-            }
-    }
-
-    val currentDetail = detail
+    val currentDetail = uiState.detail
+    val activeId = uiState.activeId
+    val isFavorite = uiState.isFavorite
+    val resumePage = uiState.resumePage
+    val commentCount = uiState.commentCount
+    val currentStatus = uiState.currentStatus
+    val allStatuses = uiState.allStatuses
+    val related = uiState.related
+    val loading = uiState.loading
+    val errorMessage = uiState.errorMessage
+    val shuffling = uiState.shuffling
     val activeDownload = downloadsMap[activeId]
     val downloadTileState = remember(
         currentDetail?.isLocal,
         activeDownload,
-        hasPendingDbDownload,
-        onDiskPageCount,
+        uiState.hasPendingDbDownload,
+        uiState.onDiskPageCount,
         currentDetail?.pageCount
     ) {
         GalleryDownloadTileState.resolve(
@@ -289,35 +209,24 @@ fun GalleryDetailScreen(
             activeQueueStatus = activeDownload?.status,
             activeDownloadedPages = activeDownload?.downloadedPages ?: 0,
             activeTotalPages = activeDownload?.totalPages ?: 0,
-            hasPendingDbDownload = hasPendingDbDownload,
-            onDiskPageCount = onDiskPageCount,
+            hasPendingDbDownload = uiState.hasPendingDbDownload,
+            onDiskPageCount = uiState.onDiskPageCount,
             expectedPageCount = currentDetail?.pageCount ?: 0
         )
     }
 
     fun toggleFavorite() {
-        val d = detail ?: return
-        val next = !isFavorite
-        isFavorite = next
-        scope.launch {
-            if (next) container.database.addFavorite(d) else container.database.removeFavorite(d.id)
-            if (account.canSyncFavorites && d.id > 0) {
-                runCatching { container.api.setOnlineFavorite(d.id, next) }
-            }
-            Toast.makeText(
-                context,
-                if (next) "Added to Favorites" else "Removed from Favorites",
-                Toast.LENGTH_SHORT
-            ).show()
+        viewModel.toggleFavorite { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
     }
 
     fun handleDownloadTileClick() {
-        val d = detail ?: return
+        val d = currentDetail ?: return
         when (downloadTileState.phase) {
             GalleryDownloadTileState.Phase.IDLE -> {
                 container.downloadRepository.enqueue(d)
-                hasPendingDbDownload = true
+                viewModel.markDownloadPending()
                 Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
             }
             GalleryDownloadTileState.Phase.QUEUED,
@@ -332,40 +241,10 @@ fun GalleryDetailScreen(
     }
 
     fun shuffleNextGallery() {
-        if (shuffling) return
-        shuffling = true
-        scope.launch {
-            try {
-                if (randomMode == "RANDOM_FAVORITE") {
-                    val ids = container.database.getAllFavoriteIds().filter { it != activeId }
-                    val pick = ids.randomOrNull()
-                    if (pick != null) {
-                        activeLocalPath = null
-                        forceOnline = false
-                        activeId = pick
-                    } else {
-                        Toast.makeText(context, "No other favorites available", Toast.LENGTH_SHORT).show()
-                    }
-                } else {
-                    val next = container.randomGalleryPool.nextRandomGallery()
-                    detail = next
-                    activeLocalPath = null
-                    forceOnline = false
-                    activeId = next.id
-                    related = next.related
-                    container.database.upsertGallery(next)
-                    container.randomHistoryStore.record(next, settings.titleType)
-                    isFavorite = container.database.isFavorite(next.id) || next.onlineFavorite
-                    resumePage = container.database.getResumePage(next.id)
-                    currentStatus = container.database.getStatusForGallery(next.id)
-                    gridState.scrollToItem(0)
-                }
-            } catch (e: Exception) {
-                Toast.makeText(context, e.message ?: "Unable to fetch random gallery", Toast.LENGTH_SHORT).show()
-            } finally {
-                shuffling = false
-            }
-        }
+        viewModel.shuffleNext(
+            onScrolledTop = { scope.launch { gridState.scrollToItem(0) } },
+            onToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+        )
     }
 
     Box(
@@ -430,7 +309,7 @@ fun GalleryDetailScreen(
                         subtitle = errorMessage ?: "Check your connection and retry.",
                         actionLabel = "Retry",
                         onAction = {
-                            scope.launch { loadGalleryById(activeId, activeLocalPath, forceOnline) }
+                            viewModel.loadGallery(uiState.activeId, uiState.activeLocalPath, uiState.forceOnline)
                         }
                     )
                 }
@@ -463,7 +342,7 @@ fun GalleryDetailScreen(
                                 creator = creator,
                                 currentStatus = currentStatus,
                                 onCoverClick = {
-                                    onOpenReader(currentDetail.id, resumePage, currentDetail.localFolderPath, false)
+                                    openReaderSafely(currentDetail.id, resumePage, currentDetail.localFolderPath, false)
                                 },
                                 onCopyTitle = {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -478,8 +357,7 @@ fun GalleryDetailScreen(
                                 onOpenStatusSheet = { showStatusSheet = true },
                                 onGoOnline = if (currentDetail.isLocal && currentDetail.id > 0) {
                                     {
-                                        forceOnline = true
-                                        activeLocalPath = null
+                                        viewModel.loadGallery(currentDetail.id, localPath = null, onlineOverride = true)
                                     }
                                 } else null
                             )
@@ -490,10 +368,10 @@ fun GalleryDetailScreen(
                                 resumePage = resumePage,
                                 totalPages = currentDetail.pageCount.coerceAtLeast(currentDetail.pages.size),
                                 onResumeOrStart = {
-                                    onOpenReader(currentDetail.id, resumePage, currentDetail.localFolderPath, false)
+                                    openReaderSafely(currentDetail.id, resumePage, currentDetail.localFolderPath, false)
                                 },
                                 onStartFromPageOne = {
-                                    onOpenReader(currentDetail.id, 1, currentDetail.localFolderPath, true)
+                                    openReaderSafely(currentDetail.id, 1, currentDetail.localFolderPath, true)
                                 }
                             )
                         }
@@ -505,7 +383,7 @@ fun GalleryDetailScreen(
                                 commentCount = commentCount,
                                 hasStatus = currentStatus != null,
                                 onRead = {
-                                    onOpenReader(currentDetail.id, resumePage, currentDetail.localFolderPath, false)
+                                    openReaderSafely(currentDetail.id, resumePage, currentDetail.localFolderPath, false)
                                 },
                                 onDownloadClick = { handleDownloadTileClick() },
                                 onDownloadLongClick = { showRangeSheet = true },
@@ -575,12 +453,13 @@ fun GalleryDetailScreen(
 
                         items(currentDetail.pages, key = { "page_${it.index}" }, contentType = { "page_thumb" }) { pageItem ->
                             PagePreviewThumb(
+                                galleryId = currentDetail.id,
                                 page = pageItem,
                                 onClick = {
                                     if (ResumeProgressPolicy.shouldPromptBeforeOpeningPage(resumePage, pageItem.index)) {
                                         pendingJumpPage = pageItem.index
                                     } else {
-                                        onOpenReader(currentDetail.id, pageItem.index, currentDetail.localFolderPath, false)
+                                        openReaderSafely(currentDetail.id, pageItem.index, currentDetail.localFolderPath, false)
                                     }
                                 }
                             )
@@ -646,7 +525,7 @@ fun GalleryDetailScreen(
             onDismiss = { showRangeSheet = false },
             onConfirmRange = { start, end ->
                 container.downloadRepository.enqueue(currentDetail, start, end)
-                hasPendingDbDownload = true
+                viewModel.markDownloadPending()
                 Toast.makeText(context, "Range download started", Toast.LENGTH_SHORT).show()
             }
         )
@@ -658,17 +537,10 @@ fun GalleryDetailScreen(
             currentStatusName = currentStatus?.name,
             onDismiss = { showStatusSheet = false },
             onSelectStatus = { picked ->
-                scope.launch {
-                    container.database.setGalleryStatus(currentDetail, picked)
-                    currentStatus = picked
-                }
+                viewModel.updateStatus(picked)
             },
             onCreateStatus = { name, colorArgb ->
-                scope.launch {
-                    val created = ReadingStatus(name, colorArgb)
-                    container.database.upsertStatus(created)
-                    allStatuses = container.database.getAllStatuses()
-                }
+                viewModel.createStatus(name, colorArgb)
             }
         )
     }
@@ -681,10 +553,10 @@ fun GalleryDetailScreen(
             totalPages = currentDetail.pageCount.coerceAtLeast(currentDetail.pages.size),
             onDismiss = { pendingJumpPage = null },
             onContinueSaved = {
-                onOpenReader(currentDetail.id, resumePage, currentDetail.localFolderPath, false)
+                openReaderSafely(currentDetail.id, resumePage, currentDetail.localFolderPath, false)
             },
             onOpenTappedProtected = {
-                onOpenReader(currentDetail.id, jumpTarget, currentDetail.localFolderPath, true)
+                openReaderSafely(currentDetail.id, jumpTarget, currentDetail.localFolderPath, true)
             }
         )
     }
@@ -695,9 +567,7 @@ fun GalleryDetailScreen(
             activeGalleryId = activeId,
             onDismiss = { showRandomHistorySheet = false },
             onSelectItem = { item ->
-                activeLocalPath = null
-                forceOnline = false
-                activeId = item.id
+                viewModel.loadGallery(item.id, localPath = null, onlineOverride = false)
             },
             onClearHistory = {
                 container.randomHistoryStore.clearAll()
@@ -1239,6 +1109,7 @@ private fun GalleryTagsSection(
 
 @Composable
 private fun PagePreviewThumb(
+    galleryId: Int,
     page: Page,
     onClick: () -> Unit
 ) {
@@ -1248,8 +1119,8 @@ private fun PagePreviewThumb(
     var loadState by remember(page.index, retryNonce) {
         mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
     }
-    val model = remember(page.localPath, page.thumbUrl, page.imageUrl) {
-        page.localPath?.let(::File) ?: page.thumbUrl?.takeIf { it.isNotBlank() } ?: page.imageUrl
+    val rawUrl = remember(page.localPath, page.thumbUrl, page.imageUrl) {
+        page.localPath ?: page.thumbUrl?.takeIf { it.isNotBlank() } ?: page.imageUrl
     }
     val ratio = remember(page.width, page.height) {
         if (page.width > 0 && page.height > 0) {
@@ -1258,13 +1129,13 @@ private fun PagePreviewThumb(
             100f / 140f
         }
     }
-    val thumbRequest = remember(context, model, retryNonce) {
-        ImageRequest.Builder(context)
-            .data(model)
-            .size(480, 672)
-            .precision(Precision.INEXACT)
-            .memoryCachePolicy(if (retryNonce > 0) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
-            .build()
+    val thumbRequest = remember(context, galleryId, page.index, rawUrl, retryNonce) {
+        val base = CoverImageRequestFactory.buildPreviewThumb(context, galleryId, page.index, rawUrl)
+        if (retryNonce > 0 && base != null) {
+            base.newBuilder().memoryCachePolicy(CachePolicy.WRITE_ONLY).build()
+        } else {
+            base
+        }
     }
     Box(
         modifier = Modifier

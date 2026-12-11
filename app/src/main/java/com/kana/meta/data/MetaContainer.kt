@@ -4,6 +4,9 @@ import android.content.Context
 import com.kana.meta.BuildConfig
 import com.kana.meta.core.policy.HistoryPruningPolicy
 import com.kana.meta.core.policy.OnboardingDefaults
+import com.kana.meta.data.cache.ChapterPreloadManager
+import com.kana.meta.data.cache.FeedThumbnailPrefetcher
+import com.kana.meta.data.cache.GalleryDetailCache
 import com.kana.meta.data.db.EntriesDatabaseHelper
 import com.kana.meta.data.db.MetaDatabase
 import com.kana.meta.data.download.DownloadRepository
@@ -90,6 +93,17 @@ class MetaContainer private constructor(val appContext: Context) {
     )
     val favoriteSyncEngine: FavoriteSyncEngine = FavoriteSyncEngine(database, api, settingsStore)
     val randomGalleryPool: RandomGalleryPool = RandomGalleryPool(api)
+    val galleryDetailCache: GalleryDetailCache = GalleryDetailCache()
+    val feedThumbnailPrefetcher: FeedThumbnailPrefetcher = FeedThumbnailPrefetcher(
+        appContext = appContext,
+        imageLoader = httpProvider.imageLoader,
+        networkMonitor = networkMonitor
+    )
+    val chapterPreloadManager: ChapterPreloadManager = ChapterPreloadManager(
+        appContext = appContext,
+        imageLoader = httpProvider.imageLoader,
+        networkMonitor = networkMonitor
+    )
 
     init {
         loginManager = LoginManager(authStore, settingsStore, httpProvider, api, database)

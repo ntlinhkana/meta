@@ -9,6 +9,7 @@ import android.os.Build
 import coil3.ImageLoader
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import coil3.request.crossfade
 import coil3.size.Precision
 import com.kana.meta.core.model.Page
 import kotlinx.coroutines.Dispatchers
@@ -144,8 +145,8 @@ object ReaderImageRequestFactory {
     const val MAX_TEXTURE_WIDTH_PX: Int = 2048
     const val MAX_TEXTURE_HEIGHT_PX: Int = 3840
 
-    fun cacheKeyFor(galleryId: Int, page: Page): String {
-        val src = page.localPath ?: page.imageUrl
+    fun cacheKeyFor(galleryId: Int, page: Page, overrideUrl: String? = null): String {
+        val src = page.localPath ?: overrideUrl ?: page.imageUrl
         return "meta_reader_${galleryId}_${page.index}_${src.hashCode()}"
     }
 
@@ -163,19 +164,24 @@ object ReaderImageRequestFactory {
         page: Page,
         maxWidthPx: Int = MAX_TEXTURE_WIDTH_PX,
         maxHeightPx: Int = MAX_TEXTURE_HEIGHT_PX,
-        bypassMemoryCache: Boolean = false
+        bypassMemoryCache: Boolean = false,
+        overrideUrl: String? = null,
+        memoryCachePolicy: CachePolicy? = null
     ): ImageRequest {
-        val data: Any = page.localPath?.let(::File) ?: page.imageUrl
-        val key = cacheKeyFor(galleryId, page)
+        val data: Any = page.localPath?.let(::File) ?: overrideUrl ?: page.imageUrl
+        val key = cacheKeyFor(galleryId, page, overrideUrl)
         val (boundedW, boundedH) = resolveBoundedSize(maxWidthPx, maxHeightPx)
+        val resolvedMemPolicy = memoryCachePolicy
+            ?: if (bypassMemoryCache) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED
         return ImageRequest.Builder(context)
             .data(data)
             .memoryCacheKey(key)
             .diskCacheKey(key)
-            .memoryCachePolicy(if (bypassMemoryCache) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
+            .memoryCachePolicy(resolvedMemPolicy)
             .diskCachePolicy(CachePolicy.ENABLED)
             .size(boundedW, boundedH)
             .precision(Precision.INEXACT)
+            .crossfade(false)
             .build()
     }
 }

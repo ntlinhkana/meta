@@ -155,13 +155,13 @@ class HttpClientProvider(
             }
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(appContext, 0.25)
+                    .maxSizePercent(appContext, 0.40)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(diskDir.toOkioPath())
-                    .maxSizeBytes(320L * 1024L * 1024L)
+                    .maxSizeBytes(640L * 1024L * 1024L)
                     .build()
             }
             .build()

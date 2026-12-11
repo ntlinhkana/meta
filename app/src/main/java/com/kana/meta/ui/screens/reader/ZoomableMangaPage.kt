@@ -48,7 +48,9 @@ import androidx.compose.ui.unit.dp
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
+import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.Page
+import com.kana.meta.core.policy.ChapterPreloadPlanner
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -63,6 +65,7 @@ fun ZoomableMangaPage(
     inVerticalList: Boolean,
     webtoonMode: Boolean,
     edgeTapZonesEnabled: Boolean,
+    dataUsageType: DataUsageType = DataUsageType.FULL,
     onTapLeftEdge: () -> Unit,
     onTapRightEdge: () -> Unit,
     onTapCenter: () -> Unit,
@@ -106,8 +109,12 @@ fun ZoomableMangaPage(
         return rawX.coerceIn(-maxX, maxX) to rawY.coerceIn(-maxY, maxY)
     }
 
-    val cacheKey = remember(galleryId, page.index, page.imageUrl, page.localPath) {
-        ReaderImageRequestFactory.cacheKeyFor(galleryId, page)
+    val overrideUrl = remember(page.localPath, page.thumbUrl, page.imageUrl, dataUsageType) {
+        if (!page.localPath.isNullOrBlank()) null else ChapterPreloadPlanner.resolveTargetUrl(page, dataUsageType)
+    }
+
+    val cacheKey = remember(galleryId, page.index, page.imageUrl, page.localPath, overrideUrl) {
+        ReaderImageRequestFactory.cacheKeyFor(galleryId, page, overrideUrl)
     }
 
     LaunchedEffect(webtoonMode, galleryId, page.index, page.localPath, cacheKey, imageState) {
@@ -136,11 +143,12 @@ fun ZoomableMangaPage(
         }
     }
 
-    val request = remember(context, galleryId, page.index, page.imageUrl, page.localPath, retryNonce) {
+    val request = remember(context, galleryId, page.index, page.imageUrl, page.localPath, overrideUrl, retryNonce) {
         ReaderImageRequestFactory.buildRequest(
             context = context,
             galleryId = galleryId,
             page = page,
+            overrideUrl = overrideUrl,
             bypassMemoryCache = retryNonce > 0
         )
     }
