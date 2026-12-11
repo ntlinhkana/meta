@@ -1,0 +1,125 @@
+package com.maxwai.nclientv3.core.util
+
+import java.util.Locale
+
+object UrlUtils {
+    const val ORIGINAL_HOST: String = "nhentai.net"
+
+    @Volatile
+    var configuredMirror: String = ORIGINAL_HOST
+
+    fun baseHost(): String = configuredMirror.ifBlank { ORIGINAL_HOST }
+
+    fun baseUrl(): String = "https://${baseHost()}/"
+
+    fun apiBaseUrl(): String = "${baseUrl()}api/v2/"
+
+    fun imageHost(): String = "i.${baseHost()}"
+
+    fun thumbHost(): String = "t.${baseHost()}"
+
+    fun normalizeImageHost(url: String?): String {
+        if (url.isNullOrBlank()) return url.orEmpty()
+        var out = url.trim()
+        val host = baseHost()
+        for (i in 1..4) {
+            out = out.replace("://i$i.$host", "://${imageHost()}")
+            out = out.replace("://t$i.$host", "://${thumbHost()}")
+            if (host != ORIGINAL_HOST) {
+                out = out.replace("://i$i.$ORIGINAL_HOST", "://${imageHost()}")
+                out = out.replace("://t$i.$ORIGINAL_HOST", "://${thumbHost()}")
+            }
+        }
+        return out
+    }
+
+    fun normalizeAvatarUrl(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val trimmed = raw.trim()
+        if (trimmed.contains("blank.png", ignoreCase = true)) return null
+        return when {
+            trimmed.startsWith("https://") || trimmed.startsWith("http://") -> normalizeImageHost(trimmed)
+            trimmed.startsWith("//") -> normalizeImageHost("https:$trimmed")
+            trimmed.startsWith("/") -> normalizeImageHost("https://${imageHost()}$trimmed")
+            else -> normalizeImageHost("https://${imageHost()}/$trimmed")
+        }
+    }
+
+    fun resolveV2MediaUrl(path: String?, isFullPage: Boolean): String {
+        if (path.isNullOrBlank()) return ""
+        val trimmed = path.trim()
+        if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
+            return normalizeImageHost(trimmed)
+        }
+        val cleanPath = trimmed.removePrefix("/")
+        val host = if (isFullPage) imageHost() else thumbHost()
+        return "https://$host/$cleanPath"
+    }
+
+    fun unescapeUnicode(raw: String?): String {
+        if (raw.isNullOrEmpty()) return ""
+        val sb = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val c = raw[i]
+            if (c == '\\' && i + 1 < raw.length) {
+                when (val next = raw[i + 1]) {
+                    'u' -> {
+                        if (i + 5 < raw.length) {
+                            val hex = raw.substring(i + 2, i + 6)
+                            val parsed = hex.toIntOrNull(16)
+                            if (parsed != null) {
+                                sb.append(parsed.toChar())
+                                i += 6
+                                continue
+                            }
+                        }
+                        sb.append("\\u")
+                        i += 2
+                    }
+                    'n' -> {
+                        sb.append('\n')
+                        i += 2
+                    }
+                    't' -> {
+                        sb.append('\t')
+                        i += 2
+                    }
+                    else -> {
+                        sb.append(c).append(next)
+                        i += 2
+                    }
+                }
+            } else {
+                sb.append(c)
+                i++
+            }
+        }
+        return sb.toString()
+    }
+
+    fun sanitizeFolderName(title: String, fallbackId: Int): String {
+        val cleaned = title
+            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+            .trim()
+            .trimEnd('.')
+            .take(120)
+        return cleaned.ifBlank { "gallery_$fallbackId" }
+    }
+
+    fun computePageCount(numPages: Int, total: Int, perPage: Int, currentPage: Int): Int {
+        if (numPages > 0) return numPages
+        if (total > 0 && perPage > 0) {
+            return ((total + perPage - 1) / perPage).coerceAtLeast(currentPage.coerceAtLeast(1))
+        }
+        return currentPage.coerceAtLeast(1)
+    }
+
+    fun formatCompactNumber(count: Int): String = when {
+        count >= 1_000_000 -> String.format(Locale.US, "%.1fM", count / 1_000_000f)
+        count >= 100_000 -> String.format(Locale.US, "%dK", count / 1_000)
+        count >= 10_000 -> String.format(Locale.US, "%dk", count / 1_000)
+        count >= 1_000 -> String.format(Locale.US, "%.1fk", count / 1_000f)
+        else -> count.coerceAtLeast(0).toString()
+    }
+}
