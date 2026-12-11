@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -17,7 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,8 +47,10 @@ import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.ui.components.ChangePageSheet
 import com.kana.meta.ui.components.ErgonomicPageSwitcher
 import com.kana.meta.ui.components.FluentCard
+import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.FluentListRowShimmer
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.launch
@@ -113,24 +116,34 @@ fun CommentsScreen(
             }
         )
 
+        if (loading && comments.isNotEmpty()) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp),
+                color = fluent.accent,
+                trackColor = fluent.border
+            )
+        }
+
         when {
             loading && comments.isEmpty() -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = fluent.accent)
-                }
+                FluentListRowShimmer(modifier = Modifier.weight(1f))
             }
             errorMessage != null && comments.isEmpty() -> {
                 FluentEmptyState(
                     title = "Couldn't load comments",
                     subtitle = errorMessage ?: "Check your network connection.",
                     actionLabel = "Retry",
+                    emptyKind = FluentEmptyKind.HOME_OFFLINE,
                     onAction = { loadPage(page) }
                 )
             }
             comments.isEmpty() -> {
                 FluentEmptyState(
                     title = "No comments yet",
-                    subtitle = "This gallery has no comments on nhentai."
+                    subtitle = "This gallery has no comments on nhentai.",
+                    emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY
                 )
             }
             else -> {

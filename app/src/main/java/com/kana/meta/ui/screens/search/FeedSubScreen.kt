@@ -25,9 +25,9 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -59,8 +59,10 @@ import com.kana.meta.ui.components.ChangePageSheet
 import com.kana.meta.ui.components.ErgonomicPageSwitcher
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FluentChip
+import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
+import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -223,6 +225,16 @@ fun FeedSubScreen(
 
             Spacer(Modifier.height(6.dp))
 
+            if (loading && galleries.isNotEmpty()) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.5.dp),
+                    color = fluent.accent,
+                    trackColor = fluent.border
+                )
+            }
+
             PullToRefreshBox(
                 isRefreshing = refreshing,
                 onRefresh = { fetchPage(1, sort, isPull = true) },
@@ -230,15 +242,14 @@ fun FeedSubScreen(
             ) {
                 when {
                     loading && galleries.isEmpty() -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = fluent.accent)
-                        }
+                        FluentGalleryGridShimmer(columns = columns)
                     }
                     errorMessage != null && galleries.isEmpty() -> {
                         FluentEmptyState(
                             title = "Search failed",
                             subtitle = errorMessage ?: "Unable to connect to the site",
                             actionLabel = "Retry",
+                            emptyKind = FluentEmptyKind.HOME_OFFLINE,
                             onAction = { fetchPage(page, sort) }
                         )
                     }
@@ -247,6 +258,7 @@ fun FeedSubScreen(
                             title = "No matching galleries",
                             subtitle = "Try refining your query or removing restrictive tag filters.",
                             actionLabel = "Refine Search",
+                            emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY,
                             onAction = { onRefineSearch(query, sort) }
                         )
                     }

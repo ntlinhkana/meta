@@ -63,6 +63,7 @@ fun FluentGalleryCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     coverModifier: Modifier = Modifier,
+    enableSharedCover: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     showTitles: Boolean = true,
     isAvoided: Boolean = false,
@@ -104,6 +105,7 @@ fun FluentGalleryCard(
     ) {
         Box(
             modifier = coverModifier
+                .metaSharedGalleryCover(gallery.id, enabled = enableSharedCover)
                 .fillMaxWidth()
                 .aspectRatio(100f / 140f)
                 .background(fluent.sunken)

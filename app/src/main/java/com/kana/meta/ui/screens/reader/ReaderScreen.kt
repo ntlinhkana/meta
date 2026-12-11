@@ -7,12 +7,20 @@ import android.content.Intent
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDp
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,6 +29,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +37,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -585,134 +595,185 @@ fun ReaderScreen(
             }
         }
 
-        AnimatedVisibility(
-            visible = hudState.bottomBarVisible && pages.isNotEmpty(),
-            enter = fadeIn(tween(170)) + slideInVertically(tween(190)) { it },
-            exit = fadeOut(tween(150)) + slideOutVertically(tween(160)) { it },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 12.dp)
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = fluent.surfaceElevated.copy(alpha = 0.94f),
-                    border = BorderStroke(1.dp, fluent.borderStrong)
-                ) {
-                    Text(
-                        text = "${currentPageZero + 1} / $totalPages",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = fluent.textPrimary,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
-                    )
-                }
+        if (pages.isNotEmpty() && (hudState.bottomBarVisible || hudState.cornerPillVisible)) {
+            MorphingReaderDock(
+                expanded = hudState.bottomBarVisible,
+                currentPageOneBased = currentPageZero + 1,
+                totalPages = totalPages,
+                isCurrentBookmarked = bookmarkedPage == currentPageZero + 1,
+                useRtl = settings.useRtl && !isListMode,
+                onPreviousPage = { jumpToPageZero(currentPageZero - 1) },
+                onNextPage = { jumpToPageZero(currentPageZero + 1) },
+                onScrubStart = { isScrubbing = true },
+                onPagePreview = { targetOneBased ->
+                    resumeSession?.let { cur ->
+                        resumeSession = ResumeProgressPolicy.evaluateInReaderPageChange(
+                            state = cur,
+                            newPage = targetOneBased,
+                            isUserScrubbing = true
+                        ).nextState
+                    }
+                    jumpToPageZero(targetOneBased - 1)
+                },
+                onScrubEnd = { targetOneBased ->
+                    isScrubbing = false
+                    resumeSession?.let { cur ->
+                        resumeSession = ResumeProgressPolicy.evaluateInReaderPageChange(
+                            state = cur,
+                            newPage = targetOneBased,
+                            isUserScrubbing = true
+                        ).nextState
+                    }
+                },
+                onHideHud = { hudState = hudMachine.onHideButtonClicked() },
+                onRestoreHud = { hudState = hudMachine.onCornerPillTapped() },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            )
+        }
+    }
+}
 
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = fluent.navBarBg.copy(alpha = 0.95f),
-                    border = BorderStroke(1.dp, fluent.navBarStroke),
-                    shadowElevation = 6.dp
-                ) {
-                    Row(
+@Composable
+private fun MorphingReaderDock(
+    expanded: Boolean,
+    currentPageOneBased: Int,
+    totalPages: Int,
+    isCurrentBookmarked: Boolean,
+    useRtl: Boolean,
+    onPreviousPage: () -> Unit,
+    onNextPage: () -> Unit,
+    onScrubStart: () -> Unit,
+    onPagePreview: (Int) -> Unit,
+    onScrubEnd: (Int) -> Unit,
+    onHideHud: () -> Unit,
+    onRestoreHud: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val transition = updateTransition(targetState = expanded, label = "reader_dock_morph")
+    val cornerRadius by transition.animateDp(
+        transitionSpec = { tween(durationMillis = 230, easing = FastOutSlowInEasing) },
+        label = "dockCorner"
+    ) { isExpanded ->
+        if (isExpanded) 20.dp else 24.dp
+    }
+    val surfaceElevation by transition.animateDp(
+        transitionSpec = { tween(durationMillis = 230, easing = FastOutSlowInEasing) },
+        label = "dockElevation"
+    ) { isExpanded ->
+        if (isExpanded) 6.dp else 4.dp
+    }
+
+    Box(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.BottomEnd
+    ) {
+        Surface(
+            modifier = Modifier
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = 0.88f,
+                        stiffness = 420f
+                    )
+                )
+                .then(if (expanded) Modifier.fillMaxWidth() else Modifier),
+            shape = RoundedCornerShape(cornerRadius),
+            color = if (expanded) fluent.navBarBg.copy(alpha = 0.95f) else fluent.surfaceElevated.copy(alpha = 0.90f),
+            border = BorderStroke(1.dp, if (expanded) fluent.navBarStroke else fluent.borderStrong),
+            shadowElevation = surfaceElevation
+        ) {
+            transition.AnimatedContent(
+                transitionSpec = {
+                    fadeIn(tween(120, easing = FastOutSlowInEasing)) togetherWith
+                        fadeOut(tween(100, easing = FastOutSlowInEasing))
+                },
+                contentAlignment = Alignment.CenterEnd
+            ) { isExpanded ->
+                if (isExpanded) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        FluentIconButton(
-                            iconRes = R.drawable.ic_keyboard_arrow_left,
-                            contentDescription = "Previous page",
-                            enabled = currentPageZero > 0,
-                            onClick = { jumpToPageZero(currentPageZero - 1) }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = fluent.surfaceElevated.copy(alpha = 0.92f),
+                            border = BorderStroke(0.75.dp, fluent.border)
+                        ) {
+                            Text(
+                                text = "$currentPageOneBased / $totalPages",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            FluentIconButton(
+                                iconRes = R.drawable.ic_keyboard_arrow_left,
+                                contentDescription = "Previous page",
+                                enabled = currentPageOneBased > 1,
+                                onClick = onPreviousPage
+                            )
+                            FluentReaderScrubber(
+                                currentPageOneBased = currentPageOneBased,
+                                totalPages = totalPages,
+                                useRtl = useRtl,
+                                onScrubStart = onScrubStart,
+                                onPagePreview = onPagePreview,
+                                onScrubEnd = onScrubEnd,
+                                modifier = Modifier.weight(1f)
+                            )
+                            FluentIconButton(
+                                iconRes = R.drawable.ic_keyboard_arrow_right,
+                                contentDescription = "Next page",
+                                enabled = currentPageOneBased < totalPages,
+                                onClick = onNextPage
+                            )
+                            FluentIconButton(
+                                iconRes = R.drawable.ic_meta_eye_off,
+                                contentDescription = "Hide reader HUD",
+                                onClick = onHideHud
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .clickable(onClick = onRestoreHud)
+                            .padding(horizontal = 13.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (isCurrentBookmarked) fluent.accent else fluent.textTertiary)
                         )
-                        FluentReaderScrubber(
-                            currentPageOneBased = currentPageZero + 1,
-                            totalPages = totalPages,
-                            useRtl = settings.useRtl && !isListMode,
-                            onScrubStart = {
-                                isScrubbing = true
-                            },
-                            onPagePreview = { targetOneBased ->
-                                resumeSession?.let { cur ->
-                                    resumeSession = ResumeProgressPolicy.evaluateInReaderPageChange(
-                                        state = cur,
-                                        newPage = targetOneBased,
-                                        isUserScrubbing = true
-                                    ).nextState
-                                }
-                                jumpToPageZero(targetOneBased - 1)
-                            },
-                            onScrubEnd = { targetOneBased ->
-                                isScrubbing = false
-                                resumeSession?.let { cur ->
-                                    resumeSession = ResumeProgressPolicy.evaluateInReaderPageChange(
-                                        state = cur,
-                                        newPage = targetOneBased,
-                                        isUserScrubbing = true
-                                    ).nextState
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
+                        Text(
+                            text = "$currentPageOneBased / $totalPages",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.textPrimary
                         )
-                        FluentIconButton(
-                            iconRes = R.drawable.ic_keyboard_arrow_right,
-                            contentDescription = "Next page",
-                            enabled = currentPageZero < totalPages - 1,
-                            onClick = { jumpToPageZero(currentPageZero + 1) }
-                        )
-                        FluentIconButton(
-                            iconRes = R.drawable.ic_meta_eye_off,
-                            contentDescription = "Hide reader HUD",
-                            onClick = { hudState = hudMachine.onHideButtonClicked() }
+                        Icon(
+                            painter = painterResource(R.drawable.ic_meta_eye),
+                            contentDescription = "Show HUD",
+                            tint = fluent.accent,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
-                }
-            }
-        }
-
-        AnimatedVisibility(
-            visible = hudState.cornerPillVisible && pages.isNotEmpty(),
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(130)),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 14.dp, bottom = 14.dp)
-        ) {
-            Surface(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable { hudState = hudMachine.onCornerPillTapped() },
-                shape = RoundedCornerShape(16.dp),
-                color = fluent.surfaceElevated.copy(alpha = 0.88f),
-                border = BorderStroke(1.dp, fluent.borderStrong),
-                shadowElevation = 4.dp
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "• ${currentPageZero + 1} / $totalPages",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = fluent.textPrimary
-                    )
-                    Icon(
-                        painter = painterResource(R.drawable.ic_meta_eye),
-                        contentDescription = "Show HUD",
-                        tint = fluent.accent,
-                        modifier = Modifier.size(15.dp)
-                    )
                 }
             }
         }

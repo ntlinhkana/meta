@@ -49,8 +49,10 @@ import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.ConfirmActionSheet
+import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
+import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentTopBar
@@ -171,9 +173,7 @@ fun HistoryScreen(
             val displayed = if (mode == HistoryViewMode.READING) readingItems else randomSummaries
             when {
                 mode == HistoryViewMode.READING && loading -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = fluent.accent)
-                    }
+                    FluentGalleryGridShimmer(columns = columns)
                 }
                 displayed.isEmpty() -> {
                     FluentEmptyState(
@@ -182,7 +182,8 @@ fun HistoryScreen(
                             "Galleries you open in the reader are logged here automatically."
                         } else {
                             "Galleries rolled from the Random button or Shuffle FAB appear here separately."
-                        }
+                        },
+                        emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY
                     )
                 }
                 else -> {

@@ -5,6 +5,14 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -92,8 +100,11 @@ import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
+import com.kana.meta.ui.components.AnimatedFavoriteHeartButton
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FluentCard
+import com.kana.meta.ui.components.FluentDetailSkeleton
+import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
@@ -103,6 +114,7 @@ import com.kana.meta.ui.components.RangeDownloadSheet
 import com.kana.meta.ui.components.ReadingStatusSheet
 import com.kana.meta.ui.components.ResumeOrJumpSheet
 import com.kana.meta.ui.components.VectorLanguageFlag
+import com.kana.meta.ui.components.metaSharedGalleryCover
 import com.kana.meta.ui.components.monetGradientBrush
 import com.kana.meta.ui.components.tactilePressScale
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -288,10 +300,8 @@ fun GalleryDetailScreen(
                             }
                         }
                     }
-                    FluentIconButton(
-                        iconRes = if (isFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border,
-                        contentDescription = if (isFavorite) "Remove favorite" else "Add favorite",
-                        tint = if (isFavorite) fluent.danger else fluent.textPrimary,
+                    AnimatedFavoriteHeartButton(
+                        isFavorite = isFavorite,
                         onClick = { toggleFavorite() }
                     )
                 }
@@ -299,33 +309,48 @@ fun GalleryDetailScreen(
 
             when {
                 loading && currentDetail == null -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = fluent.accent)
-                    }
+                    FluentDetailSkeleton(modifier = Modifier.weight(1f))
                 }
                 errorMessage != null && currentDetail == null -> {
                     FluentEmptyState(
                         title = "Couldn't load gallery",
                         subtitle = errorMessage ?: "Check your connection and retry.",
                         actionLabel = "Retry",
+                        emptyKind = FluentEmptyKind.HOME_OFFLINE,
                         onAction = {
                             viewModel.loadGallery(uiState.activeId, uiState.activeLocalPath, uiState.forceOnline)
                         }
                     )
                 }
                 currentDetail != null -> {
+                    AnimatedContent(
+                        targetState = currentDetail,
+                        contentKey = { it.id },
+                        transitionSpec = {
+                            if (isRandomSession) {
+                                (fadeIn(tween(160, easing = FastOutSlowInEasing)) +
+                                    slideInHorizontally(tween(170, easing = FastOutSlowInEasing)) { it / 8 }) togetherWith
+                                    (fadeOut(tween(120, easing = FastOutSlowInEasing)) +
+                                        slideOutHorizontally(tween(140, easing = FastOutSlowInEasing)) { -it / 8 })
+                            } else {
+                                fadeIn(tween(120)) togetherWith fadeOut(tween(100))
+                            }
+                        },
+                        label = "galleryDetailSwap",
+                        modifier = Modifier.weight(1f)
+                    ) { shownDetail ->
                     val previewCols = settings.detailPreviewColumns.coerceIn(1, 4)
-                    val creator = remember(currentDetail.tags) {
-                        GalleryTagClassifier.resolveCreator(currentDetail.tags)
+                    val creator = remember(shownDetail.tags) {
+                        GalleryTagClassifier.resolveCreator(shownDetail.tags)
                     }
-                    val displayTitle = remember(currentDetail, settings.titleType) {
-                        currentDetail.displayTitle(settings.titleType)
+                    val displayTitle = remember(shownDetail, settings.titleType) {
+                        shownDetail.displayTitle(settings.titleType)
                     }
 
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(previewCols),
                         state = gridState,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
                             start = 12.dp,
                             end = 12.dp,
@@ -337,12 +362,13 @@ fun GalleryDetailScreen(
                     ) {
                         item(span = { GridItemSpan(maxLineSpan) }, key = "hero_card", contentType = "hero") {
                             HeroDetailCard(
-                                detail = currentDetail,
+                                detail = shownDetail,
                                 displayTitle = displayTitle,
                                 creator = creator,
                                 currentStatus = currentStatus,
+                                enableSharedCover = !isRandomSession,
                                 onCoverClick = {
-                                    openReaderSafely(currentDetail.id, resumePage, currentDetail.localFolderPath, false)
+                                    openReaderSafely(shownDetail.id, resumePage, shownDetail.localFolderPath, false)
                                 },
                                 onCopyTitle = {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -351,13 +377,13 @@ fun GalleryDetailScreen(
                                 },
                                 onCopyId = {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("Gallery ID", currentDetail.id.toString()))
-                                    Toast.makeText(context, "Copied #${currentDetail.id}", Toast.LENGTH_SHORT).show()
+                                    cm.setPrimaryClip(ClipData.newPlainText("Gallery ID", shownDetail.id.toString()))
+                                    Toast.makeText(context, "Copied #${shownDetail.id}", Toast.LENGTH_SHORT).show()
                                 },
                                 onOpenStatusSheet = { showStatusSheet = true },
-                                onGoOnline = if (currentDetail.isLocal && currentDetail.id > 0) {
+                                onGoOnline = if (shownDetail.isLocal && shownDetail.id > 0) {
                                     {
-                                        viewModel.loadGallery(currentDetail.id, localPath = null, onlineOverride = true)
+                                        viewModel.loadGallery(shownDetail.id, localPath = null, onlineOverride = true)
                                     }
                                 } else null
                             )
@@ -366,12 +392,12 @@ fun GalleryDetailScreen(
                         item(span = { GridItemSpan(maxLineSpan) }, key = "read_cta_row", contentType = "read_cta") {
                             ReadResumeCtaRow(
                                 resumePage = resumePage,
-                                totalPages = currentDetail.pageCount.coerceAtLeast(currentDetail.pages.size),
+                                totalPages = shownDetail.pageCount.coerceAtLeast(shownDetail.pages.size),
                                 onResumeOrStart = {
-                                    openReaderSafely(currentDetail.id, resumePage, currentDetail.localFolderPath, false)
+                                    openReaderSafely(shownDetail.id, resumePage, shownDetail.localFolderPath, false)
                                 },
                                 onStartFromPageOne = {
-                                    openReaderSafely(currentDetail.id, 1, currentDetail.localFolderPath, true)
+                                    openReaderSafely(shownDetail.id, 1, shownDetail.localFolderPath, true)
                                 }
                             )
                         }
@@ -383,15 +409,15 @@ fun GalleryDetailScreen(
                                 commentCount = commentCount,
                                 hasStatus = currentStatus != null,
                                 onRead = {
-                                    openReaderSafely(currentDetail.id, resumePage, currentDetail.localFolderPath, false)
+                                    openReaderSafely(shownDetail.id, resumePage, shownDetail.localFolderPath, false)
                                 },
                                 onDownloadClick = { handleDownloadTileClick() },
                                 onDownloadLongClick = { showRangeSheet = true },
                                 onComments = {
-                                    onOpenComments(currentDetail.id, displayTitle)
+                                    onOpenComments(shownDetail.id, displayTitle)
                                 },
                                 onShare = {
-                                    val url = "${UrlUtils.baseUrl()}g/${currentDetail.id}/"
+                                    val url = "${UrlUtils.baseUrl()}g/${shownDetail.id}/"
                                     val send = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
                                         putExtra(Intent.EXTRA_SUBJECT, displayTitle)
@@ -403,10 +429,10 @@ fun GalleryDetailScreen(
                             )
                         }
 
-                        if (!currentDetail.tags.isEmpty()) {
+                        if (!shownDetail.tags.isEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }, key = "tags_card", contentType = "tags") {
                                 GalleryTagsSection(
-                                    detail = currentDetail,
+                                    detail = shownDetail,
                                     onTagClick = { tag ->
                                         val q = tag.toQueryTag()
                                         onOpenTagSearch(q, tag.name)
@@ -424,7 +450,7 @@ fun GalleryDetailScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "Pages (${currentDetail.pages.size})",
+                                    text = "Pages (${shownDetail.pages.size})",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = fluent.textPrimary
                                 )
@@ -451,15 +477,15 @@ fun GalleryDetailScreen(
                             }
                         }
 
-                        items(currentDetail.pages, key = { "page_${it.index}" }, contentType = { "page_thumb" }) { pageItem ->
+                        items(shownDetail.pages, key = { "page_${it.index}" }, contentType = { "page_thumb" }) { pageItem ->
                             PagePreviewThumb(
-                                galleryId = currentDetail.id,
+                                galleryId = shownDetail.id,
                                 page = pageItem,
                                 onClick = {
                                     if (ResumeProgressPolicy.shouldPromptBeforeOpeningPage(resumePage, pageItem.index)) {
                                         pendingJumpPage = pageItem.index
                                     } else {
-                                        openReaderSafely(currentDetail.id, pageItem.index, currentDetail.localFolderPath, false)
+                                        openReaderSafely(shownDetail.id, pageItem.index, shownDetail.localFolderPath, false)
                                     }
                                 }
                             )
@@ -483,7 +509,7 @@ fun GalleryDetailScreen(
                                             style = MaterialTheme.typography.titleMedium,
                                             color = fluent.textPrimary
                                         )
-                                        TextButton(onClick = { onOpenRelated(currentDetail.id, displayTitle) }) {
+                                        TextButton(onClick = { onOpenRelated(shownDetail.id, displayTitle) }) {
                                             Text("More Gallery")
                                         }
                                     }
@@ -492,6 +518,7 @@ fun GalleryDetailScreen(
                                             FluentGalleryCard(
                                                 gallery = rel,
                                                 showTitles = true,
+                                                enableSharedCover = false,
                                                 onClick = { onOpenGallery(rel) },
                                                 modifier = Modifier.width(148.dp)
                                             )
@@ -500,6 +527,7 @@ fun GalleryDetailScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -707,6 +735,7 @@ private fun HeroDetailCard(
     displayTitle: String,
     creator: String,
     currentStatus: ReadingStatus?,
+    enableSharedCover: Boolean,
     onCoverClick: () -> Unit,
     onCopyTitle: () -> Unit,
     onCopyId: () -> Unit,
@@ -715,17 +744,8 @@ private fun HeroDetailCard(
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
-    val coverModel = remember(detail.coverUrl, detail.thumbnailUrl, detail.isLocal) {
-        val raw = detail.coverUrl.ifBlank { detail.thumbnailUrl }
-        if (detail.isLocal && !raw.startsWith("http")) File(raw) else raw
-    }
-
-    val coverRequest = remember(context, coverModel) {
-        ImageRequest.Builder(context)
-            .data(coverModel)
-            .size(480, 672)
-            .precision(Precision.INEXACT)
-            .build()
+    val coverRequest = remember(context, detail.thumbnailUrl, detail.coverUrl) {
+        CoverImageRequestFactory.build(context, detail.thumbnailUrl.ifBlank { detail.coverUrl })
     }
 
     FluentCard {
@@ -735,6 +755,7 @@ private fun HeroDetailCard(
         ) {
             Box(
                 modifier = Modifier
+                    .metaSharedGalleryCover(detail.id, enabled = enableSharedCover)
                     .width(122.dp)
                     .aspectRatio(100f / 140f)
                     .clip(RoundedCornerShape(12.dp))

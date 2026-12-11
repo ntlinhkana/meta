@@ -49,8 +49,10 @@ import com.kana.meta.ui.components.ChangePageSheet
 import com.kana.meta.ui.components.ErgonomicPageSwitcher
 import com.kana.meta.ui.components.FavoriteSyncSheet
 import com.kana.meta.ui.components.FluentCard
+import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
+import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineSearchBar
@@ -216,9 +218,15 @@ fun FavoriteTab(
 
         when {
             state.loading && state.galleries.isEmpty() -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = fluent.accent)
-                }
+                FluentGalleryGridShimmer(
+                    columns = columns,
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = 4.dp,
+                        bottom = rememberMainShellBottomPadding(extra = 8.dp)
+                    )
+                )
             }
             state.galleries.isEmpty() -> {
                 FluentEmptyState(
@@ -228,6 +236,7 @@ fun FavoriteTab(
                     } else {
                         "Tap the heart icon on any gallery, or sync your nhentai account favorites."
                     },
+                    emptyKind = FluentEmptyKind.FAVORITES,
                     actionLabel = if (account.canSyncFavorites && state.query.isBlank()) "Sync Account Favorites" else null,
                     onAction = if (account.canSyncFavorites && state.query.isBlank()) {
                         { viewModel.triggerFavoriteTwoWaySync() }

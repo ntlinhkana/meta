@@ -2,6 +2,7 @@ package com.kana.meta.ui.screens.shell
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -14,6 +15,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,10 +25,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -38,6 +42,7 @@ import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FluentBottomNavBar
 import com.kana.meta.ui.components.MainShellTab
+import com.kana.meta.ui.components.RandomWaveOverlay
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
 
@@ -62,6 +67,7 @@ fun MainShellScreen(
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
+    val density = LocalDensity.current
     val activeTab by viewModel.activeTab.collectAsState()
     val downloadedState by viewModel.downloadedState.collectAsState()
     val searchFabVisible by viewModel.searchFabVisible.collectAsState()
@@ -71,8 +77,13 @@ fun MainShellScreen(
     var favSearchOpen by rememberSaveable { mutableStateOf(false) }
     var downSearchOpen by rememberSaveable { mutableStateOf(false) }
     var settingsSearchOpen by rememberSaveable { mutableStateOf(false) }
+    var previousTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
+    var lastSelectedTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
+    var randomButtonCenter by remember { mutableStateOf(Offset.Zero) }
+    var randomWaveNonce by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
+        viewModel.container.randomGalleryPool.warmUp()
         val restored = MainShellTab.entries.firstOrNull { it.name == savedTabName }
         if (restored != null && restored != activeTab) {
             viewModel.selectTab(restored)
@@ -81,6 +92,10 @@ fun MainShellScreen(
 
     LaunchedEffect(activeTab) {
         savedTabName = activeTab.name
+        if (activeTab.ordinal != lastSelectedTabIndex) {
+            previousTabIndex = lastSelectedTabIndex
+            lastSelectedTabIndex = activeTab.ordinal
+        }
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -124,18 +139,34 @@ fun MainShellScreen(
             .fillMaxSize()
             .background(fluent.canvas)
     ) {
+        val slideDistancePx = with(density) { 28.dp.toPx() }
+        val moveDirection = if (activeTab.ordinal >= previousTabIndex) 1f else -1f
         MainShellTab.entries.forEach { tab ->
             if (mountedTabs[tab] == true) {
                 val isSelected = activeTab == tab
                 val tabAlphaState = animateFloatAsState(
                     targetValue = if (isSelected) 1f else 0f,
-                    animationSpec = tween(durationMillis = 120),
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
                     label = "tabAlpha_${tab.name}"
+                )
+                val targetTranslation = when {
+                    isSelected -> 0f
+                    tab.ordinal == previousTabIndex -> -moveDirection * slideDistancePx
+                    tab.ordinal < activeTab.ordinal -> -slideDistancePx
+                    else -> slideDistancePx
+                }
+                val tabSlideState = animateFloatAsState(
+                    targetValue = targetTranslation,
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                    label = "tabSlide_${tab.name}"
                 )
                 val baseModifier = Modifier
                     .fillMaxSize()
                     .zIndex(if (isSelected) 1f else 0f)
-                    .graphicsLayer { alpha = tabAlphaState.value }
+                    .graphicsLayer {
+                        alpha = tabAlphaState.value
+                        translationX = tabSlideState.value
+                    }
                     .focusProperties { canFocus = isSelected }
                 val gatedModifier = if (isSelected) {
                     baseModifier
@@ -214,10 +245,24 @@ fun MainShellScreen(
         FluentBottomNavBar(
             activeTab = activeTab,
             onSelectTab = { viewModel.selectTab(it) },
-            onRandomClick = onOpenRandomGallery,
+            onRandomClick = {
+                viewModel.container.randomGalleryPool.warmUp()
+                randomWaveNonce++
+            },
+            onRandomButtonCenterChanged = { randomButtonCenter = it },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .zIndex(3f)
+        )
+
+        RandomWaveOverlay(
+            triggerNonce = randomWaveNonce,
+            originOffset = randomButtonCenter,
+            onWavePeak = { onOpenRandomGallery() },
+            onWaveDone = { randomWaveNonce = 0 },
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(10f)
         )
     }
 }

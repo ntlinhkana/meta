@@ -46,8 +46,10 @@ import com.kana.meta.core.model.SortType
 import com.kana.meta.ui.components.ChangePageSheet
 import com.kana.meta.ui.components.ErgonomicPageSwitcher
 import com.kana.meta.ui.components.FluentChip
+import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
+import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -158,15 +160,22 @@ fun HomeTab(
         ) {
             when {
                 state.loading && state.galleries.isEmpty() -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = fluent.accent)
-                    }
+                    FluentGalleryGridShimmer(
+                        columns = columns,
+                        contentPadding = PaddingValues(
+                            start = 12.dp,
+                            end = 12.dp,
+                            top = 4.dp,
+                            bottom = rememberMainShellBottomPadding(extra = 8.dp)
+                        )
+                    )
                 }
                 state.errorMessage != null && state.galleries.isEmpty() -> {
                     FluentEmptyState(
                         title = "Unable to load feed",
                         subtitle = state.errorMessage ?: "Check your connection or Cloudflare status.",
                         actionLabel = "Retry",
+                        emptyKind = FluentEmptyKind.HOME_OFFLINE,
                         onAction = { viewModel.loadHome(page = state.page, forceNetwork = true) }
                     )
                 }
@@ -175,6 +184,7 @@ fun HomeTab(
                         title = "No galleries found",
                         subtitle = "Adjust your language or tag filters in Settings to see more results.",
                         actionLabel = "Refresh",
+                        emptyKind = FluentEmptyKind.HOME_OFFLINE,
                         onAction = { viewModel.loadHome(page = 1, forceNetwork = true) }
                     )
                 }

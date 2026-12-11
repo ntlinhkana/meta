@@ -45,12 +45,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,7 +87,8 @@ fun FluentBottomNavBar(
     activeTab: MainShellTab,
     onSelectTab: (MainShellTab) -> Unit,
     onRandomClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRandomButtonCenterChanged: ((Offset) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val randomInteraction = remember { MutableInteractionSource() }
@@ -197,6 +201,17 @@ fun FluentBottomNavBar(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .size(52.dp)
+                .onGloballyPositioned { coords ->
+                    if (onRandomButtonCenterChanged != null) {
+                        val pos = coords.positionInRoot()
+                        onRandomButtonCenterChanged(
+                            Offset(
+                                x = pos.x + coords.size.width / 2f,
+                                y = pos.y + coords.size.height / 2f
+                            )
+                        )
+                    }
+                }
                 .tactilePressScale(randomInteraction, 0.91f)
                 .shadow(elevation = 10.dp, shape = CircleShape, clip = false)
                 .clip(CircleShape)

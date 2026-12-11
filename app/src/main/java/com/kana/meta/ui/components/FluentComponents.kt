@@ -468,7 +468,8 @@ fun FluentEmptyState(
     subtitle: String,
     modifier: Modifier = Modifier,
     actionLabel: String? = null,
-    onAction: (() -> Unit)? = null
+    onAction: (() -> Unit)? = null,
+    emptyKind: FluentEmptyKind? = null
 ) {
     val fluent = LocalFluentColors.current
     Column(
@@ -478,10 +479,14 @@ fun FluentEmptyState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        MonetLottieAnimation(
-            rawRes = R.raw.lottie_empty_state,
-            modifier = Modifier.size(132.dp)
-        )
+        if (emptyKind != null) {
+            BespokeEmptyEmblem(kind = emptyKind)
+        } else {
+            MonetLottieAnimation(
+                rawRes = R.raw.lottie_empty_state,
+                modifier = Modifier.size(132.dp)
+            )
+        }
         Spacer(Modifier.height(10.dp))
         Text(
             text = title,

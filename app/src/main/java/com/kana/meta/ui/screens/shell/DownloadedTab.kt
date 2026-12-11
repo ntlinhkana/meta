@@ -58,8 +58,10 @@ import com.kana.meta.core.model.DownloadStatus
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.ui.components.ConfirmActionSheet
+import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
+import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineSearchBar
@@ -201,15 +203,22 @@ fun DownloadedTab(
 
         when {
             state.loading && state.items.isEmpty() && activeDownloads.isEmpty() -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = fluent.accent)
-                }
+                FluentGalleryGridShimmer(
+                    columns = columns,
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = 4.dp,
+                        bottom = rememberMainShellBottomPadding(extra = 8.dp)
+                    )
+                )
             }
             state.items.isEmpty() && activeDownloads.isEmpty() -> {
                 FluentEmptyState(
                     title = "No downloaded galleries",
                     subtitle = "Downloaded galleries and copied legacy NClientV3/Download folders appear here automatically.",
                     actionLabel = "Rescan Storage",
+                    emptyKind = FluentEmptyKind.DOWNLOADED,
                     onAction = { viewModel.loadDownloaded(forceRescan = true) }
                 )
             }

@@ -71,10 +71,12 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FluentChip
+import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineSearchBar
+import com.kana.meta.ui.components.FluentListRowShimmer
 import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -631,9 +633,7 @@ private fun TagScopeGridPage(
 
     when {
         chunkState.loading && tags.isEmpty() -> {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = fluent.accent)
-            }
+            FluentListRowShimmer(rowCount = 8)
         }
         tags.isEmpty() -> {
             FluentEmptyState(
@@ -642,7 +642,8 @@ private fun TagScopeGridPage(
                     "Swipe to another category tab to include or avoid tags."
                 } else {
                     "Try lowering the minimum count threshold or clearing the search filter."
-                }
+                },
+                emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY
             )
         }
         else -> {

@@ -37,8 +37,10 @@ import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.sync.RelatedGalleryPager
+import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
+import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -153,22 +155,22 @@ fun RelatedGalleriesScreen(
 
         when {
             loading && items.isEmpty() -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = fluent.accent)
-                }
+                FluentGalleryGridShimmer(columns = columns, modifier = Modifier.weight(1f))
             }
             errorMessage != null && items.isEmpty() -> {
                 FluentEmptyState(
                     title = "Unable to load related galleries",
                     subtitle = errorMessage ?: "Try again later.",
                     actionLabel = "Retry",
+                    emptyKind = FluentEmptyKind.HOME_OFFLINE,
                     onAction = { loadMore(initial = true) }
                 )
             }
             items.isEmpty() -> {
                 FluentEmptyState(
                     title = "No related galleries",
-                    subtitle = "No matching tags or related recommendations were found."
+                    subtitle = "No matching tags or related recommendations were found.",
+                    emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY
                 )
             }
             else -> {
