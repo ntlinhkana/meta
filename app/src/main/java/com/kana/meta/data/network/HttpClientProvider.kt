@@ -13,7 +13,12 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.franmontiel.persistentcookiejar.PersistentCookieJar
 import com.franmontiel.persistentcookiejar.cache.SetCookieCache
 import com.franmontiel.persistentcookiejar.persistence.SharedPrefsCookiePersistor
+import com.kana.meta.core.model.AuthSessionPayload
+import com.kana.meta.core.policy.ApiErrorParser
+import com.kana.meta.core.policy.AuthRefreshCoordinator
+import com.kana.meta.core.policy.AuthRefreshOutcome
 import com.kana.meta.core.policy.HostSecurityPolicy
+import com.kana.meta.core.policy.RefreshHttpResult
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.cache.NoOpDiskOnlyDecoder
@@ -26,10 +31,15 @@ import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.Path.Companion.toOkioPath
+import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class HostFilteredCookieJar(
@@ -89,7 +99,8 @@ class HttpClientProvider(
     private val appContext: Context,
     private val authStore: MetaAuthStore,
     private val challengeBridge: CloudflareChallengeBridge,
-    private val onSessionRejected: () -> Unit
+    private val onSessionRejected: () -> Unit,
+    private val onSessionRefreshed: (AuthSessionPayload) -> Unit = {}
 ) {
     val userAgent: String = runCatching {
         WebSettings.getDefaultUserAgent(appContext)
@@ -104,9 +115,31 @@ class HttpClientProvider(
         )
     )
 
+    private val sharedApiConnectionPool: ConnectionPool = ConnectionPool(12, 5, TimeUnit.MINUTES)
+    private val refreshCoordinator: AuthRefreshCoordinator = AuthRefreshCoordinator()
+
+    val authRefreshClient: OkHttpClient = buildAuthRefreshClient()
     val apiClient: OkHttpClient = buildApiClient()
     val imageClient: OkHttpClient = buildImageClient()
     val imageLoader: ImageLoader = buildCoilImageLoader()
+
+    private fun buildAuthRefreshClient(): OkHttpClient {
+        return OkHttpClient.Builder()
+            .connectionPool(sharedApiConnectionPool)
+            .cookieJar(cookieJar)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .pingInterval(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .addInterceptor { chain ->
+                val req = chain.request().newBuilder()
+                    .header("User-Agent", userAgent)
+                    .build()
+                chain.proceed(req)
+            }
+            .build()
+    }
 
     private fun buildApiClient(): OkHttpClient {
         val dispatcher = Dispatcher().apply {
@@ -115,9 +148,14 @@ class HttpClientProvider(
         }
         return OkHttpClient.Builder()
             .dispatcher(dispatcher)
+            .connectionPool(sharedApiConnectionPool)
             .cookieJar(cookieJar)
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .pingInterval(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .addInterceptor(IdempotentGetRetryInterceptor())
             .addInterceptor(UserAgentAndCloudflareInterceptor())
             .addInterceptor(AuthHeaderInterceptor())
             .build()
@@ -192,15 +230,75 @@ class HttpClientProvider(
         }
     }
 
+    private fun executeBlockingRefresh(refreshToken: String): RefreshHttpResult {
+        val payload = JSONObject().put("refresh_token", refreshToken)
+        val req = Request.Builder()
+            .url("${UrlUtils.apiBaseUrl()}auth/refresh")
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        return try {
+            authRefreshClient.newCall(req).execute().use { resp ->
+                val body = resp.body.string()
+                when (resp.code) {
+                    in 200..299 -> {
+                        val session = NhentaiApi.parseAuthSessionPayload(JSONObject(body))
+                        if (session != null) {
+                            RefreshHttpResult.Success(session)
+                        } else {
+                            RefreshHttpResult.TransientError("Malformed refresh response")
+                        }
+                    }
+                    401 -> {
+                        val err = ApiErrorParser.parseHttpError(
+                            statusCode = 401,
+                            contentType = resp.header("Content-Type"),
+                            cfMitigatedHeader = resp.header("cf-mitigated"),
+                            retryAfterHeader = resp.header("Retry-After"),
+                            body = body
+                        )
+                        RefreshHttpResult.Unauthorized(err.userMessage)
+                    }
+                    else -> RefreshHttpResult.TransientError("Refresh returned HTTP ${resp.code}")
+                }
+            }
+        } catch (e: Exception) {
+            RefreshHttpResult.TransientError(e.message ?: "Refresh network error")
+        }
+    }
+
+    private inner class IdempotentGetRetryInterceptor : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): Response {
+            val req = chain.request()
+            if (!req.method.equals("GET", ignoreCase = true)) {
+                return chain.proceed(req)
+            }
+            return try {
+                chain.proceed(req)
+            } catch (first: IOException) {
+                if (chain.call().isCanceled()) throw first
+                chain.proceed(req)
+            }
+        }
+    }
+
     private inner class UserAgentAndCloudflareInterceptor : Interceptor {
         override fun intercept(chain: Interceptor.Chain): Response {
             val req = chain.request().newBuilder()
                 .header("User-Agent", userAgent)
                 .build()
             val response = chain.proceed(req)
-            val isApiV2 = req.url.encodedPath.startsWith("/api/v2/")
-            val needsCfChallenge = HostSecurityPolicy.isSiteHost(req.url.host) &&
-                (response.code == 503 || (!isApiV2 && response.code == 403))
+            if (!HostSecurityPolicy.isSiteHost(req.url.host)) return response
+            val preview = if (response.code == 403 || response.code == 503) {
+                runCatching { response.peekBody(4096).string() }.getOrDefault("")
+            } else {
+                ""
+            }
+            val needsCfChallenge = ApiErrorParser.isCloudflareManagedChallenge(
+                statusCode = response.code,
+                contentType = response.header("Content-Type"),
+                cfMitigatedHeader = response.header("cf-mitigated"),
+                bodyPreview = preview
+            )
             if (!needsCfChallenge) return response
 
             val targetUrl = req.url.toString()
@@ -222,22 +320,56 @@ class HttpClientProvider(
             if (!HostSecurityPolicy.isSiteHost(orig.url.host) || !orig.url.encodedPath.startsWith("/api/v2/")) {
                 return chain.proceed(orig)
             }
-            val authHeader = authStore.getAuthorizationHeader()
-            val req = if (authHeader != null && orig.header("Authorization") == null) {
+            val explicitAuth = orig.header("Authorization")
+            val authHeader = explicitAuth ?: authStore.getAuthorizationHeader()
+            val req = if (authHeader != null && explicitAuth == null) {
                 orig.newBuilder().header("Authorization", authHeader).build()
             } else {
                 orig
             }
             val response = chain.proceed(req)
-            if (authHeader != null && (response.code == 401 || response.code == 403)) {
-                if (authHeader.startsWith("User ")) {
-                    MetaLog.w("Upstream rejected JWT (${response.code}); clearing expired session")
-                    onSessionRejected()
-                } else if (authHeader.startsWith("Key ")) {
+            if (response.code != 401 || authHeader == null) {
+                return response
+            }
+            if (authHeader.startsWith("Key ")) {
+                if (explicitAuth == null) {
                     authStore.setApiKeyValid(false)
                 }
+                return response
             }
-            return response
+            if (!authHeader.startsWith("User ")) {
+                return response
+            }
+            val failedToken = authHeader.removePrefix("User ").trim()
+            val outcome = refreshCoordinator.refreshIfNeeded(
+                failedAccessToken = failedToken,
+                currentAccessTokenProvider = { authStore.getUserToken() },
+                currentRefreshTokenProvider = { authStore.getRefreshToken() },
+                performRefreshCall = { refreshToken -> executeBlockingRefresh(refreshToken) },
+                onSessionRefreshed = { session ->
+                    authStore.saveUserSession(
+                        accessToken = session.accessToken,
+                        refreshToken = session.refreshToken
+                    )
+                    onSessionRefreshed(session)
+                },
+                onSessionExpired = {
+                    MetaLog.w("Refresh failed or unavailable after 401; clearing session")
+                    onSessionRejected()
+                }
+            )
+            val replayToken = when (outcome) {
+                is AuthRefreshOutcome.ReusedFreshToken -> outcome.accessToken
+                is AuthRefreshOutcome.Refreshed -> outcome.session.accessToken
+                is AuthRefreshOutcome.SessionExpired,
+                is AuthRefreshOutcome.TransientFailure -> null
+            } ?: return response
+
+            response.close()
+            val retryReq = orig.newBuilder()
+                .header("Authorization", "User $replayToken")
+                .build()
+            return chain.proceed(retryReq)
         }
     }
 }

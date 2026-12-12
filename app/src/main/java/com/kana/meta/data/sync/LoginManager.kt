@@ -2,6 +2,7 @@ package com.kana.meta.data.sync
 
 import android.os.SystemClock
 import android.util.Base64
+import com.kana.meta.core.model.AuthSessionPayload
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.data.db.MetaDatabase
 import com.kana.meta.data.network.AccountIdentity
@@ -75,7 +76,7 @@ class LoginManager(
         lastFetchAttemptMs = now
         scope.launch {
             try {
-                val id = runCatching { api.scrapeSignedInIdentity() }.getOrNull()
+                val id = runCatching { api.fetchSignedInIdentity() }.getOrNull()
                 if (id != null) {
                     _accountState.value = _accountState.value.copy(
                         isSignedIn = true,
@@ -122,6 +123,20 @@ class LoginManager(
             isSignedIn = false,
             hasValidApiKey = authStore.hasValidApiKey(),
             identity = null
+        )
+    }
+
+    fun onSessionRefreshedFromInterceptor(session: AuthSessionPayload) {
+        val user = session.user
+        _accountState.value = _accountState.value.copy(
+            isSignedIn = true,
+            hasValidApiKey = authStore.hasValidApiKey(),
+            identity = AccountIdentity(
+                username = user.username,
+                id = user.id,
+                slug = user.slug.ifBlank { user.username },
+                avatarUrl = user.avatarUrl
+            )
         )
     }
 

@@ -1,11 +1,18 @@
 package com.kana.meta.data.network
 
+import com.kana.meta.core.model.ActiveSessionItem
+import com.kana.meta.core.model.AuthSessionPayload
+import com.kana.meta.core.model.AuthUserInfo
+import com.kana.meta.core.model.CaptchaInfo
 import com.kana.meta.core.model.CommentItem
 import com.kana.meta.core.model.FeedPage
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
+import com.kana.meta.core.model.MetaApiError
+import com.kana.meta.core.model.MetaApiException
 import com.kana.meta.core.model.Page
+import com.kana.meta.core.model.PowChallenge
 import com.kana.meta.core.model.Ranges
 import com.kana.meta.core.model.RecentCommentItem
 import com.kana.meta.core.model.RecentFavoriteItem
@@ -18,9 +25,9 @@ import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.model.UserProfileData
+import com.kana.meta.core.policy.ApiErrorParser
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.UrlUtils
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -34,7 +41,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
-import org.jsoup.Jsoup
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -55,7 +61,8 @@ data class AccountIdentity(
 
 class NhentaiApi(
     private val client: OkHttpClient,
-    private val tagResolver: (suspend (Collection<Int>) -> Map<Int, Tag>)? = null
+    private val tagResolver: (suspend (Collection<Int>) -> Map<Int, Tag>)? = null,
+    private val authClient: OkHttpClient = client
 ) {
     suspend fun fetchHomeFeed(
         page: Int,
@@ -147,10 +154,10 @@ class NhentaiApi(
             .build()
         val req = Request.Builder().url(url).get().build()
         return executeCall(req).use { resp ->
+            val body = resp.body.string()
             if (!resp.isSuccessful) {
-                throw HttpStatusException(resp.code, "Favorites page $page failed with ${resp.code}", resp.header("Retry-After"))
+                throw buildApiException(resp, body)
             }
-            val body = resp.body?.string().orEmpty()
             val root = JSONObject(body)
             val resultArr = root.optJSONArray("result") ?: JSONArray()
             val items = ArrayList<JSONObject>(resultArr.length())
@@ -168,13 +175,169 @@ class NhentaiApi(
     }
 
     suspend fun validateApiKey(candidateKey: String): Boolean {
-        val url = "${UrlUtils.apiBaseUrl()}favorites?page=1"
+        val url = "${UrlUtils.apiBaseUrl()}user"
         val req = Request.Builder()
             .url(url)
             .header("Authorization", "Key ${candidateKey.trim()}")
             .get()
             .build()
         return executeCall(req).use { it.isSuccessful }
+    }
+
+    suspend fun fetchCaptchaInfo(): CaptchaInfo {
+        val body = executeStringGet("${UrlUtils.apiBaseUrl()}captcha")
+        val obj = JSONObject(body)
+        return CaptchaInfo(
+            provider = obj.optString("provider").trim(),
+            siteKey = obj.optString("site_key").trim()
+        )
+    }
+
+    suspend fun fetchPowChallenge(action: String? = null): PowChallenge {
+        val urlBuilder = "${UrlUtils.apiBaseUrl()}pow".toHttpUrl().newBuilder()
+        if (!action.isNullOrBlank()) {
+            urlBuilder.addQueryParameter("action", action)
+        }
+        val body = executeStringGet(urlBuilder.build().toString())
+        val obj = JSONObject(body)
+        return PowChallenge(
+            challenge = obj.optString("challenge").trim(),
+            difficulty = obj.optInt("difficulty", 0)
+        )
+    }
+
+    suspend fun login(
+        username: String,
+        password: String,
+        powChallenge: String,
+        powNonce: String,
+        captchaResponse: String
+    ): AuthSessionPayload {
+        val payload = JSONObject().apply {
+            put("username", username.trim())
+            put("password", password)
+            put("pow_challenge", powChallenge)
+            put("pow_nonce", powNonce)
+            put("captcha_response", captchaResponse)
+        }
+        val body = executeJsonPost("${UrlUtils.apiBaseUrl()}auth/login", payload, useAuthClient = true)
+        return parseAuthSessionPayload(JSONObject(body))
+            ?: throw MetaApiException(MetaApiError.ServerError(200, "Invalid login response from server"))
+    }
+
+    suspend fun register(
+        username: String,
+        email: String,
+        password: String,
+        powChallenge: String,
+        powNonce: String,
+        captchaResponse: String
+    ): AuthSessionPayload {
+        val payload = JSONObject().apply {
+            put("username", username.trim())
+            put("email", email.trim())
+            put("password", password)
+            put("pow_challenge", powChallenge)
+            put("pow_nonce", powNonce)
+            put("captcha_response", captchaResponse)
+        }
+        val body = executeJsonPost("${UrlUtils.apiBaseUrl()}auth/register", payload, useAuthClient = true)
+        return parseAuthSessionPayload(JSONObject(body))
+            ?: throw MetaApiException(MetaApiError.ServerError(200, "Invalid registration response from server"))
+    }
+
+    suspend fun refreshSession(refreshToken: String): AuthSessionPayload {
+        val payload = JSONObject().put("refresh_token", refreshToken.trim())
+        val body = executeJsonPost("${UrlUtils.apiBaseUrl()}auth/refresh", payload, useAuthClient = true)
+        return parseAuthSessionPayload(JSONObject(body))
+            ?: throw MetaApiException(MetaApiError.ServerError(200, "Invalid refresh response from server"))
+    }
+
+    suspend fun logoutSession(accessToken: String, refreshToken: String): Boolean {
+        val payload = JSONObject().put("refresh_token", refreshToken.trim())
+        val req = Request.Builder()
+            .url("${UrlUtils.apiBaseUrl()}auth/logout")
+            .header("Authorization", "User ${accessToken.trim()}")
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return executeCall(req, targetClient = authClient).use { it.isSuccessful }
+    }
+
+    suspend fun fetchCurrentUser(): AuthUserInfo {
+        val body = executeStringGet("${UrlUtils.apiBaseUrl()}user")
+        return parseAuthUserInfo(JSONObject(body))
+    }
+
+    suspend fun fetchActiveSessions(): List<ActiveSessionItem> {
+        val body = executeStringGet("${UrlUtils.apiBaseUrl()}auth/sessions")
+        val arr = JSONArray(body)
+        val out = ArrayList<ActiveSessionItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id").trim()
+            if (id.isEmpty()) continue
+            out.add(
+                ActiveSessionItem(
+                    id = id,
+                    createdAtSeconds = obj.optLong("created_at", 0L),
+                    expiresAtSeconds = obj.optLong("expires_at", 0L),
+                    ipAddress = obj.optString("ip_address").takeIf { it.isNotBlank() && it != "null" },
+                    userAgent = obj.optString("user_agent").takeIf { it.isNotBlank() && it != "null" },
+                    current = obj.optBoolean("current", false)
+                )
+            )
+        }
+        return out
+    }
+
+    suspend fun revokeSession(sessionId: String): Boolean {
+        val req = Request.Builder()
+            .url("${UrlUtils.apiBaseUrl()}auth/sessions/${sessionId.trim()}")
+            .delete()
+            .build()
+        return executeCall(req).use { resp ->
+            val body = resp.body.string()
+            if (!resp.isSuccessful) {
+                throw buildApiException(resp, body)
+            }
+            true
+        }
+    }
+
+    suspend fun postComment(
+        galleryId: Int,
+        commentBody: String,
+        powChallenge: String,
+        powNonce: String,
+        captchaResponse: String?
+    ): CommentItem {
+        val payload = JSONObject().apply {
+            put("body", commentBody.trim())
+            put("pow_challenge", powChallenge)
+            put("pow_nonce", powNonce)
+            if (!captchaResponse.isNullOrBlank()) {
+                put("captcha_response", captchaResponse)
+            } else {
+                put("captcha_response", JSONObject.NULL)
+            }
+        }
+        val body = executeJsonPost("${UrlUtils.apiBaseUrl()}galleries/$galleryId/comments", payload)
+        val obj = JSONObject(body)
+        val poster = obj.optJSONObject("poster")
+        val rawPostDate = obj.optLong("post_date", 0L)
+        val postMillis = if (rawPostDate in 1L..9_999_999_999L) rawPostDate * 1000L else rawPostDate
+        return CommentItem(
+            id = obj.optInt("id", 0),
+            galleryId = obj.optInt("gallery_id", galleryId),
+            posterId = poster?.optInt("id", -1) ?: -1,
+            posterUsername = poster?.optString("username").orEmpty().ifBlank { "Anonymous" },
+            posterSlug = poster?.optString("slug").orEmpty(),
+            posterAvatarUrl = UrlUtils.normalizeAvatarUrl(poster?.optString("avatar_url")),
+            isStaff = poster?.optBoolean("is_staff", false) ?: false,
+            isSuperuser = poster?.optBoolean("is_superuser", false) ?: false,
+            postDateMillis = postMillis,
+            body = obj.optString("body").orEmpty()
+        )
     }
 
     suspend fun fetchComments(galleryId: Int, page: Int = 1): CommentsPage {
@@ -223,8 +386,7 @@ class NhentaiApi(
 
     suspend fun fetchCommentCount(galleryId: Int): Int {
         val body = executeStringGet("${UrlUtils.apiBaseUrl()}galleries/$galleryId/comments/count")
-        val obj = JSONObject(body)
-        return obj.optInt("count", obj.optInt("total", 0))
+        return ApiErrorParser.parseCommentCount(body)
     }
 
     suspend fun fetchUserProfile(userId: Int, slug: String): UserProfileData {
@@ -340,22 +502,14 @@ class NhentaiApi(
         }
     }
 
-    suspend fun scrapeSignedInIdentity(): AccountIdentity? = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(UrlUtils.baseUrl()).get().build()
-        executeCall(req).use { resp ->
-            if (!resp.isSuccessful) return@withContext null
-            val html = resp.body?.string().orEmpty()
-            if (html.isBlank()) return@withContext null
-            val doc = Jsoup.parse(html)
-            val username = doc.selectFirst("span.username")?.text()?.trim().orEmpty()
-            if (username.isEmpty()) return@withContext null
-            val profileHref = doc.selectFirst("a[href*=/users/]")?.attr("href").orEmpty()
-            val match = Regex("/users/(\\d+)/([^/?#]+)").find(profileHref)
-            val userId = match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: -1
-            val slug = match?.groupValues?.getOrNull(2).orEmpty().ifBlank { username }
-            val avatar = UrlUtils.normalizeAvatarUrl(doc.selectFirst("img.nav-avatar")?.attr("src"))
-            AccountIdentity(username, userId, slug, avatar)
-        }
+    suspend fun fetchSignedInIdentity(): AccountIdentity? = withContext(Dispatchers.IO) {
+        val user = fetchCurrentUser()
+        AccountIdentity(
+            username = user.username,
+            id = user.id,
+            slug = user.slug.ifBlank { user.username },
+            avatarUrl = user.avatarUrl
+        )
     }
 
     private suspend fun fetchGalleryList(url: String, page: Int, titleType: TitleType): FeedPage {
@@ -603,23 +757,48 @@ class NhentaiApi(
     private suspend fun executeStringGet(url: String): String {
         val req = Request.Builder().url(url).get().build()
         return executeCall(req).use { resp ->
+            val body = resp.body.string()
             if (!resp.isSuccessful) {
-                val retryAfter = resp.header("Retry-After")
-                if (resp.code == 429) {
-                    throw RateLimitException(
-                        message = "Rate limited (HTTP 429) for $url",
-                        retryAfterHeader = retryAfter,
-                        retryAfterSeconds = parseRetryAfterSeconds(retryAfter)
-                    )
-                }
-                throw HttpStatusException(resp.code, "HTTP ${resp.code} for $url", retryAfter)
+                throw buildApiException(resp, body)
             }
-            resp.body.string()
+            body
         }
     }
 
-    suspend fun executeCall(request: Request): Response = suspendCancellableCoroutine { cont ->
-        val call = client.newCall(request)
+    private suspend fun executeJsonPost(
+        url: String,
+        payload: JSONObject,
+        useAuthClient: Boolean = false
+    ): String {
+        val req = Request.Builder()
+            .url(url)
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return executeCall(req, targetClient = if (useAuthClient) authClient else client).use { resp ->
+            val body = resp.body.string()
+            if (!resp.isSuccessful) {
+                throw buildApiException(resp, body)
+            }
+            body
+        }
+    }
+
+    private fun buildApiException(resp: Response, body: String): MetaApiException {
+        val parsed = ApiErrorParser.parseHttpError(
+            statusCode = resp.code,
+            contentType = resp.header("Content-Type"),
+            cfMitigatedHeader = resp.header("cf-mitigated"),
+            retryAfterHeader = resp.header("Retry-After"),
+            body = body
+        )
+        return MetaApiException(apiError = parsed, statusCode = resp.code)
+    }
+
+    suspend fun executeCall(
+        request: Request,
+        targetClient: OkHttpClient = client
+    ): Response = suspendCancellableCoroutine { cont ->
+        val call = targetClient.newCall(request)
         cont.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -649,16 +828,61 @@ class NhentaiApi(
     ) : HttpStatusException(429, message, retryAfterHeader)
 
     companion object {
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val CREATOR_BRACKET_REGEX = Regex("^(?:\\([^)]*\\)\\s*)?\\[([^\\]]+)\\]")
         private val GROUP_ARTIST_PAREN_REGEX = Regex("^(.+?)\\s*\\(([^)]+)\\)$")
 
+        fun parseAuthUserInfo(obj: JSONObject): AuthUserInfo {
+            val roles = ArrayList<String>()
+            obj.optJSONArray("roles")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(roles::add)
+                }
+            }
+            val permissions = ArrayList<String>()
+            obj.optJSONArray("permissions")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(permissions::add)
+                }
+            }
+            val username = obj.optString("username").trim()
+            val email = if (obj.isNull("email")) null else obj.optString("email").trim().takeIf { it.isNotEmpty() }
+            return AuthUserInfo(
+                id = obj.optInt("id", -1),
+                username = username,
+                slug = obj.optString("slug").trim().ifBlank { username },
+                avatarUrl = UrlUtils.normalizeAvatarUrl(obj.optString("avatar_url")),
+                theme = obj.optString("theme").trim().ifBlank { "black" },
+                isStaff = obj.optBoolean("is_staff", false),
+                isSuperuser = obj.optBoolean("is_superuser", false),
+                about = obj.optString("about").orEmpty(),
+                favoriteTags = obj.optString("favorite_tags").orEmpty(),
+                email = email,
+                roles = roles,
+                permissions = permissions
+            )
+        }
+
+        fun parseAuthSessionPayload(obj: JSONObject): AuthSessionPayload? {
+            val accessToken = obj.optString("access_token").trim()
+            val refreshToken = obj.optString("refresh_token").trim()
+            val userObj = obj.optJSONObject("user") ?: return null
+            if (accessToken.isEmpty() || refreshToken.isEmpty()) return null
+            return AuthSessionPayload(
+                accessToken = accessToken,
+                refreshToken = refreshToken,
+                user = parseAuthUserInfo(userObj)
+            )
+        }
+
         fun parseRetryAfterSeconds(header: String?): Int? {
-            val trimmed = header?.trim().orEmpty()
-            if (trimmed.isEmpty()) return null
-            return trimmed.toIntOrNull()?.takeIf { it > 0 }
+            return ApiErrorParser.parseRetryAfterSeconds(header)
         }
 
         fun friendlyErrorMessage(error: Throwable, fallback: String): String {
+            if (error is MetaApiException) {
+                return error.apiError.userMessage
+            }
             if (error is RateLimitException) {
                 val secs = error.retryAfterSeconds
                 return if (secs != null && secs > 0) {

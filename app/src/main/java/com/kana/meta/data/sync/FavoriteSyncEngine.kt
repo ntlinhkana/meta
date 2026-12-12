@@ -176,6 +176,11 @@ class FavoriteSyncEngine(
         for (attempt in 0 until MAX_ATTEMPTS) {
             try {
                 return api.fetchRemoteFavoritesPage(page)
+            } catch (e: com.kana.meta.core.model.MetaApiException) {
+                val rl = e.apiError as? com.kana.meta.core.model.MetaApiError.RateLimited
+                if (rl == null || attempt == MAX_ATTEMPTS - 1) throw e
+                val waitSec = (rl.retryAfterSeconds ?: 60).toLong()
+                delay((waitSec * 1000L).coerceIn(1000L, 60_000L))
             } catch (e: NhentaiApi.HttpStatusException) {
                 if (e.code != 429 || attempt == MAX_ATTEMPTS - 1) throw e
                 val waitSec = e.retryAfterHeader?.trim()?.toLongOrNull() ?: 60L

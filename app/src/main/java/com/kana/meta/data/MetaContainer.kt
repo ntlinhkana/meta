@@ -75,12 +75,18 @@ class MetaContainer private constructor(val appContext: Context) {
             if (::loginManager.isInitialized) {
                 loginManager.onSessionExpiredFromInterceptor()
             }
+        },
+        onSessionRefreshed = { session ->
+            if (::loginManager.isInitialized) {
+                loginManager.onSessionRefreshedFromInterceptor(session)
+            }
         }
     )
 
     val api: NhentaiApi = NhentaiApi(
         client = httpProvider.apiClient,
-        tagResolver = { ids -> database.getTagsByIds(ids) }
+        tagResolver = { ids -> database.getTagsByIds(ids) },
+        authClient = httpProvider.authRefreshClient
     )
     val localScanner: LocalLibraryScanner = LocalLibraryScanner(storageTree)
     val pageImageSaver: PageImageSaver = PageImageSaver(

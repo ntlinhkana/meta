@@ -18,18 +18,51 @@ class MetaAuthStore(appContext: Context) {
             .commit()
     }
 
+    fun saveUserSession(
+        accessToken: String,
+        refreshToken: String?,
+        expiresAtMillis: Long = System.currentTimeMillis() + DEFAULT_SESSION_TTL_MS
+    ) {
+        val editor = tokenPrefs.edit()
+            .putString("token", accessToken.trim())
+            .putLong("expires_at", expiresAtMillis)
+        val trimmedRefresh = refreshToken?.trim().orEmpty()
+        if (trimmedRefresh.isNotEmpty()) {
+            editor.putString("refresh_token", trimmedRefresh)
+        } else {
+            editor.remove("refresh_token")
+        }
+        editor.commit()
+    }
+
     fun clearUserToken() {
         tokenPrefs.edit().clear().commit()
     }
 
     fun getUserToken(): String? {
         val token = tokenPrefs.getString("token", null)?.trim().orEmpty()
+        if (token.isEmpty()) return null
         val expiresAt = tokenPrefs.getLong("expires_at", 0L)
-        if (token.isEmpty() || expiresAt <= System.currentTimeMillis()) {
-            if (token.isNotEmpty()) clearUserToken()
+        if (expiresAt > 0L && expiresAt <= System.currentTimeMillis() && getRefreshToken() == null) {
+            clearUserToken()
             return null
         }
         return token
+    }
+
+    fun getRefreshToken(): String? {
+        return tokenPrefs.getString("refresh_token", null)?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun updateSessionExpiry(expiresAtMillis: Long) {
+        if (expiresAtMillis <= 0L) return
+        if (tokenPrefs.contains("token")) {
+            tokenPrefs.edit().putLong("expires_at", expiresAtMillis).apply()
+        }
+    }
+
+    companion object {
+        const val DEFAULT_SESSION_TTL_MS: Long = 30L * 24L * 60L * 60L * 1000L
     }
 
     fun saveApiKey(apiKey: String, valid: Boolean) {
