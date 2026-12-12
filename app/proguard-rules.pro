@@ -30,3 +30,9 @@
 -dontwarn okio.**
 -dontwarn org.jsoup.**
 -dontwarn javax.annotation.**
+
+# Free Pascal JNI bridge
+-keep class com.kana.meta.data.nativebridge.PascalEngine {
+    native <methods>;
+    *;
+}

@@ -1,0 +1,8 @@
+build/
+toolchain/
+*.o
+*.ppu
+*.a
+*.exe
+*.so
+*.dbg

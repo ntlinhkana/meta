@@ -151,6 +151,11 @@ android {
             isReturnDefaultValues = true
         }
     }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
 
 }
 

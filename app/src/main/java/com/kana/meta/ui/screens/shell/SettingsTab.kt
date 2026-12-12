@@ -978,6 +978,7 @@ fun SettingsTab(
                                     appendLine("StorageRoot: ${settings.savePath}")
                                     appendLine("CacheSize: ${FormattingUtils.formatByteSize(cacheSizeBytes)}")
                                     appendLine("Auth: signedIn=${account.isSignedIn}, apiKeyValid=${account.hasValidApiKey}")
+                                    appendLine("NativeEngine: ${com.kana.meta.data.nativebridge.PascalEngine.diagnosticSummary()}")
                                 }
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 cm.setPrimaryClip(ClipData.newPlainText("Meta Diagnostics", report))
@@ -985,6 +986,28 @@ fun SettingsTab(
                             }
                         )
                         SettingsDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Native Engine",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = fluent.textSecondary
+                            )
+                            Text(
+                                text = com.kana.meta.data.nativebridge.PascalEngine.diagnosticSummary(),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = fluent.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 12.dp)
+                            )
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
