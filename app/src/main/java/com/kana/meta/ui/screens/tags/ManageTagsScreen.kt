@@ -79,6 +79,7 @@ import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentListRowShimmer
 import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -359,6 +360,7 @@ fun ManageTagsScreen(
     val activeTab = tabs[pagerState.currentPage.coerceIn(0, tabs.lastIndex)]
 
     var searchOpen by remember { mutableStateOf(false) }
+    var searchFocusNonce by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var showMinCountSheet by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
@@ -460,13 +462,23 @@ fun ManageTagsScreen(
                 onClose = {
                     searchQuery = ""
                     searchOpen = false
-                }
+                },
+                focusRequestNonce = searchFocusNonce
             )
 
             HorizontalPager(
                 state = pagerState,
                 beyondViewportPageCount = 1,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .inlineSearchContentDismiss(
+                        searchOpen = searchOpen,
+                        queryIsBlank = searchQuery.isBlank(),
+                        onCollapseBlankSearch = {
+                            searchQuery = ""
+                            searchOpen = false
+                        }
+                    )
             ) { pageIndex ->
                 val pageTab = tabs[pageIndex]
                 val chunkState = tabStates[pageTab.scopeId] ?: TagTabChunkState(loading = true)
@@ -526,6 +538,7 @@ fun ManageTagsScreen(
                         searchOpen = false
                     } else {
                         searchOpen = true
+                        searchFocusNonce++
                     }
                 }
             )

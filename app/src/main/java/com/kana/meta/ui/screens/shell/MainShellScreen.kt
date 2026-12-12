@@ -31,6 +31,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -73,10 +75,15 @@ fun MainShellScreen(
     val downloadedState by viewModel.downloadedState.collectAsState()
     val searchFabVisible by viewModel.searchFabVisible.collectAsState()
     val toastMsg by viewModel.toastMessage.collectAsState()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     var favSearchOpen by rememberSaveable { mutableStateOf(false) }
     var downSearchOpen by rememberSaveable { mutableStateOf(false) }
     var settingsSearchOpen by rememberSaveable { mutableStateOf(false) }
+    var favSearchFocusNonce by remember { mutableIntStateOf(0) }
+    var downSearchFocusNonce by remember { mutableIntStateOf(0) }
+    var settingsSearchFocusNonce by remember { mutableIntStateOf(0) }
     var previousTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
     var lastSelectedTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
     var randomButtonCenter by remember { mutableStateOf(Offset.Zero) }
@@ -91,6 +98,11 @@ fun MainShellScreen(
             previousTabIndex = lastSelectedTabIndex
             lastSelectedTabIndex = activeTab.ordinal
         }
+        if (activeTab != MainShellTab.FAVORITE && favSearchOpen) favSearchOpen = false
+        if (activeTab != MainShellTab.DOWNLOADED && downSearchOpen) downSearchOpen = false
+        if (activeTab != MainShellTab.SETTINGS && settingsSearchOpen) settingsSearchOpen = false
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -187,6 +199,7 @@ fun MainShellScreen(
                             MainShellTab.FAVORITE -> FavoriteTab(
                                 viewModel = viewModel,
                                 searchOpen = favSearchOpen,
+                                searchFocusNonce = favSearchFocusNonce,
                                 onCloseSearch = { favSearchOpen = false },
                                 onOpenGallery = onOpenGallery,
                                 onOpenRandomFavorite = onOpenRandomFavorite
@@ -195,6 +208,7 @@ fun MainShellScreen(
                                 viewModel = viewModel,
                                 isActiveTab = isSelected,
                                 searchOpen = downSearchOpen,
+                                searchFocusNonce = downSearchFocusNonce,
                                 onCloseSearch = { downSearchOpen = false },
                                 onOpenLocalGallery = onOpenLocalGallery,
                                 onOpenOriginalGallery = onOpenGalleryById
@@ -202,6 +216,7 @@ fun MainShellScreen(
                             MainShellTab.SETTINGS -> SettingsTab(
                                 viewModel = viewModel,
                                 searchOpen = settingsSearchOpen,
+                                searchFocusNonce = settingsSearchFocusNonce,
                                 onCloseSearch = { settingsSearchOpen = false },
                                 onOpenLogin = onOpenLogin,
                                 onOpenApiKey = onOpenApiKey,
@@ -225,9 +240,36 @@ fun MainShellScreen(
             onClick = {
                 when (activeTab) {
                     MainShellTab.HOME -> onOpenSearch()
-                    MainShellTab.FAVORITE -> favSearchOpen = !favSearchOpen
-                    MainShellTab.DOWNLOADED -> downSearchOpen = !downSearchOpen
-                    MainShellTab.SETTINGS -> settingsSearchOpen = !settingsSearchOpen
+                    MainShellTab.FAVORITE -> {
+                        if (favSearchOpen) {
+                            favSearchOpen = false
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                        } else {
+                            favSearchOpen = true
+                            favSearchFocusNonce++
+                        }
+                    }
+                    MainShellTab.DOWNLOADED -> {
+                        if (downSearchOpen) {
+                            downSearchOpen = false
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                        } else {
+                            downSearchOpen = true
+                            downSearchFocusNonce++
+                        }
+                    }
+                    MainShellTab.SETTINGS -> {
+                        if (settingsSearchOpen) {
+                            settingsSearchOpen = false
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                        } else {
+                            settingsSearchOpen = true
+                            settingsSearchFocusNonce++
+                        }
+                    }
                 }
             },
             modifier = Modifier

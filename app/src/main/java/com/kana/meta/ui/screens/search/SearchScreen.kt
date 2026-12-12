@@ -75,6 +75,7 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.dismissKeyboardOnInteraction
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.delay
 
@@ -290,7 +291,9 @@ fun SearchScreen(
         }
 
         LazyColumn(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .dismissKeyboardOnInteraction(),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {

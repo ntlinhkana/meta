@@ -75,16 +75,7 @@ class StorageTree(
         } else {
             getUsableStorageRoots()
         }
-        val seen = LinkedHashSet<String>()
-        val out = ArrayList<File>(roots.size)
-        for (root in roots) {
-            val candidate = downloadDirForRoot(root)
-            val key = candidate.absolutePath.trimEnd('/')
-            if (seen.add(key)) {
-                out.add(candidate)
-            }
-        }
-        return out
+        return resolveDownloadDirsForRoots(roots)
     }
 
     fun isExternalStorageManager(): Boolean {
@@ -147,7 +138,10 @@ class StorageTree(
     suspend fun clearImageCache() = withContext(Dispatchers.IO) {
         val cache = appContext.cacheDir
         cache.listFiles()?.forEach { child ->
-            if (child.name == "coil_image_cache" || child.name == "image_manager_disk_cache") {
+            if (child.name == "coil_image_cache" ||
+                child.name == "image_manager_disk_cache" ||
+                child.name == "meta_api_cache"
+            ) {
                 child.deleteRecursively()
             }
         }
@@ -176,6 +170,19 @@ class StorageTree(
 
         fun downloadDirForRoot(root: File): File {
             return File(mainFolderForRoot(root), "Download")
+        }
+
+        fun resolveDownloadDirsForRoots(roots: List<File>): List<File> {
+            val seen = LinkedHashSet<String>()
+            val out = ArrayList<File>(roots.size)
+            for (root in roots) {
+                val candidate = downloadDirForRoot(root)
+                val key = candidate.absolutePath.trimEnd('/', '\\')
+                if (seen.add(key)) {
+                    out.add(candidate)
+                }
+            }
+            return out
         }
     }
 }

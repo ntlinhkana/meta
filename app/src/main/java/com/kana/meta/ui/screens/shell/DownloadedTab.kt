@@ -67,6 +67,7 @@ import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.LocalSortAndFolderSheet
+import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.delay
@@ -79,7 +80,8 @@ fun DownloadedTab(
     searchOpen: Boolean,
     onCloseSearch: () -> Unit,
     onOpenLocalGallery: (LocalGalleryItem) -> Unit,
-    onOpenOriginalGallery: (Int) -> Unit
+    onOpenOriginalGallery: (Int) -> Unit,
+    searchFocusNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
     val state by viewModel.downloadedState.collectAsState()
@@ -198,9 +200,20 @@ fun DownloadedTab(
             query = filterText,
             onQueryChange = { filterText = it },
             placeholder = "Search downloaded title, artist, tag, #ID...",
-            onClose = onCloseSearch
+            onClose = onCloseSearch,
+            focusRequestNonce = searchFocusNonce
         )
 
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .inlineSearchContentDismiss(
+                    searchOpen = searchOpen && !state.selectionMode,
+                    queryIsBlank = filterText.isBlank(),
+                    onCollapseBlankSearch = onCloseSearch
+                )
+        ) {
         when {
             state.loading && state.items.isEmpty() && activeDownloads.isEmpty() -> {
                 FluentGalleryGridShimmer(
@@ -224,7 +237,7 @@ fun DownloadedTab(
             }
             else -> {
                 val bottomPadding = rememberMainShellBottomPadding(extra = 8.dp)
-                Box(modifier = Modifier.weight(1f)) {
+                Box(modifier = Modifier.fillMaxSize()) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
                         state = gridState,
@@ -286,6 +299,7 @@ fun DownloadedTab(
                     )
                 }
             }
+        }
         }
     }
 

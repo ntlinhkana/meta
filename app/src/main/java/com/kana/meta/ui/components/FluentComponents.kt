@@ -61,6 +61,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -75,6 +76,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
@@ -538,9 +541,11 @@ fun FluentInlineSearchBar(
     onQueryChange: (String) -> Unit,
     placeholder: String,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    focusRequestNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
+    val isTabActive = LocalTabActive.current
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -554,15 +559,19 @@ fun FluentInlineSearchBar(
         }
     }
 
-    LaunchedEffect(visible) {
-        if (visible) {
+    LaunchedEffect(visible, isTabActive) {
+        if (!visible || !isTabActive) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
+
+    LaunchedEffect(focusRequestNonce) {
+        if (focusRequestNonce > 0 && visible && isTabActive) {
             textFieldValue = TextFieldValue(text = query, selection = TextRange(query.length))
             withFrameNanos { }
             runCatching { focusRequester.requestFocus() }
             keyboardController?.show()
-        } else {
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
         }
     }
 
@@ -613,6 +622,77 @@ fun FluentInlineSearchBar(
                 .padding(horizontal = 14.dp, vertical = 4.dp)
                 .focusRequester(focusRequester)
         )
+    }
+}
+
+fun Modifier.inlineSearchContentDismiss(
+    searchOpen: Boolean,
+    queryIsBlank: Boolean,
+    onCollapseBlankSearch: () -> Unit
+): Modifier = composed {
+    if (!searchOpen) return@composed this
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val currentQueryIsBlank by rememberUpdatedState(queryIsBlank)
+    val currentCollapse by rememberUpdatedState(onCollapseBlankSearch)
+    this.pointerInput(searchOpen) {
+        val touchSlop = viewConfiguration.touchSlop
+        awaitPointerEventScope {
+            while (true) {
+                val downEvent = awaitPointerEvent(PointerEventPass.Initial)
+                val down = downEvent.changes.firstOrNull { it.pressed } ?: continue
+                val startPos = down.position
+                var movedPastSlop = false
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!movedPastSlop && (change.position - startPos).getDistance() > touchSlop) {
+                        movedPastSlop = true
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                    }
+                    if (!change.pressed) {
+                        if (!movedPastSlop) {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            if (currentQueryIsBlank) {
+                                change.consume()
+                                currentCollapse()
+                            }
+                        }
+                        break
+                    }
+                }
+            }
+        }
+    }
+}
+
+fun Modifier.dismissKeyboardOnInteraction(): Modifier = composed {
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    this.pointerInput(Unit) {
+        val touchSlop = viewConfiguration.touchSlop
+        awaitPointerEventScope {
+            while (true) {
+                val downEvent = awaitPointerEvent(PointerEventPass.Initial)
+                val down = downEvent.changes.firstOrNull { it.pressed } ?: continue
+                val startPos = down.position
+                var dismissed = false
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!dismissed && (change.position - startPos).getDistance() > touchSlop) {
+                        dismissed = true
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                    }
+                    if (!change.pressed) {
+                        break
+                    }
+                }
+            }
+        }
     }
 }
 

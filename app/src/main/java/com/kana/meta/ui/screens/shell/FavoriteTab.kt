@@ -57,6 +57,7 @@ import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
@@ -70,7 +71,8 @@ fun FavoriteTab(
     searchOpen: Boolean,
     onCloseSearch: () -> Unit,
     onOpenGallery: (GallerySummary) -> Unit,
-    onOpenRandomFavorite: (Int) -> Unit
+    onOpenRandomFavorite: (Int) -> Unit,
+    searchFocusNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
     val state by viewModel.favoriteState.collectAsState()
@@ -175,7 +177,8 @@ fun FavoriteTab(
             query = filterText,
             onQueryChange = { filterText = it },
             placeholder = "Search favorites...",
-            onClose = onCloseSearch
+            onClose = onCloseSearch,
+            focusRequestNonce = searchFocusNonce
         )
 
         AnimatedVisibility(
@@ -217,6 +220,16 @@ fun FavoriteTab(
             }
         }
 
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .inlineSearchContentDismiss(
+                    searchOpen = searchOpen,
+                    queryIsBlank = filterText.isBlank(),
+                    onCollapseBlankSearch = onCloseSearch
+                )
+        ) {
         when {
             state.loading && state.galleries.isEmpty() -> {
                 FluentGalleryGridShimmer(
@@ -249,7 +262,7 @@ fun FavoriteTab(
                 val bottomPadding = rememberMainShellBottomPadding(
                     extra = if (showFloatingPager) FloatingPagerListClearance else 8.dp
                 )
-                Box(modifier = Modifier.weight(1f)) {
+                Box(modifier = Modifier.fillMaxSize()) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
                         state = gridState,
@@ -291,6 +304,7 @@ fun FavoriteTab(
                     )
                 }
             }
+        }
         }
     }
 

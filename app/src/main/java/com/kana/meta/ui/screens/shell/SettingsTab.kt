@@ -90,6 +90,7 @@ import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentSwitch
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.launch
@@ -123,7 +124,8 @@ fun SettingsTab(
     onOpenStatusViewer: () -> Unit,
     onOpenStatusManager: () -> Unit,
     onOpenHistory: () -> Unit,
-    onOpenOnboarding: () -> Unit
+    onOpenOnboarding: () -> Unit,
+    searchFocusNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
     val container = viewModel.container
@@ -228,12 +230,19 @@ fun SettingsTab(
             query = searchQuery,
             onQueryChange = { searchQuery = it },
             placeholder = "Search settings (theme, sort, backup, zoom...)",
-            onClose = onCloseSearch
+            onClose = onCloseSearch,
+            focusRequestNonce = searchFocusNonce
         )
 
         val bottomPadding = rememberMainShellBottomPadding(extra = 12.dp)
         LazyColumn(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .inlineSearchContentDismiss(
+                    searchOpen = searchOpen,
+                    queryIsBlank = searchQuery.isBlank(),
+                    onCollapseBlankSearch = onCloseSearch
+                ),
             contentPadding = PaddingValues(
                 start = 14.dp,
                 end = 14.dp,
@@ -969,6 +978,7 @@ fun SettingsTab(
             onDismiss = { showClearCacheConfirm = false },
             onConfirm = {
                 scope.launch {
+                    container.apiCache.clearAll()
                     container.storageTree.clearImageCache()
                     cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
                     viewModel.showToast("Image cache cleared")

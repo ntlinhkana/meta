@@ -24,10 +24,10 @@ import org.json.JSONObject
 import java.io.File
 import java.nio.charset.StandardCharsets
 
-class LocalLibraryScanner(private val storageTree: StorageTree) {
+class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
 
     suspend fun scanFolder(
-        downloadDir: File = storageTree.downloadFolder,
+        downloadDir: File = requireNotNull(storageTree) { "StorageTree required for default downloadFolder" }.downloadFolder,
         preferredTitle: TitleType = TitleType.PRETTY
     ): List<LocalGalleryItem> = withContext(Dispatchers.IO) {
         if (!downloadDir.isDirectory) return@withContext emptyList()
@@ -44,6 +44,23 @@ class LocalLibraryScanner(private val storageTree: StorageTree) {
                 }
             }.awaitAll().filterNotNull()
         }
+    }
+
+    suspend fun scanDirectories(
+        downloadDirs: List<File>,
+        preferredTitle: TitleType = TitleType.PRETTY
+    ): List<LocalGalleryItem> = withContext(Dispatchers.IO) {
+        val seenPaths = LinkedHashSet<String>()
+        val results = ArrayList<LocalGalleryItem>()
+        for (dir in downloadDirs) {
+            if (!dir.isDirectory) continue
+            for (item in scanFolder(dir, preferredTitle)) {
+                if (seenPaths.add(item.folderPath)) {
+                    results.add(item)
+                }
+            }
+        }
+        results
     }
 
     fun parseLocalFolder(folder: File, preferredTitle: TitleType = TitleType.PRETTY): LocalGalleryItem? {
