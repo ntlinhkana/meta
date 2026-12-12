@@ -826,7 +826,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         val unique = ids.filter { it > 0 }.distinct()
         if (unique.isEmpty()) return emptyMap()
         val result = HashMap<Int, Tag>(unique.size)
-        for (chunk in unique.chunked(500)) {
+        for (chunk in chunkIdsForInClause(unique)) {
             val placeholders = chunk.joinToString(",") { "?" }
             val args = chunk.map { it.toString() }.toTypedArray()
             db.rawQuery(
@@ -845,7 +845,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     private fun readTagsForGalleriesSync(galleryIds: List<Int>): Map<Int, TagList> {
         if (galleryIds.isEmpty()) return emptyMap()
         val grouped = HashMap<Int, MutableList<Tag>>(galleryIds.size)
-        for (chunk in galleryIds.chunked(500)) {
+        for (chunk in chunkIdsForInClause(galleryIds)) {
             val placeholders = chunk.joinToString(",") { "?" }
             val args = chunk.map { it.toString() }.toTypedArray()
             val sql = "SELECT GalleryTags.id_gallery, Tags.idTag, Tags.name, Tags.count, Tags.type, Tags.status, Tags.online " +
@@ -872,7 +872,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     private fun readPageCountsForGalleriesSync(galleryIds: List<Int>): Map<Int, Int> {
         if (galleryIds.isEmpty()) return emptyMap()
         val out = HashMap<Int, Int>(galleryIds.size)
-        for (chunk in galleryIds.chunked(500)) {
+        for (chunk in chunkIdsForInClause(galleryIds)) {
             val placeholders = chunk.joinToString(",") { "?" }
             val args = chunk.map { it.toString() }.toTypedArray()
             db.rawQuery("SELECT idGallery, mediaId, pages FROM Gallery WHERE idGallery IN ($placeholders)", args).use { c ->
@@ -902,7 +902,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     private fun readStatusesForGalleriesSync(galleryIds: List<Int>): Map<Int, ReadingStatus> {
         if (galleryIds.isEmpty()) return emptyMap()
         val out = HashMap<Int, ReadingStatus>(galleryIds.size)
-        for (chunk in galleryIds.chunked(500)) {
+        for (chunk in chunkIdsForInClause(galleryIds)) {
             val placeholders = chunk.joinToString(",") { "?" }
             val args = chunk.map { it.toString() }.toTypedArray()
             val sql = "SELECT StatusManga.gallery, Status.name, Status.color " +
@@ -930,5 +930,19 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             else -> "jpg"
         }
         return if (mediaId > 0) "https://${UrlUtils.thumbHost()}/galleries/$mediaId/thumb.$ext" else ""
+    }
+
+    companion object {
+        const val SQL_IN_CHUNK_SIZE: Int = 400
+
+        fun chunkIdsForInClause(
+            ids: Collection<Int>,
+            chunkSize: Int = SQL_IN_CHUNK_SIZE
+        ): List<List<Int>> {
+            val safeSize = chunkSize.coerceIn(1, 900)
+            val unique = ids.filter { it > 0 }.distinct()
+            if (unique.isEmpty()) return emptyList()
+            return unique.chunked(safeSize)
+        }
     }
 }

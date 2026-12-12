@@ -8,9 +8,19 @@ import coil3.decode.Decoder
 import coil3.decode.ImageSource
 import coil3.fetch.SourceFetchResult
 import coil3.getExtra
+import coil3.request.CachePolicy
 import coil3.request.Options
 
 val DISK_ONLY_PRELOAD_EXTRA: Extras.Key<Boolean> = Extras.Key(default = false)
+
+object NoOpDiskOnlyPolicy {
+    fun shouldUseNoOpDecoder(
+        diskOnlyExtra: Boolean,
+        memoryCachePolicy: CachePolicy
+    ): Boolean {
+        return diskOnlyExtra && memoryCachePolicy == CachePolicy.DISABLED
+    }
+}
 
 class NoOpDiskOnlyDecoder(
     private val source: ImageSource
@@ -39,7 +49,13 @@ class NoOpDiskOnlyDecoder(
             options: Options,
             imageLoader: ImageLoader
         ): Decoder? {
-            if (!options.getExtra(DISK_ONLY_PRELOAD_EXTRA)) return null
+            if (!NoOpDiskOnlyPolicy.shouldUseNoOpDecoder(
+                    diskOnlyExtra = options.getExtra(DISK_ONLY_PRELOAD_EXTRA),
+                    memoryCachePolicy = options.memoryCachePolicy
+                )
+            ) {
+                return null
+            }
             return NoOpDiskOnlyDecoder(result.source)
         }
     }

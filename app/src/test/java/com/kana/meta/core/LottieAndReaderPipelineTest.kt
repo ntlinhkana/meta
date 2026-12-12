@@ -1,6 +1,8 @@
 package com.kana.meta.core
 
+import coil3.request.CachePolicy
 import com.kana.meta.core.model.Page
+import com.kana.meta.data.cache.NoOpDiskOnlyPolicy
 import com.kana.meta.ui.screens.reader.ReaderImageRequestFactory
 import com.kana.meta.ui.screens.reader.TallStripTilingPolicy
 import org.junit.Assert.assertEquals
@@ -100,5 +102,15 @@ class LottieAndReaderPipelineTest {
                 assertEquals(slices[i - 1].bottom, slices[i].top)
             }
         }
+    }
+
+    @Test
+    fun noOpDiskOnlyDecoderActivatesOnlyWhenDiskOnlyExtraAndMemoryCacheDisabled() {
+        assertTrue(NoOpDiskOnlyPolicy.shouldUseNoOpDecoder(true, CachePolicy.DISABLED))
+        assertFalse(NoOpDiskOnlyPolicy.shouldUseNoOpDecoder(true, CachePolicy.ENABLED))
+        assertFalse(NoOpDiskOnlyPolicy.shouldUseNoOpDecoder(true, CachePolicy.READ_ONLY))
+        assertFalse(NoOpDiskOnlyPolicy.shouldUseNoOpDecoder(true, CachePolicy.WRITE_ONLY))
+        assertFalse(NoOpDiskOnlyPolicy.shouldUseNoOpDecoder(false, CachePolicy.DISABLED))
+        assertFalse(NoOpDiskOnlyPolicy.shouldUseNoOpDecoder(false, CachePolicy.ENABLED))
     }
 }

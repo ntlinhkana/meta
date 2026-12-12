@@ -3,6 +3,7 @@ package com.kana.meta.core
 import com.kana.meta.core.policy.OtaManifest
 import com.kana.meta.core.policy.OtaReleaseInfo
 import com.kana.meta.core.policy.OtaUpdatePolicy
+import com.kana.meta.data.db.MetaDatabase
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -49,6 +50,16 @@ class OtaAndDatabaseSchemaGuardTest {
         assertTrue("Unknown SQLite table names in MetaDatabase.kt: $unknown", unknown.isEmpty())
         assertTrue("Expected StatusManga reference", "StatusManga" in found)
         assertTrue("Expected Status reference", "Status" in found)
+    }
+
+    @Test
+    fun sqlBatchInClauseChunks1250IdsIntoSafe400Slices() {
+        val ids = (1..1250).toList() + listOf(1, 2, 0, -5)
+        val chunks = MetaDatabase.chunkIdsForInClause(ids)
+        assertEquals(400, MetaDatabase.SQL_IN_CHUNK_SIZE)
+        assertEquals(listOf(400, 400, 400, 50), chunks.map { it.size })
+        assertTrue(chunks.all { it.size <= 400 })
+        assertEquals(1250, chunks.flatten().distinct().size)
     }
 
     @Test
