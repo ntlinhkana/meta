@@ -4,6 +4,8 @@ import com.kana.meta.core.policy.OtaManifest
 import com.kana.meta.core.policy.OtaReleaseInfo
 import com.kana.meta.core.policy.OtaUpdatePolicy
 import com.kana.meta.data.db.MetaDatabase
+import com.kana.meta.data.storage.StorageTree
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -64,13 +66,20 @@ class OtaAndDatabaseSchemaGuardTest {
 
     @Test
     fun otaPolicyFormatsVersionsAndDetectsUpdates() {
-        assertEquals("1.0(11)", OtaUpdatePolicy.formatDisplayVersion("1.0(11)-debug", 11))
-        assertEquals("1.0(12)", OtaUpdatePolicy.formatDisplayVersion("1.0", 12))
-        assertEquals("Meta_1.0_12.apk", OtaUpdatePolicy.formatApkFileName("1.0(12)", 12))
+        assertEquals(11, OtaUpdatePolicy.extractBuildNumber(100011))
+        assertEquals(11, OtaUpdatePolicy.extractBuildNumber(11))
+        assertEquals(100012, OtaUpdatePolicy.versionCodeForBuild(12))
+        assertEquals(100012, OtaUpdatePolicy.versionCodeForBuild(100012))
+
+        assertEquals("1.0(11)", OtaUpdatePolicy.formatDisplayVersion("1.0(11)-debug", 100011))
+        assertEquals("1.0(12)", OtaUpdatePolicy.formatDisplayVersion("1.0", 100012))
+        assertEquals("Meta_1.0_12.apk", OtaUpdatePolicy.formatApkFileName("1.0(12)", 100012))
+        assertTrue(OtaUpdatePolicy.isStaleCachedApk("Meta_1.0_11.apk", 100011))
+        assertFalse(OtaUpdatePolicy.isStaleCachedApk("Meta_1.0_12.apk", 100011))
 
         val stable = OtaReleaseInfo(
             versionName = "1.0",
-            versionCode = 10,
+            versionCode = 100010,
             displayVersion = "1.0(10)",
             channel = "stable",
             apkUrl = "https://github.com/ntlinhkana/meta/releases/download/v1.0-10/Meta_1.0_10.apk",
@@ -81,7 +90,7 @@ class OtaAndDatabaseSchemaGuardTest {
         )
         val beta = OtaReleaseInfo(
             versionName = "1.0",
-            versionCode = 12,
+            versionCode = 100012,
             displayVersion = "1.0(12)",
             channel = "beta",
             apkUrl = "https://github.com/ntlinhkana/meta/releases/download/beta-1.0-12/Meta_1.0_12.apk",
@@ -100,12 +109,49 @@ class OtaAndDatabaseSchemaGuardTest {
 
         assertEquals(beta, OtaUpdatePolicy.selectCandidate(manifest, includeBeta = true))
         assertEquals(stable, OtaUpdatePolicy.selectCandidate(manifest, includeBeta = false))
-        assertTrue(OtaUpdatePolicy.isUpdateAvailable(11, 34, manifest, beta))
-        assertFalse(OtaUpdatePolicy.isUpdateAvailable(12, 34, manifest, beta))
-        assertFalse(OtaUpdatePolicy.isUpdateAvailable(11, 27, manifest, beta))
+        assertTrue(OtaUpdatePolicy.isUpdateAvailable(100000, 34, manifest, beta))
+        assertTrue(OtaUpdatePolicy.isUpdateAvailable(100011, 34, manifest, beta))
+        assertFalse(OtaUpdatePolicy.isUpdateAvailable(100012, 34, manifest, beta))
+        assertFalse(OtaUpdatePolicy.isUpdateAvailable(100011, 27, manifest, beta))
         assertTrue(OtaUpdatePolicy.isPackageCompatibleForInPlaceUpdate("com.kana.meta", "com.kana.meta"))
         assertFalse(OtaUpdatePolicy.isPackageCompatibleForInPlaceUpdate("com.kana.meta.debug", "com.kana.meta"))
         assertTrue(OtaUpdatePolicy.isSha256Valid("ABCDEF", "abcdef"))
         assertFalse(OtaUpdatePolicy.isSha256Valid("abcdef", "123456"))
+    }
+
+    @Test
+    fun otaFileProviderPathsManifestAndCacheClearIsolationAreValid() {
+        val providerXml = listOf(
+            File("src/main/res/xml/provider_paths.xml"),
+            File("app/src/main/res/xml/provider_paths.xml")
+        ).firstOrNull { it.isFile } ?: error("provider_paths.xml not found")
+        val xml = providerXml.readText()
+        assertTrue(
+            "provider_paths.xml must declare explicit ota_updates/ cache-path",
+            Regex("<cache-path[^>]*name=\"ota_updates\"[^>]*path=\"ota_updates/\"[^>]*/>").containsMatchIn(xml)
+        )
+
+        val updateJsonFile = listOf(
+            File("../update.json"),
+            File("update.json")
+        ).firstOrNull { it.isFile } ?: error("update.json not found")
+        val root = JSONObject(updateJsonFile.readText())
+        val betaObj = root.getJSONObject("beta")
+        val stableObj = root.getJSONObject("stable")
+        assertTrue(
+            "beta.versionCode must exceed 100000 to avoid downgrade over 1.0.0",
+            betaObj.getInt("versionCode") > OtaUpdatePolicy.VERSION_CODE_BASE
+        )
+        assertEquals(100011, betaObj.getInt("versionCode"))
+        assertEquals("1.0(11)", betaObj.getString("displayVersion"))
+        assertEquals(100010, stableObj.getInt("versionCode"))
+        assertEquals("1.0(10)", stableObj.getString("displayVersion"))
+
+        assertFalse(
+            "Clear Image Cache must never wipe ota_updates/",
+            "ota_updates" in StorageTree.CLEARABLE_CACHE_DIRS
+        )
+        assertTrue("coil_image_cache" in StorageTree.CLEARABLE_CACHE_DIRS)
+        assertTrue("meta_api_cache" in StorageTree.CLEARABLE_CACHE_DIRS)
     }
 }

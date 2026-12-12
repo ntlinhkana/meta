@@ -33,14 +33,29 @@ val betaBlock: String =
 val manifestVersionName: String =
     Regex("\"versionName\"\\s*:\\s*\"([^\"]+)\"").find(betaBlock)?.groupValues?.getOrNull(1) ?: "1.0"
 val manifestVersionCode: Int =
-    Regex("\"versionCode\"\\s*:\\s*(\\d+)").find(betaBlock)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 11
+    Regex("\"versionCode\"\\s*:\\s*(\\d+)").find(betaBlock)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 100011
+val manifestBuildNumber: Int =
+    Regex("\"buildNumber\"\\s*:\\s*(\\d+)").find(betaBlock)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        ?: if (manifestVersionCode >= 100000) manifestVersionCode - 100000 else manifestVersionCode
 
 val resolvedBaseVersionName: String =
     providers.gradleProperty("metaVersionName").orNull?.trim()?.ifEmpty { null } ?: manifestVersionName
-val resolvedVersionCode: Int =
-    providers.gradleProperty("metaVersionCode").orNull?.trim()?.toIntOrNull() ?: manifestVersionCode
-val resolvedDisplayVersion: String = "${resolvedBaseVersionName}(${resolvedVersionCode})"
-val resolvedApkVersionTag: String = "${resolvedBaseVersionName}_${resolvedVersionCode}"
+val propBuildNumber: Int? =
+    providers.gradleProperty("metaBuildNumber").orNull?.trim()?.toIntOrNull()
+val propVersionCode: Int? =
+    providers.gradleProperty("metaVersionCode").orNull?.trim()?.toIntOrNull()
+val resolvedVersionCode: Int = when {
+    propVersionCode != null -> propVersionCode
+    propBuildNumber != null -> if (propBuildNumber >= 100000) propBuildNumber else 100000 + propBuildNumber
+    else -> manifestVersionCode
+}
+val resolvedBuildNumber: Int = when {
+    propBuildNumber != null -> propBuildNumber
+    propVersionCode != null -> if (propVersionCode >= 100000) propVersionCode - 100000 else propVersionCode
+    else -> manifestBuildNumber
+}
+val resolvedDisplayVersion: String = "${resolvedBaseVersionName}(${resolvedBuildNumber})"
+val resolvedApkVersionTag: String = "${resolvedBaseVersionName}_${resolvedBuildNumber}"
 
 android {
     signingConfigs {

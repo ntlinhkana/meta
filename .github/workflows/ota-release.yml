@@ -27,7 +27,7 @@ on:
         default: ''
         type: string
       version_code:
-        description: 'Explicit versionCode (leave blank to auto-increment)'
+        description: 'Explicit build number or Android versionCode (leave blank to auto-increment)'
         required: false
         default: ''
         type: string
@@ -101,32 +101,68 @@ jobs:
 
           tags_raw = subprocess.check_output(["git", "tag", "-l"], text=True)
           existing_tags = {line.strip() for line in tags_raw.splitlines() if line.strip()}
-          all_tag_codes = []
+          all_tag_builds = []
           pat = re.compile(r"^(?:beta-|v)[^-]+-(\d+)$")
           for t in existing_tags:
               m = pat.match(t)
               if m:
-                  all_tag_codes.append(int(m.group(1)))
+                  all_tag_builds.append(int(m.group(1)))
+
+          version_code_base = 100000
+
+          def to_build(sec, default_build):
+              if not sec:
+                  return default_build
+              if "buildNumber" in sec and int(sec["buildNumber"]) > 0:
+                  return int(sec["buildNumber"])
+              vc = int(sec.get("versionCode", default_build))
+              return vc - version_code_base if vc >= version_code_base else vc
+
+          def to_vcode(sec, default_build):
+              if not sec:
+                  return version_code_base + default_build
+              vc = int(sec.get("versionCode", default_build))
+              return vc if vc >= version_code_base else version_code_base + vc
+
+          beta_sec = manifest.get("beta") or {}
+          stable_sec = manifest.get("stable") or {}
+          current_beta_build = to_build(beta_sec, 11)
+          current_stable_build = to_build(stable_sec, 10)
+          highest_existing_vcode = max(
+              to_vcode(beta_sec, 11),
+              to_vcode(stable_sec, 10),
+              version_code_base + max(all_tag_builds, default=10),
+          )
 
           if explicit_code:
-              version_code = int(explicit_code)
-          elif channel == "beta":
-              current_beta_code = int((manifest.get("beta") or {}).get("versionCode", 11))
-              candidate_tag = f"beta-{version_name}-{current_beta_code}"
-              if candidate_tag not in existing_tags:
-                  version_code = current_beta_code
+              raw_num = int(explicit_code)
+              if raw_num >= version_code_base:
+                  version_code = raw_num
+                  build_number = raw_num - version_code_base
               else:
-                  version_code = max([current_beta_code] + all_tag_codes) + 1
+                  build_number = raw_num
+                  version_code = version_code_base + raw_num
+          elif channel == "beta":
+              candidate_tag = f"beta-{version_name}-{current_beta_build}"
+              if candidate_tag not in existing_tags:
+                  build_number = current_beta_build
+                  version_code = max(version_code_base + build_number, to_vcode(beta_sec, current_beta_build))
+              else:
+                  build_number = max([current_beta_build] + all_tag_builds) + 1
+                  version_code = max(version_code_base + build_number, highest_existing_vcode + 1)
           else:
-              current_stable_code = int((manifest.get("stable") or {}).get("versionCode", 10))
-              current_beta_code = int((manifest.get("beta") or {}).get("versionCode", 11))
-              base_code = max([current_stable_code, current_beta_code] + all_tag_codes)
-              candidate_tag = f"v{version_name}-{base_code}"
-              version_code = base_code if candidate_tag not in existing_tags else base_code + 1
+              base_build = max([current_stable_build, current_beta_build] + all_tag_builds)
+              candidate_tag = f"v{version_name}-{base_build}"
+              if candidate_tag not in existing_tags:
+                  build_number = base_build
+                  version_code = max(version_code_base + build_number, highest_existing_vcode)
+              else:
+                  build_number = base_build + 1
+                  version_code = max(version_code_base + build_number, highest_existing_vcode + 1)
 
-          tag = f"beta-{version_name}-{version_code}" if channel == "beta" else f"v{version_name}-{version_code}"
-          display_version = f"{version_name}({version_code})"
-          apk_name = f"Meta_{version_name}_{version_code}.apk"
+          tag = f"beta-{version_name}-{build_number}" if channel == "beta" else f"v{version_name}-{build_number}"
+          display_version = f"{version_name}({build_number})"
+          apk_name = f"Meta_{version_name}_{build_number}.apk"
           apk_url = f"https://github.com/{os.environ['REPO_NAME']}/releases/download/{tag}/{apk_name}"
           published_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -140,6 +176,7 @@ jobs:
           with open(out_path, "a", encoding="utf-8") as out:
               out.write(f"channel={channel}\n")
               out.write(f"version_name={version_name}\n")
+              out.write(f"build_number={build_number}\n")
               out.write(f"version_code={version_code}\n")
               out.write(f"display_version={display_version}\n")
               out.write(f"tag={tag}\n")
@@ -175,11 +212,13 @@ jobs:
           META_KEY_ALIAS: ${{ secrets.META_KEY_ALIAS }}
           META_KEY_PASSWORD: ${{ secrets.META_KEY_PASSWORD }}
           VNAME: ${{ steps.meta_ver.outputs.version_name }}
+          BNUM: ${{ steps.meta_ver.outputs.build_number }}
           VCODE: ${{ steps.meta_ver.outputs.version_code }}
         run: |
           chmod +x gradlew
           ./gradlew assemblePost28Release \
             -PmetaVersionName="$VNAME" \
+            -PmetaBuildNumber="$BNUM" \
             -PmetaVersionCode="$VCODE" \
             --no-daemon
 
@@ -192,9 +231,11 @@ jobs:
           APK_PATH="app/build/outputs/apk/post28/release/$APK_NAME"
           test -f "$APK_PATH"
           APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)"
-          if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --verbose "$APK_PATH"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found; refusing to publish unverified OTA APK."
+            exit 1
           fi
+          "$APKSIGNER" verify --verbose "$APK_PATH"
           SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
           SIZE_BYTES="$(stat -c%s "$APK_PATH")"
           echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
@@ -231,6 +272,7 @@ jobs:
         env:
           CHANNEL: ${{ steps.meta_ver.outputs.channel }}
           VERSION_NAME: ${{ steps.meta_ver.outputs.version_name }}
+          BUILD_NUMBER: ${{ steps.meta_ver.outputs.build_number }}
           VERSION_CODE: ${{ steps.meta_ver.outputs.version_code }}
           DISPLAY_VERSION: ${{ steps.meta_ver.outputs.display_version }}
           APK_URL: ${{ steps.meta_ver.outputs.apk_url }}
@@ -249,6 +291,7 @@ jobs:
           channel = os.environ["CHANNEL"]
           manifest[channel] = {
               "versionName": os.environ["VERSION_NAME"],
+              "buildNumber": int(os.environ["BUILD_NUMBER"]),
               "versionCode": int(os.environ["VERSION_CODE"]),
               "displayVersion": os.environ["DISPLAY_VERSION"],
               "channel": channel,

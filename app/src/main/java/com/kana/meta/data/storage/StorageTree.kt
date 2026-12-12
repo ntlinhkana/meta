@@ -132,16 +132,20 @@ class StorageTree(
     }
 
     suspend fun calculateCacheSizeBytes(): Long = withContext(Dispatchers.IO) {
-        recursiveSize(appContext.cacheDir)
+        val cache = appContext.cacheDir
+        var total = 0L
+        cache.listFiles()?.forEach { child ->
+            if (child.name in CLEARABLE_CACHE_DIRS) {
+                total += recursiveSize(child)
+            }
+        }
+        total
     }
 
     suspend fun clearImageCache() = withContext(Dispatchers.IO) {
         val cache = appContext.cacheDir
         cache.listFiles()?.forEach { child ->
-            if (child.name == "coil_image_cache" ||
-                child.name == "image_manager_disk_cache" ||
-                child.name == "meta_api_cache"
-            ) {
+            if (child.name in CLEARABLE_CACHE_DIRS) {
                 child.deleteRecursively()
             }
         }
@@ -159,6 +163,11 @@ class StorageTree(
 
     companion object {
         const val MAIN_FOLDER_NAME: String = "NClientV3"
+        val CLEARABLE_CACHE_DIRS: Set<String> = setOf(
+            "coil_image_cache",
+            "image_manager_disk_cache",
+            "meta_api_cache"
+        )
 
         fun mainFolderForRoot(root: File): File {
             return if (root.name.equals(MAIN_FOLDER_NAME, ignoreCase = true)) {

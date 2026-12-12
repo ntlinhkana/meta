@@ -4,18 +4,20 @@
   "minSdk": 28,
   "beta": {
     "versionName": "1.0",
-    "versionCode": 11,
+    "buildNumber": 11,
+    "versionCode": 100011,
     "displayVersion": "1.0(11)",
     "channel": "beta",
     "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/beta-1.0-11/Meta_1.0_11.apk",
     "sha256": "",
     "sizeBytes": 0,
     "publishedAt": "",
-    "changelog": "Meta 1.0(11) beta — direct in-app OTA update support, API v2 card metadata hydration, floating pager symmetry, choreographed chrome transitions, and 2-hour persistent cache."
+    "changelog": "Meta 1.0(11) beta — direct in-app OTA update support, monotonic versionCode above 100000, Editorial Manga Screentone UI, frame-0 shared-element zoom, and global tap-outside IME dismiss."
   },
   "stable": {
     "versionName": "1.0",
-    "versionCode": 10,
+    "buildNumber": 10,
+    "versionCode": 100010,
     "displayVersion": "1.0(10)",
     "channel": "stable",
     "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/v1.0-10/Meta_1.0_10.apk",

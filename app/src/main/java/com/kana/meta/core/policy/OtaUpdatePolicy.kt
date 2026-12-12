@@ -27,15 +27,41 @@ data class OtaManifest(
 object OtaUpdatePolicy {
     const val DEFAULT_MANIFEST_URL: String =
         "https://raw.githubusercontent.com/ntlinhkana/meta/main/update.json"
+    const val VERSION_CODE_BASE: Int = 100_000
+
+    fun extractBuildNumber(versionCode: Int): Int {
+        return if (versionCode >= VERSION_CODE_BASE) {
+            versionCode - VERSION_CODE_BASE
+        } else {
+            versionCode
+        }
+    }
+
+    fun versionCodeForBuild(buildNumber: Int): Int {
+        return if (buildNumber >= VERSION_CODE_BASE) {
+            buildNumber
+        } else {
+            VERSION_CODE_BASE + buildNumber
+        }
+    }
 
     fun formatDisplayVersion(versionName: String, versionCode: Int): String {
         val cleanBase = versionName.substringBefore('(').substringBefore('-').trim().ifEmpty { "1.0" }
-        return "$cleanBase($versionCode)"
+        val displayBuild = extractBuildNumber(versionCode)
+        return "$cleanBase($displayBuild)"
     }
 
     fun formatApkFileName(versionName: String, versionCode: Int): String {
         val cleanBase = versionName.substringBefore('(').substringBefore('-').trim().ifEmpty { "1.0" }
-        return "Meta_${cleanBase}_${versionCode}.apk"
+        val displayBuild = extractBuildNumber(versionCode)
+        return "Meta_${cleanBase}_${displayBuild}.apk"
+    }
+
+    fun isStaleCachedApk(fileName: String, currentVersionCode: Int): Boolean {
+        val parsed = Regex("_(\\d+)\\.apk$").find(fileName)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: return false
+        val fileVersionCode = versionCodeForBuild(parsed)
+        return fileVersionCode <= currentVersionCode
     }
 
     fun selectCandidate(

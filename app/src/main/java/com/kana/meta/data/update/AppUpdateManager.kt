@@ -97,8 +97,7 @@ class AppUpdateManager(
                         file.delete()
                         return@forEach
                     }
-                    val code = Regex("_(\\d+)\\.apk$").find(file.name)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    if (code != null && code <= currentCode) {
+                    if (OtaUpdatePolicy.isStaleCachedApk(file.name, currentCode)) {
                         file.delete()
                     }
                 }
