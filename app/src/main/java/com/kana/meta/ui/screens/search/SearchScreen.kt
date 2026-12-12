@@ -76,6 +76,7 @@ import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.dismissKeyboardOnInteraction
+import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.delay
 
@@ -248,6 +249,7 @@ fun SearchScreen(
                 modifier = Modifier
                     .weight(1f)
                     .focusRequester(searchFocusRequester)
+                    .registerFocusedTextFieldBounds()
             )
             Box {
                 FluentIconButton(
@@ -409,7 +411,9 @@ fun SearchScreen(
                                 placeholder = { Text("Filter ${activeCategory.single} tags...") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .registerFocusedTextFieldBounds()
                             )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -472,7 +476,9 @@ fun SearchScreen(
                                     label = { Text("Min pages") },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .registerFocusedTextFieldBounds()
                                 )
                                 OutlinedTextField(
                                     value = maxPageText,
@@ -480,7 +486,9 @@ fun SearchScreen(
                                     label = { Text("Max pages") },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .registerFocusedTextFieldBounds()
                                 )
                             }
 
@@ -499,7 +507,9 @@ fun SearchScreen(
                                     label = { Text("From (${minDateUnit.label})") },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .registerFocusedTextFieldBounds()
                                 )
                                 OutlinedTextField(
                                     value = maxDateText,
@@ -507,7 +517,9 @@ fun SearchScreen(
                                     label = { Text("To (${maxDateUnit.label})") },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .registerFocusedTextFieldBounds()
                                 )
                             }
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

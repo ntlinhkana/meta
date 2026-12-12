@@ -26,6 +26,7 @@ import com.kana.meta.core.policy.DeepLinkParser
 import com.kana.meta.core.policy.DeepLinkTarget
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.AppUpdateSheet
+import com.kana.meta.ui.components.GlobalImeDismissHost
 import com.kana.meta.ui.components.InstantStatusPillHost
 import com.kana.meta.ui.navigation.MetaNavHost
 import com.kana.meta.ui.screens.auth.CloudflareChallengeOverlay
@@ -108,7 +109,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             MetaTheme(themeMode = settings.themeMode) {
-                Box(modifier = Modifier.fillMaxSize()) {
+                GlobalImeDismissHost(modifier = Modifier.fillMaxSize()) {
                     MetaNavHost(
                         container = container,
                         pendingDeepLink = deepLink,

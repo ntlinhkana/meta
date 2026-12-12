@@ -86,7 +86,7 @@ fun StatusViewerScreen(
     }
 
     LaunchedEffect(Unit) {
-        val loaded = container.database.getAllStatuses()
+        val loaded = container.database.getAllStatuses().distinctBy { it.name }
         statuses = loaded
         if (activeStatus.isBlank() && loaded.isNotEmpty()) {
             activeStatus = loaded.first().name
@@ -200,7 +200,7 @@ fun StatusManagerScreen(
     var pendingDelete by remember { mutableStateOf<ReadingStatus?>(null) }
 
     suspend fun reload() {
-        statuses = container.database.getAllStatuses()
+        statuses = container.database.getAllStatuses().distinctBy { it.name }
         counts = container.database.getStatusCounts()
     }
 

@@ -231,7 +231,7 @@ fun ReaderScreen(
                     val savePage = ResumeProgressPolicy.resolveFinalResumeOnExit(session)
                         .coerceIn(1, d.pages.size.coerceAtLeast(1))
                     container.galleryDetailCache.updateBadges(galleryId = d.id, resumePage = savePage)
-                    scope.launch { container.database.setResumePage(d.id, savePage) }
+                    container.persistResumePageAsync(d.id, savePage)
                 }
             }
         }

@@ -138,6 +138,7 @@ fun ChangePageSheet(
         dragHandle = { FluentSheetDragHandle() },
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     ) {
+        GlobalImeDismissHost(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -235,7 +236,9 @@ fun ChangePageSheet(
                         imeAction = ImeAction.Done
                     ),
                     keyboardActions = KeyboardActions(onDone = { commitAndClose() }),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .registerFocusedTextFieldBounds()
                 )
 
                 Surface(
@@ -317,6 +320,7 @@ fun ChangePageSheet(
                 }
             }
             Spacer(Modifier.height(6.dp))
+        }
         }
     }
 }
@@ -600,6 +604,7 @@ fun ReadingStatusSheet(
         dragHandle = { FluentSheetDragHandle() },
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     ) {
+        GlobalImeDismissHost(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -649,7 +654,9 @@ fun ReadingStatusSheet(
                     onValueChange = { newName = it },
                     label = { Text("Status name") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .registerFocusedTextFieldBounds()
                 )
                 Text(
                     text = "Swatches",
@@ -755,6 +762,7 @@ fun ReadingStatusSheet(
                 }
             }
             Spacer(Modifier.height(6.dp))
+        }
         }
     }
 }

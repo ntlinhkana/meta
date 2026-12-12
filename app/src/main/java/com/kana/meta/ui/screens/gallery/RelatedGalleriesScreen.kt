@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,6 +71,7 @@ fun RelatedGalleriesScreen(
     var loadingMore by remember(seedGalleryId) { mutableStateOf(false) }
     var hasMore by remember(seedGalleryId) { mutableStateOf(true) }
     var errorMessage by remember(seedGalleryId) { mutableStateOf<String?>(null) }
+    var retryNonce by remember(seedGalleryId) { mutableIntStateOf(0) }
     val gridState = rememberLazyGridState()
 
     fun loadMore(initial: Boolean = false) {
@@ -100,7 +102,7 @@ fun RelatedGalleriesScreen(
         }
     }
 
-    LaunchedEffect(seedGalleryId) {
+    LaunchedEffect(seedGalleryId, retryNonce) {
         loading = true
         errorMessage = null
         val cachedRelated = withContext(Dispatchers.IO) {
@@ -124,11 +126,11 @@ fun RelatedGalleriesScreen(
             errorMessage = "Could not resolve seed gallery #$seedGalleryId"
             return@LaunchedEffect
         }
-        val initialRelated = if (cachedRelated.freshness == CacheFreshness.FRESH && !cachedRelated.value.isNullOrEmpty()) {
+        val initialRelated = (if (cachedRelated.freshness == CacheFreshness.FRESH && !cachedRelated.value.isNullOrEmpty()) {
             cachedRelated.value
         } else {
             seedDetail.related
-        }
+        }).distinctBy { it.id }
         val avoided = container.database.getAvoidedTags(settings.useAccountTags)
         val created = RelatedGalleryPager(
             api = container.api,
@@ -198,7 +200,13 @@ fun RelatedGalleriesScreen(
                     subtitle = errorMessage ?: "Try again later.",
                     actionLabel = "Retry",
                     emptyKind = FluentEmptyKind.HOME_OFFLINE,
-                    onAction = { loadMore(initial = true) }
+                    onAction = {
+                        if (pager == null) {
+                            retryNonce += 1
+                        } else {
+                            loadMore(initial = true)
+                        }
+                    }
                 )
             }
             items.isEmpty() -> {

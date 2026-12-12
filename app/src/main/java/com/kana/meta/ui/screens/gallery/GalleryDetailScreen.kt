@@ -536,7 +536,7 @@ fun GalleryDetailScreen(
                                 }
                             }
 
-                            items(shownDetail.pages, key = { "page_${it.index}" }, contentType = { "page_thumb" }) { pageItem ->
+                            items(shownDetail.pages.distinctBy { it.index }, key = { "page_${it.index}" }, contentType = { "page_thumb" }) { pageItem ->
                                 val targetPageOneBased = pageItem.index + 1
                                 PagePreviewThumb(
                                     galleryId = shownDetail.id,

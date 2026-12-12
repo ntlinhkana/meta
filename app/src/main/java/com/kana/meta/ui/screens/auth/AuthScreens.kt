@@ -45,6 +45,7 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.launch
 
@@ -196,7 +197,9 @@ fun ApiKeyScreen(
                     )
                 },
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .registerFocusedTextFieldBounds()
             )
 
             if (!statusMessage.isNullOrBlank()) {

@@ -93,6 +93,7 @@ import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentSwitch
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.launch
@@ -731,7 +732,9 @@ fun SettingsTab(
                                     onValueChange = { customPathInput = it },
                                     singleLine = true,
                                     label = { Text("Custom Storage Root") },
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .registerFocusedTextFieldBounds(),
                                     shape = RoundedCornerShape(10.dp)
                                 )
                                 Button(

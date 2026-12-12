@@ -165,6 +165,7 @@ class ManageTagsViewModel(
                 map + (tab.scopeId to prev.copy(loading = true, loadingMore = false))
             }
             val chunk = queryChunk(tab, query, sortByName, minCount, offset = 0)
+                .distinctBy { it.type.id to it.id }
             _tabStates.update { map ->
                 map + (tab.scopeId to TagTabChunkState(
                     items = chunk.toImmutableList(),

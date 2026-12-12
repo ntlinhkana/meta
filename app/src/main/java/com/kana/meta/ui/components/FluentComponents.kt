@@ -614,10 +614,11 @@ fun FluentInlineSearchBar(
                     iconSize = 18.dp
                 )
             },
-                modifier = Modifier
+            modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 4.dp)
                 .focusRequester(focusRequester)
+                .registerFocusedTextFieldBounds()
         )
     }
 }

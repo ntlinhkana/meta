@@ -71,6 +71,7 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.MonetLottieAnimation
 import com.kana.meta.ui.components.VectorLanguageFlag
+import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -473,7 +474,9 @@ private fun StepFavoriteAvoidedTags(
             onValueChange = { query = it },
             placeholder = { Text("Search tags...") },
             singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .registerFocusedTextFieldBounds(),
             shape = RoundedCornerShape(14.dp)
         )
         FlowRow(

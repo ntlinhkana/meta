@@ -141,6 +141,13 @@ class MetaContainer private constructor(val appContext: Context) {
         }
     }
 
+    fun persistResumePageAsync(galleryId: Int, pageOneBased: Int) {
+        if (galleryId <= 0 || pageOneBased <= 0) return
+        appScope.launch {
+            runCatching { database.setResumePage(galleryId, pageOneBased) }
+        }
+    }
+
     init {
         loginManager = LoginManager(authStore, settingsStore, httpProvider, api, database)
         storageTree.ensureDirectories()

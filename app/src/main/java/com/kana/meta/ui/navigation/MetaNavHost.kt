@@ -14,6 +14,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -77,8 +78,10 @@ fun MetaNavHost(
         !settings.onboardingCompleted -> MetaRoutes.ONBOARDING
         else -> MetaRoutes.MAIN_SHELL
     }
+    var pinUnlocked by remember { mutableStateOf(!settings.hasCredentialsLock) }
 
-    LaunchedEffect(pendingDeepLink) {
+    LaunchedEffect(pendingDeepLink, pinUnlocked) {
+        if (!pinUnlocked) return@LaunchedEffect
         val action = pendingDeepLink ?: return@LaunchedEffect
         when (action) {
             is DeepLinkTarget.Home -> {
@@ -128,6 +131,7 @@ fun MetaNavHost(
         composable(MetaRoutes.PIN_LOCK) {
             PinLockScreen(
                 onUnlocked = {
+                    pinUnlocked = true
                     val next = if (!settings.onboardingCompleted) MetaRoutes.ONBOARDING else MetaRoutes.MAIN_SHELL
                     navController.navigate(next) {
                         popUpTo(MetaRoutes.PIN_LOCK) { inclusive = true }
@@ -143,8 +147,10 @@ fun MetaNavHost(
                 onOpenApiKey = { navController.navigate(MetaRoutes.API_KEY) },
                 onFinished = {
                     shellViewModel.syncFromSettingsAndReloadHome()
-                    navController.navigate(MetaRoutes.MAIN_SHELL) {
-                        popUpTo(MetaRoutes.ONBOARDING) { inclusive = true }
+                    if (!navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)) {
+                        navController.navigate(MetaRoutes.MAIN_SHELL) {
+                            popUpTo(MetaRoutes.ONBOARDING) { inclusive = true }
+                        }
                     }
                 }
             )
