@@ -2,9 +2,15 @@
 buildscript {
     repositories {
         google()
+        maven {
+            url = uri("https://maven-central.storage-download.googleapis.com/maven2")
+        }
         mavenCentral()
         maven {
             url = uri("https://jitpack.io")
+            content {
+                includeGroup("com.github.franmontiel")
+            }
         }
     }
     dependencies {
@@ -16,9 +22,15 @@ buildscript {
 allprojects {
     repositories {
         google()
+        maven {
+            url = uri("https://maven-central.storage-download.googleapis.com/maven2")
+        }
         mavenCentral()
         maven {
             url = uri("https://jitpack.io")
+            content {
+                includeGroup("com.github.franmontiel")
+            }
         }
     }
     gradle.projectsEvaluated {
