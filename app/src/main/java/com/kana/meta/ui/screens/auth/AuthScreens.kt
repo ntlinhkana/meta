@@ -451,6 +451,7 @@ fun LoginScreen(
                                 resetNonce = turnstileResetNonce,
                                 onTokenReceived = { tok ->
                                     turnstileToken = tok
+                                    formError = null
                                     if (fieldErrors.containsKey("captcha_response")) {
                                         fieldErrors = fieldErrors - "captcha_response"
                                     }
@@ -460,7 +461,13 @@ fun LoginScreen(
                                 },
                                 onWidgetError = { errCode ->
                                     turnstileToken = null
-                                    formError = "Verification widget error ($errCode). Tap retry or use browser sign-in."
+                                    formError = "Cloudflare verification failed ($errCode). Tap Retry or use browser sign-in."
+                                },
+                                onRetryRequested = {
+                                    turnstileToken = null
+                                    formError = null
+                                    turnstileResetNonce += 1
+                                    scope.launch { loadAuthGates(mode) }
                                 }
                             )
                         }

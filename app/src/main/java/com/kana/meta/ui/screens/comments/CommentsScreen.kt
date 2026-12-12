@@ -551,11 +551,22 @@ private fun CommentComposerSheet(
                         TurnstileWidgetBox(
                             siteKey = effectiveSiteKey,
                             resetNonce = turnstileResetNonce,
-                            onTokenReceived = { tok -> turnstileToken = tok },
+                            onTokenReceived = { tok ->
+                                turnstileToken = tok
+                                if (submitError?.contains("widget", ignoreCase = true) == true) {
+                                    submitError = null
+                                }
+                            },
                             onTokenExpired = { turnstileToken = null },
                             onWidgetError = { code ->
                                 turnstileToken = null
                                 submitError = "Verification widget error ($code)"
+                            },
+                            onRetryRequested = {
+                                turnstileToken = null
+                                submitError = null
+                                turnstileResetNonce += 1
+                                scope.launch { loadCommentGates() }
                             }
                         )
                     }

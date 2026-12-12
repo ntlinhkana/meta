@@ -17,19 +17,38 @@ class AuthHygieneAndContractAuditTest {
     }
 
     @Test
-    fun turnstileAndTemporaryBrowserWebViewsPreserveSystemUaAndThirdPartyCookies() {
+    fun turnstileWidgetBoxFixesScriptRaceRecompositionReloadsAndErrorFallback() {
         val src = resolveMainSrcDir()
         val turnstile = File(src, "ui/components/TurnstileWidgetBox.kt").readText()
-        val browserFallback = File(src, "ui/screens/auth/TemporaryBrowserLoginSheet.kt").readText()
 
         assertFalse("TurnstileWidgetBox must not override userAgentString", turnstile.contains("userAgentString"))
         assertTrue("TurnstileWidgetBox must enable third-party cookies", turnstile.contains("setAcceptThirdPartyCookies(this, true)"))
-        assertTrue("TurnstileWidgetBox must load nhentai origin via loadDataWithBaseURL", turnstile.contains("loadDataWithBaseURL("))
+        assertTrue("TurnstileWidgetBox must set explicit MATCH_PARENT layoutParams", turnstile.contains("ViewGroup.LayoutParams.MATCH_PARENT"))
+        assertTrue("TurnstileWidgetBox must use explicit render=explicit&onload= callback", turnstile.contains("api.js?render=explicit&onload=onTurnstileLoad"))
+
+        val onloadDefIdx = turnstile.indexOf("window.onTurnstileLoad = function()")
+        val scriptTagIdx = turnstile.indexOf("api.js?render=explicit&onload=onTurnstileLoad")
+        assertTrue("window.onTurnstileLoad must be defined before Turnstile <script> tag", onloadDefIdx in 1 until scriptTagIdx)
+
+        assertTrue("TurnstileWidgetBox must attach script onerror callback", turnstile.contains("onerror="))
+        assertTrue("TurnstileWidgetBox must pass non-null historyUrl to loadDataWithBaseURL", turnstile.contains("loadDataWithBaseURL(originUrl, htmlContent, \"text/html\", \"UTF-8\", originUrl)"))
+        assertTrue("TurnstileWidgetBox must guard update block against recomposition reloads", turnstile.contains("if (wv.tag != loadKey)"))
+        assertTrue("TurnstileWidgetBox must include WebChromeClient and WebViewClient error callbacks", turnstile.contains("onReceivedError(") && turnstile.contains("WebChromeClient()"))
+        assertTrue("TurnstileWidgetBox must expose Retry UI and timeout watchdog", turnstile.contains("Text(\"Retry\")") && turnstile.contains("12_000L"))
+    }
+
+    @Test
+    fun temporaryBrowserLoginHandlesAgeGateSpaRedirectsAndDualCookieCapture() {
+        val src = resolveMainSrcDir()
+        val browserFallback = File(src, "ui/screens/auth/TemporaryBrowserLoginSheet.kt").readText()
 
         assertFalse("TemporaryBrowserLoginOverlay must not override userAgentString", browserFallback.contains("userAgentString"))
         assertTrue("TemporaryBrowserLoginOverlay must enable third-party cookies", browserFallback.contains("setAcceptThirdPartyCookies(this, true)"))
         assertTrue("TemporaryBrowserLoginOverlay must watch access_token cookie", browserFallback.contains("LoginManager.LOGIN_COOKIE"))
         assertFalse("TemporaryBrowserLoginOverlay must not watch legacy sessionid=", browserFallback.contains("sessionid="))
+        assertTrue("TemporaryBrowserLoginOverlay must observe SPA history updates", browserFallback.contains("doUpdateVisitedHistory("))
+        assertTrue("TemporaryBrowserLoginOverlay must verify captured session via GET /api/v2/user", browserFallback.contains("fetchCurrentUser()"))
+        assertTrue("TemporaryBrowserLoginOverlay must flush cookies across age-gate navigation", browserFallback.contains("CookieManager.getInstance().flush()"))
     }
 
     @Test
@@ -62,5 +81,18 @@ class AuthHygieneAndContractAuditTest {
         assertTrue("CommentsScreen must host CommentComposerSheet", comments.contains("private fun CommentComposerSheet("))
         assertTrue("CommentComposerSheet must use ModalBottomSheet", comments.contains("ModalBottomSheet("))
         assertFalse("CommentsScreen must never call logout on comment failure", comments.contains("loginManager.logout("))
+    }
+
+    @Test
+    fun zeroLocalProbeSecretsHardcodedInAppSources() {
+        val src = resolveMainSrcDir()
+        val offenders = mutableListOf<String>()
+        for (file in src.walkTopDown().filter { it.isFile && it.extension == "kt" }) {
+            val content = file.readText()
+            if (content.contains("ayaya_ayaya3") || content.contains("kanariakafka1")) {
+                offenders.add(file.name)
+            }
+        }
+        assertTrue("Local probe credentials must never appear in app sources: $offenders", offenders.isEmpty())
     }
 }
