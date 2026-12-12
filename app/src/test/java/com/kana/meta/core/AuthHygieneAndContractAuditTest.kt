@@ -1,5 +1,6 @@
 package com.kana.meta.core
 
+import com.kana.meta.core.policy.TurnstileWebViewErrorPolicy
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -34,7 +35,72 @@ class AuthHygieneAndContractAuditTest {
         assertTrue("TurnstileWidgetBox must pass non-null historyUrl to loadDataWithBaseURL", turnstile.contains("loadDataWithBaseURL(originUrl, htmlContent, \"text/html\", \"UTF-8\", originUrl)"))
         assertTrue("TurnstileWidgetBox must guard update block against recomposition reloads", turnstile.contains("if (wv.tag != loadKey)"))
         assertTrue("TurnstileWidgetBox must include WebChromeClient and WebViewClient error callbacks", turnstile.contains("onReceivedError(") && turnstile.contains("WebChromeClient()"))
-        assertTrue("TurnstileWidgetBox must expose Retry UI and timeout watchdog", turnstile.contains("Text(\"Retry\")") && turnstile.contains("12_000L"))
+        assertTrue("TurnstileWidgetBox must delegate HTTP/resource filtering to TurnstileWebViewErrorPolicy", turnstile.contains("TurnstileWebViewErrorPolicy.isFatalHttpError") && turnstile.contains("TurnstileWebViewErrorPolicy.isFatalResourceError"))
+        assertTrue("TurnstileWidgetBox must expose Retry UI and 15s timeout watchdog", turnstile.contains("Text(\"Retry\")") && turnstile.contains("15_000L"))
+    }
+
+    @Test
+    fun turnstileErrorPolicyIgnoresPat401AndChallengePlatformSubresources() {
+        assertFalse(
+            TurnstileWebViewErrorPolicy.isFatalHttpError(
+                url = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/pat/9b1234/token",
+                isForMainFrame = false,
+                statusCode = 401
+            )
+        )
+        assertFalse(
+            TurnstileWebViewErrorPolicy.isFatalHttpError(
+                url = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/orchestrate/chl_api/v1",
+                isForMainFrame = false,
+                statusCode = 403
+            )
+        )
+        assertFalse(
+            TurnstileWebViewErrorPolicy.isFatalHttpError(
+                url = "https://nhentai.net/favicon.ico",
+                isForMainFrame = false,
+                statusCode = 404
+            )
+        )
+        assertTrue(
+            TurnstileWebViewErrorPolicy.isFatalHttpError(
+                url = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onTurnstileLoad",
+                isForMainFrame = false,
+                statusCode = 502
+            )
+        )
+        assertTrue(
+            TurnstileWebViewErrorPolicy.isFatalHttpError(
+                url = "https://nhentai.net/login/",
+                isForMainFrame = true,
+                statusCode = 500
+            )
+        )
+        assertFalse(
+            TurnstileWebViewErrorPolicy.isFatalResourceError(
+                url = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/pat/abc",
+                isForMainFrame = false
+            )
+        )
+        assertTrue(
+            TurnstileWebViewErrorPolicy.isFatalResourceError(
+                url = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onTurnstileLoad",
+                isForMainFrame = false
+            )
+        )
+    }
+
+    @Test
+    fun browserFallbackAndChallengeOverlayDoNotAbortOnPat401Subresources() {
+        val src = resolveMainSrcDir()
+        val browserFallback = File(src, "ui/screens/auth/TemporaryBrowserLoginSheet.kt").readText()
+        val authScreens = File(src, "ui/screens/auth/AuthScreens.kt").readText()
+
+        assertFalse("TemporaryBrowserLoginOverlay must not fail on subresource HTTP errors", browserFallback.contains("onReceivedHttpError("))
+        val cfOverlayIdx = authScreens.indexOf("fun CloudflareChallengeOverlay(")
+        assertTrue(cfOverlayIdx > 0)
+        val cfOverlaySnippet = authScreens.substring(cfOverlayIdx)
+        assertFalse("CloudflareChallengeOverlay must not fail on subresource HTTP errors", cfOverlaySnippet.contains("onReceivedHttpError("))
     }
 
     @Test

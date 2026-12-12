@@ -253,3 +253,28 @@ object ApiErrorParser {
         return cur
     }
 }
+
+object TurnstileWebViewErrorPolicy {
+    private const val TURNSTILE_BOOTSTRAP_SCRIPT = "challenges.cloudflare.com/turnstile/v0/api.js"
+
+    fun isFatalHttpError(url: String?, isForMainFrame: Boolean, statusCode: Int): Boolean {
+        if (statusCode < 400) return false
+        val normalized = url?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (isIgnoredTurnstileSubresource(normalized)) return false
+        if (isForMainFrame) return true
+        return normalized.contains(TURNSTILE_BOOTSTRAP_SCRIPT)
+    }
+
+    fun isFatalResourceError(url: String?, isForMainFrame: Boolean): Boolean {
+        val normalized = url?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (isIgnoredTurnstileSubresource(normalized)) return false
+        if (isForMainFrame) return true
+        return normalized.contains(TURNSTILE_BOOTSTRAP_SCRIPT)
+    }
+
+    private fun isIgnoredTurnstileSubresource(normalizedUrl: String): Boolean {
+        return normalizedUrl.contains("/cdn-cgi/challenge-platform/") ||
+            normalizedUrl.contains("/pat/") ||
+            normalizedUrl.endsWith("/favicon.ico")
+    }
+}

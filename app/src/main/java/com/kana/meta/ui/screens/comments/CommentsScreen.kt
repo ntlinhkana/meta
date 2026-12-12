@@ -558,9 +558,8 @@ private fun CommentComposerSheet(
                                 }
                             },
                             onTokenExpired = { turnstileToken = null },
-                            onWidgetError = { code ->
+                            onWidgetError = {
                                 turnstileToken = null
-                                submitError = "Verification widget error ($code)"
                             },
                             onRetryRequested = {
                                 turnstileToken = null

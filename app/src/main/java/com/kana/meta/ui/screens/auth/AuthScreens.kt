@@ -459,9 +459,8 @@ fun LoginScreen(
                                 onTokenExpired = {
                                     turnstileToken = null
                                 },
-                                onWidgetError = { errCode ->
+                                onWidgetError = {
                                     turnstileToken = null
-                                    formError = "Cloudflare verification failed ($errCode). Tap Retry or use browser sign-in."
                                 },
                                 onRetryRequested = {
                                     turnstileToken = null

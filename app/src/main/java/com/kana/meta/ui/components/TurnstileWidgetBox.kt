@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.kana.meta.core.policy.HostSecurityPolicy
+import com.kana.meta.core.policy.TurnstileWebViewErrorPolicy
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.delay
@@ -169,7 +170,7 @@ fun TurnstileWidgetBox(
         widgetReady = false
         tokenObtained = false
         widgetErrorText = null
-        delay(12_000L)
+        delay(15_000L)
         if (!widgetReady && !tokenObtained && widgetErrorText == null) {
             val timeoutMsg = "Cloudflare verification timed out. Check network or tap Retry."
             widgetErrorText = timeoutMsg
@@ -253,12 +254,6 @@ fun TurnstileWidgetBox(
                         )
                         webChromeClient = object : WebChromeClient() {
                             override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                                if (consoleMessage?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                                    val msg = consoleMessage.message().orEmpty()
-                                    if (!widgetReady && !tokenObtained && widgetErrorText == null && msg.isNotBlank()) {
-                                        widgetErrorText = "Turnstile console error: ${msg.take(72)}"
-                                    }
-                                }
                                 return true
                             }
                         }
@@ -277,9 +272,9 @@ fun TurnstileWidgetBox(
                                 request: WebResourceRequest?,
                                 error: WebResourceError?
                             ) {
-                                val reqUrl = request?.url?.toString().orEmpty()
-                                val isTurnstileAsset = reqUrl.contains("challenges.cloudflare.com") || request?.isForMainFrame == true
-                                if (isTurnstileAsset && !tokenObtained) {
+                                val reqUrl = request?.url?.toString()
+                                val isMain = request?.isForMainFrame == true
+                                if (TurnstileWebViewErrorPolicy.isFatalResourceError(reqUrl, isMain) && !tokenObtained) {
                                     val code = error?.errorCode ?: -1
                                     val desc = error?.description?.toString().orEmpty().ifBlank { "network_error" }
                                     widgetErrorText = "Unable to load Cloudflare widget ($code: $desc)."
@@ -292,9 +287,10 @@ fun TurnstileWidgetBox(
                                 request: WebResourceRequest?,
                                 errorResponse: WebResourceResponse?
                             ) {
-                                val reqUrl = request?.url?.toString().orEmpty()
+                                val reqUrl = request?.url?.toString()
+                                val isMain = request?.isForMainFrame == true
                                 val status = errorResponse?.statusCode ?: 0
-                                if (reqUrl.contains("challenges.cloudflare.com") && status >= 400 && !tokenObtained) {
+                                if (TurnstileWebViewErrorPolicy.isFatalHttpError(reqUrl, isMain, status) && !tokenObtained) {
                                     widgetErrorText = "Cloudflare verification returned HTTP $status."
                                     latestOnError("http_$status")
                                 }
