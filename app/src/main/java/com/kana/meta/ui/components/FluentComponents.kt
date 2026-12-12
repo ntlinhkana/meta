@@ -6,16 +6,23 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.material.icons.Icons
@@ -738,5 +745,106 @@ fun ThemeCycleIconButton(
                 modifier = Modifier.size(22.dp)
             )
         }
+    }
+}
+
+@Composable
+fun InlineThemeModeBadge(
+    visible: Boolean,
+    themeMode: ThemeMode,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val label = when (themeMode) {
+        ThemeMode.LIGHT -> "Light"
+        ThemeMode.DARK -> "Dark"
+        ThemeMode.AMOLED -> "AMOLED"
+    }
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = fadeIn(tween(220, easing = SmoothOutEasing)) +
+            expandHorizontally(tween(220, easing = SmoothOutEasing), expandFrom = Alignment.Start),
+        exit = fadeOut(tween(180, easing = SmoothOutEasing)) +
+            shrinkHorizontally(tween(200, easing = SmoothOutEasing), shrinkTowards = Alignment.Start)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = fluent.surfaceElevated,
+            border = BorderStroke(1.dp, fluent.borderStrong),
+            modifier = Modifier.height(26.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(fluent.accent)
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SpinningRefreshIconButton(
+    refreshing: Boolean,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 42.dp,
+    iconSize: Dp = 22.dp
+) {
+    val fluent = LocalFluentColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val active = LocalTabActive.current
+    val rotationDeg: Float = if (refreshing && active) {
+        val transition = rememberInfiniteTransition(label = "refreshSpin")
+        val deg by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 720, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "refreshDeg"
+        )
+        deg
+    } else {
+        0f
+    }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .tactilePressScale(interactionSource, 0.90f)
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_refresh),
+            contentDescription = contentDescription,
+            tint = if (refreshing) fluent.accent else fluent.textPrimary,
+            modifier = Modifier
+                .size(iconSize)
+                .graphicsLayer { rotationZ = rotationDeg }
+        )
     }
 }

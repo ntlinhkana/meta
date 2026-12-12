@@ -34,7 +34,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -65,8 +64,11 @@ import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
+import com.kana.meta.ui.components.BookPageFlipTransition
+import com.kana.meta.ui.components.BookPageTransitionKey
 import com.kana.meta.ui.components.ChangePageSheet
 import com.kana.meta.ui.components.ErgonomicPageSwitcher
+import com.kana.meta.ui.components.FloatingBookLoader
 import com.kana.meta.ui.components.FloatingChildOverlayBottomOffset
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FloatingOverlayClusterGap
@@ -75,8 +77,10 @@ import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
-import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.InlineThemeModeBadge
+import com.kana.meta.ui.components.SmoothOutEasing
+import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateBottomChromeSlide
 import com.kana.meta.ui.components.animateEndFabSlide
@@ -84,6 +88,7 @@ import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -109,6 +114,9 @@ fun FeedSubScreen(
     var sort by remember(query, initialSort) { mutableStateOf(initialSort) }
     var galleries by remember(query) { mutableStateOf<List<GallerySummary>>(emptyList()) }
     var page by remember(query) { mutableIntStateOf(1) }
+    var requestedPage by remember(query) { mutableIntStateOf(1) }
+    var pageDirection by remember(query) { mutableIntStateOf(1) }
+    var turningPage by remember(query) { mutableStateOf(false) }
     var totalPages by remember(query) { mutableIntStateOf(1) }
     var loading by remember(query) { mutableStateOf(true) }
     var refreshing by remember { mutableStateOf(false) }
@@ -116,8 +124,18 @@ fun FeedSubScreen(
     var showJumpSheet by remember { mutableStateOf(false) }
     var fabVisible by remember { mutableStateOf(true) }
     var scrollToTopNonce by remember(query) { mutableIntStateOf(0) }
+    var showThemeBadge by remember { mutableStateOf(false) }
+    var themeBadgeNonce by remember { mutableIntStateOf(0) }
 
     val gridState = rememberLazyGridState()
+
+    LaunchedEffect(themeBadgeNonce) {
+        if (themeBadgeNonce > 0) {
+            showThemeBadge = true
+            delay(900L)
+            showThemeBadge = false
+        }
+    }
 
     LaunchedEffect(scrollToTopNonce) {
         if (scrollToTopNonce > 0) {
@@ -131,6 +149,9 @@ fun FeedSubScreen(
         forceNetwork: Boolean = false,
         isPull: Boolean = false
     ) {
+        val dir = if (targetPage >= page) 1 else -1
+        pageDirection = dir
+        requestedPage = targetPage
         scope.launch {
             val cacheKey = ApiCachePolicy.buildFeedCacheKey(
                 scope = "search",
@@ -149,12 +170,19 @@ fun FeedSubScreen(
                 galleries = list
                 container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", list)
                 page = cached.value.page
+                requestedPage = cached.value.page
                 totalPages = cached.value.totalPages.coerceAtLeast(1)
                 errorMessage = null
                 loading = false
+                turningPage = false
                 refreshing = false
                 scrollToTopNonce++
                 return@launch
+            }
+            val isPageTurn = !isPull && galleries.isNotEmpty()
+            if (isPageTurn) {
+                page = targetPage
+                turningPage = true
             }
             if (isPull) refreshing = true else loading = true
             errorMessage = null
@@ -174,8 +202,10 @@ fun FeedSubScreen(
                 galleries = list
                 container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", list)
                 page = feed.page
+                requestedPage = feed.page
                 totalPages = feed.totalPages.coerceAtLeast(1)
                 loading = false
+                turningPage = false
                 refreshing = false
                 scrollToTopNonce++
             }.onFailure { err ->
@@ -184,12 +214,14 @@ fun FeedSubScreen(
                     val list = stale.galleries.distinctBy { it.id }
                     galleries = list
                     page = stale.page
+                    requestedPage = stale.page
                     totalPages = stale.totalPages.coerceAtLeast(1)
                     errorMessage = null
                 } else {
                     errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to connect to the site")
                 }
                 loading = false
+                turningPage = false
                 refreshing = false
             }
         }
@@ -269,24 +301,24 @@ fun FeedSubScreen(
                                 style = MaterialTheme.typography.titleSmall,
                                 color = fluent.textPrimary,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            InlineThemeModeBadge(
+                                visible = showThemeBadge,
+                                themeMode = settings.themeMode
                             )
                         }
                     }
                     ThemeCycleIconButton(
                         themeMode = settings.themeMode,
                         onCycle = {
-                            val next = container.settingsStore.toggleDarkLightMode()
-                            val label = when (next) {
-                                com.kana.meta.core.model.ThemeMode.LIGHT -> "Light"
-                                com.kana.meta.core.model.ThemeMode.DARK -> "Dark"
-                                com.kana.meta.core.model.ThemeMode.AMOLED -> "AMOLED"
-                            }
-                            container.statusFeedback.show("Theme: $label", durationMs = 800L)
+                            container.settingsStore.toggleDarkLightMode()
+                            themeBadgeNonce += 1
                         }
                     )
-                    FluentIconButton(
-                        iconRes = R.drawable.ic_refresh,
+                    SpinningRefreshIconButton(
+                        refreshing = loading || refreshing,
                         contentDescription = "Refresh results",
                         onClick = { fetchPage(page, sort, forceNetwork = true) }
                     )
@@ -309,63 +341,72 @@ fun FeedSubScreen(
                 Spacer(Modifier.height(6.dp))
             }
 
-            if (loading && galleries.isNotEmpty()) {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.5.dp),
-                    color = fluent.accent,
-                    trackColor = fluent.border
-                )
-            }
+            val isFetchingPage = (loading && galleries.isEmpty()) || turningPage
+            val transitionKey = BookPageTransitionKey(
+                page = if (turningPage) requestedPage else page,
+                sortKey = sort.prefValue,
+                isLoadingPage = isFetchingPage
+            )
 
             PullToRefreshBox(
                 isRefreshing = refreshing,
                 onRefresh = { fetchPage(1, sort, forceNetwork = true, isPull = true) },
                 modifier = Modifier.weight(1f)
             ) {
-                when {
-                    loading && galleries.isEmpty() -> {
-                        FluentGalleryGridShimmer(columns = columns)
-                    }
-                    errorMessage != null && galleries.isEmpty() -> {
-                        FluentEmptyState(
-                            title = "Search failed",
-                            subtitle = errorMessage ?: "Unable to connect to the site",
-                            actionLabel = "Retry",
-                            emptyKind = FluentEmptyKind.HOME_OFFLINE,
-                            onAction = { fetchPage(page, sort, forceNetwork = true) }
-                        )
-                    }
-                    galleries.isEmpty() -> {
-                        FluentEmptyState(
-                            title = "No matching galleries",
-                            subtitle = "Try refining your query or removing restrictive tag filters.",
-                            actionLabel = "Refine Search",
-                            emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY,
-                            onAction = { onRefineSearch(query, sort) }
-                        )
-                    }
-                    else -> {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(columns),
-                            state = gridState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(
-                                start = 12.dp,
-                                end = 12.dp,
-                                top = 4.dp,
-                                bottom = if (totalPages > 1) 112.dp else 96.dp
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
-                                FluentGalleryCard(
-                                    gallery = gallery,
-                                    showTitles = settings.showTitles,
-                                    onClick = { onOpenGallery(gallery) }
-                                )
+                BookPageFlipTransition(
+                    targetState = transitionKey,
+                    pageDirection = pageDirection,
+                    modifier = Modifier.fillMaxSize()
+                ) { key ->
+                    when {
+                        key.isLoadingPage -> {
+                            FloatingBookLoader(
+                                label = if (turningPage) {
+                                    "Turning to Page $requestedPage..."
+                                } else {
+                                    "Loading..."
+                                }
+                            )
+                        }
+                        errorMessage != null && galleries.isEmpty() -> {
+                            FluentEmptyState(
+                                title = "Search failed",
+                                subtitle = errorMessage ?: "Unable to connect to the site",
+                                actionLabel = "Retry",
+                                emptyKind = FluentEmptyKind.HOME_OFFLINE,
+                                onAction = { fetchPage(page, sort, forceNetwork = true) }
+                            )
+                        }
+                        galleries.isEmpty() -> {
+                            FluentEmptyState(
+                                title = "No matching galleries",
+                                subtitle = "Try refining your query or removing restrictive tag filters.",
+                                actionLabel = "Refine Search",
+                                emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY,
+                                onAction = { onRefineSearch(query, sort) }
+                            )
+                        }
+                        else -> {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(columns),
+                                state = gridState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    start = 12.dp,
+                                    end = 12.dp,
+                                    top = 4.dp,
+                                    bottom = if (totalPages > 1) 112.dp else 96.dp
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                                    FluentGalleryCard(
+                                        gallery = gallery,
+                                        showTitles = settings.showTitles,
+                                        onClick = { onOpenGallery(gallery) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -393,11 +434,11 @@ fun FeedSubScreen(
                 contentAlignment = Alignment.CenterStart
             ) {
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = totalPages > 1 && galleries.isNotEmpty(),
-                    enter = fadeIn(tween(140, easing = FastOutSlowInEasing)) +
-                        slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it },
-                    exit = fadeOut(tween(110, easing = FastOutSlowInEasing)) +
-                        slideOutVertically(tween(150, easing = FastOutSlowInEasing)) { it }
+                    visible = totalPages > 1 && (galleries.isNotEmpty() || turningPage),
+                    enter = fadeIn(tween(240, easing = SmoothOutEasing)) +
+                        slideInVertically(tween(320, easing = SmoothOutEasing)) { it },
+                    exit = fadeOut(tween(200, easing = SmoothOutEasing)) +
+                        slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
                 ) {
                     ErgonomicPageSwitcher(
                         currentPage = page,

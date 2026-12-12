@@ -86,10 +86,10 @@ fun BoxScope.FloatingPageSwitcherOverlay(
     AnimatedVisibility(
         visible = visible && totalPages > 1,
         modifier = placement.renderAboveSharedCoverOverlay(enabled = renderAboveSharedCover),
-        enter = fadeIn(tween(140, easing = FastOutSlowInEasing)) +
-            slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it },
-        exit = fadeOut(tween(110, easing = FastOutSlowInEasing)) +
-            slideOutVertically(tween(150, easing = FastOutSlowInEasing)) { it }
+        enter = fadeIn(tween(240, easing = SmoothOutEasing)) +
+            slideInVertically(tween(320, easing = SmoothOutEasing)) { it },
+        exit = fadeOut(tween(200, easing = SmoothOutEasing)) +
+            slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
     ) {
         Box(
             modifier = Modifier.fillMaxWidth(),

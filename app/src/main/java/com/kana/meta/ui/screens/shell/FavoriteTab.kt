@@ -44,6 +44,8 @@ import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.policy.ScrollFabVisibilityController
+import com.kana.meta.ui.components.BookPageFlipTransition
+import com.kana.meta.ui.components.BookPageTransitionKey
 import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.FavoriteSyncSheet
 import com.kana.meta.ui.components.FluentCard
@@ -84,7 +86,17 @@ fun FavoriteTab(
 
     var filterText by remember { mutableStateOf(state.query) }
     var showSyncSheet by remember { mutableStateOf(false) }
+    var showColdShimmer by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
+
+    LaunchedEffect(state.loading, state.loadedOnce) {
+        if (!state.loadedOnce && state.loading) {
+            delay(160L)
+            showColdShimmer = !state.loadedOnce && state.loading
+        } else {
+            showColdShimmer = false
+        }
+    }
 
     LaunchedEffect(scrollToTopNonce) {
         if (scrollToTopNonce > 0L) {
@@ -234,7 +246,7 @@ fun FavoriteTab(
                 )
         ) {
         when {
-            state.loading && state.galleries.isEmpty() -> {
+            !state.loadedOnce && showColdShimmer && state.galleries.isEmpty() -> {
                 FluentGalleryGridShimmer(
                     columns = columns,
                     contentPadding = PaddingValues(
@@ -244,6 +256,9 @@ fun FavoriteTab(
                         bottom = rememberMainShellBottomPadding(extra = 8.dp)
                     )
                 )
+            }
+            !state.loadedOnce && state.loading && state.galleries.isEmpty() -> {
+                Box(modifier = Modifier.fillMaxSize())
             }
             state.galleries.isEmpty() -> {
                 FluentEmptyState(
@@ -265,37 +280,48 @@ fun FavoriteTab(
                 val bottomPadding = rememberMainShellBottomPadding(
                     extra = if (showFloatingPager) FloatingPagerListClearance else 8.dp
                 )
-                Box(modifier = Modifier.fillMaxSize()) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(columns),
-                        state = gridState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 12.dp,
-                            end = 12.dp,
-                            top = 4.dp,
-                            bottom = bottomPadding
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
-                            FluentGalleryCard(
-                                gallery = gallery,
-                                showTitles = settings.showTitles,
-                                onClick = { onOpenGallery(gallery) }
-                            )
+                val transitionKey = BookPageTransitionKey(
+                    page = state.page,
+                    sortKey = state.query,
+                    isLoadingPage = false
+                )
+                BookPageFlipTransition(
+                    targetState = transitionKey,
+                    pageDirection = state.pageDirection,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(columns),
+                            state = gridState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = 4.dp,
+                                bottom = bottomPadding
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                                FluentGalleryCard(
+                                    gallery = gallery,
+                                    showTitles = settings.showTitles,
+                                    onClick = { onOpenGallery(gallery) }
+                                )
+                            }
                         }
+                        FluentGridFastScroller(
+                            gridState = gridState,
+                            itemCount = state.galleries.size,
+                            bottomPadding = bottomPadding,
+                            bubbleLabelForIndex = { idx ->
+                                state.galleries.getOrNull(idx)?.title?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
+                            },
+                            modifier = Modifier.align(Alignment.CenterEnd)
+                        )
                     }
-                    FluentGridFastScroller(
-                        gridState = gridState,
-                        itemCount = state.galleries.size,
-                        bottomPadding = bottomPadding,
-                        bubbleLabelForIndex = { idx ->
-                            state.galleries.getOrNull(idx)?.title?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
-                        },
-                        modifier = Modifier.align(Alignment.CenterEnd)
-                    )
                 }
             }
         }

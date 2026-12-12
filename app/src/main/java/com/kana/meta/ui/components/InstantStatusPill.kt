@@ -100,7 +100,7 @@ fun BoxScope.InstantStatusPillHost(
             .align(Alignment.TopCenter)
             .zIndex(20f)
             .statusBarsPadding()
-            .padding(top = 58.dp, start = 20.dp, end = 20.dp),
+            .padding(top = 10.dp, start = 20.dp, end = 20.dp),
         enter = fadeIn(tween(110, easing = FastOutSlowInEasing)) +
             scaleIn(tween(130, easing = FastOutSlowInEasing), initialScale = 0.92f) +
             slideInVertically(tween(130, easing = FastOutSlowInEasing)) { -it / 3 },

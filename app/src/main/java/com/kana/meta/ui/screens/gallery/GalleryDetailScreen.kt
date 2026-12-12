@@ -326,7 +326,22 @@ fun GalleryDetailScreen(
 
             when {
                 loading && currentDetail == null -> {
-                    FluentDetailSkeleton(modifier = Modifier.weight(1f))
+                    val previewSummary = remember(initialGalleryId) {
+                        if (!isRandomSession && initialGalleryId > 0) {
+                            container.getGalleryPreview(initialGalleryId)
+                        } else {
+                            null
+                        }
+                    }
+                    if (!isRandomSession && initialGalleryId > 0) {
+                        HeroLoadingPreviewLayout(
+                            galleryId = initialGalleryId,
+                            preview = previewSummary,
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        FluentDetailSkeleton(modifier = Modifier.weight(1f))
+                    }
                 }
                 errorMessage != null && currentDetail == null -> {
                     FluentEmptyState(
@@ -340,254 +355,260 @@ fun GalleryDetailScreen(
                     )
                 }
                 currentDetail != null -> {
-                    AnimatedContent(
-                        targetState = currentDetail,
-                        contentKey = { it.id },
-                        transitionSpec = {
-                            if (isRandomSession) {
-                                (fadeIn(tween(160, easing = FastOutSlowInEasing)) +
-                                    slideInHorizontally(tween(170, easing = FastOutSlowInEasing)) { it / 8 }) togetherWith
-                                    (fadeOut(tween(120, easing = FastOutSlowInEasing)) +
-                                        slideOutHorizontally(tween(140, easing = FastOutSlowInEasing)) { -it / 8 })
-                            } else {
-                                fadeIn(tween(120)) togetherWith fadeOut(tween(100))
-                            }
-                        },
-                        label = "galleryDetailSwap",
-                        modifier = Modifier.weight(1f)
-                    ) { shownDetail ->
-                    val previewCols = settings.detailPreviewColumns.coerceIn(1, 4)
-                    val creator = remember(shownDetail.tags) {
-                        GalleryTagClassifier.resolveCreator(shownDetail.tags)
-                    }
-                    val displayTitle = remember(shownDetail, settings.titleType) {
-                        shownDetail.displayTitle(settings.titleType)
-                    }
-
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(previewCols),
-                        state = gridState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 12.dp,
-                            end = 12.dp,
-                            top = 4.dp,
-                            bottom = 96.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "hero_card", contentType = "hero") {
-                            HeroDetailCard(
-                                detail = shownDetail,
-                                displayTitle = displayTitle,
-                                creator = creator,
-                                currentStatus = currentStatus,
-                                enableSharedCover = !isRandomSession,
-                                onCoverClick = {
-                                    openReaderSafely(shownDetail.id, resumePage, shownDetail.localFolderPath, false)
-                                },
-                                onCopyTitle = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("Gallery Title", displayTitle))
-                                    container.statusFeedback.show("Title copied")
-                                },
-                                onCopyId = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("Gallery ID", shownDetail.id.toString()))
-                                    container.statusFeedback.show("Copied #${shownDetail.id}")
-                                },
-                                onOpenStatusSheet = { showStatusSheet = true },
-                                onGoOnline = if (shownDetail.isLocal && shownDetail.id > 0) {
-                                    {
-                                        viewModel.loadGallery(shownDetail.id, localPath = null, onlineOverride = true)
-                                    }
-                                } else null
-                            )
+                    val renderDetailGrid: @Composable (GalleryDetail) -> Unit = { shownDetail ->
+                        val previewCols = settings.detailPreviewColumns.coerceIn(1, 4)
+                        val creator = remember(shownDetail.tags) {
+                            GalleryTagClassifier.resolveCreator(shownDetail.tags)
+                        }
+                        val displayTitle = remember(shownDetail, settings.titleType) {
+                            shownDetail.displayTitle(settings.titleType)
                         }
 
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "read_cta_row", contentType = "read_cta") {
-                            StartReadingPrimaryCta(
-                                onStartReading = {
-                                    openReaderSafely(
-                                        shownDetail.id,
-                                        1,
-                                        shownDetail.localFolderPath,
-                                        protectedJump = resumePage > 1
-                                    )
-                                }
-                            )
-                        }
-
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "action_tiles", contentType = "actions") {
-                            ActionTilesRow(
-                                resumePage = resumePage,
-                                downloadState = downloadTileState,
-                                relatedCount = related.size,
-                                commentCount = commentCount,
-                                onResume = {
-                                    openReaderSafely(
-                                        shownDetail.id,
-                                        resumePage.coerceAtLeast(1),
-                                        shownDetail.localFolderPath,
-                                        protectedJump = false
-                                    )
-                                },
-                                onDownloadClick = { handleDownloadTileClick() },
-                                onDownloadLongClick = { showRangeSheet = true },
-                                onRelated = {
-                                    onOpenRelated(shownDetail.id, displayTitle)
-                                },
-                                onComments = {
-                                    onOpenComments(shownDetail.id, displayTitle)
-                                },
-                                onShare = {
-                                    val url = "${UrlUtils.baseUrl()}g/${shownDetail.id}/"
-                                    val send = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, displayTitle)
-                                        putExtra(Intent.EXTRA_TEXT, "$displayTitle\n$url")
-                                    }
-                                    context.startActivity(Intent.createChooser(send, "Share gallery"))
-                                }
-                            )
-                        }
-
-                        if (!shownDetail.tags.isEmpty()) {
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "tags_card", contentType = "tags") {
-                                GalleryTagsSection(
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(previewCols),
+                            state = gridState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = 4.dp,
+                                bottom = 96.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "hero_card", contentType = "hero") {
+                                HeroDetailCard(
                                     detail = shownDetail,
-                                    onTagClick = { tag ->
-                                        val q = tag.toQueryTag()
-                                        onOpenTagSearch(q, tag.name)
+                                    displayTitle = displayTitle,
+                                    creator = creator,
+                                    currentStatus = currentStatus,
+                                    enableSharedCover = !isRandomSession,
+                                    onCoverClick = {
+                                        openReaderSafely(shownDetail.id, resumePage, shownDetail.localFolderPath, false)
+                                    },
+                                    onCopyTitle = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("Gallery Title", displayTitle))
+                                        container.statusFeedback.show("Title copied")
+                                    },
+                                    onCopyId = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("Gallery ID", shownDetail.id.toString()))
+                                        container.statusFeedback.show("Copied #${shownDetail.id}")
+                                    },
+                                    onOpenStatusSheet = { showStatusSheet = true },
+                                    onGoOnline = if (shownDetail.isLocal && shownDetail.id > 0) {
+                                        {
+                                            viewModel.loadGallery(shownDetail.id, localPath = null, onlineOverride = true)
+                                        }
+                                    } else null
+                                )
+                            }
+
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "read_cta_row", contentType = "read_cta") {
+                                StartReadingPrimaryCta(
+                                    onStartReading = {
+                                        openReaderSafely(
+                                            shownDetail.id,
+                                            1,
+                                            shownDetail.localFolderPath,
+                                            protectedJump = resumePage > 1
+                                        )
                                     }
                                 )
                             }
-                        }
 
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "preview_header", contentType = "preview_header") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(end = 6.dp)
-                                ) {
-                                    Text(
-                                        text = "Pages (${shownDetail.pages.size})",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = fluent.textPrimary,
-                                        maxLines = 1
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "action_tiles", contentType = "actions") {
+                                ActionTilesRow(
+                                    resumePage = resumePage,
+                                    downloadState = downloadTileState,
+                                    relatedCount = related.size,
+                                    commentCount = commentCount,
+                                    onResume = {
+                                        openReaderSafely(
+                                            shownDetail.id,
+                                            resumePage.coerceAtLeast(1),
+                                            shownDetail.localFolderPath,
+                                            protectedJump = false
+                                        )
+                                    },
+                                    onDownloadClick = { handleDownloadTileClick() },
+                                    onDownloadLongClick = { showRangeSheet = true },
+                                    onRelated = {
+                                        onOpenRelated(shownDetail.id, displayTitle)
+                                    },
+                                    onComments = {
+                                        onOpenComments(shownDetail.id, displayTitle)
+                                    },
+                                    onShare = {
+                                        val url = "${UrlUtils.baseUrl()}g/${shownDetail.id}/"
+                                        val send = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_SUBJECT, displayTitle)
+                                            putExtra(Intent.EXTRA_TEXT, "$displayTitle\n$url")
+                                        }
+                                        context.startActivity(Intent.createChooser(send, "Share gallery"))
+                                    }
+                                )
+                            }
+
+                            if (!shownDetail.tags.isEmpty()) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "tags_card", contentType = "tags") {
+                                    GalleryTagsSection(
+                                        detail = shownDetail,
+                                        onTagClick = { tag ->
+                                            val q = tag.toQueryTag()
+                                            onOpenTagSearch(q, tag.name)
+                                        }
                                     )
-                                    val showReadyBadge = !shownDetail.isLocal &&
-                                        preloadStatus.galleryId == shownDetail.id &&
-                                        preloadStatus.totalPages > 0 &&
-                                        (preloadStatus.cachedPagesCount > 0 || preloadStatus.isActive)
-                                    if (showReadyBadge) {
-                                        val allReady = preloadStatus.cachedPagesCount >= preloadStatus.totalPages
-                                        Surface(
-                                            shape = RoundedCornerShape(999.dp),
-                                            color = if (allReady) fluent.accentContainer else fluent.surface,
-                                            border = BorderStroke(
-                                                1.dp,
-                                                if (allReady) fluent.accent.copy(alpha = 0.45f) else fluent.border
-                                            )
-                                        ) {
-                                            Text(
-                                                text = "${preloadStatus.cachedPagesCount}/${preloadStatus.totalPages} ready",
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontFeatureSettings = "tnum"
-                                                ),
-                                                color = if (allReady) fluent.accent else fluent.textSecondary,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                            )
+                                }
+                            }
+
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "preview_header", contentType = "preview_header") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Pages (${shownDetail.pages.size})",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = fluent.textPrimary,
+                                            maxLines = 1
+                                        )
+                                        val showReadyBadge = !shownDetail.isLocal &&
+                                            preloadStatus.galleryId == shownDetail.id &&
+                                            preloadStatus.totalPages > 0 &&
+                                            (preloadStatus.cachedPagesCount > 0 || preloadStatus.isActive)
+                                        if (showReadyBadge) {
+                                            val allReady = preloadStatus.cachedPagesCount >= preloadStatus.totalPages
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = if (allReady) fluent.accentContainer else fluent.surface,
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (allReady) fluent.accent.copy(alpha = 0.45f) else fluent.border
+                                                )
+                                            ) {
+                                                Text(
+                                                    text = "${preloadStatus.cachedPagesCount}/${preloadStatus.totalPages} ready",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontFeatureSettings = "tnum"
+                                                    ),
+                                                    color = if (allReady) fluent.accent else fluent.textSecondary,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
                                         }
                                     }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    listOf(1, 2, 3, 4).forEach { cols ->
-                                        val selected = previewCols == cols
-                                        Surface(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .clickable { container.settingsStore.setDetailPreviewColumns(cols) },
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = if (selected) fluent.accent else fluent.surface,
-                                            border = BorderStroke(1.dp, if (selected) fluent.accent else fluent.border)
-                                        ) {
-                                            Text(
-                                                text = "$cols",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = if (selected) fluent.onAccent else fluent.textSecondary,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                            )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        listOf(1, 2, 3, 4).forEach { cols ->
+                                            val selected = previewCols == cols
+                                            Surface(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { container.settingsStore.setDetailPreviewColumns(cols) },
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = if (selected) fluent.accent else fluent.surface,
+                                                border = BorderStroke(1.dp, if (selected) fluent.accent else fluent.border)
+                                            ) {
+                                                Text(
+                                                    text = "$cols",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = if (selected) fluent.onAccent else fluent.textSecondary,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        items(shownDetail.pages, key = { "page_${it.index}" }, contentType = { "page_thumb" }) { pageItem ->
-                            val targetPageOneBased = pageItem.index + 1
-                            PagePreviewThumb(
-                                galleryId = shownDetail.id,
-                                page = pageItem,
-                                onClick = {
-                                    if (ResumeProgressPolicy.shouldPromptBeforeOpeningPage(resumePage, targetPageOneBased)) {
-                                        pendingJumpPage = targetPageOneBased
-                                    } else {
-                                        openReaderSafely(shownDetail.id, targetPageOneBased, shownDetail.localFolderPath, false)
-                                    }
-                                }
-                            )
-                        }
-
-                        if (related.isNotEmpty()) {
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "related_section", contentType = "related_carousel") {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = "Related Galleries",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = fluent.textPrimary
-                                        )
-                                        TextButton(onClick = { onOpenRelated(shownDetail.id, displayTitle) }) {
-                                            Text("More Gallery")
+                            items(shownDetail.pages, key = { "page_${it.index}" }, contentType = { "page_thumb" }) { pageItem ->
+                                val targetPageOneBased = pageItem.index + 1
+                                PagePreviewThumb(
+                                    galleryId = shownDetail.id,
+                                    page = pageItem,
+                                    onClick = {
+                                        if (ResumeProgressPolicy.shouldPromptBeforeOpeningPage(resumePage, targetPageOneBased)) {
+                                            pendingJumpPage = targetPageOneBased
+                                        } else {
+                                            openReaderSafely(shownDetail.id, targetPageOneBased, shownDetail.localFolderPath, false)
                                         }
                                     }
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        items(related.distinctBy { it.id }, key = { "rel_${it.id}" }, contentType = { "related_card" }) { rel ->
-                                            FluentGalleryCard(
-                                                gallery = rel,
-                                                showTitles = true,
-                                                enableSharedCover = false,
-                                                onClick = { onOpenGallery(rel) },
-                                                modifier = Modifier.width(148.dp)
+                                )
+                            }
+
+                            if (related.isNotEmpty()) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "related_section", contentType = "related_carousel") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "Related Galleries",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = fluent.textPrimary
                                             )
+                                            TextButton(onClick = { onOpenRelated(shownDetail.id, displayTitle) }) {
+                                                Text("More Gallery")
+                                            }
+                                        }
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            items(related.distinctBy { it.id }, key = { "rel_${it.id}" }, contentType = { "related_card" }) { rel ->
+                                                FluentGalleryCard(
+                                                    gallery = rel,
+                                                    showTitles = true,
+                                                    enableSharedCover = false,
+                                                    onClick = { onOpenGallery(rel) },
+                                                    modifier = Modifier.width(148.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
+
+                    if (isRandomSession) {
+                        AnimatedContent(
+                            targetState = currentDetail,
+                            contentKey = { it.id },
+                            transitionSpec = {
+                                (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                                    slideInHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 8 }) togetherWith
+                                    (fadeOut(tween(140, easing = FastOutSlowInEasing)) +
+                                        slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { -it / 8 })
+                            },
+                            label = "galleryDetailSwap",
+                            modifier = Modifier.weight(1f)
+                        ) { shownDetail ->
+                            renderDetailGrid(shownDetail)
+                        }
+                    } else {
+                        Box(modifier = Modifier.weight(1f)) {
+                            renderDetailGrid(currentDetail)
+                        }
                     }
                 }
             }
@@ -665,6 +686,107 @@ fun GalleryDetailScreen(
                 container.randomHistoryStore.clearAll()
             }
         )
+    }
+}
+
+@Composable
+private fun HeroLoadingPreviewLayout(
+    galleryId: Int,
+    preview: GallerySummary?,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val context = LocalContext.current
+    val coverRequest = remember(context, preview?.thumbnailUrl) {
+        val url = preview?.thumbnailUrl.orEmpty()
+        if (url.isNotBlank()) CoverImageRequestFactory.build(context, url) else null
+    }
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(start = 12.dp, end = 12.dp, top = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        FluentCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .metaSharedGalleryCover(galleryId, enabled = true)
+                        .width(122.dp)
+                        .aspectRatio(100f / 140f)
+                        .clip(SharedGalleryCoverShape)
+                        .background(fluent.sunken)
+                        .border(1.dp, fluent.border, SharedGalleryCoverShape)
+                ) {
+                    if (coverRequest != null) {
+                        AsyncImage(
+                            model = coverRequest,
+                            contentDescription = preview?.title ?: "Gallery #$galleryId",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(SharedGalleryCoverShape)
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (!preview?.title.isNullOrBlank()) {
+                        Text(
+                            text = preview!!.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.textPrimary,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.92f)
+                                .height(18.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(fluent.sunken)
+                        )
+                    }
+                    val author = preview?.authorDisplay
+                    if (!author.isNullOrBlank()) {
+                        Text(
+                            text = author,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = fluent.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.55f)
+                                .height(14.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(fluent.sunken)
+                        )
+                    }
+                    Text(
+                        text = "#$galleryId",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fluent.textSecondary
+                    )
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            com.kana.meta.ui.components.FloatingBookLoader(label = "Loading gallery...")
+        }
     }
 }
 

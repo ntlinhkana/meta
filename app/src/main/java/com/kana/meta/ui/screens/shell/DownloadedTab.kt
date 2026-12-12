@@ -67,6 +67,7 @@ import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.LocalSortAndFolderSheet
+import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -108,7 +109,17 @@ fun DownloadedTab(
     var filterText by remember { mutableStateOf(state.query) }
     var showSortSheet by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showColdShimmer by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
+
+    LaunchedEffect(state.loading, state.loadedOnce) {
+        if (!state.loadedOnce && state.loading) {
+            delay(160L)
+            showColdShimmer = !state.loadedOnce && state.loading
+        } else {
+            showColdShimmer = false
+        }
+    }
 
     LaunchedEffect(searchOpen) {
         if (!searchOpen && filterText.isNotEmpty()) {
@@ -186,10 +197,10 @@ fun DownloadedTab(
                         contentDescription = "Sort downloaded",
                         onClick = { showSortSheet = true }
                     )
-                    FluentIconButton(
-                        iconRes = R.drawable.ic_refresh,
+                    SpinningRefreshIconButton(
+                        refreshing = state.loading,
                         contentDescription = "Rescan library",
-                        onClick = { viewModel.loadDownloaded(forceRescan = true) }
+                        onClick = { viewModel.loadDownloaded(forceRescan = true, userInitiated = true) }
                     )
                 }
             )
@@ -215,7 +226,7 @@ fun DownloadedTab(
                 )
         ) {
         when {
-            state.loading && state.items.isEmpty() && activeDownloads.isEmpty() -> {
+            !state.loadedOnce && showColdShimmer && state.items.isEmpty() && activeDownloads.isEmpty() -> {
                 FluentGalleryGridShimmer(
                     columns = columns,
                     contentPadding = PaddingValues(
@@ -226,13 +237,16 @@ fun DownloadedTab(
                     )
                 )
             }
+            !state.loadedOnce && state.loading && state.items.isEmpty() && activeDownloads.isEmpty() -> {
+                Box(modifier = Modifier.fillMaxSize())
+            }
             state.items.isEmpty() && activeDownloads.isEmpty() -> {
                 FluentEmptyState(
                     title = "No downloaded galleries",
                     subtitle = "Downloaded galleries and copied legacy NClientV3/Download folders appear here automatically.",
                     actionLabel = "Rescan Storage",
                     emptyKind = FluentEmptyKind.DOWNLOADED,
-                    onAction = { viewModel.loadDownloaded(forceRescan = true) }
+                    onAction = { viewModel.loadDownloaded(forceRescan = true, userInitiated = true) }
                 )
             }
             else -> {

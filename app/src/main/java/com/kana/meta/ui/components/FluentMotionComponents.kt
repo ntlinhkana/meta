@@ -99,18 +99,17 @@ fun Modifier.metaSharedGalleryCover(
     galleryId: Int,
     enabled: Boolean = true
 ): Modifier = composed {
-    val activeSharedId = LocalSharedCoverGalleryId.current
-    if (!enabled || galleryId <= 0 || galleryId != activeSharedId || !LocalTabActive.current) {
+    if (!enabled || galleryId <= 0 || !LocalTabActive.current) {
         return@composed this
     }
     val sharedScope = LocalSharedTransitionScope.current ?: return@composed this
     val animScope = LocalAnimatedVisibilityScope.current ?: return@composed this
     with(sharedScope) {
-        this@composed.sharedBounds(
+        this@composed.sharedElement(
             sharedContentState = rememberSharedContentState(key = "gallery_cover_$galleryId"),
             animatedVisibilityScope = animScope,
             boundsTransform = { _, _ ->
-                tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                tween(durationMillis = 280, easing = SmoothOutEasing)
             },
             clipInOverlayDuringTransition = OverlayClip(SharedGalleryCoverShape),
             zIndexInOverlay = 0f
@@ -136,8 +135,8 @@ fun Modifier.animateTopChromeFade(): Modifier = composed {
     val animScope = LocalAnimatedVisibilityScope.current ?: return@composed this
     with(animScope) {
         this@composed.animateEnterExit(
-            enter = fadeIn(tween(150, easing = FastOutSlowInEasing)),
-            exit = fadeOut(tween(110, easing = FastOutSlowInEasing))
+            enter = fadeIn(tween(220, easing = SmoothOutEasing)),
+            exit = fadeOut(tween(180, easing = SmoothOutEasing))
         )
     }
 }
@@ -146,10 +145,10 @@ fun Modifier.animateBottomChromeSlide(): Modifier = composed {
     val animScope = LocalAnimatedVisibilityScope.current ?: return@composed this
     with(animScope) {
         this@composed.animateEnterExit(
-            enter = slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it } +
-                fadeIn(tween(140, easing = FastOutSlowInEasing)),
-            exit = slideOutVertically(tween(150, easing = FastOutSlowInEasing)) { it } +
-                fadeOut(tween(110, easing = FastOutSlowInEasing))
+            enter = slideInVertically(tween(320, easing = SmoothOutEasing)) { it } +
+                fadeIn(tween(240, easing = SmoothOutEasing)),
+            exit = slideOutVertically(tween(260, easing = SmoothOutEasing)) { it } +
+                fadeOut(tween(200, easing = SmoothOutEasing))
         )
     }
 }
@@ -158,10 +157,10 @@ fun Modifier.animateEndFabSlide(): Modifier = composed {
     val animScope = LocalAnimatedVisibilityScope.current ?: return@composed this
     with(animScope) {
         this@composed.animateEnterExit(
-            enter = slideInHorizontally(tween(180, easing = FastOutSlowInEasing)) { it + 96 } +
-                fadeIn(tween(140, easing = FastOutSlowInEasing)),
-            exit = slideOutHorizontally(tween(140, easing = FastOutSlowInEasing)) { it + 96 } +
-                fadeOut(tween(110, easing = FastOutSlowInEasing))
+            enter = slideInHorizontally(tween(320, easing = SmoothOutEasing)) { it + 72 } +
+                fadeIn(tween(240, easing = SmoothOutEasing)),
+            exit = slideOutHorizontally(tween(260, easing = SmoothOutEasing)) { it + 72 } +
+                fadeOut(tween(200, easing = SmoothOutEasing))
         )
     }
 }

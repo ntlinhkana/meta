@@ -19,9 +19,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -39,22 +37,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.SortType
+import com.kana.meta.ui.components.BookPageFlipTransition
+import com.kana.meta.ui.components.BookPageTransitionKey
+import com.kana.meta.ui.components.FloatingBookLoader
 import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
-import com.kana.meta.ui.components.FluentGalleryGridShimmer
-import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.InlineThemeModeBadge
+import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -76,6 +77,16 @@ fun HomeTab(
     val columns = (if (isLandscape) settings.colLandMain else settings.colPortMain).coerceIn(1, 6)
 
     val gridState = rememberLazyGridState()
+    var showThemeBadge by remember { mutableStateOf(false) }
+    var themeBadgeNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(themeBadgeNonce) {
+        if (themeBadgeNonce > 0) {
+            showThemeBadge = true
+            delay(900L)
+            showThemeBadge = false
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.ensureHomeInitialized()
@@ -126,27 +137,31 @@ fun HomeTab(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Meta",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = fluent.textPrimary,
-                    modifier = Modifier.weight(1f)
-                )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Meta",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = fluent.textPrimary
+                    )
+                    InlineThemeModeBadge(
+                        visible = showThemeBadge,
+                        themeMode = settings.themeMode
+                    )
+                }
                 ThemeCycleIconButton(
                     themeMode = settings.themeMode,
                     onCycle = {
-                        val next = viewModel.container.settingsStore.toggleDarkLightMode()
-                        val label = when (next) {
-                            com.kana.meta.core.model.ThemeMode.LIGHT -> "Light"
-                            com.kana.meta.core.model.ThemeMode.DARK -> "Dark"
-                            com.kana.meta.core.model.ThemeMode.AMOLED -> "AMOLED"
-                        }
-                        viewModel.container.statusFeedback.show("Theme: $label", durationMs = 800L)
+                        viewModel.container.settingsStore.toggleDarkLightMode()
+                        themeBadgeNonce += 1
                     }
                 )
-                FluentIconButton(
-                    iconRes = R.drawable.ic_refresh,
+                SpinningRefreshIconButton(
+                    refreshing = state.loading || state.refreshing,
                     contentDescription = "Refresh feed",
                     onClick = { viewModel.loadHome(page = state.page, forceNetwork = true) }
                 )
@@ -169,89 +184,91 @@ fun HomeTab(
             Spacer(Modifier.height(6.dp))
         }
 
-        if (state.loading && state.galleries.isNotEmpty()) {
-            LinearProgressIndicator(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.5.dp),
-                color = fluent.accent,
-                trackColor = fluent.border
-            )
-        }
-
         val showFloatingPager = !settings.infiniteScrollHome &&
             state.totalPages > 1 &&
-            state.galleries.isNotEmpty()
+            (state.galleries.isNotEmpty() || state.turningPage)
+
+        val isFetchingPage = (state.loading && state.galleries.isEmpty()) || state.turningPage
+        val transitionKey = BookPageTransitionKey(
+            page = if (state.turningPage) state.requestedPage else state.page,
+            sortKey = state.sort.prefValue,
+            isLoadingPage = isFetchingPage
+        )
 
         Box(modifier = Modifier.weight(1f)) {
-        PullToRefreshBox(
-            isRefreshing = state.refreshing,
-            onRefresh = { viewModel.loadHome(page = 1, forceNetwork = true, isPullRefresh = true) },
-            modifier = Modifier.fillMaxSize()
-        ) {
-            when {
-                state.loading && state.galleries.isEmpty() -> {
-                    FluentGalleryGridShimmer(
-                        columns = columns,
-                        contentPadding = PaddingValues(
-                            start = 12.dp,
-                            end = 12.dp,
-                            top = 4.dp,
-                            bottom = rememberMainShellBottomPadding(extra = 8.dp)
-                        )
-                    )
-                }
-                state.errorMessage != null && state.galleries.isEmpty() -> {
-                    FluentEmptyState(
-                        title = "Unable to load feed",
-                        subtitle = state.errorMessage ?: "Check your connection or Cloudflare status.",
-                        actionLabel = "Retry",
-                        emptyKind = FluentEmptyKind.HOME_OFFLINE,
-                        onAction = { viewModel.loadHome(page = state.page, forceNetwork = true) }
-                    )
-                }
-                state.galleries.isEmpty() -> {
-                    FluentEmptyState(
-                        title = "No galleries found",
-                        subtitle = "Adjust your language or tag filters in Settings to see more results.",
-                        actionLabel = "Refresh",
-                        emptyKind = FluentEmptyKind.HOME_OFFLINE,
-                        onAction = { viewModel.loadHome(page = 1, forceNetwork = true) }
-                    )
-                }
-                else -> {
-                    val bottomPadding = rememberMainShellBottomPadding(
-                        extra = if (showFloatingPager) FloatingPagerListClearance else 8.dp
-                    )
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(columns),
-                        state = gridState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 12.dp,
-                            end = 12.dp,
-                            top = 4.dp,
-                            bottom = bottomPadding
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
-                            val hasAvoided = avoidedIds.isNotEmpty() &&
-                                gallery.tags.allTags.any { it.id in avoidedIds }
-                            FluentGalleryCard(
-                                gallery = gallery,
-                                showTitles = settings.showTitles,
-                                isAvoided = hasAvoided,
-                                avoidedRevealed = gallery.id in revealedIds,
-                                onRevealAvoided = { viewModel.revealAvoidedGallery(gallery.id) },
-                                onClick = { onOpenGallery(gallery) }
+            PullToRefreshBox(
+                isRefreshing = state.refreshing,
+                onRefresh = { viewModel.loadHome(page = 1, forceNetwork = true, isPullRefresh = true) },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                BookPageFlipTransition(
+                    targetState = transitionKey,
+                    pageDirection = state.pageDirection,
+                    modifier = Modifier.fillMaxSize()
+                ) { key ->
+                    when {
+                        key.isLoadingPage -> {
+                            FloatingBookLoader(
+                                label = if (state.turningPage) {
+                                    "Turning to Page ${state.requestedPage}..."
+                                } else {
+                                    "Loading..."
+                                },
+                                modifier = Modifier.padding(bottom = rememberMainShellBottomPadding(extra = 20.dp))
                             )
+                        }
+                        state.errorMessage != null && state.galleries.isEmpty() -> {
+                            FluentEmptyState(
+                                title = "Unable to load feed",
+                                subtitle = state.errorMessage ?: "Check your connection or Cloudflare status.",
+                                actionLabel = "Retry",
+                                emptyKind = FluentEmptyKind.HOME_OFFLINE,
+                                onAction = { viewModel.loadHome(page = state.page, forceNetwork = true) }
+                            )
+                        }
+                        state.galleries.isEmpty() -> {
+                            FluentEmptyState(
+                                title = "No galleries found",
+                                subtitle = "Adjust your language or tag filters in Settings to see more results.",
+                                actionLabel = "Refresh",
+                                emptyKind = FluentEmptyKind.HOME_OFFLINE,
+                                onAction = { viewModel.loadHome(page = 1, forceNetwork = true) }
+                            )
+                        }
+                        else -> {
+                            val bottomPadding = rememberMainShellBottomPadding(
+                                extra = if (showFloatingPager) FloatingPagerListClearance else 8.dp
+                            )
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(columns),
+                                state = gridState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    start = 12.dp,
+                                    end = 12.dp,
+                                    top = 4.dp,
+                                    bottom = bottomPadding
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                                    val hasAvoided = avoidedIds.isNotEmpty() &&
+                                        gallery.tags.allTags.any { it.id in avoidedIds }
+                                    FluentGalleryCard(
+                                        gallery = gallery,
+                                        showTitles = settings.showTitles,
+                                        isAvoided = hasAvoided,
+                                        avoidedRevealed = gallery.id in revealedIds,
+                                        onRevealAvoided = { viewModel.revealAvoidedGallery(gallery.id) },
+                                        onClick = { onOpenGallery(gallery) }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
         }
     }
 }

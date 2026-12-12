@@ -301,7 +301,7 @@ fun FloatingMonetActionButton(
     shape: Shape = RoundedCornerShape(16.dp)
 ) {
     val fluent = LocalFluentColors.current
-    val easing = FastOutSlowInEasing
+    val easing = SmoothOutEasing
 
     AnimatedVisibility(
         visible = visible,

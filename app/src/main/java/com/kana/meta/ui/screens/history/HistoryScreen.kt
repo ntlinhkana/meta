@@ -58,6 +58,7 @@ import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class HistoryViewMode {
@@ -86,8 +87,19 @@ fun HistoryScreen(
     }
     var readingItems by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var loadedOnce by remember { mutableStateOf(false) }
+    var showColdShimmer by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var pendingDeleteItem by remember { mutableStateOf<GallerySummary?>(null) }
+
+    LaunchedEffect(loading, loadedOnce) {
+        if (!loadedOnce && loading) {
+            delay(160L)
+            showColdShimmer = !loadedOnce && loading
+        } else {
+            showColdShimmer = false
+        }
+    }
 
     val randomSummaries = remember(randomItems) {
         randomItems.distinctBy { it.id }.map { it.toGallerySummary() }
@@ -97,6 +109,7 @@ fun HistoryScreen(
         loading = true
         readingItems = container.database.getHistory(limit = 1000).distinctBy { it.id }
         loading = false
+        loadedOnce = true
     }
 
     LaunchedEffect(Unit) { reloadReading() }
@@ -175,8 +188,11 @@ fun HistoryScreen(
         ) { mode ->
             val displayed = if (mode == HistoryViewMode.READING) readingItems else randomSummaries
             when {
-                mode == HistoryViewMode.READING && loading -> {
+                mode == HistoryViewMode.READING && !loadedOnce && showColdShimmer -> {
                     FluentGalleryGridShimmer(columns = columns)
+                }
+                mode == HistoryViewMode.READING && !loadedOnce && loading -> {
+                    Box(modifier = Modifier.fillMaxSize())
                 }
                 displayed.isEmpty() -> {
                     FluentEmptyState(

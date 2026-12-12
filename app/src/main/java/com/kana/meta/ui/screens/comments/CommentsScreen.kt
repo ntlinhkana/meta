@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,14 +47,16 @@ import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
+import com.kana.meta.ui.components.BookPageFlipTransition
+import com.kana.meta.ui.components.BookPageTransitionKey
 import com.kana.meta.ui.components.ChangePageSheet
+import com.kana.meta.ui.components.FloatingBookLoader
 import com.kana.meta.ui.components.FloatingPageSwitcherOverlay
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
-import com.kana.meta.ui.components.FluentIconButton
-import com.kana.meta.ui.components.FluentListRowShimmer
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -74,6 +75,9 @@ fun CommentsScreen(
 
     var comments by remember(galleryId) { mutableStateOf<List<CommentItem>>(emptyList()) }
     var page by remember(galleryId) { mutableIntStateOf(1) }
+    var requestedPage by remember(galleryId) { mutableIntStateOf(1) }
+    var pageDirection by remember(galleryId) { mutableIntStateOf(1) }
+    var turningPage by remember(galleryId) { mutableStateOf(false) }
     var totalPages by remember(galleryId) { mutableIntStateOf(1) }
     var totalCount by remember(galleryId) { mutableIntStateOf(0) }
     var loading by remember(galleryId) { mutableStateOf(true) }
@@ -89,6 +93,8 @@ fun CommentsScreen(
     }
 
     fun loadPage(targetPage: Int, forceNetwork: Boolean = false) {
+        pageDirection = if (targetPage >= page) 1 else -1
+        requestedPage = targetPage
         scope.launch {
             val cached = withContext(Dispatchers.IO) {
                 container.apiCache.getComments(galleryId, targetPage)
@@ -96,12 +102,19 @@ fun CommentsScreen(
             if (!forceNetwork && cached.freshness == CacheFreshness.FRESH && cached.value != null) {
                 comments = cached.value.comments.distinctBy { it.id }
                 page = cached.value.page
+                requestedPage = cached.value.page
                 totalPages = cached.value.totalPages.coerceAtLeast(1)
                 totalCount = cached.value.totalCount
                 errorMessage = null
                 loading = false
+                turningPage = false
                 scrollToTopNonce++
                 return@launch
+            }
+            val isTurn = comments.isNotEmpty() && targetPage != page
+            if (isTurn) {
+                page = targetPage
+                turningPage = true
             }
             loading = true
             errorMessage = null
@@ -112,9 +125,11 @@ fun CommentsScreen(
                     }
                     comments = res.comments.distinctBy { it.id }
                     page = res.page
+                    requestedPage = res.page
                     totalPages = res.totalPages.coerceAtLeast(1)
                     totalCount = res.totalCount
                     loading = false
+                    turningPage = false
                     scrollToTopNonce++
                 }
                 .onFailure { err ->
@@ -122,6 +137,7 @@ fun CommentsScreen(
                     if (stale != null) {
                         comments = stale.comments.distinctBy { it.id }
                         page = stale.page
+                        requestedPage = stale.page
                         totalPages = stale.totalPages.coerceAtLeast(1)
                         totalCount = stale.totalCount
                         errorMessage = null
@@ -129,6 +145,7 @@ fun CommentsScreen(
                         errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to load comments")
                     }
                     loading = false
+                    turningPage = false
                 }
         }
     }
@@ -149,83 +166,92 @@ fun CommentsScreen(
             subtitle = if (totalCount > 0) "$totalCount · $galleryTitle" else galleryTitle,
             onBack = onBack,
             actions = {
-                FluentIconButton(
-                    iconRes = R.drawable.ic_refresh,
+                SpinningRefreshIconButton(
+                    refreshing = loading,
                     contentDescription = "Refresh comments",
                     onClick = { loadPage(page, forceNetwork = true) }
                 )
             }
         )
 
-        if (loading && comments.isNotEmpty()) {
-            LinearProgressIndicator(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.5.dp),
-                color = fluent.accent,
-                trackColor = fluent.border
-            )
-        }
+        val isFetchingPage = (loading && comments.isEmpty()) || turningPage
+        val transitionKey = BookPageTransitionKey(
+            page = if (turningPage) requestedPage else page,
+            sortKey = "comments_$galleryId",
+            isLoadingPage = isFetchingPage
+        )
 
-        when {
-            loading && comments.isEmpty() -> {
-                FluentListRowShimmer(modifier = Modifier.weight(1f))
-            }
-            errorMessage != null && comments.isEmpty() -> {
-                FluentEmptyState(
-                    title = "Couldn't load comments",
-                    subtitle = errorMessage ?: "Check your network connection.",
-                    actionLabel = "Retry",
-                    emptyKind = FluentEmptyKind.HOME_OFFLINE,
-                    onAction = { loadPage(page, forceNetwork = true) }
-                )
-            }
-            comments.isEmpty() -> {
-                FluentEmptyState(
-                    title = "No comments yet",
-                    subtitle = "This gallery has no comments on nhentai.",
-                    emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY
-                )
-            }
-            else -> {
-                Box(modifier = Modifier.weight(1f)) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = 14.dp,
-                        end = 14.dp,
-                        top = 8.dp,
-                        bottom = (if (totalPages > 1) 86.dp else 12.dp) + navBottomInset
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(comments, key = { it.id }, contentType = { "comment_card" }) { comment ->
-                        CommentCard(
-                            comment = comment,
-                            onPosterClick = {
-                                if (comment.posterId > 0 && comment.posterSlug.isNotBlank()) {
-                                    onOpenUserProfile(
-                                        comment.posterId,
-                                        comment.posterSlug,
-                                        comment.posterUsername
-                                    )
-                                }
+        Box(modifier = Modifier.weight(1f)) {
+            BookPageFlipTransition(
+                targetState = transitionKey,
+                pageDirection = pageDirection,
+                modifier = Modifier.fillMaxSize()
+            ) { key ->
+                when {
+                    key.isLoadingPage -> {
+                        FloatingBookLoader(
+                            label = if (turningPage) {
+                                "Turning to Page $requestedPage..."
+                            } else {
+                                "Loading comments..."
                             }
                         )
                     }
-                }
-                FloatingPageSwitcherOverlay(
-                    visible = totalPages > 1,
-                    currentPage = page,
-                    totalPages = totalPages,
-                    onSelectPage = { p -> loadPage(p) },
-                    onOpenJumpSheet = { showJumpSheet = true },
-                    hostFabMode = false,
-                    renderAboveSharedCover = false
-                )
+                    errorMessage != null && comments.isEmpty() -> {
+                        FluentEmptyState(
+                            title = "Couldn't load comments",
+                            subtitle = errorMessage ?: "Check your network connection.",
+                            actionLabel = "Retry",
+                            emptyKind = FluentEmptyKind.HOME_OFFLINE,
+                            onAction = { loadPage(page, forceNetwork = true) }
+                        )
+                    }
+                    comments.isEmpty() -> {
+                        FluentEmptyState(
+                            title = "No comments yet",
+                            subtitle = "This gallery has no comments on nhentai.",
+                            emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY
+                        )
+                    }
+                    else -> {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 14.dp,
+                                end = 14.dp,
+                                top = 8.dp,
+                                bottom = (if (totalPages > 1) 86.dp else 12.dp) + navBottomInset
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(comments, key = { it.id }, contentType = { "comment_card" }) { comment ->
+                                CommentCard(
+                                    comment = comment,
+                                    onPosterClick = {
+                                        if (comment.posterId > 0 && comment.posterSlug.isNotBlank()) {
+                                            onOpenUserProfile(
+                                                comment.posterId,
+                                                comment.posterSlug,
+                                                comment.posterUsername
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
+            FloatingPageSwitcherOverlay(
+                visible = totalPages > 1,
+                currentPage = page,
+                totalPages = totalPages,
+                onSelectPage = { p -> loadPage(p) },
+                onOpenJumpSheet = { showJumpSheet = true },
+                hostFabMode = false,
+                renderAboveSharedCover = false
+            )
         }
     }
 

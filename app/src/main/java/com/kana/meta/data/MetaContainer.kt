@@ -2,6 +2,7 @@ package com.kana.meta.data
 
 import android.content.Context
 import com.kana.meta.BuildConfig
+import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.policy.HistoryPruningPolicy
 import com.kana.meta.core.policy.OnboardingDefaults
 import com.kana.meta.data.cache.ChapterPreloadManager
@@ -118,6 +119,27 @@ class MetaContainer private constructor(val appContext: Context) {
         appContext = appContext,
         settingsStore = settingsStore
     )
+
+    private val previewLock = Any()
+    private val gallerySummaryPreviews = object : LinkedHashMap<Int, GallerySummary>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, GallerySummary>?): Boolean {
+            return size > 256
+        }
+    }
+
+    fun rememberGalleryPreview(summary: GallerySummary) {
+        if (summary.id <= 0) return
+        synchronized(previewLock) {
+            gallerySummaryPreviews[summary.id] = summary
+        }
+    }
+
+    fun getGalleryPreview(galleryId: Int): GallerySummary? {
+        if (galleryId <= 0) return null
+        return synchronized(previewLock) {
+            gallerySummaryPreviews[galleryId]
+        }
+    }
 
     init {
         loginManager = LoginManager(authStore, settingsStore, httpProvider, api, database)

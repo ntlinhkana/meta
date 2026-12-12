@@ -56,6 +56,7 @@ import com.kana.meta.ui.components.FloatingOverlayHorizontalMargin
 import com.kana.meta.ui.components.FluentBottomNavBar
 import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.RandomWaveOverlay
+import com.kana.meta.ui.components.SmoothOutEasing
 import com.kana.meta.ui.components.animateBottomChromeSlide
 import com.kana.meta.ui.components.animateEndFabSlide
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -152,7 +153,7 @@ fun MainShellScreen(
     val showHomePager = activeTab == MainShellTab.HOME &&
         !settings.infiniteScrollHome &&
         homeState.totalPages > 1 &&
-        homeState.galleries.isNotEmpty()
+        (homeState.galleries.isNotEmpty() || homeState.turningPage)
     val showFavPager = activeTab == MainShellTab.FAVORITE &&
         !settings.infiniteScrollFavorite &&
         favoriteState.totalPages > 1 &&
@@ -277,10 +278,10 @@ fun MainShellScreen(
             ) {
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showHostPager,
-                    enter = fadeIn(tween(140, easing = FastOutSlowInEasing)) +
-                        slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it },
-                    exit = fadeOut(tween(110, easing = FastOutSlowInEasing)) +
-                        slideOutVertically(tween(150, easing = FastOutSlowInEasing)) { it }
+                    enter = fadeIn(tween(240, easing = SmoothOutEasing)) +
+                        slideInVertically(tween(320, easing = SmoothOutEasing)) { it },
+                    exit = fadeOut(tween(200, easing = SmoothOutEasing)) +
+                        slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
                 ) {
                     ErgonomicPageSwitcher(
                         currentPage = hostPagerPage,

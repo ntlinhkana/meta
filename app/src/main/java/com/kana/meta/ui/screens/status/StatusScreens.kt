@@ -52,6 +52,7 @@ import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.ReadingStatusSheet
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -72,6 +73,17 @@ fun StatusViewerScreen(
     var activeStatus by remember { mutableStateOf(initialStatusName) }
     var galleries by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var loadedOnce by remember { mutableStateOf(false) }
+    var showColdLoader by remember { mutableStateOf(false) }
+
+    LaunchedEffect(loading, loadedOnce) {
+        if (!loadedOnce && loading) {
+            delay(160L)
+            showColdLoader = !loadedOnce && loading
+        } else {
+            showColdLoader = false
+        }
+    }
 
     LaunchedEffect(Unit) {
         val loaded = container.database.getAllStatuses()
@@ -85,11 +97,13 @@ fun StatusViewerScreen(
         if (activeStatus.isBlank()) {
             galleries = emptyList()
             loading = false
+            loadedOnce = true
             return@LaunchedEffect
         }
         loading = true
         galleries = container.database.getGalleriesForStatus(activeStatus, settings.titleType).distinctBy { it.id }
         loading = false
+        loadedOnce = true
     }
 
     Column(
@@ -128,10 +142,13 @@ fun StatusViewerScreen(
         }
 
         when {
-            loading -> {
+            !loadedOnce && showColdLoader -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = fluent.accent)
                 }
+            }
+            !loadedOnce && loading -> {
+                Box(Modifier.fillMaxSize())
             }
             statuses.isEmpty() -> {
                 FluentEmptyState(

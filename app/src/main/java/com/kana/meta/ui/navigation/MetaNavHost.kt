@@ -27,9 +27,9 @@ import com.kana.meta.core.model.SortType
 import com.kana.meta.core.policy.DeepLinkTarget
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.LocalAnimatedVisibilityScope
-import com.kana.meta.ui.components.LocalSharedCoverGalleryId
 import com.kana.meta.ui.components.LocalSharedTransitionScope
 import com.kana.meta.ui.components.MainShellTab
+import com.kana.meta.ui.components.SmoothOutEasing
 import com.kana.meta.ui.screens.auth.ApiKeyScreen
 import com.kana.meta.ui.screens.auth.LoginScreen
 import com.kana.meta.ui.screens.comments.CommentsScreen
@@ -62,27 +62,14 @@ fun MetaNavHost(
     val shellViewModel: MainShellViewModel = viewModel(
         factory = MainShellViewModel.Factory(container)
     )
-    var sharedCoverGalleryId by remember { mutableIntStateOf(-1) }
-    var pendingSharedCoverId by remember { mutableIntStateOf(-1) }
     val sharedCoverByEntryId = remember { mutableStateMapOf<String, Int>() }
     val heroVisibleByEntryId = remember { mutableStateMapOf<String, Boolean>() }
-    val currentBackStackEntry by navController.currentBackStackEntryAsState()
+    var pendingSharedCoverId by remember { mutableIntStateOf(-1) }
 
     fun navigateToDetailWithSharedCover(targetId: Int, localPath: String? = null, randomMode: String = "NONE", enableShared: Boolean) {
         val chosen = if (enableShared && targetId > 0) targetId else -1
         pendingSharedCoverId = chosen
-        sharedCoverGalleryId = chosen
         navController.navigate(MetaRoutes.galleryDetail(targetId, localPath, randomMode))
-    }
-
-    LaunchedEffect(currentBackStackEntry?.id) {
-        val entry = currentBackStackEntry ?: return@LaunchedEffect
-        if (entry.destination.route == MetaRoutes.GALLERY_DETAIL) {
-            val saved = sharedCoverByEntryId[entry.id]
-            if (saved != null) {
-                sharedCoverGalleryId = saved
-            }
-        }
     }
 
     val startDestination = when {
@@ -107,7 +94,6 @@ fun MetaNavHost(
             }
             is DeepLinkTarget.ReaderPage -> {
                 pendingSharedCoverId = -1
-                sharedCoverGalleryId = -1
                 navController.navigate(MetaRoutes.reader(action.galleryId, action.pageOneBased))
             }
             is DeepLinkTarget.Search -> {
@@ -129,16 +115,15 @@ fun MetaNavHost(
 
     SharedTransitionLayout {
         CompositionLocalProvider(
-            LocalSharedTransitionScope provides this,
-            LocalSharedCoverGalleryId provides sharedCoverGalleryId
+            LocalSharedTransitionScope provides this
         ) {
             NavHost(
                 navController = navController,
                 startDestination = startDestination,
-                enterTransition = { fadeIn(animationSpec = tween(180)) },
-                exitTransition = { fadeOut(animationSpec = tween(180)) },
-                popEnterTransition = { fadeIn(animationSpec = tween(180)) },
-                popExitTransition = { fadeOut(animationSpec = tween(180)) }
+                enterTransition = { fadeIn(animationSpec = tween(260, easing = SmoothOutEasing)) },
+                exitTransition = { fadeOut(animationSpec = tween(240, easing = SmoothOutEasing)) },
+                popEnterTransition = { fadeIn(animationSpec = tween(260, easing = SmoothOutEasing)) },
+                popExitTransition = { fadeOut(animationSpec = tween(240, easing = SmoothOutEasing)) }
             ) {
         composable(MetaRoutes.PIN_LOCK) {
             PinLockScreen(
@@ -170,9 +155,11 @@ fun MetaNavHost(
                 MainShellScreen(
                     viewModel = shellViewModel,
                     onOpenGallery = { g ->
+                        container.rememberGalleryPreview(g)
                         navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
                     },
                     onOpenLocalGallery = { local ->
+                        container.rememberGalleryPreview(local.toSummary())
                         navigateToDetailWithSharedCover(local.id, local.folderPath, enableShared = true)
                     },
                     onOpenGalleryById = { id ->
@@ -249,6 +236,7 @@ fun MetaNavHost(
                         navController.navigate(MetaRoutes.search(curQ, curSort))
                     },
                     onOpenGallery = { g ->
+                        container.rememberGalleryPreview(g)
                         navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
                     }
                 )
@@ -267,27 +255,24 @@ fun MetaNavHost(
                 val savedShared = sharedCoverByEntryId[initialState.id] ?: -1
                 val heroVisible = heroVisibleByEntryId[initialState.id] ?: true
                 if (savedShared > 0 && savedShared == targetId && heroVisible) {
-                    fadeOut(animationSpec = tween(220, easing = FastOutSlowInEasing))
+                    fadeOut(animationSpec = tween(260, easing = SmoothOutEasing))
                 } else {
                     scaleOut(
-                        animationSpec = tween(165, easing = FastOutSlowInEasing),
+                        animationSpec = tween(200, easing = SmoothOutEasing),
                         targetScale = 0.92f
-                    ) + fadeOut(animationSpec = tween(150, easing = FastOutSlowInEasing))
+                    ) + fadeOut(animationSpec = tween(180, easing = SmoothOutEasing))
                 }
             }
         ) { entry ->
             val id = entry.arguments?.getInt("id") ?: 0
             val localPath = MetaRoutes.decodeArg(entry.arguments?.getString("localPath"))
             val randomMode = entry.arguments?.getString("randomMode").orEmpty()
-            val entrySharedId = remember(entry.id) {
+            remember(entry.id) {
                 sharedCoverByEntryId.getOrPut(entry.id) {
                     val picked = pendingSharedCoverId
                     pendingSharedCoverId = -1
                     picked
                 }
-            }
-            LaunchedEffect(entry.id, entrySharedId) {
-                sharedCoverGalleryId = entrySharedId
             }
             CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
                 GalleryDetailScreen(
@@ -306,6 +291,7 @@ fun MetaNavHost(
                         navController.navigate(MetaRoutes.relatedGalleries(gId, title))
                     },
                     onOpenGallery = { g ->
+                        container.rememberGalleryPreview(g)
                         navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = false)
                     },
                     onOpenTagSearch = { tagQuery, label ->
@@ -316,7 +302,6 @@ fun MetaNavHost(
                     },
                     onSharedCoverInvalidated = {
                         sharedCoverByEntryId[entry.id] = -1
-                        sharedCoverGalleryId = -1
                     }
                 )
             }
@@ -338,6 +323,7 @@ fun MetaNavHost(
                     seedTitle = title,
                     onBack = { navController.popBackStack() },
                     onOpenGallery = { g ->
+                        container.rememberGalleryPreview(g)
                         navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
                     }
                 )
@@ -440,6 +426,7 @@ fun MetaNavHost(
                     initialStatusName = statusName,
                     onBack = { navController.popBackStack() },
                     onOpenGallery = { g ->
+                        container.rememberGalleryPreview(g)
                         navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
                     },
                     onOpenStatusManager = { navController.navigate(MetaRoutes.STATUS_MANAGER) }
@@ -463,6 +450,7 @@ fun MetaNavHost(
                     container = container,
                     onBack = { navController.popBackStack() },
                     onOpenGallery = { g ->
+                        container.rememberGalleryPreview(g)
                         navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
                     }
                 )

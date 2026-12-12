@@ -36,6 +36,9 @@ data class HomeTabUiState(
     val galleries: ImmutableList<GallerySummary> = persistentListOf(),
     val sort: SortType = SortType.POPULAR_WEEKLY,
     val page: Int = 1,
+    val requestedPage: Int = 1,
+    val pageDirection: Int = 1,
+    val turningPage: Boolean = false,
     val totalPages: Int = 1,
     val loading: Boolean = false,
     val refreshing: Boolean = false,
@@ -51,6 +54,7 @@ data class HomeTabUiState(
 data class FavoriteTabUiState(
     val galleries: ImmutableList<GallerySummary> = persistentListOf(),
     val page: Int = 1,
+    val pageDirection: Int = 1,
     val totalPages: Int = 1,
     val totalCount: Int = 0,
     val query: String = "",
@@ -283,10 +287,14 @@ class MainShellViewModel(
             val cachedLookup = withContext(Dispatchers.IO) {
                 container.apiCache.getFeed(cacheKey)
             }
+            val direction = if (page >= _homeState.value.page) 1 else -1
+            val isPageTurn = !append && !isPullRefresh && _homeState.value.loadedOnce &&
+                (page != _homeState.value.loadedPage || activeSort != _homeState.value.loadedSort)
             if (!forceNetwork && cachedLookup.freshness == CacheFreshness.FRESH && cachedLookup.value != null) {
                 applyLoadedHomeFeed(
                     feedPage = cachedLookup.value,
                     page = page,
+                    direction = direction,
                     append = append,
                     removeAvoided = snap.removeAvoidedGalleries,
                     feedLanguage = snap.feedLanguage
@@ -296,6 +304,10 @@ class MainShellViewModel(
 
             _homeState.update {
                 it.copy(
+                    page = if (isPageTurn) page else it.page,
+                    requestedPage = page,
+                    pageDirection = direction,
+                    turningPage = isPageTurn,
                     loading = !isPullRefresh && !append,
                     refreshing = isPullRefresh,
                     errorMessage = null
@@ -318,6 +330,7 @@ class MainShellViewModel(
                 applyLoadedHomeFeed(
                     feedPage = feedPage,
                     page = page,
+                    direction = direction,
                     append = append,
                     removeAvoided = snap.removeAvoidedGalleries,
                     feedLanguage = snap.feedLanguage
@@ -328,6 +341,7 @@ class MainShellViewModel(
                     applyLoadedHomeFeed(
                         feedPage = stale,
                         page = page,
+                        direction = direction,
                         append = append,
                         removeAvoided = snap.removeAvoidedGalleries,
                         feedLanguage = snap.feedLanguage
@@ -337,6 +351,7 @@ class MainShellViewModel(
                     _homeState.update { prev ->
                         prev.copy(
                             loading = false,
+                            turningPage = false,
                             refreshing = false,
                             errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to connect to the site")
                         )
@@ -349,6 +364,7 @@ class MainShellViewModel(
     private suspend fun applyLoadedHomeFeed(
         feedPage: com.kana.meta.core.model.FeedPage,
         page: Int,
+        direction: Int,
         append: Boolean,
         removeAvoided: Boolean,
         feedLanguage: Language
@@ -371,6 +387,9 @@ class MainShellViewModel(
             prev.copy(
                 galleries = merged.toImmutableList(),
                 page = feedPage.page,
+                requestedPage = feedPage.page,
+                pageDirection = direction,
+                turningPage = false,
                 totalPages = feedPage.totalPages.coerceAtLeast(1),
                 loading = false,
                 refreshing = false,
@@ -392,9 +411,10 @@ class MainShellViewModel(
         query: String = _favoriteState.value.query,
         append: Boolean = false
     ) {
+        val direction = if (page >= _favoriteState.value.page) 1 else -1
         favLoadJob?.cancel()
         favLoadJob = viewModelScope.launch {
-            _favoriteState.update { it.copy(loading = !append, query = query) }
+            _favoriteState.update { it.copy(loading = !append, query = query, pageDirection = direction) }
             val pageSize = 25
             val totalCount = runCatching { container.database.getFavoriteCount(query) }.getOrDefault(0)
             val totalPages = ((totalCount + pageSize - 1) / pageSize).coerceAtLeast(1)
@@ -419,6 +439,7 @@ class MainShellViewModel(
                 prev.copy(
                     galleries = merged.toImmutableList(),
                     page = safePage,
+                    pageDirection = direction,
                     totalPages = totalPages,
                     totalCount = totalCount,
                     query = query,
@@ -464,7 +485,7 @@ class MainShellViewModel(
         }
     }
 
-    fun loadDownloaded(forceRescan: Boolean = true) {
+    fun loadDownloaded(forceRescan: Boolean = true, userInitiated: Boolean = false) {
         if (!forceRescan && _downloadedState.value.loadedOnce) return
         localLoadJob?.cancel()
         localLoadJob = viewModelScope.launch {
@@ -492,6 +513,14 @@ class MainShellViewModel(
                     loadedOnce = true,
                     selectedPaths = prev.selectedPaths.intersect(sorted.map { it.folderPath }.toSet()).toImmutableSet()
                 )
+            }
+            if (userInitiated) {
+                val msg = if (sorted.isEmpty()) {
+                    "0 offline galleries found"
+                } else {
+                    "Scanned ${sorted.size} offline galleries"
+                }
+                showToast(msg)
             }
         }
     }
