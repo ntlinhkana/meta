@@ -3,7 +3,7 @@ program test_meta_core;
 {$mode objfpc}{$H+}
 
 uses
-  SysUtils, jni_minimal;
+  SysUtils, jni_minimal, meta_sha256, meta_pow;
 
 var
   TotalTests: Integer = 0;
@@ -17,6 +17,27 @@ begin
     Inc(FailedTests);
     WriteLn('FAIL: ', Name);
   end;
+end;
+
+procedure AssertEqualsStr(const Name, Expected, Actual: string);
+begin
+  Inc(TotalTests);
+  if Expected <> Actual then
+  begin
+    Inc(FailedTests);
+    WriteLn('FAIL: ', Name, ' expected=', Expected, ' actual=', Actual);
+  end;
+end;
+
+function Sha256StringHex(const S: AnsiString): string;
+var
+  Digest: TSha256Digest;
+begin
+  if Length(S) = 0 then
+    Sha256Compute(nil, 0, Digest)
+  else
+    Sha256Compute(@S[1], Length(S), Digest);
+  Result := Sha256ToHex(Digest);
 end;
 
 procedure TestJniTableLayout;
@@ -35,9 +56,95 @@ begin
   AssertTrue('Null Env safety on GetArrayLength', JniGetArrayLength(nil, nil) = 0);
 end;
 
+procedure TestSha256NistVectors;
+var
+  Ctx: TSha256Context;
+  Digest: TSha256Digest;
+  BlockA: array[0..999] of Byte;
+  I: LongInt;
+begin
+  AssertEqualsStr(
+    'SHA-256 empty string',
+    'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    Sha256StringHex('')
+  );
+  AssertEqualsStr(
+    'SHA-256 abc',
+    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    Sha256StringHex('abc')
+  );
+  AssertEqualsStr(
+    'SHA-256 55-byte boundary',
+    '9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318',
+    Sha256StringHex(StringOfChar('a', 55))
+  );
+  AssertEqualsStr(
+    'SHA-256 56-byte NIST two-block vector',
+    '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1',
+    Sha256StringHex('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq')
+  );
+  AssertEqualsStr(
+    'SHA-256 64-byte exact single block',
+    'ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb',
+    Sha256StringHex(StringOfChar('a', 64))
+  );
+
+  FillChar(BlockA[0], SizeOf(BlockA), Ord('a'));
+  Sha256Init(Ctx);
+  for I := 1 to 1000 do
+    Sha256Update(Ctx, @BlockA[0], SizeOf(BlockA));
+  Sha256Final(Ctx, Digest);
+  AssertEqualsStr(
+    'SHA-256 1,000,000 a NIST long vector',
+    'cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0',
+    Sha256ToHex(Digest)
+  );
+end;
+
+procedure TestPowBitmaskAndHelpers;
+var
+  Digest: TSha256Digest;
+  NumBuf: array[0..31] of Byte;
+  Len: LongInt;
+  Formatted: AnsiString;
+  SampleChallenge: AnsiString;
+begin
+  FillChar(Digest[0], SizeOf(Digest), 0);
+  Digest[2] := $7F;
+  AssertTrue('17 leading zero bits passes for 00 00 7F', MetaHasLeadingZeroBits(Digest, 17));
+  AssertTrue('18 leading zero bits fails for 00 00 7F', not MetaHasLeadingZeroBits(Digest, 18));
+  AssertTrue('16 leading zero bits passes for 00 00 7F', MetaHasLeadingZeroBits(Digest, 16));
+  AssertTrue('0 difficulty always passes', MetaHasLeadingZeroBits(Digest, 0));
+  AssertTrue('negative difficulty passes', MetaHasLeadingZeroBits(Digest, -5));
+  AssertTrue('difficulty > 256 fails', not MetaHasLeadingZeroBits(Digest, 257));
+
+  Digest[0] := $01;
+  Digest[1] := $00;
+  Digest[2] := $00;
+  AssertTrue('7 leading zero bits passes for 01', MetaHasLeadingZeroBits(Digest, 7));
+  AssertTrue('8 leading zero bits fails for 01', not MetaHasLeadingZeroBits(Digest, 8));
+
+  FillChar(Digest[0], SizeOf(Digest), 0);
+  AssertTrue('256 leading zero bits passes for all-zero digest', MetaHasLeadingZeroBits(Digest, 256));
+
+  Len := MetaFormatUnsignedInt64(0, @NumBuf[0]);
+  SetString(Formatted, PAnsiChar(@NumBuf[0]), Len);
+  AssertEqualsStr('Format 0', '0', Formatted);
+
+  Len := MetaFormatUnsignedInt64(18446744073709551615, @NumBuf[0]);
+  SetString(Formatted, PAnsiChar(@NumBuf[0]), Len);
+  AssertEqualsStr('Format max QWord', '18446744073709551615', Formatted);
+
+  SampleChallenge := 'abcdef0123456789';
+  AssertTrue('Difficulty 0 returns 0 immediately', MetaSolvePowChunk(@SampleChallenge[1], Length(SampleChallenge), 0, 0, 1024) = 0);
+  AssertTrue('Difficulty > 0 returns stub sentinel for fallback', MetaSolvePowChunk(@SampleChallenge[1], Length(SampleChallenge), 17, 0, 1024) = META_POW_NOT_IMPLEMENTED);
+end;
+
 begin
   WriteLn('=== Meta Pascal Host Unit Tests (FPC ', {$I %FPCVERSION%}, ' ', {$I %FPCTARGETCPU%}, '-', {$I %FPCTARGETOS%}, ') ===');
   TestJniTableLayout;
+  TestSha256NistVectors;
+  TestPowBitmaskAndHelpers;
   WriteLn('Ran ', TotalTests, ' checks, ', FailedTests, ' failed.');
   if FailedTests > 0 then
     Halt(1);

@@ -176,7 +176,12 @@ function Verify-AndroidSharedObject {
 
     $symOutput = (& $ReadObjExe --dyn-syms $SoPath) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw "llvm-readobj --dyn-syms failed on $SoPath" }
-    foreach ($reqSym in @('JNI_OnLoad', 'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetEngineInfo')) {
+    foreach ($reqSym in @(
+        'JNI_OnLoad',
+        'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetEngineInfo',
+        'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSha256',
+        'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSolvePowChunk'
+    )) {
         if (-not $symOutput.Contains($reqSym)) {
             throw "${AbiName}: required exported symbol missing: $reqSym"
         }

@@ -296,7 +296,12 @@ assert aligns, f'{abi}: no PT_LOAD segments'
 for a in aligns:
     assert a >= min_align, f'{abi}: PT_LOAD alignment {a} < {min_align}'
 syms = subprocess.check_output([readobj, '--dyn-syms', so_path], text=True)
-for req in ('JNI_OnLoad', 'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetEngineInfo'):
+for req in (
+    'JNI_OnLoad',
+    'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetEngineInfo',
+    'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSha256',
+    'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSolvePowChunk',
+):
     assert req in syms, f'{abi}: missing symbol {req}'
 needed = subprocess.check_output([readobj, '--needed-libs', so_path], text=True)
 assert 'libpthread.so' not in needed, f'{abi}: invalid DT_NEEDED libpthread.so'
