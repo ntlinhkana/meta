@@ -105,8 +105,11 @@ class MainShellViewModel(
     private val _searchFabVisible = MutableStateFlow(true)
     val searchFabVisible: StateFlow<Boolean> = _searchFabVisible.asStateFlow()
 
-    private val _toastMessage = MutableStateFlow<String?>(null)
-    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+    private val _homeScrollToTopNonce = MutableStateFlow(0L)
+    val homeScrollToTopNonce: StateFlow<Long> = _homeScrollToTopNonce.asStateFlow()
+
+    private val _favoriteScrollToTopNonce = MutableStateFlow(0L)
+    val favoriteScrollToTopNonce: StateFlow<Long> = _favoriteScrollToTopNonce.asStateFlow()
 
     private var homeLoadJob: Job? = null
     private var favLoadJob: Job? = null
@@ -176,7 +179,12 @@ class MainShellViewModel(
                 page = 1
             )
         }
+        requestHomeScrollToTop()
         loadHome(page = 1, forceNetwork = false)
+    }
+
+    fun requestHomeScrollToTop() {
+        _homeScrollToTopNonce.update { it + 1L }
     }
 
     fun selectTab(tab: MainShellTab) {
@@ -202,12 +210,8 @@ class MainShellViewModel(
         _revealedGalleryIds.update { it + galleryId }
     }
 
-    fun consumeToast() {
-        _toastMessage.value = null
-    }
-
-    fun showToast(msg: String) {
-        _toastMessage.value = msg
+    fun showToast(msg: String, durationMs: Long = 1100L) {
+        container.statusFeedback.show(msg, durationMs)
     }
 
     fun refreshAvoidedTagCache() {
@@ -223,6 +227,7 @@ class MainShellViewModel(
         if (rev != lastAppliedTagRevision) {
             lastAppliedTagRevision = rev
             _homeState.update { it.copy(page = 1) }
+            requestHomeScrollToTop()
             loadHome(page = 1, forceNetwork = false)
         }
     }
@@ -231,6 +236,7 @@ class MainShellViewModel(
         userManuallySelectedSort = true
         if (_homeState.value.sort == sort && _homeState.value.loadedOnce) return
         _homeState.update { it.copy(sort = sort, page = 1) }
+        requestHomeScrollToTop()
         loadHome(page = 1, forceNetwork = false)
     }
 
@@ -376,6 +382,9 @@ class MainShellViewModel(
                 loadedTagRevision = container.tagFilterRevision.value
             )
         }
+        if (!append) {
+            _homeScrollToTopNonce.update { it + 1L }
+        }
     }
 
     fun loadFavorites(
@@ -416,6 +425,9 @@ class MainShellViewModel(
                     loading = false,
                     loadedOnce = true
                 )
+            }
+            if (!append) {
+                _favoriteScrollToTopNonce.update { it + 1L }
             }
         }
     }

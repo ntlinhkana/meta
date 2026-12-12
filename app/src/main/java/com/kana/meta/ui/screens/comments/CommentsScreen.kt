@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
@@ -76,6 +77,14 @@ fun CommentsScreen(
     var loading by remember(galleryId) { mutableStateOf(true) }
     var errorMessage by remember(galleryId) { mutableStateOf<String?>(null) }
     var showJumpSheet by remember { mutableStateOf(false) }
+    var scrollToTopNonce by remember(galleryId) { mutableIntStateOf(0) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(scrollToTopNonce) {
+        if (scrollToTopNonce > 0) {
+            listState.scrollToItem(0, 0)
+        }
+    }
 
     fun loadPage(targetPage: Int, forceNetwork: Boolean = false) {
         scope.launch {
@@ -89,6 +98,7 @@ fun CommentsScreen(
                 totalCount = cached.value.totalCount
                 errorMessage = null
                 loading = false
+                scrollToTopNonce++
                 return@launch
             }
             loading = true
@@ -103,6 +113,7 @@ fun CommentsScreen(
                     totalPages = res.totalPages.coerceAtLeast(1)
                     totalCount = res.totalCount
                     loading = false
+                    scrollToTopNonce++
                 }
                 .onFailure { err ->
                     val stale = cached.value
@@ -176,6 +187,7 @@ fun CommentsScreen(
             else -> {
                 Box(modifier = Modifier.weight(1f)) {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         start = 14.dp,

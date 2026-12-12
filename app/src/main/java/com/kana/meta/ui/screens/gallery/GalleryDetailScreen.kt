@@ -58,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -138,7 +139,9 @@ fun GalleryDetailScreen(
     onOpenComments: (galleryId: Int, title: String) -> Unit,
     onOpenRelated: (galleryId: Int, title: String) -> Unit,
     onOpenGallery: (GallerySummary) -> Unit,
-    onOpenTagSearch: (String, String) -> Unit
+    onOpenTagSearch: (String, String) -> Unit,
+    onHeroCoverVisibilityChanged: (Boolean) -> Unit = {},
+    onSharedCoverInvalidated: () -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -160,6 +163,12 @@ fun GalleryDetailScreen(
     var shuffleFabVisible by remember { mutableStateOf(true) }
 
     val gridState = rememberLazyGridState()
+    val heroCoverVisible by remember(gridState) {
+        derivedStateOf { gridState.firstVisibleItemIndex == 0 }
+    }
+    LaunchedEffect(heroCoverVisible) {
+        onHeroCoverVisibilityChanged(heroCoverVisible)
+    }
     val isRandomSession = randomMode == "RANDOM" || randomMode == "RANDOM_FAVORITE"
 
     fun openReaderSafely(galleryId: Int, pageOneBased: Int, localPath: String?, protectedJump: Boolean) {
@@ -261,6 +270,7 @@ fun GalleryDetailScreen(
     }
 
     fun shuffleNextGallery() {
+        onSharedCoverInvalidated()
         viewModel.shuffleNext(
             onScrolledTop = { scope.launch { gridState.scrollToItem(0) } },
             onToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }

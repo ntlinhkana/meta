@@ -20,6 +20,7 @@ import androidx.core.view.WindowCompat
 import com.kana.meta.core.policy.DeepLinkParser
 import com.kana.meta.core.policy.DeepLinkTarget
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.ui.components.InstantStatusPillHost
 import com.kana.meta.ui.navigation.MetaNavHost
 import com.kana.meta.ui.screens.auth.CloudflareChallengeOverlay
 import com.kana.meta.ui.theme.MetaTheme
@@ -70,6 +71,7 @@ class MainActivity : AppCompatActivity() {
                         volumeKeyEvents = volumeKeyEvents
                     )
                     CloudflareChallengeOverlay(container = container)
+                    InstantStatusPillHost(controller = container.statusFeedback)
                 }
             }
         }

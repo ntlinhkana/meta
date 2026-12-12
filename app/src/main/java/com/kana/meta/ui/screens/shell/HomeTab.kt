@@ -50,7 +50,9 @@ import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.ThemeCycleIconButton
+import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
+import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -67,6 +69,7 @@ fun HomeTab(
     val avoidedIds by viewModel.avoidedTagIds.collectAsState()
     val revealedIds by viewModel.revealedGalleryIds.collectAsState()
     val tagFilterRevision by viewModel.container.tagFilterRevision.collectAsState()
+    val scrollToTopNonce by viewModel.homeScrollToTopNonce.collectAsState()
     val isTabActive = LocalTabActive.current
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -82,6 +85,12 @@ fun HomeTab(
         if (isTabActive) {
             viewModel.setSearchFabVisible(true)
             viewModel.syncHomeWithTagFilterRevisionIfNeeded()
+        }
+    }
+
+    LaunchedEffect(scrollToTopNonce) {
+        if (scrollToTopNonce > 0L) {
+            gridState.scrollToItem(0, 0)
         }
     }
 
@@ -103,54 +112,62 @@ fun HomeTab(
             .fillMaxSize()
             .background(fluent.canvas)
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .background(fluent.canvas)
+                .renderAboveSharedCoverOverlay(enabled = isTabActive, zIndex = 2f)
+                .animateTopChromeFade()
         ) {
-            Text(
-                text = "Meta",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = fluent.textPrimary,
-                modifier = Modifier.weight(1f)
-            )
-            ThemeCycleIconButton(
-                themeMode = settings.themeMode,
-                onCycle = {
-                    val next = viewModel.container.settingsStore.toggleDarkLightMode()
-                    val label = when (next) {
-                        com.kana.meta.core.model.ThemeMode.LIGHT -> "Light"
-                        com.kana.meta.core.model.ThemeMode.DARK -> "Dark"
-                        com.kana.meta.core.model.ThemeMode.AMOLED -> "AMOLED"
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Meta",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = fluent.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                ThemeCycleIconButton(
+                    themeMode = settings.themeMode,
+                    onCycle = {
+                        val next = viewModel.container.settingsStore.toggleDarkLightMode()
+                        val label = when (next) {
+                            com.kana.meta.core.model.ThemeMode.LIGHT -> "Light"
+                            com.kana.meta.core.model.ThemeMode.DARK -> "Dark"
+                            com.kana.meta.core.model.ThemeMode.AMOLED -> "AMOLED"
+                        }
+                        viewModel.container.statusFeedback.show("Theme: $label", durationMs = 800L)
                     }
-                    viewModel.showToast("Theme: $label")
-                }
-            )
-            FluentIconButton(
-                iconRes = R.drawable.ic_refresh,
-                contentDescription = "Refresh feed",
-                onClick = { viewModel.loadHome(page = state.page, forceNetwork = true) }
-            )
-        }
-
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { sort ->
-                FluentChip(
-                    label = sort.displayLabel,
-                    selected = state.sort == sort,
-                    onClick = { viewModel.selectHomeSort(sort) }
+                )
+                FluentIconButton(
+                    iconRes = R.drawable.ic_refresh,
+                    contentDescription = "Refresh feed",
+                    onClick = { viewModel.loadHome(page = state.page, forceNetwork = true) }
                 )
             }
-        }
 
-        Spacer(Modifier.height(6.dp))
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { sort ->
+                    FluentChip(
+                        label = sort.displayLabel,
+                        selected = state.sort == sort,
+                        onClick = { viewModel.selectHomeSort(sort) }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+        }
 
         if (state.loading && state.galleries.isNotEmpty()) {
             LinearProgressIndicator(

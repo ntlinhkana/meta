@@ -29,6 +29,7 @@ import com.kana.meta.data.sync.FavoriteSyncEngine
 import com.kana.meta.data.sync.LoginManager
 import com.kana.meta.data.sync.MetaScrapeTagsWorker
 import com.kana.meta.data.sync.RandomGalleryPool
+import com.kana.meta.ui.components.StatusFeedbackController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -58,6 +59,7 @@ class MetaContainer private constructor(val appContext: Context) {
     val database: MetaDatabase = MetaDatabase(databaseHelper)
     val networkMonitor: NetworkMonitor = NetworkMonitor(appContext, settingsStore)
     val cloudflareBridge: CloudflareChallengeBridge = CloudflareChallengeBridge()
+    val statusFeedback: StatusFeedbackController = StatusFeedbackController()
     val notifications: MetaNotificationHelper = MetaNotificationHelper(appContext)
 
     lateinit var loginManager: LoginManager

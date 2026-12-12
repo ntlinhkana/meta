@@ -2,21 +2,25 @@ package com.kana.meta.ui.navigation
 
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.kana.meta.core.model.SortType
@@ -59,6 +63,27 @@ fun MetaNavHost(
         factory = MainShellViewModel.Factory(container)
     )
     var sharedCoverGalleryId by remember { mutableIntStateOf(-1) }
+    var pendingSharedCoverId by remember { mutableIntStateOf(-1) }
+    val sharedCoverByEntryId = remember { mutableStateMapOf<String, Int>() }
+    val heroVisibleByEntryId = remember { mutableStateMapOf<String, Boolean>() }
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
+
+    fun navigateToDetailWithSharedCover(targetId: Int, localPath: String? = null, randomMode: String = "NONE", enableShared: Boolean) {
+        val chosen = if (enableShared && targetId > 0) targetId else -1
+        pendingSharedCoverId = chosen
+        sharedCoverGalleryId = chosen
+        navController.navigate(MetaRoutes.galleryDetail(targetId, localPath, randomMode))
+    }
+
+    LaunchedEffect(currentBackStackEntry?.id) {
+        val entry = currentBackStackEntry ?: return@LaunchedEffect
+        if (entry.destination.route == MetaRoutes.GALLERY_DETAIL) {
+            val saved = sharedCoverByEntryId[entry.id]
+            if (saved != null) {
+                sharedCoverGalleryId = saved
+            }
+        }
+    }
 
     val startDestination = when {
         settings.hasCredentialsLock -> MetaRoutes.PIN_LOCK
@@ -78,10 +103,10 @@ fun MetaNavHost(
                 navController.navigate(MetaRoutes.MAIN_SHELL) { launchSingleTop = true }
             }
             is DeepLinkTarget.GalleryDetail -> {
-                sharedCoverGalleryId = -1
-                navController.navigate(MetaRoutes.galleryDetail(action.galleryId))
+                navigateToDetailWithSharedCover(action.galleryId, enableShared = false)
             }
             is DeepLinkTarget.ReaderPage -> {
+                pendingSharedCoverId = -1
                 sharedCoverGalleryId = -1
                 navController.navigate(MetaRoutes.reader(action.galleryId, action.pageOneBased))
             }
@@ -93,8 +118,7 @@ fun MetaNavHost(
                 navController.navigate(MetaRoutes.feedSub(q, action.sort, action.tagSlug))
             }
             is DeepLinkTarget.Random -> {
-                sharedCoverGalleryId = -1
-                navController.navigate(MetaRoutes.galleryDetail(0, randomMode = "RANDOM"))
+                navigateToDetailWithSharedCover(0, randomMode = "RANDOM", enableShared = false)
             }
             is DeepLinkTarget.ManageTags -> {
                 navController.navigate(MetaRoutes.MANAGE_TAGS)
@@ -146,24 +170,19 @@ fun MetaNavHost(
                 MainShellScreen(
                     viewModel = shellViewModel,
                     onOpenGallery = { g ->
-                        sharedCoverGalleryId = g.id
-                        navController.navigate(MetaRoutes.galleryDetail(g.id, g.localFolderPath))
+                        navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
                     },
                     onOpenLocalGallery = { local ->
-                        sharedCoverGalleryId = local.id
-                        navController.navigate(MetaRoutes.galleryDetail(local.id, local.folderPath))
+                        navigateToDetailWithSharedCover(local.id, local.folderPath, enableShared = true)
                     },
                     onOpenGalleryById = { id ->
-                        sharedCoverGalleryId = -1
-                        navController.navigate(MetaRoutes.galleryDetail(id))
+                        navigateToDetailWithSharedCover(id, enableShared = false)
                     },
                     onOpenRandomGallery = {
-                        sharedCoverGalleryId = -1
-                        navController.navigate(MetaRoutes.galleryDetail(0, randomMode = "RANDOM"))
+                        navigateToDetailWithSharedCover(0, randomMode = "RANDOM", enableShared = false)
                     },
                     onOpenRandomFavorite = { id ->
-                        sharedCoverGalleryId = -1
-                        navController.navigate(MetaRoutes.galleryDetail(id, randomMode = "RANDOM_FAVORITE"))
+                        navigateToDetailWithSharedCover(id, randomMode = "RANDOM_FAVORITE", enableShared = false)
                     },
                     onOpenSearch = {
                         navController.navigate(MetaRoutes.search())
@@ -203,8 +222,7 @@ fun MetaNavHost(
                     navController.navigate(MetaRoutes.feedSub(submittedQuery, submittedSort, submittedQuery))
                 },
                 onOpenGalleryById = { id ->
-                    sharedCoverGalleryId = -1
-                    navController.navigate(MetaRoutes.galleryDetail(id))
+                    navigateToDetailWithSharedCover(id, enableShared = false)
                 }
             )
         }
@@ -231,8 +249,7 @@ fun MetaNavHost(
                         navController.navigate(MetaRoutes.search(curQ, curSort))
                     },
                     onOpenGallery = { g ->
-                        sharedCoverGalleryId = g.id
-                        navController.navigate(MetaRoutes.galleryDetail(g.id, g.localFolderPath))
+                        navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
                     }
                 )
             }
@@ -244,11 +261,34 @@ fun MetaNavHost(
                 navArgument("id") { type = NavType.IntType },
                 navArgument("localPath") { type = NavType.StringType; defaultValue = "" },
                 navArgument("randomMode") { type = NavType.StringType; defaultValue = "NONE" }
-            )
+            ),
+            popExitTransition = {
+                val targetId = initialState.arguments?.getInt("id") ?: -1
+                val savedShared = sharedCoverByEntryId[initialState.id] ?: -1
+                val heroVisible = heroVisibleByEntryId[initialState.id] ?: true
+                if (savedShared > 0 && savedShared == targetId && heroVisible) {
+                    fadeOut(animationSpec = tween(220, easing = FastOutSlowInEasing))
+                } else {
+                    scaleOut(
+                        animationSpec = tween(165, easing = FastOutSlowInEasing),
+                        targetScale = 0.92f
+                    ) + fadeOut(animationSpec = tween(150, easing = FastOutSlowInEasing))
+                }
+            }
         ) { entry ->
             val id = entry.arguments?.getInt("id") ?: 0
             val localPath = MetaRoutes.decodeArg(entry.arguments?.getString("localPath"))
             val randomMode = entry.arguments?.getString("randomMode").orEmpty()
+            val entrySharedId = remember(entry.id) {
+                sharedCoverByEntryId.getOrPut(entry.id) {
+                    val picked = pendingSharedCoverId
+                    pendingSharedCoverId = -1
+                    picked
+                }
+            }
+            LaunchedEffect(entry.id, entrySharedId) {
+                sharedCoverGalleryId = entrySharedId
+            }
             CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
                 GalleryDetailScreen(
                     container = container,
@@ -266,11 +306,17 @@ fun MetaNavHost(
                         navController.navigate(MetaRoutes.relatedGalleries(gId, title))
                     },
                     onOpenGallery = { g ->
-                        sharedCoverGalleryId = -1
-                        navController.navigate(MetaRoutes.galleryDetail(g.id, g.localFolderPath))
+                        navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = false)
                     },
                     onOpenTagSearch = { tagQuery, label ->
                         navController.navigate(MetaRoutes.feedSub(tagQuery, SortType.RECENT_ALL_TIME, label))
+                    },
+                    onHeroCoverVisibilityChanged = { visible ->
+                        heroVisibleByEntryId[entry.id] = visible
+                    },
+                    onSharedCoverInvalidated = {
+                        sharedCoverByEntryId[entry.id] = -1
+                        sharedCoverGalleryId = -1
                     }
                 )
             }
@@ -292,8 +338,7 @@ fun MetaNavHost(
                     seedTitle = title,
                     onBack = { navController.popBackStack() },
                     onOpenGallery = { g ->
-                        sharedCoverGalleryId = g.id
-                        navController.navigate(MetaRoutes.galleryDetail(g.id, g.localFolderPath))
+                        navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
                     }
                 )
             }
@@ -329,6 +374,7 @@ fun MetaNavHost(
                 onBack = { navController.popBackStack() },
                 onGoHome = {
                     shellViewModel.selectTab(MainShellTab.HOME)
+                    shellViewModel.requestHomeScrollToTop()
                     shellViewModel.syncHomeWithTagFilterRevisionIfNeeded()
                     navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
                 }
@@ -373,8 +419,7 @@ fun MetaNavHost(
                 initialUsername = username,
                 onBack = { navController.popBackStack() },
                 onOpenGalleryById = { id ->
-                    sharedCoverGalleryId = -1
-                    navController.navigate(MetaRoutes.galleryDetail(id))
+                    navigateToDetailWithSharedCover(id, enableShared = false)
                 },
                 onOpenTagSearch = { tagQuery, label ->
                     navController.navigate(MetaRoutes.feedSub(tagQuery, SortType.RECENT_ALL_TIME, label))
@@ -395,8 +440,7 @@ fun MetaNavHost(
                     initialStatusName = statusName,
                     onBack = { navController.popBackStack() },
                     onOpenGallery = { g ->
-                        sharedCoverGalleryId = g.id
-                        navController.navigate(MetaRoutes.galleryDetail(g.id, g.localFolderPath))
+                        navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
                     },
                     onOpenStatusManager = { navController.navigate(MetaRoutes.STATUS_MANAGER) }
                 )
@@ -419,8 +463,7 @@ fun MetaNavHost(
                     container = container,
                     onBack = { navController.popBackStack() },
                     onOpenGallery = { g ->
-                        sharedCoverGalleryId = g.id
-                        navController.navigate(MetaRoutes.galleryDetail(g.id, g.localFolderPath))
+                        navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
                     }
                 )
             }

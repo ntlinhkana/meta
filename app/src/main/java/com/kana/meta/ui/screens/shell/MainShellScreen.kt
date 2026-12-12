@@ -1,6 +1,5 @@
 package com.kana.meta.ui.screens.shell
 
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -37,7 +36,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -58,6 +56,8 @@ import com.kana.meta.ui.components.FloatingOverlayHorizontalMargin
 import com.kana.meta.ui.components.FluentBottomNavBar
 import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.RandomWaveOverlay
+import com.kana.meta.ui.components.animateBottomChromeSlide
+import com.kana.meta.ui.components.animateEndFabSlide
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
 
@@ -81,7 +81,6 @@ fun MainShellScreen(
     onOpenOnboarding: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
-    val context = LocalContext.current
     val density = LocalDensity.current
     val activeTab by viewModel.activeTab.collectAsState()
     val homeState by viewModel.homeState.collectAsState()
@@ -89,7 +88,6 @@ fun MainShellScreen(
     val downloadedState by viewModel.downloadedState.collectAsState()
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val searchFabVisible by viewModel.searchFabVisible.collectAsState()
-    val toastMsg by viewModel.toastMessage.collectAsState()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -132,12 +130,6 @@ fun MainShellScreen(
     }
     if (mountedTabs[activeTab] != true) {
         mountedTabs[activeTab] = true
-    }
-
-    LaunchedEffect(toastMsg) {
-        val msg = toastMsg ?: return@LaunchedEffect
-        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-        viewModel.consumeToast()
     }
 
     val activeInlineSearchOpen = when (activeTab) {
@@ -278,7 +270,9 @@ fun MainShellScreen(
             horizontalArrangement = Arrangement.spacedBy(FloatingOverlayClusterGap)
         ) {
             Box(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .animateBottomChromeSlide(),
                 contentAlignment = Alignment.CenterStart
             ) {
                 androidx.compose.animation.AnimatedVisibility(
@@ -309,6 +303,7 @@ fun MainShellScreen(
                 visible = showSearchFab,
                 iconRes = if (activeInlineSearchOpen) R.drawable.ic_close else R.drawable.ic_search,
                 contentDescription = if (activeInlineSearchOpen) "Close search" else "Search",
+                modifier = Modifier.animateEndFabSlide(),
                 onClick = {
                     when (activeTab) {
                         MainShellTab.HOME -> onOpenSearch()
@@ -357,6 +352,7 @@ fun MainShellScreen(
             onRandomButtonCenterChanged = { randomButtonCenter = it },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .animateBottomChromeSlide()
                 .zIndex(3f)
         )
 

@@ -76,6 +76,7 @@ fun FavoriteTab(
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val syncState by viewModel.container.favoriteSyncEngine.state.collectAsState()
     val account by viewModel.container.loginManager.accountState.collectAsState()
+    val scrollToTopNonce by viewModel.favoriteScrollToTopNonce.collectAsState()
     val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -84,6 +85,12 @@ fun FavoriteTab(
     var filterText by remember { mutableStateOf(state.query) }
     var showSyncSheet by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
+
+    LaunchedEffect(scrollToTopNonce) {
+        if (scrollToTopNonce > 0L) {
+            gridState.scrollToItem(0, 0)
+        }
+    }
 
     LaunchedEffect(searchOpen) {
         if (!searchOpen && filterText.isNotEmpty()) {

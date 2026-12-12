@@ -3,6 +3,12 @@ package com.kana.meta.ui.components
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -114,13 +120,48 @@ fun Modifier.metaSharedGalleryCover(
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 fun Modifier.renderAboveSharedCoverOverlay(
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    zIndex: Float = 2f
 ): Modifier = composed {
     if (!enabled) return@composed this
     val sharedScope = LocalSharedTransitionScope.current ?: return@composed this
     with(sharedScope) {
         this@composed.renderInSharedTransitionScopeOverlay(
-            zIndexInOverlay = 2f
+            zIndexInOverlay = zIndex
+        )
+    }
+}
+
+fun Modifier.animateTopChromeFade(): Modifier = composed {
+    val animScope = LocalAnimatedVisibilityScope.current ?: return@composed this
+    with(animScope) {
+        this@composed.animateEnterExit(
+            enter = fadeIn(tween(150, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(110, easing = FastOutSlowInEasing))
+        )
+    }
+}
+
+fun Modifier.animateBottomChromeSlide(): Modifier = composed {
+    val animScope = LocalAnimatedVisibilityScope.current ?: return@composed this
+    with(animScope) {
+        this@composed.animateEnterExit(
+            enter = slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it } +
+                fadeIn(tween(140, easing = FastOutSlowInEasing)),
+            exit = slideOutVertically(tween(150, easing = FastOutSlowInEasing)) { it } +
+                fadeOut(tween(110, easing = FastOutSlowInEasing))
+        )
+    }
+}
+
+fun Modifier.animateEndFabSlide(): Modifier = composed {
+    val animScope = LocalAnimatedVisibilityScope.current ?: return@composed this
+    with(animScope) {
+        this@composed.animateEnterExit(
+            enter = slideInHorizontally(tween(180, easing = FastOutSlowInEasing)) { it + 96 } +
+                fadeIn(tween(140, easing = FastOutSlowInEasing)),
+            exit = slideOutHorizontally(tween(140, easing = FastOutSlowInEasing)) { it + 96 } +
+                fadeOut(tween(110, easing = FastOutSlowInEasing))
         )
     }
 }

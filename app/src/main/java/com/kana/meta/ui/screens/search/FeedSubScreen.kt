@@ -78,6 +78,10 @@ import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.ThemeCycleIconButton
+import com.kana.meta.ui.components.animateBottomChromeSlide
+import com.kana.meta.ui.components.animateEndFabSlide
+import com.kana.meta.ui.components.animateTopChromeFade
+import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -111,8 +115,15 @@ fun FeedSubScreen(
     var errorMessage by remember(query) { mutableStateOf<String?>(null) }
     var showJumpSheet by remember { mutableStateOf(false) }
     var fabVisible by remember { mutableStateOf(true) }
+    var scrollToTopNonce by remember(query) { mutableIntStateOf(0) }
 
     val gridState = rememberLazyGridState()
+
+    LaunchedEffect(scrollToTopNonce) {
+        if (scrollToTopNonce > 0) {
+            gridState.scrollToItem(0, 0)
+        }
+    }
 
     fun fetchPage(
         targetPage: Int,
@@ -142,6 +153,7 @@ fun FeedSubScreen(
                 errorMessage = null
                 loading = false
                 refreshing = false
+                scrollToTopNonce++
                 return@launch
             }
             if (isPull) refreshing = true else loading = true
@@ -165,6 +177,7 @@ fun FeedSubScreen(
                 totalPages = feed.totalPages.coerceAtLeast(1)
                 loading = false
                 refreshing = false
+                scrollToTopNonce++
             }.onFailure { err ->
                 val stale = cached.value
                 if (stale != null) {
@@ -211,74 +224,90 @@ fun FeedSubScreen(
             .background(fluent.canvas)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .background(fluent.canvas)
+                    .renderAboveSharedCoverOverlay(zIndex = 2f)
+                    .animateTopChromeFade()
             ) {
-                FluentIconButton(
-                    iconRes = R.drawable.ic_arrow_back,
-                    contentDescription = "Back",
-                    onClick = onBack
-                )
-                Surface(
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onRefineSearch(query, sort) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = fluent.surface,
-                    border = BorderStroke(1.dp, fluent.border)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    FluentIconButton(
+                        iconRes = R.drawable.ic_arrow_back,
+                        contentDescription = "Back",
+                        onClick = onBack
+                    )
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onRefineSearch(query, sort) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = fluent.surface,
+                        border = BorderStroke(1.dp, fluent.border)
                     ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_search),
-                            contentDescription = null,
-                            tint = fluent.accent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = displayTitle.ifBlank { query },
-                            style = MaterialTheme.typography.titleSmall,
-                            color = fluent.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_search),
+                                contentDescription = null,
+                                tint = fluent.accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = displayTitle.ifBlank { query },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = fluent.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    ThemeCycleIconButton(
+                        themeMode = settings.themeMode,
+                        onCycle = {
+                            val next = container.settingsStore.toggleDarkLightMode()
+                            val label = when (next) {
+                                com.kana.meta.core.model.ThemeMode.LIGHT -> "Light"
+                                com.kana.meta.core.model.ThemeMode.DARK -> "Dark"
+                                com.kana.meta.core.model.ThemeMode.AMOLED -> "AMOLED"
+                            }
+                            container.statusFeedback.show("Theme: $label", durationMs = 800L)
+                        }
+                    )
+                    FluentIconButton(
+                        iconRes = R.drawable.ic_refresh,
+                        contentDescription = "Refresh results",
+                        onClick = { fetchPage(page, sort, forceNetwork = true) }
+                    )
+                }
+
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { itemSort ->
+                        FluentChip(
+                            label = itemSort.displayLabel,
+                            selected = sort == itemSort,
+                            onClick = { sort = itemSort }
                         )
                     }
                 }
-                ThemeCycleIconButton(
-                    themeMode = settings.themeMode,
-                    onCycle = { container.settingsStore.toggleDarkLightMode() }
-                )
-                FluentIconButton(
-                    iconRes = R.drawable.ic_refresh,
-                    contentDescription = "Refresh results",
-                    onClick = { fetchPage(page, sort, forceNetwork = true) }
-                )
-            }
 
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { itemSort ->
-                    FluentChip(
-                        label = itemSort.displayLabel,
-                        selected = sort == itemSort,
-                        onClick = { sort = itemSort }
-                    )
-                }
+                Spacer(Modifier.height(6.dp))
             }
-
-            Spacer(Modifier.height(6.dp))
 
             if (loading && galleries.isNotEmpty()) {
                 LinearProgressIndicator(
@@ -358,7 +387,9 @@ fun FeedSubScreen(
             horizontalArrangement = Arrangement.spacedBy(FloatingOverlayClusterGap)
         ) {
             Box(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .animateBottomChromeSlide(),
                 contentAlignment = Alignment.CenterStart
             ) {
                 androidx.compose.animation.AnimatedVisibility(
@@ -383,6 +414,7 @@ fun FeedSubScreen(
                 visible = fabVisible,
                 iconRes = R.drawable.ic_search,
                 contentDescription = "Refine search",
+                modifier = Modifier.animateEndFabSlide(),
                 onClick = { onRefineSearch(query, sort) }
             )
         }

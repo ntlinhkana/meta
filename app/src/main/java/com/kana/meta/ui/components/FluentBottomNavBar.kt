@@ -12,8 +12,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -317,12 +317,12 @@ fun FloatingMonetActionButton(
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = fadeIn(tween(170, easing = easing)) +
-            scaleIn(tween(190, easing = easing), initialScale = 0.84f) +
-            slideInVertically(tween(190, easing = easing)) { it / 2 },
-        exit = fadeOut(tween(140, easing = easing)) +
-            scaleOut(tween(150, easing = easing), targetScale = 0.84f) +
-            slideOutVertically(tween(160, easing = easing)) { it / 2 }
+        enter = fadeIn(tween(140, easing = easing)) +
+            scaleIn(tween(170, easing = easing), initialScale = 0.88f) +
+            slideInHorizontally(tween(180, easing = easing)) { it + 96 },
+        exit = fadeOut(tween(110, easing = easing)) +
+            scaleOut(tween(130, easing = easing), targetScale = 0.88f) +
+            slideOutHorizontally(tween(140, easing = easing)) { it + 96 }
     ) {
         Box(
             modifier = Modifier

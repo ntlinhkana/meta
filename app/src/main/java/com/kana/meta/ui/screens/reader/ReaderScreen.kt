@@ -7,6 +7,7 @@ import android.content.Intent
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -361,6 +362,17 @@ fun ReaderScreen(
     val readerBg = if (fluent.isAmoled) Color.Black else fluent.canvas
     val topBarHeightDp = with(density) { measuredTopBarPx.toDp() }.coerceAtLeast(64.dp)
 
+    fun exitReaderCleanly() {
+        val activity = context.findActivity()
+        if (activity != null) {
+            WindowCompat.getInsetsController(activity.window, view)
+                .show(WindowInsetsCompat.Type.systemBars())
+        }
+        onBack()
+    }
+
+    BackHandler(onBack = ::exitReaderCleanly)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -377,7 +389,7 @@ fun ReaderScreen(
                     title = "Couldn't open reader",
                     subtitle = errorMessage ?: "No pages available",
                     actionLabel = "Go Back",
-                    onAction = onBack
+                    onAction = ::exitReaderCleanly
                 )
             }
             pages.isNotEmpty() -> {
@@ -473,7 +485,7 @@ fun ReaderScreen(
                     FluentIconButton(
                         iconRes = R.drawable.ic_arrow_back,
                         contentDescription = "Back",
-                        onClick = onBack
+                        onClick = ::exitReaderCleanly
                     )
                     val creatorLabel = remember(detail?.tags) {
                         detail?.let { GalleryTagClassifier.resolveCreator(it.tags) }.orEmpty()
