@@ -231,6 +231,7 @@ fun FluentGalleryCard(
                     text = gallery.title,
                     style = MaterialTheme.typography.titleSmall,
                     color = fluent.textPrimary,
+                    minLines = 2,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )

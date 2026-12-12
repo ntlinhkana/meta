@@ -6,7 +6,6 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.view.KeyEvent
 import android.view.WindowManager
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -540,7 +539,7 @@ fun ReaderScreen(
                             scope.launch {
                                 container.database.setResumePage(detail?.id ?: galleryId, p)
                             }
-                            Toast.makeText(context, "Bookmarked page $p", Toast.LENGTH_SHORT).show()
+                            container.statusFeedback.show("Bookmarked page $p")
                         }
                     )
                     Box {
@@ -551,7 +550,9 @@ fun ReaderScreen(
                         )
                         DropdownMenu(
                             expanded = moreMenuExpanded,
-                            onDismissRequest = { moreMenuExpanded = false }
+                            onDismissRequest = { moreMenuExpanded = false },
+                            containerColor = fluent.surfaceElevated,
+                            border = BorderStroke(1.dp, fluent.borderStrong)
                         ) {
                             DropdownMenuItem(
                                 text = { Text("Save Page Image") },
@@ -560,16 +561,10 @@ fun ReaderScreen(
                                     val p = pages.getOrNull(currentPageZero) ?: return@DropdownMenuItem
                                     scope.launch {
                                         when (val res = container.pageImageSaver.savePage(detail?.id ?: galleryId, p)) {
-                                            is SaveImageResult.Success -> Toast.makeText(
-                                                context,
-                                                "Saved to ${res.destinationLabel}",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                            is SaveImageResult.Failure -> Toast.makeText(
-                                                context,
-                                                res.message,
-                                                Toast.LENGTH_SHORT
-                                            ).show()
+                                            is SaveImageResult.Success -> container.statusFeedback.show(
+                                                "Saved to ${res.destinationLabel}"
+                                            )
+                                            is SaveImageResult.Failure -> container.statusFeedback.show(res.message)
                                         }
                                     }
                                 }
@@ -589,7 +584,7 @@ fun ReaderScreen(
                                             }
                                             context.startActivity(Intent.createChooser(shareIntent, "Share page"))
                                         } else {
-                                            Toast.makeText(context, "Unable to prepare page for sharing", Toast.LENGTH_SHORT).show()
+                                            container.statusFeedback.show("Unable to prepare page for sharing")
                                         }
                                     }
                                 }

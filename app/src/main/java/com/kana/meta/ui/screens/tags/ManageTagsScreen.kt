@@ -1,6 +1,5 @@
 package com.kana.meta.ui.screens.tags
 
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -54,7 +54,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,6 +78,7 @@ import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentListRowShimmer
+import com.kana.meta.ui.components.FluentSheetDragHandle
 import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.inlineSearchContentDismiss
@@ -329,7 +331,8 @@ fun ManageTagsScreen(
     onGoHome: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
-    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val viewModel: ManageTagsViewModel = viewModel(factory = ManageTagsViewModel.Factory(container))
     val account by container.loginManager.accountState.collectAsState()
@@ -366,6 +369,19 @@ fun ManageTagsScreen(
     var showResetConfirm by remember { mutableStateOf(false) }
     var localRevision by remember { mutableIntStateOf(0) }
 
+    fun dismissTagSearchKeyboard() {
+        searchOpen = false
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
+
     val effectiveRevision = (tagFilterRevision.toInt() + localRevision)
 
     LaunchedEffect(pagerState.currentPage) {
@@ -394,18 +410,19 @@ fun ManageTagsScreen(
             FluentTopBar(
                 title = "Manage Tags",
                 subtitle = "${counts.first} included · ${counts.second} avoided",
-                onBack = onBack,
+                onBack = {
+                    dismissTagSearchKeyboard()
+                    onBack()
+                },
                 actions = {
                     FluentIconButton(
                         iconRes = if (sortByName) R.drawable.ic_sort_by_alpha else R.drawable.ic_sort,
                         contentDescription = "Toggle sort order",
                         onClick = {
                             val byName = container.searchHistoryStore.toggleTagSortByName()
-                            Toast.makeText(
-                                context,
-                                if (byName) "Sorted A–Z" else "Sorted by popularity",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            container.statusFeedback.show(
+                                if (byName) "Sorted A–Z" else "Sorted by popularity"
+                            )
                         }
                     )
                     Surface(
@@ -517,7 +534,10 @@ fun ManageTagsScreen(
                     .clip(HomeFabShape)
                     .background(fluent.surfaceElevated)
                     .border(BorderStroke(1.dp, fluent.accent), HomeFabShape)
-                    .clickable(onClick = onGoHome),
+                    .clickable {
+                        dismissTagSearchKeyboard()
+                        onGoHome()
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -550,8 +570,9 @@ fun ManageTagsScreen(
         ModalBottomSheet(
             onDismissRequest = { showMinCountSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = fluent.surface,
+            containerColor = fluent.surfaceElevated,
             contentColor = fluent.textPrimary,
+            dragHandle = { FluentSheetDragHandle() },
             shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
         ) {
             Column(
@@ -606,7 +627,7 @@ fun ManageTagsScreen(
                     minCount = minCount,
                     nextRevision = effectiveRevision + 1,
                     onDone = {
-                        Toast.makeText(context, "All local tag filters cleared", Toast.LENGTH_SHORT).show()
+                        container.statusFeedback.show("All local tag filters cleared")
                     }
                 )
             }

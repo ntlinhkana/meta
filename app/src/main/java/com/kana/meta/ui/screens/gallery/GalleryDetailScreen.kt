@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -246,7 +245,7 @@ fun GalleryDetailScreen(
 
     fun toggleFavorite() {
         viewModel.toggleFavorite { msg ->
-            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            container.statusFeedback.show(msg)
         }
     }
 
@@ -256,7 +255,7 @@ fun GalleryDetailScreen(
             GalleryDownloadTileState.Phase.IDLE -> {
                 container.downloadRepository.enqueue(d)
                 viewModel.markDownloadPending()
-                Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
+                container.statusFeedback.show("Download started")
             }
             GalleryDownloadTileState.Phase.QUEUED,
             GalleryDownloadTileState.Phase.DOWNLOADING,
@@ -264,7 +263,7 @@ fun GalleryDetailScreen(
                 container.downloadRepository.togglePause(d.id)
             }
             GalleryDownloadTileState.Phase.SAVED -> {
-                Toast.makeText(context, "Gallery is saved offline", Toast.LENGTH_SHORT).show()
+                container.statusFeedback.show("Gallery is saved offline")
             }
         }
     }
@@ -273,7 +272,7 @@ fun GalleryDetailScreen(
         onSharedCoverInvalidated()
         viewModel.shuffleNext(
             onScrolledTop = { scope.launch { gridState.scrollToItem(0) } },
-            onToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+            onToast = { msg -> container.statusFeedback.show(msg) }
         )
     }
 
@@ -391,12 +390,12 @@ fun GalleryDetailScreen(
                                 onCopyTitle = {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     cm.setPrimaryClip(ClipData.newPlainText("Gallery Title", displayTitle))
-                                    Toast.makeText(context, "Title copied", Toast.LENGTH_SHORT).show()
+                                    container.statusFeedback.show("Title copied")
                                 },
                                 onCopyId = {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     cm.setPrimaryClip(ClipData.newPlainText("Gallery ID", shownDetail.id.toString()))
-                                    Toast.makeText(context, "Copied #${shownDetail.id}", Toast.LENGTH_SHORT).show()
+                                    container.statusFeedback.show("Copied #${shownDetail.id}")
                                 },
                                 onOpenStatusSheet = { showStatusSheet = true },
                                 onGoOnline = if (shownDetail.isLocal && shownDetail.id > 0) {
@@ -615,7 +614,7 @@ fun GalleryDetailScreen(
             onConfirmRange = { start, end ->
                 container.downloadRepository.enqueue(currentDetail, start, end)
                 viewModel.markDownloadPending()
-                Toast.makeText(context, "Range download started", Toast.LENGTH_SHORT).show()
+                container.statusFeedback.show("Range download started")
             }
         )
     }

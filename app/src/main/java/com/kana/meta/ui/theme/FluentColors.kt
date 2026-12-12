@@ -102,14 +102,14 @@ fun resolveRawFluentTokens(context: Context, mode: ThemeMode): FluentColorTokens
 
         ThemeMode.AMOLED -> FluentColorTokens(
             canvas = Color(0xFF000000),
-            surface = Color(0xFF0B0C0F),
-            surfaceElevated = Color(0xFF14171D),
-            sunken = Color(0xFF050507),
-            border = Color(0x22FFFFFF),
-            borderStrong = Color(0x42FFFFFF),
+            surface = Color(0xFF0E1015),
+            surfaceElevated = Color(0xFF171B22),
+            sunken = Color(0xFF080A0E),
+            border = Color(0x2BFFFFFF),
+            borderStrong = Color(0x4DFFFFFF),
             textPrimary = Color(0xFFF5F7FA),
             textSecondary = Color(0xFFA5AEBC),
-            textTertiary = Color(0xFF77808F),
+            textTertiary = Color(0xFF7D8696),
             accent = dynamicScheme?.primary ?: CobaltDarkAccent,
             accentSecondary = dynamicScheme?.tertiary ?: CobaltDarkSecondary,
             accentContainer = dynamicScheme?.primaryContainer ?: CobaltDarkContainer,
@@ -117,8 +117,8 @@ fun resolveRawFluentTokens(context: Context, mode: ThemeMode): FluentColorTokens
             danger = Color(0xFFFF6B6B),
             success = Color(0xFF34D399),
             warning = Color(0xFFFBBF24),
-            navBarBg = Color(0xFF08090C),
-            navBarStroke = Color(0x28FFFFFF),
+            navBarBg = Color(0xFF0B0D12),
+            navBarStroke = Color(0x33FFFFFF),
             themeMode = ThemeMode.AMOLED
         )
     }

@@ -5,7 +5,6 @@ import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -91,11 +90,9 @@ fun LoginScreen(
                         runCatching { CookieManager.getInstance().flush() }
                         val imported = container.httpProvider.importWebViewCookies()
                         container.loginManager.onWebViewLoginCompleted()
-                        Toast.makeText(
-                            context,
-                            if (imported > 0) "Session synced ($imported cookies)" else "Session checked",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        container.statusFeedback.show(
+                            if (imported > 0) "Session synced ($imported cookies)" else "Session checked"
+                        )
                         onBack()
                     }
                 )
@@ -246,7 +243,7 @@ fun ApiKeyScreen(
                                 container.authStore.saveApiKey(trimmed, valid = true)
                                 container.loginManager.refreshLocalFlags()
                                 container.loginManager.ensureIdentityLoaded(force = true)
-                                Toast.makeText(context, "API key verified and saved", Toast.LENGTH_SHORT).show()
+                                container.statusFeedback.show("API key verified and saved")
                                 onBack()
                             } else {
                                 statusMessage = "API key was rejected by nhentai. Verify the key and try again."

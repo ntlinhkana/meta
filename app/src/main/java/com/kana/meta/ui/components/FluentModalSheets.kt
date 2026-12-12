@@ -72,6 +72,25 @@ import com.kana.meta.core.policy.ChangePageDraftPolicy
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlin.math.roundToInt
 
+@Composable
+fun FluentSheetDragHandle() {
+    val fluent = LocalFluentColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 10.dp, bottom = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .width(40.dp)
+                .height(4.dp)
+                .clip(CircleShape)
+                .background(fluent.borderStrong)
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChangePageSheet(
@@ -105,8 +124,9 @@ fun ChangePageSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = fluent.surface,
+        containerColor = fluent.surfaceElevated,
         contentColor = fluent.textPrimary,
+        dragHandle = { FluentSheetDragHandle() },
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     ) {
         Column(
@@ -307,8 +327,9 @@ fun RangeDownloadSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = fluent.surface,
+        containerColor = fluent.surfaceElevated,
         contentColor = fluent.textPrimary,
+        dragHandle = { FluentSheetDragHandle() },
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     ) {
         Column(
@@ -405,8 +426,9 @@ fun LocalSortAndFolderSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = fluent.surface,
+        containerColor = fluent.surfaceElevated,
         contentColor = fluent.textPrimary,
+        dragHandle = { FluentSheetDragHandle() },
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     ) {
         Column(
@@ -564,8 +586,9 @@ fun ReadingStatusSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = fluent.surface,
+        containerColor = fluent.surfaceElevated,
         contentColor = fluent.textPrimary,
+        dragHandle = { FluentSheetDragHandle() },
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     ) {
         Column(
@@ -787,8 +810,9 @@ fun FavoriteSyncSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = fluent.surface,
+        containerColor = fluent.surfaceElevated,
         contentColor = fluent.textPrimary,
+        dragHandle = { FluentSheetDragHandle() },
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     ) {
         Column(
@@ -849,8 +873,9 @@ fun BackupMigrationSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = fluent.surface,
+        containerColor = fluent.surfaceElevated,
         contentColor = fluent.textPrimary,
+        dragHandle = { FluentSheetDragHandle() },
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     ) {
         Column(
@@ -918,8 +943,9 @@ fun ConfirmActionSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = fluent.surface,
+        containerColor = fluent.surfaceElevated,
         contentColor = fluent.textPrimary,
+        dragHandle = { FluentSheetDragHandle() },
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     ) {
         Column(
@@ -984,8 +1010,9 @@ fun ResumeOrJumpSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = fluent.surface,
+        containerColor = fluent.surfaceElevated,
         contentColor = fluent.textPrimary,
+        dragHandle = { FluentSheetDragHandle() },
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     ) {
         Column(
@@ -1048,8 +1075,9 @@ fun RandomHistorySheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = fluent.surface,
+        containerColor = fluent.surfaceElevated,
         contentColor = fluent.textPrimary,
+        dragHandle = { FluentSheetDragHandle() },
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     ) {
         Column(
