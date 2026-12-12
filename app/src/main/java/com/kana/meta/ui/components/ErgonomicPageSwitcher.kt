@@ -47,10 +47,25 @@ import com.kana.meta.ui.theme.LocalFluentColors
 
 val FloatingControlHeight: Dp = 52.dp
 val FloatingOverlayHorizontalMargin: Dp = 12.dp
-val FloatingOverlayClusterGap: Dp = 10.dp
+val FloatingOverlayClusterGap: Dp = 12.dp
 val FloatingHostOverlayBottomOffset: Dp = FluentBottomBarContentClearance + 12.dp
 val FloatingChildOverlayBottomOffset: Dp = 14.dp
 val FloatingPagerListClearance: Dp = 74.dp
+
+object PagerArrowContrastPolicy {
+    fun resolveBorderAlpha(enabled: Boolean, isDark: Boolean): Float {
+        return when {
+            enabled && isDark -> 0.30f
+            enabled -> 0.32f
+            isDark -> 0.10f
+            else -> 0.10f
+        }
+    }
+
+    fun resolveIconAlpha(enabled: Boolean): Float {
+        return if (enabled) 1.0f else 0.36f
+    }
+}
 
 @Composable
 fun BoxScope.FloatingPageSwitcherOverlay(
@@ -128,9 +143,9 @@ fun ErgonomicPageSwitcher(
     val canPrev = safePage > 1
     val canNext = safePage < safeTotal
 
-    val buttonWidth = if (compactForHostFab) 40.dp else 44.dp
+    val buttonWidth = if (compactForHostFab) 36.dp else 44.dp
     val buttonHeight = 40.dp
-    val iconSize = if (compactForHostFab) 20.dp else 22.dp
+    val iconSize = if (compactForHostFab) 19.dp else 22.dp
     val capsuleBg = if (fluent.isAmoled) {
         Color(0xFF14161D)
     } else if (fluent.isDark) {
@@ -142,20 +157,22 @@ fun ErgonomicPageSwitcher(
     val surfaceModifier = modifier
         .height(FloatingControlHeight)
         .let { if (fillCapsuleWidth) it.fillMaxWidth() else it }
+        .clip(PagerCapsuleShape)
 
     Surface(
         modifier = surfaceModifier,
         shape = PagerCapsuleShape,
         color = capsuleBg,
         border = BorderStroke(1.dp, fluent.borderStrong),
-        shadowElevation = 6.dp
+        shadowElevation = 5.dp
     ) {
         Row(
             modifier = Modifier
                 .fillMaxHeight()
-                .padding(horizontal = 5.dp),
+                .let { if (fillCapsuleWidth) it.fillMaxWidth() else it }
+                .padding(horizontal = if (compactForHostFab) 4.dp else 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (compactForHostFab) 3.dp else 4.dp)
         ) {
             PagerArrowButton(
                 iconRes = R.drawable.ic_first_page,
@@ -246,18 +263,20 @@ private fun PagerArrowButton(
 ) {
     val fluent = LocalFluentColors.current
     val interactionSource = remember { MutableInteractionSource() }
-    val enabledFill = if (fluent.isDark) {
-        fluent.accent.copy(alpha = 0.16f)
-    } else {
-        fluent.surface
+    val fill = when {
+        !enabled -> Color.Transparent
+        fluent.isDark -> fluent.accent.copy(alpha = 0.16f)
+        else -> fluent.accentContainer.copy(alpha = 0.48f)
     }
-    val disabledFill = if (fluent.isDark) {
-        fluent.sunken.copy(alpha = 0.65f)
+    val borderBase = if (fluent.isDark) Color.White else Color(0xFF0F172A)
+    val borderColor = borderBase.copy(
+        alpha = PagerArrowContrastPolicy.resolveBorderAlpha(enabled = enabled, isDark = fluent.isDark)
+    )
+    val iconTint = if (enabled) {
+        fluent.textPrimary.copy(alpha = PagerArrowContrastPolicy.resolveIconAlpha(enabled = true))
     } else {
-        fluent.sunken.copy(alpha = 0.85f)
+        fluent.textTertiary.copy(alpha = PagerArrowContrastPolicy.resolveIconAlpha(enabled = false))
     }
-    val fill = if (enabled) enabledFill else disabledFill
-    val borderColor = if (enabled) fluent.borderStrong else fluent.border.copy(alpha = 0.70f)
 
     Box(
         modifier = Modifier
@@ -278,7 +297,7 @@ private fun PagerArrowButton(
         Icon(
             painter = painterResource(iconRes),
             contentDescription = contentDescription,
-            tint = if (enabled) fluent.textPrimary else fluent.textSecondary.copy(alpha = 0.42f),
+            tint = iconTint,
             modifier = Modifier.size(iconSize)
         )
     }

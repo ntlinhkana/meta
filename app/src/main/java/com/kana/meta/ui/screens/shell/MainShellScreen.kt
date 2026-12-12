@@ -12,11 +12,14 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -59,10 +62,12 @@ import com.kana.meta.ui.components.RandomWaveOverlay
 import com.kana.meta.ui.components.SmoothOutEasing
 import com.kana.meta.ui.components.animateBottomChromeSlide
 import com.kana.meta.ui.components.animateEndFabSlide
+import com.kana.meta.ui.components.rememberMainShellNavBarInset
+import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
 
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun MainShellScreen(
     viewModel: MainShellViewModel,
@@ -256,16 +261,18 @@ fun MainShellScreen(
             }
         }
 
+        val stableNavBarInset = rememberMainShellNavBarInset()
+
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .zIndex(2f)
-                .navigationBarsPadding()
+                .renderAboveSharedCoverOverlay(zIndex = 2f)
                 .padding(
                     start = FloatingOverlayHorizontalMargin,
                     end = FloatingOverlayHorizontalMargin,
-                    bottom = FloatingHostOverlayBottomOffset
+                    bottom = FloatingHostOverlayBottomOffset + stableNavBarInset
                 ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(FloatingOverlayClusterGap)
@@ -353,8 +360,20 @@ fun MainShellScreen(
             onRandomButtonCenterChanged = { randomButtonCenter = it },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .animateBottomChromeSlide()
                 .zIndex(3f)
+                .renderAboveSharedCoverOverlay(zIndex = 3f)
+                .animateBottomChromeSlide()
+        )
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .windowInsetsBottomHeight(WindowInsets.navigationBarsIgnoringVisibility)
+                .background(fluent.navBarBg)
+                .zIndex(4f)
+                .renderAboveSharedCoverOverlay(zIndex = 4f)
+                .animateBottomChromeSlide()
         )
 
         RandomWaveOverlay(

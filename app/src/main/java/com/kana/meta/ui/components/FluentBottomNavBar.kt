@@ -21,6 +21,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -74,9 +76,17 @@ enum class MainShellTab(
     SETTINGS("Settings", R.drawable.ic_settings)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun rememberMainShellNavBarInset(): Dp {
+    val visible = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val ignoring = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
+    return maxOf(visible, ignoring)
+}
+
 @Composable
 fun rememberMainShellBottomPadding(extra: Dp = 0.dp): Dp {
-    val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navInset = rememberMainShellNavBarInset()
     return FluentBottomBarContentClearance + navInset + extra
 }
 
@@ -89,7 +99,7 @@ fun FluentBottomNavBar(
     onRandomButtonCenterChanged: ((Offset) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
-    val navBarInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBarInset = rememberMainShellNavBarInset()
     val totalHeight = FluentBottomBarCradleProtrusion + FluentBottomBarRowHeight + navBarInset
 
     Box(
@@ -155,6 +165,16 @@ fun FluentBottomNavBar(
                     path = strokePath,
                     color = fluent.navBarStroke,
                     style = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
+
+            if (navBarInset > 0.dp) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(navBarInset + 2.dp)
+                        .background(fluent.navBarBg)
                 )
             }
 
@@ -316,7 +336,7 @@ fun FloatingMonetActionButton(
         EditorialScreentoneSurface(
             shape = shape,
             onClick = onClick,
-            elevation = 8.dp,
+            elevation = 6.dp,
             pressedScale = 0.94f,
             modifier = Modifier.size(FloatingControlHeight)
         ) {
