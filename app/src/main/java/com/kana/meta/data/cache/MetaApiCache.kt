@@ -556,7 +556,7 @@ class MetaApiCache(
     }
 
     companion object {
-        private const val ENVELOPE_VERSION: Int = 1
+        private const val ENVELOPE_VERSION: Int = 2
         private const val PREFIX_FEED: String = "f"
         private const val PREFIX_DETAIL: String = "d"
         private const val PREFIX_COMMENTS: String = "c"

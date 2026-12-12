@@ -326,7 +326,7 @@ fun FloatingMonetActionButton(
     ) {
         Box(
             modifier = Modifier
-                .size(54.dp)
+                .size(FloatingControlHeight)
                 .tactilePressScale(interactionSource, 0.92f)
                 .shadow(elevation = 10.dp, shape = shape, clip = false)
                 .clip(shape)

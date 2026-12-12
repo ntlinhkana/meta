@@ -44,8 +44,6 @@ import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.policy.ScrollFabVisibilityController
-import com.kana.meta.ui.components.ChangePageSheet
-import com.kana.meta.ui.components.FloatingPageSwitcherOverlay
 import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.FavoriteSyncSheet
 import com.kana.meta.ui.components.FluentCard
@@ -60,7 +58,6 @@ import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
-import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -86,7 +83,6 @@ fun FavoriteTab(
 
     var filterText by remember { mutableStateOf(state.query) }
     var showSyncSheet by remember { mutableStateOf(false) }
-    var showJumpSheet by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
 
     LaunchedEffect(searchOpen) {
@@ -293,15 +289,6 @@ fun FavoriteTab(
                         },
                         modifier = Modifier.align(Alignment.CenterEnd)
                     )
-                    FloatingPageSwitcherOverlay(
-                        visible = showFloatingPager,
-                        currentPage = state.page,
-                        totalPages = state.totalPages,
-                        onSelectPage = { p -> viewModel.loadFavorites(page = p) },
-                        onOpenJumpSheet = { showJumpSheet = true },
-                        hostFabMode = true,
-                        renderAboveSharedCover = LocalTabActive.current
-                    )
                 }
             }
         }
@@ -315,15 +302,6 @@ fun FavoriteTab(
             statusMessage = syncStatusText,
             onDismiss = { showSyncSheet = false },
             onRunTwoWaySync = { viewModel.triggerFavoriteTwoWaySync() }
-        )
-    }
-
-    if (showJumpSheet) {
-        ChangePageSheet(
-            currentPage = state.page,
-            totalPages = state.totalPages,
-            onDismiss = { showJumpSheet = false },
-            onJumpToPage = { p -> viewModel.loadFavorites(page = p) }
         )
     }
 }

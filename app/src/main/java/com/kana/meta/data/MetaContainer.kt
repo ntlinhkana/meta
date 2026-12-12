@@ -74,7 +74,10 @@ class MetaContainer private constructor(val appContext: Context) {
         }
     )
 
-    val api: NhentaiApi = NhentaiApi(httpProvider.apiClient)
+    val api: NhentaiApi = NhentaiApi(
+        client = httpProvider.apiClient,
+        tagResolver = { ids -> database.getTagsByIds(ids) }
+    )
     val localScanner: LocalLibraryScanner = LocalLibraryScanner(storageTree)
     val pageImageSaver: PageImageSaver = PageImageSaver(
         appContext = appContext,

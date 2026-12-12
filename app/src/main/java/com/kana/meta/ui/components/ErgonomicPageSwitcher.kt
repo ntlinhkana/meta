@@ -8,9 +8,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,11 +15,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -43,9 +45,12 @@ import androidx.compose.ui.unit.sp
 import com.kana.meta.R
 import com.kana.meta.ui.theme.LocalFluentColors
 
-val FloatingPagerHostBottomOffset: Dp = 73.dp
-val FloatingPagerChildBottomOffset: Dp = 12.dp
-val FloatingPagerListClearance: Dp = 62.dp
+val FloatingControlHeight: Dp = 52.dp
+val FloatingOverlayHorizontalMargin: Dp = 12.dp
+val FloatingOverlayClusterGap: Dp = 10.dp
+val FloatingHostOverlayBottomOffset: Dp = FluentBottomBarContentClearance + 12.dp
+val FloatingChildOverlayBottomOffset: Dp = 14.dp
+val FloatingPagerListClearance: Dp = 74.dp
 
 @Composable
 fun BoxScope.FloatingPageSwitcherOverlay(
@@ -55,29 +60,36 @@ fun BoxScope.FloatingPageSwitcherOverlay(
     onSelectPage: (Int) -> Unit,
     onOpenJumpSheet: () -> Unit,
     hostFabMode: Boolean,
-    renderAboveSharedCover: Boolean = true,
-    hostBottomOffset: Dp = FloatingPagerHostBottomOffset
+    renderAboveSharedCover: Boolean = false,
+    hostBottomOffset: Dp = FloatingHostOverlayBottomOffset
 ) {
     val placement = if (hostFabMode) {
         Modifier
             .align(Alignment.BottomStart)
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(start = 10.dp, end = 76.dp, bottom = hostBottomOffset)
+            .padding(
+                start = FloatingOverlayHorizontalMargin,
+                end = FloatingOverlayHorizontalMargin + FloatingControlHeight + FloatingOverlayClusterGap,
+                bottom = hostBottomOffset
+            )
     } else {
         Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(start = 12.dp, end = 12.dp, bottom = FloatingPagerChildBottomOffset)
+            .padding(
+                horizontal = FloatingOverlayHorizontalMargin,
+                vertical = FloatingChildOverlayBottomOffset
+            )
     }
     AnimatedVisibility(
         visible = visible && totalPages > 1,
         modifier = placement.renderAboveSharedCoverOverlay(enabled = renderAboveSharedCover),
-        enter = fadeIn(tween(200, easing = FastOutSlowInEasing)) +
-            slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it / 2 },
-        exit = fadeOut(tween(160, easing = FastOutSlowInEasing)) +
-            slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { it / 2 }
+        enter = fadeIn(tween(140, easing = FastOutSlowInEasing)) +
+            slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it },
+        exit = fadeOut(tween(110, easing = FastOutSlowInEasing)) +
+            slideOutVertically(tween(150, easing = FastOutSlowInEasing)) { it }
     ) {
         Box(
             modifier = Modifier.fillMaxWidth(),
@@ -88,15 +100,16 @@ fun BoxScope.FloatingPageSwitcherOverlay(
                 totalPages = totalPages,
                 onSelectPage = onSelectPage,
                 onOpenJumpSheet = onOpenJumpSheet,
-                compactForHostFab = hostFabMode
+                compactForHostFab = hostFabMode,
+                fillCapsuleWidth = hostFabMode
             )
         }
     }
 }
 
-private val PagerCapsuleShape = RoundedCornerShape(22.dp)
-private val PagerArrowShape = RoundedCornerShape(13.dp)
-private val PagerPillShape = RoundedCornerShape(14.dp)
+private val PagerCapsuleShape = RoundedCornerShape(18.dp)
+private val PagerArrowShape = RoundedCornerShape(12.dp)
+private val PagerPillShape = RoundedCornerShape(12.dp)
 
 @Composable
 fun ErgonomicPageSwitcher(
@@ -105,7 +118,8 @@ fun ErgonomicPageSwitcher(
     onSelectPage: (Int) -> Unit,
     onOpenJumpSheet: () -> Unit,
     modifier: Modifier = Modifier,
-    compactForHostFab: Boolean = false
+    compactForHostFab: Boolean = false,
+    fillCapsuleWidth: Boolean = false
 ) {
     if (totalPages <= 1) return
     val fluent = LocalFluentColors.current
@@ -114,9 +128,9 @@ fun ErgonomicPageSwitcher(
     val canPrev = safePage > 1
     val canNext = safePage < safeTotal
 
-    val buttonWidth = if (compactForHostFab) 40.dp else 48.dp
-    val buttonHeight = if (compactForHostFab) 42.dp else 44.dp
-    val iconSize = if (compactForHostFab) 21.dp else 24.dp
+    val buttonWidth = if (compactForHostFab) 40.dp else 44.dp
+    val buttonHeight = 40.dp
+    val iconSize = if (compactForHostFab) 20.dp else 22.dp
     val capsuleBg = if (fluent.isAmoled) {
         Color(0xFF14161D)
     } else if (fluent.isDark) {
@@ -125,17 +139,23 @@ fun ErgonomicPageSwitcher(
         fluent.surfaceElevated
     }
 
+    val surfaceModifier = modifier
+        .height(FloatingControlHeight)
+        .let { if (fillCapsuleWidth) it.fillMaxWidth() else it }
+
     Surface(
-        modifier = modifier,
+        modifier = surfaceModifier,
         shape = PagerCapsuleShape,
         color = capsuleBg,
         border = BorderStroke(1.dp, fluent.borderStrong),
         shadowElevation = 6.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = if (compactForHostFab) 4.dp else 6.dp, vertical = 4.dp),
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(horizontal = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (compactForHostFab) 2.dp else 4.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             PagerArrowButton(
                 iconRes = R.drawable.ic_first_page,
@@ -155,17 +175,27 @@ fun ErgonomicPageSwitcher(
                 iconSize = iconSize,
                 onClick = { onSelectPage((safePage - 1).coerceAtLeast(1)) }
             )
-            Surface(
-                modifier = Modifier
+            val pillModifier = if (fillCapsuleWidth) {
+                Modifier
+                    .weight(1f)
                     .height(buttonHeight)
                     .clip(PagerPillShape)
-                    .clickable(onClick = onOpenJumpSheet),
+                    .clickable(onClick = onOpenJumpSheet)
+            } else {
+                Modifier
+                    .widthIn(min = 84.dp)
+                    .height(buttonHeight)
+                    .clip(PagerPillShape)
+                    .clickable(onClick = onOpenJumpSheet)
+            }
+            Surface(
+                modifier = pillModifier,
                 shape = PagerPillShape,
                 color = fluent.accentContainer,
                 border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.48f))
             ) {
                 Box(
-                    modifier = Modifier.padding(horizontal = if (compactForHostFab) 10.dp else 14.dp),
+                    modifier = Modifier.padding(horizontal = if (compactForHostFab) 8.dp else 14.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -221,12 +251,13 @@ private fun PagerArrowButton(
     } else {
         fluent.surface
     }
-    val fill = if (enabled) enabledFill else Color.Transparent
-    val borderMod = if (enabled) {
-        Modifier.border(BorderStroke(1.dp, fluent.borderStrong), PagerArrowShape)
+    val disabledFill = if (fluent.isDark) {
+        fluent.sunken.copy(alpha = 0.65f)
     } else {
-        Modifier
+        fluent.sunken.copy(alpha = 0.85f)
     }
+    val fill = if (enabled) enabledFill else disabledFill
+    val borderColor = if (enabled) fluent.borderStrong else fluent.border.copy(alpha = 0.70f)
 
     Box(
         modifier = Modifier
@@ -235,7 +266,7 @@ private fun PagerArrowButton(
             .tactilePressScale(interactionSource, 0.92f)
             .clip(PagerArrowShape)
             .background(fill)
-            .then(borderMod)
+            .border(BorderStroke(1.dp, borderColor), PagerArrowShape)
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
@@ -247,7 +278,7 @@ private fun PagerArrowButton(
         Icon(
             painter = painterResource(iconRes),
             contentDescription = contentDescription,
-            tint = if (enabled) fluent.textPrimary else fluent.textSecondary.copy(alpha = 0.45f),
+            tint = if (enabled) fluent.textPrimary else fluent.textSecondary.copy(alpha = 0.42f),
             modifier = Modifier.size(iconSize)
         )
     }

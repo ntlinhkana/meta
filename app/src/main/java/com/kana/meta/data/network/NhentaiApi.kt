@@ -11,6 +11,7 @@ import com.kana.meta.core.model.RecentCommentItem
 import com.kana.meta.core.model.RecentFavoriteItem
 import com.kana.meta.core.model.Size
 import com.kana.meta.core.model.SortType
+import com.kana.meta.core.model.SpecialTagIds
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagStatus
@@ -53,7 +54,8 @@ data class AccountIdentity(
 )
 
 class NhentaiApi(
-    private val client: OkHttpClient
+    private val client: OkHttpClient,
+    private val tagResolver: (suspend (Collection<Int>) -> Map<Int, Tag>)? = null
 ) {
     suspend fun fetchHomeFeed(
         page: Int,
@@ -106,7 +108,13 @@ class NhentaiApi(
         val body = executeStringGet(urlBuilder.build().toString())
         val obj = JSONObject(body)
         if (obj.has("error")) throw IOException(obj.optString("error", "Gallery not found"))
-        return parseGalleryDetail(obj)
+        val detail = parseGalleryDetail(obj)
+        val relatedArr = obj.optJSONArray("related")
+        if (relatedArr == null || relatedArr.length() == 0 || tagResolver == null) {
+            return detail
+        }
+        val hydratedRelated = hydrateSummaryArray(relatedArr, TitleType.PRETTY)
+        return detail.copy(related = hydratedRelated)
     }
 
     suspend fun fetchRandomGallery(): GalleryDetail {
@@ -354,11 +362,7 @@ class NhentaiApi(
         val body = executeStringGet(url)
         val root = JSONObject(body)
         val arr = root.optJSONArray("result") ?: JSONArray()
-        val list = ArrayList<GallerySummary>(arr.length())
-        for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
-            list.add(parseSummaryItem(item, titleType))
-        }
+        val list = hydrateSummaryArray(arr, titleType)
         val totalPages = UrlUtils.computePageCount(
             numPages = root.optInt("num_pages", 0),
             total = root.optInt("total", 0),
@@ -368,7 +372,41 @@ class NhentaiApi(
         return FeedPage(list, page, totalPages)
     }
 
-    fun parseSummaryItem(obj: JSONObject, titleType: TitleType): GallerySummary {
+    private suspend fun hydrateSummaryArray(arr: JSONArray, titleType: TitleType): List<GallerySummary> {
+        val rawItems = ArrayList<JSONObject>(arr.length())
+        val neededTagIds = LinkedHashSet<Int>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            rawItems.add(item)
+            val tagsArr = item.optJSONArray("tags")
+            if (tagsArr == null || tagsArr.length() == 0) {
+                val idsArr = item.optJSONArray("tag_ids")
+                if (idsArr != null) {
+                    for (j in 0 until idsArr.length()) {
+                        val tid = idsArr.optInt(j, -1)
+                        if (tid > 0) neededTagIds.add(tid)
+                    }
+                }
+            }
+        }
+        val resolver = tagResolver
+        val resolvedTagMap = if (neededTagIds.isNotEmpty() && resolver != null) {
+            runCatching { resolver.invoke(neededTagIds) }.getOrDefault(emptyMap())
+        } else {
+            emptyMap()
+        }
+        val list = ArrayList<GallerySummary>(rawItems.size)
+        for (item in rawItems) {
+            list.add(parseSummaryItem(item, titleType, resolvedTagMap))
+        }
+        return list
+    }
+
+    fun parseSummaryItem(
+        obj: JSONObject,
+        titleType: TitleType,
+        resolvedTagMap: Map<Int, Tag> = emptyMap()
+    ): GallerySummary {
         val id = obj.optInt("id", -1)
         val mediaId = obj.optString("media_id").toIntOrNull() ?: obj.optInt("media_id", 0)
         val thumbPath = obj.optString("thumbnail").ifBlank { obj.optJSONObject("thumbnail")?.optString("path").orEmpty() }
@@ -379,10 +417,27 @@ class NhentaiApi(
         } else {
             ""
         }
-        val tagList = parseTagsArray(obj.optJSONArray("tags"))
-        val lang = tagList.language().let {
-            if (it != Language.UNKNOWN) it else parseLanguageFallback(obj.optString("language"))
+        var tagList = parseTagsArray(obj.optJSONArray("tags"))
+        val rawTagIds = extractTagIds(obj.optJSONArray("tag_ids"))
+        if (tagList.isEmpty() && rawTagIds.isNotEmpty() && resolvedTagMap.isNotEmpty()) {
+            val matched = rawTagIds.mapNotNull { resolvedTagMap[it] }
+            if (matched.isNotEmpty()) {
+                tagList = TagList.fromFlatList(matched)
+            }
         }
+        val titleObj = obj.optJSONObject("title")
+        val rawEng = UrlUtils.unescapeUnicode(titleObj?.optString("english").orEmpty().ifBlank { obj.optString("english_title") })
+        val rawJp = UrlUtils.unescapeUnicode(titleObj?.optString("japanese").orEmpty().ifBlank { obj.optString("japanese_title") })
+        if (tagList.forType(TagType.ARTIST).isEmpty() && tagList.forType(TagType.GROUP).isEmpty()) {
+            val bracketTags = parseCreatorBracketFallback(rawEng.ifBlank { rawJp })
+            if (bracketTags.isNotEmpty()) {
+                tagList = TagList.fromFlatList(tagList.allTags + bracketTags)
+            }
+        }
+        val lang = tagList.language()
+            .takeIf { it != Language.UNKNOWN }
+            ?: resolveLanguageFromTagIds(rawTagIds)
+            ?: parseLanguageFallback(obj.optString("language"))
         return GallerySummary(
             id = id,
             mediaId = mediaId,
@@ -392,6 +447,45 @@ class NhentaiApi(
             language = lang,
             tags = tagList
         )
+    }
+
+    private fun extractTagIds(arr: JSONArray?): List<Int> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        val out = ArrayList<Int>(arr.length())
+        for (i in 0 until arr.length()) {
+            val tid = arr.optInt(i, -1)
+            if (tid > 0) out.add(tid)
+        }
+        return out
+    }
+
+    private fun resolveLanguageFromTagIds(tagIds: List<Int>): Language? {
+        for (tid in tagIds) {
+            when (tid) {
+                SpecialTagIds.LANGUAGE_ENGLISH -> return Language.ENGLISH
+                SpecialTagIds.LANGUAGE_CHINESE -> return Language.CHINESE
+                SpecialTagIds.LANGUAGE_JAPANESE -> return Language.JAPANESE
+            }
+        }
+        return null
+    }
+
+    private fun parseCreatorBracketFallback(fullTitle: String): List<Tag> {
+        val trimmed = fullTitle.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val match = CREATOR_BRACKET_REGEX.find(trimmed) ?: return emptyList()
+        val inner = match.groupValues.getOrNull(1)?.trim().orEmpty()
+        if (inner.isEmpty()) return emptyList()
+        val paren = GROUP_ARTIST_PAREN_REGEX.matchEntire(inner)
+        if (paren != null) {
+            val group = paren.groupValues[1].trim()
+            val artist = paren.groupValues[2].trim()
+            val out = ArrayList<Tag>(2)
+            if (group.isNotEmpty()) out.add(Tag(id = -1001, name = group, type = TagType.GROUP))
+            if (artist.isNotEmpty()) out.add(Tag(id = -1002, name = artist, type = TagType.ARTIST))
+            return out
+        }
+        return listOf(Tag(id = -1002, name = inner, type = TagType.ARTIST))
     }
 
     fun parseGalleryDetail(obj: JSONObject): GalleryDetail {
@@ -555,6 +649,9 @@ class NhentaiApi(
     ) : HttpStatusException(429, message, retryAfterHeader)
 
     companion object {
+        private val CREATOR_BRACKET_REGEX = Regex("^(?:\\([^)]*\\)\\s*)?\\[([^\\]]+)\\]")
+        private val GROUP_ARTIST_PAREN_REGEX = Regex("^(.+?)\\s*\\(([^)]+)\\)$")
+
         fun parseRetryAfterSeconds(header: String?): Int? {
             val trimmed = header?.trim().orEmpty()
             if (trimmed.isEmpty()) return null

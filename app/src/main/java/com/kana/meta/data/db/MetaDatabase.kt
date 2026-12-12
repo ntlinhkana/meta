@@ -264,12 +264,11 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     }
 
     suspend fun getTagsForGallery(galleryId: Int): TagList = withContext(Dispatchers.IO) {
-        val sql = "SELECT Tags.* FROM Tags INNER JOIN GalleryTags ON Tags.idTag = GalleryTags.id_tag WHERE GalleryTags.id_gallery = ?"
-        db.rawQuery(sql, arrayOf(galleryId.toString())).use { c ->
-            val list = ArrayList<Tag>(c.count)
-            while (c.moveToNext()) list.add(readTagRow(c))
-            TagList.fromFlatList(list)
-        }
+        readTagsForGallerySync(galleryId)
+    }
+
+    suspend fun getTagsByIds(ids: Collection<Int>): Map<Int, Tag> = withContext(Dispatchers.IO) {
+        getTagsByIdsSync(ids)
     }
 
     suspend fun queryTags(
@@ -492,7 +491,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
     suspend fun getHistory(limit: Int = 1000): List<GallerySummary> = withContext(Dispatchers.IO) {
         val lim = if (limit <= 0) "" else "LIMIT $limit"
-        db.rawQuery("SELECT id, mediaId, title, thumbType, time FROM History ORDER BY time DESC $lim", null).use { c ->
+        val rawRows = db.rawQuery("SELECT id, mediaId, title, thumbType, time FROM History ORDER BY time DESC $lim", null).use { c ->
             val out = ArrayList<GallerySummary>(c.count)
             while (c.moveToNext()) {
                 val id = c.getInt(0)
@@ -510,6 +509,24 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                 )
             }
             out
+        }
+        if (rawRows.isEmpty()) return@withContext emptyList()
+        val ids = rawRows.mapNotNull { it.id.takeIf { gid -> gid > 0 } }.distinct()
+        val tagsByGallery = readTagsForGalleriesSync(ids)
+        val pagesByGallery = readPageCountsForGalleriesSync(ids)
+        val statusByGallery = readStatusesForGalleriesSync(ids)
+        rawRows.map { item ->
+            val tags = tagsByGallery[item.id] ?: TagList()
+            val lang = if (!tags.isEmpty()) tags.language() else Language.UNKNOWN
+            val pageCount = pagesByGallery[item.id] ?: item.pageCount
+            val status = statusByGallery[item.id]
+            item.copy(
+                pageCount = pageCount,
+                language = lang,
+                tags = tags,
+                statusName = status?.name,
+                statusColorArgb = status?.colorArgb
+            )
         }
     }
 
@@ -729,9 +746,8 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         val decoded = GalleryPagesCodec.decode(rawPages, mediaId)
         var thumb = decoded.thumbnailUrl.ifBlank { decoded.coverUrl }
         var pageCount = decoded.declaredCount
-        var lang = Language.UNKNOWN
-        val tags = readTagsForGallerySync(id)
-        if (!tags.isEmpty()) lang = tags.language()
+        var tags = readTagsForGallerySync(id)
+        var lang = if (!tags.isEmpty()) tags.language() else Language.UNKNOWN
 
         if (decoded.format == GalleryPagesCodec.Format.FAVORITE_SUMMARY_JSON && !decoded.summaryJson.isNullOrBlank()) {
             runCatching {
@@ -740,6 +756,31 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                 val thumbPath = obj.optString("thumbnail").ifBlank { obj.optJSONObject("thumbnail")?.optString("path").orEmpty() }
                 if (thumbPath.isNotBlank()) {
                     thumb = UrlUtils.resolveV2MediaUrl(thumbPath, isFullPage = false)
+                }
+                if (tags.isEmpty()) {
+                    val tagIdsArr = obj.optJSONArray("tag_ids")
+                    if (tagIdsArr != null && tagIdsArr.length() > 0) {
+                        val tagIds = ArrayList<Int>(tagIdsArr.length())
+                        for (i in 0 until tagIdsArr.length()) {
+                            val tid = tagIdsArr.optInt(i, -1)
+                            if (tid > 0) tagIds.add(tid)
+                        }
+                        if (tagIds.isNotEmpty()) {
+                            val resolved = getTagsByIdsSync(tagIds).values
+                            if (resolved.isNotEmpty()) {
+                                tags = TagList.fromFlatList(resolved)
+                                lang = tags.language()
+                            }
+                            if (lang == Language.UNKNOWN) {
+                                lang = when {
+                                    com.kana.meta.core.model.SpecialTagIds.LANGUAGE_ENGLISH in tagIds -> Language.ENGLISH
+                                    com.kana.meta.core.model.SpecialTagIds.LANGUAGE_JAPANESE in tagIds -> Language.JAPANESE
+                                    com.kana.meta.core.model.SpecialTagIds.LANGUAGE_CHINESE in tagIds -> Language.CHINESE
+                                    else -> Language.UNKNOWN
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -774,6 +815,91 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             while (tc.moveToNext()) list.add(readTagRow(tc))
             TagList.fromFlatList(list)
         }
+    }
+
+    private fun getTagsByIdsSync(ids: Collection<Int>): Map<Int, Tag> {
+        val unique = ids.filter { it > 0 }.distinct()
+        if (unique.isEmpty()) return emptyMap()
+        val result = HashMap<Int, Tag>(unique.size)
+        for (chunk in unique.chunked(500)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val args = chunk.map { it.toString() }.toTypedArray()
+            db.rawQuery(
+                "SELECT idTag, name, count, type, status, online FROM Tags WHERE idTag IN ($placeholders)",
+                args
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val tag = readTagRow(c)
+                    result[tag.id] = tag
+                }
+            }
+        }
+        return result
+    }
+
+    private fun readTagsForGalleriesSync(galleryIds: List<Int>): Map<Int, TagList> {
+        if (galleryIds.isEmpty()) return emptyMap()
+        val grouped = HashMap<Int, MutableList<Tag>>(galleryIds.size)
+        for (chunk in galleryIds.chunked(500)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val args = chunk.map { it.toString() }.toTypedArray()
+            val sql = "SELECT GalleryTags.id_gallery, Tags.idTag, Tags.name, Tags.count, Tags.type, Tags.status, Tags.online " +
+                "FROM Tags INNER JOIN GalleryTags ON Tags.idTag = GalleryTags.id_tag " +
+                "WHERE GalleryTags.id_gallery IN ($placeholders)"
+            db.rawQuery(sql, args).use { c ->
+                while (c.moveToNext()) {
+                    val gid = c.getInt(0)
+                    val tag = Tag(
+                        id = c.getInt(1),
+                        name = c.getString(2).orEmpty(),
+                        count = c.getInt(3),
+                        type = TagType.fromId(c.getInt(4)),
+                        status = TagStatus.fromOrdinal(c.getInt(5)),
+                        online = c.getInt(6) != 0
+                    )
+                    grouped.getOrPut(gid) { ArrayList() }.add(tag)
+                }
+            }
+        }
+        return grouped.mapValues { (_, list) -> TagList.fromFlatList(list) }
+    }
+
+    private fun readPageCountsForGalleriesSync(galleryIds: List<Int>): Map<Int, Int> {
+        if (galleryIds.isEmpty()) return emptyMap()
+        val out = HashMap<Int, Int>(galleryIds.size)
+        for (chunk in galleryIds.chunked(500)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val args = chunk.map { it.toString() }.toTypedArray()
+            db.rawQuery("SELECT idGallery, mediaId, pages FROM Gallery WHERE idGallery IN ($placeholders)", args).use { c ->
+                while (c.moveToNext()) {
+                    val gid = c.getInt(0)
+                    val mediaId = c.getInt(1)
+                    val raw = c.getString(2).orEmpty()
+                    val decoded = GalleryPagesCodec.decode(raw, mediaId)
+                    if (decoded.declaredCount > 0) {
+                        out[gid] = decoded.declaredCount
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun readStatusesForGalleriesSync(galleryIds: List<Int>): Map<Int, ReadingStatus> {
+        if (galleryIds.isEmpty()) return emptyMap()
+        val out = HashMap<Int, ReadingStatus>(galleryIds.size)
+        for (chunk in galleryIds.chunked(500)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val args = chunk.map { it.toString() }.toTypedArray()
+            val sql = "SELECT sg.gallery, sm.name, sm.color FROM StatusGalleries sg " +
+                "INNER JOIN StatusManager sm ON sg.status = sm.name WHERE sg.gallery IN ($placeholders)"
+            db.rawQuery(sql, args).use { c ->
+                while (c.moveToNext()) {
+                    out[c.getInt(0)] = ReadingStatus(c.getString(1).orEmpty(), c.getInt(2))
+                }
+            }
+        }
+        return out
     }
 
     private fun resolveHistoryThumb(rawThumb: String, mediaId: Int): String {

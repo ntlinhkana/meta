@@ -63,6 +63,25 @@ data class TagList(
         return if (!group.isNullOrEmpty()) formatTagTitleCase(group) else null
     }
 
+    fun creatorAndGroupDisplay(): String? {
+        val group = forType(TagType.GROUP)
+            .firstOrNull { it.name.isNotBlank() }
+            ?.name?.trim()
+            ?.let(::formatTagTitleCase)
+        val artist = forType(TagType.ARTIST)
+            .firstOrNull { it.name.isNotBlank() }
+            ?.name?.trim()
+            ?.let(::formatTagTitleCase)
+        return when {
+            !group.isNullOrEmpty() && !artist.isNullOrEmpty() -> {
+                if (group.equals(artist, ignoreCase = true)) artist else "$group · $artist"
+            }
+            !group.isNullOrEmpty() -> group
+            !artist.isNullOrEmpty() -> artist
+            else -> null
+        }
+    }
+
     companion object {
         fun fromFlatList(tags: Collection<Tag>): TagList {
             if (tags.isEmpty()) return TagList()
@@ -116,7 +135,7 @@ data class GallerySummary(
     val needsHydration: Boolean = false
 ) {
     val authorDisplay: String?
-        get() = tags.primaryArtistOrGroup()
+        get() = tags.creatorAndGroupDisplay()
 
     val parodyDisplay: String?
         get() = tags.primaryParody()

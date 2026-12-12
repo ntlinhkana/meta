@@ -221,7 +221,8 @@ fun FluentGalleryCard(
                     Text(
                         text = author,
                         style = MaterialTheme.typography.labelSmall,
-                        color = fluent.textTertiary,
+                        fontWeight = FontWeight.Medium,
+                        color = fluent.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -240,12 +241,16 @@ fun FluentGalleryCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        VectorLanguageFlag(language = gallery.language)
+                        VectorLanguageFlag(
+                            language = gallery.language,
+                            width = 20.dp,
+                            height = 14.dp
+                        )
                         if (!parody.isNullOrBlank()) {
                             Surface(
                                 shape = ParodyPillShape,
                                 color = fluent.sunken,
-                                border = BorderStroke(0.75.dp, fluent.border)
+                                border = BorderStroke(0.75.dp, fluent.borderStrong)
                             ) {
                                 Text(
                                     text = parody,

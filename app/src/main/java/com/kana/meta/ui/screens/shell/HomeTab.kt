@@ -42,8 +42,6 @@ import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.SortType
-import com.kana.meta.ui.components.ChangePageSheet
-import com.kana.meta.ui.components.FloatingPageSwitcherOverlay
 import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
@@ -75,7 +73,6 @@ fun HomeTab(
     val columns = (if (isLandscape) settings.colLandMain else settings.colPortMain).coerceIn(1, 6)
 
     val gridState = rememberLazyGridState()
-    var showJumpSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.ensureHomeInitialized()
@@ -238,25 +235,6 @@ fun HomeTab(
                 }
             }
         }
-
-        FloatingPageSwitcherOverlay(
-            visible = showFloatingPager,
-            currentPage = state.page,
-            totalPages = state.totalPages,
-            onSelectPage = { p -> viewModel.loadHome(page = p, forceNetwork = false) },
-            onOpenJumpSheet = { showJumpSheet = true },
-            hostFabMode = true,
-            renderAboveSharedCover = isTabActive
-        )
         }
-    }
-
-    if (showJumpSheet) {
-        ChangePageSheet(
-            currentPage = state.page,
-            totalPages = state.totalPages,
-            onDismiss = { showJumpSheet = false },
-            onJumpToPage = { p -> viewModel.loadHome(page = p, forceNetwork = false) }
-        )
     }
 }

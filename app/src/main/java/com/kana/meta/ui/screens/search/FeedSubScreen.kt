@@ -1,6 +1,13 @@
 package com.kana.meta.ui.screens.search
 
 import android.content.res.Configuration
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -59,9 +66,11 @@ import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.ui.components.ChangePageSheet
-import com.kana.meta.ui.components.FloatingPageSwitcherOverlay
-import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
+import com.kana.meta.ui.components.ErgonomicPageSwitcher
+import com.kana.meta.ui.components.FloatingChildOverlayBottomOffset
 import com.kana.meta.ui.components.FloatingMonetActionButton
+import com.kana.meta.ui.components.FloatingOverlayClusterGap
+import com.kana.meta.ui.components.FloatingOverlayHorizontalMargin
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
@@ -335,27 +344,48 @@ fun FeedSubScreen(
             }
         }
 
-        FloatingPageSwitcherOverlay(
-            visible = totalPages > 1 && galleries.isNotEmpty(),
-            currentPage = page,
-            totalPages = totalPages,
-            onSelectPage = { p -> fetchPage(p, sort) },
-            onOpenJumpSheet = { showJumpSheet = true },
-            hostFabMode = true,
-            hostBottomOffset = 21.dp
-        )
-
-        FloatingMonetActionButton(
-            visible = fabVisible,
-            iconRes = R.drawable.ic_search,
-            contentDescription = "Refine search",
-            onClick = { onRefineSearch(query, sort) },
+        Row(
             modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .renderAboveSharedCoverOverlay()
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(end = 16.dp, bottom = 20.dp)
-        )
+                .padding(
+                    start = FloatingOverlayHorizontalMargin,
+                    end = FloatingOverlayHorizontalMargin,
+                    bottom = FloatingChildOverlayBottomOffset
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(FloatingOverlayClusterGap)
+        ) {
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = totalPages > 1 && galleries.isNotEmpty(),
+                    enter = fadeIn(tween(140, easing = FastOutSlowInEasing)) +
+                        slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it },
+                    exit = fadeOut(tween(110, easing = FastOutSlowInEasing)) +
+                        slideOutVertically(tween(150, easing = FastOutSlowInEasing)) { it }
+                ) {
+                    ErgonomicPageSwitcher(
+                        currentPage = page,
+                        totalPages = totalPages,
+                        onSelectPage = { p -> fetchPage(p, sort) },
+                        onOpenJumpSheet = { showJumpSheet = true },
+                        compactForHostFab = true,
+                        fillCapsuleWidth = true
+                    )
+                }
+            }
+
+            FloatingMonetActionButton(
+                visible = fabVisible,
+                iconRes = R.drawable.ic_search,
+                contentDescription = "Refine search",
+                onClick = { onRefineSearch(query, sort) }
+            )
+        }
     }
 
     if (showJumpSheet) {

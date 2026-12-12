@@ -2,12 +2,20 @@ package com.kana.meta.ui.screens.shell
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -41,11 +49,15 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.LocalGalleryItem
+import com.kana.meta.ui.components.ChangePageSheet
+import com.kana.meta.ui.components.ErgonomicPageSwitcher
+import com.kana.meta.ui.components.FloatingHostOverlayBottomOffset
 import com.kana.meta.ui.components.FloatingMonetActionButton
+import com.kana.meta.ui.components.FloatingOverlayClusterGap
+import com.kana.meta.ui.components.FloatingOverlayHorizontalMargin
 import com.kana.meta.ui.components.FluentBottomNavBar
 import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.RandomWaveOverlay
-import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
 
@@ -72,7 +84,10 @@ fun MainShellScreen(
     val context = LocalContext.current
     val density = LocalDensity.current
     val activeTab by viewModel.activeTab.collectAsState()
+    val homeState by viewModel.homeState.collectAsState()
+    val favoriteState by viewModel.favoriteState.collectAsState()
     val downloadedState by viewModel.downloadedState.collectAsState()
+    val settings by viewModel.container.settingsStore.state.collectAsState()
     val searchFabVisible by viewModel.searchFabVisible.collectAsState()
     val toastMsg by viewModel.toastMessage.collectAsState()
     val focusManager = LocalFocusManager.current
@@ -84,6 +99,7 @@ fun MainShellScreen(
     var favSearchFocusNonce by remember { mutableIntStateOf(0) }
     var downSearchFocusNonce by remember { mutableIntStateOf(0) }
     var settingsSearchFocusNonce by remember { mutableIntStateOf(0) }
+    var showHostJumpSheet by remember { mutableStateOf(false) }
     var previousTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
     var lastSelectedTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
     var randomButtonCenter by remember { mutableStateOf(Offset.Zero) }
@@ -140,6 +156,20 @@ fun MainShellScreen(
             activeTab != MainShellTab.HOME -> viewModel.selectTab(MainShellTab.HOME)
         }
     }
+
+    val showHomePager = activeTab == MainShellTab.HOME &&
+        !settings.infiniteScrollHome &&
+        homeState.totalPages > 1 &&
+        homeState.galleries.isNotEmpty()
+    val showFavPager = activeTab == MainShellTab.FAVORITE &&
+        !settings.infiniteScrollFavorite &&
+        favoriteState.totalPages > 1 &&
+        favoriteState.galleries.isNotEmpty()
+    val showHostPager = showHomePager || showFavPager
+    val hostPagerPage = if (showFavPager) favoriteState.page else homeState.page
+    val hostPagerTotal = if (showFavPager) favoriteState.totalPages else homeState.totalPages
+    val showSearchFab = (activeTab == MainShellTab.HOME || searchFabVisible || activeInlineSearchOpen) &&
+        !downloadedState.selectionMode
 
     Box(
         modifier = Modifier
@@ -233,52 +263,89 @@ fun MainShellScreen(
             }
         }
 
-        FloatingMonetActionButton(
-            visible = (activeTab == MainShellTab.HOME || searchFabVisible || activeInlineSearchOpen) && !downloadedState.selectionMode,
-            iconRes = if (activeInlineSearchOpen) R.drawable.ic_close else R.drawable.ic_search,
-            contentDescription = if (activeInlineSearchOpen) "Close search" else "Search",
-            onClick = {
-                when (activeTab) {
-                    MainShellTab.HOME -> onOpenSearch()
-                    MainShellTab.FAVORITE -> {
-                        if (favSearchOpen) {
-                            favSearchOpen = false
-                            focusManager.clearFocus(force = true)
-                            keyboardController?.hide()
-                        } else {
-                            favSearchOpen = true
-                            favSearchFocusNonce++
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .zIndex(2f)
+                .navigationBarsPadding()
+                .padding(
+                    start = FloatingOverlayHorizontalMargin,
+                    end = FloatingOverlayHorizontalMargin,
+                    bottom = FloatingHostOverlayBottomOffset
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(FloatingOverlayClusterGap)
+        ) {
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showHostPager,
+                    enter = fadeIn(tween(140, easing = FastOutSlowInEasing)) +
+                        slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it },
+                    exit = fadeOut(tween(110, easing = FastOutSlowInEasing)) +
+                        slideOutVertically(tween(150, easing = FastOutSlowInEasing)) { it }
+                ) {
+                    ErgonomicPageSwitcher(
+                        currentPage = hostPagerPage,
+                        totalPages = hostPagerTotal,
+                        onSelectPage = { p ->
+                            if (activeTab == MainShellTab.FAVORITE) {
+                                viewModel.loadFavorites(page = p)
+                            } else {
+                                viewModel.loadHome(page = p, forceNetwork = false)
+                            }
+                        },
+                        onOpenJumpSheet = { showHostJumpSheet = true },
+                        compactForHostFab = true,
+                        fillCapsuleWidth = true
+                    )
+                }
+            }
+
+            FloatingMonetActionButton(
+                visible = showSearchFab,
+                iconRes = if (activeInlineSearchOpen) R.drawable.ic_close else R.drawable.ic_search,
+                contentDescription = if (activeInlineSearchOpen) "Close search" else "Search",
+                onClick = {
+                    when (activeTab) {
+                        MainShellTab.HOME -> onOpenSearch()
+                        MainShellTab.FAVORITE -> {
+                            if (favSearchOpen) {
+                                favSearchOpen = false
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                            } else {
+                                favSearchOpen = true
+                                favSearchFocusNonce++
+                            }
                         }
-                    }
-                    MainShellTab.DOWNLOADED -> {
-                        if (downSearchOpen) {
-                            downSearchOpen = false
-                            focusManager.clearFocus(force = true)
-                            keyboardController?.hide()
-                        } else {
-                            downSearchOpen = true
-                            downSearchFocusNonce++
+                        MainShellTab.DOWNLOADED -> {
+                            if (downSearchOpen) {
+                                downSearchOpen = false
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                            } else {
+                                downSearchOpen = true
+                                downSearchFocusNonce++
+                            }
                         }
-                    }
-                    MainShellTab.SETTINGS -> {
-                        if (settingsSearchOpen) {
-                            settingsSearchOpen = false
-                            focusManager.clearFocus(force = true)
-                            keyboardController?.hide()
-                        } else {
-                            settingsSearchOpen = true
-                            settingsSearchFocusNonce++
+                        MainShellTab.SETTINGS -> {
+                            if (settingsSearchOpen) {
+                                settingsSearchOpen = false
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                            } else {
+                                settingsSearchOpen = true
+                                settingsSearchFocusNonce++
+                            }
                         }
                     }
                 }
-            },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .renderAboveSharedCoverOverlay()
-                .zIndex(2f)
-                .navigationBarsPadding()
-                .padding(end = 16.dp, bottom = 72.dp)
-        )
+            )
+        }
 
         FluentBottomNavBar(
             activeTab = activeTab,
@@ -290,7 +357,6 @@ fun MainShellScreen(
             onRandomButtonCenterChanged = { randomButtonCenter = it },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .renderAboveSharedCoverOverlay()
                 .zIndex(3f)
         )
 
@@ -302,6 +368,21 @@ fun MainShellScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(10f)
+        )
+    }
+
+    if (showHostJumpSheet && showHostPager) {
+        ChangePageSheet(
+            currentPage = hostPagerPage,
+            totalPages = hostPagerTotal,
+            onDismiss = { showHostJumpSheet = false },
+            onJumpToPage = { p ->
+                if (activeTab == MainShellTab.FAVORITE) {
+                    viewModel.loadFavorites(page = p)
+                } else {
+                    viewModel.loadHome(page = p, forceNetwork = false)
+                }
+            }
         )
     }
 }
