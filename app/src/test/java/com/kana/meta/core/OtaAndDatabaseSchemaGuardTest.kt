@@ -157,4 +157,27 @@ class OtaAndDatabaseSchemaGuardTest {
         assertTrue("coil_image_cache" in StorageTree.CLEARABLE_CACHE_DIRS)
         assertTrue("meta_api_cache" in StorageTree.CLEARABLE_CACHE_DIRS)
     }
+
+    @Test
+    fun githubWorkflowsPublishInstallableApksOnlyWithoutLeakingJsonMetadata() {
+        val androidYml = listOf(
+            File("../.github/workflows/android.yml"),
+            File(".github/workflows/android.yml")
+        ).firstOrNull { it.isFile } ?: error("android.yml not found")
+        val androidText = androidYml.readText()
+        assertTrue("android.yml must upload renamed Meta_*_debug.apk", androidText.contains("Meta_*_debug.apk"))
+        assertFalse(
+            "android.yml must not upload raw app/build/outputs/apk/ directory containing output-metadata.json",
+            androidText.contains("path: app/build/outputs/apk/")
+        )
+
+        val otaYml = listOf(
+            File("../.github/workflows/ota-release.yml"),
+            File(".github/workflows/ota-release.yml")
+        ).firstOrNull { it.isFile } ?: error("ota-release.yml not found")
+        val otaText = otaYml.readText()
+        assertTrue("ota-release.yml must verify APK signature", otaText.contains("apksigner"))
+        assertTrue("ota-release.yml must upload signed APK artifact", otaText.contains("Meta-Release-APK"))
+        assertTrue("ota-release.yml must keep [skip ci] loop guard", otaText.contains("[skip ci]"))
+    }
 }

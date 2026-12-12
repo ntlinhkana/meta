@@ -8,6 +8,7 @@ import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.policy.CacheFreshness
+import com.kana.meta.core.policy.HistoryPruningPolicy
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.cache.CachedGallerySnapshot
 import com.kana.meta.data.network.NhentaiApi
@@ -56,6 +57,7 @@ class GalleryDetailViewModel(
     val uiState: StateFlow<GalleryDetailUiState>
 
     private var loadJob: Job? = null
+    private var lastRecordedHistoryId: Int = -1
 
     init {
         val cleanLocal = initialLocalPath?.takeIf { it.isNotBlank() }
@@ -96,6 +98,8 @@ class GalleryDetailViewModel(
         if (cached != null) {
             if (isRandomSession) {
                 container.randomHistoryStore.record(cached.detail, container.settingsStore.current.titleType)
+            } else {
+                recordReadingHistoryIfEligible(cached.detail)
             }
             container.chapterPreloadManager.startFromDetail(cached.detail, cached.resumePage.coerceAtLeast(1))
             refreshBadgesSilently(cached.detail)
@@ -132,6 +136,8 @@ class GalleryDetailViewModel(
             }
             if (isRandomSession) {
                 container.randomHistoryStore.record(cached.detail, container.settingsStore.current.titleType)
+            } else {
+                recordReadingHistoryIfEligible(cached.detail)
             }
             container.chapterPreloadManager.startFromDetail(cached.detail, cached.resumePage.coerceAtLeast(1))
             refreshBadgesSilently(cached.detail)
@@ -198,6 +204,8 @@ class GalleryDetailViewModel(
                 container.database.upsertGallery(loaded)
                 if (isRandomSession) {
                     container.randomHistoryStore.record(loaded, titleType)
+                } else {
+                    recordReadingHistoryIfEligible(loaded, alreadyUpserted = true)
                 }
                 container.galleryDetailCache.put(
                     CachedGallerySnapshot(
@@ -420,6 +428,33 @@ class GalleryDetailViewModel(
                 onToast(e.message ?: "Unable to fetch random gallery")
             } finally {
                 _uiState.update { it.copy(shuffling = false) }
+            }
+        }
+    }
+
+    private fun recordReadingHistoryIfEligible(
+        loaded: GalleryDetail,
+        alreadyUpserted: Boolean = false
+    ) {
+        if (!HistoryPruningPolicy.shouldRecordDetailOpen(
+                galleryId = loaded.id,
+                isRandomSession = isRandomSession,
+                lastRecordedGalleryId = lastRecordedHistoryId
+            )
+        ) {
+            return
+        }
+        lastRecordedHistoryId = loaded.id
+        val settings = container.settingsStore.current
+        viewModelScope.launch {
+            runCatching {
+                if (!alreadyUpserted) {
+                    container.database.upsertGallery(loaded)
+                }
+                container.database.addHistory(
+                    summary = loaded.toSummary(settings.titleType),
+                    configuredCap = settings.effectiveHistoryCap
+                )
             }
         }
     }

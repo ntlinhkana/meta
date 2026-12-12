@@ -54,4 +54,43 @@ class HistoryPruningPolicyTest {
         assertEquals(0, HistoryPruningPolicy.rowsToPrune(41, effectiveCap))
         assertEquals(1, HistoryPruningPolicy.rowsToPrune(101, effectiveCap))
     }
+
+    @Test
+    fun detailOpenRecording_recordsNormalOpensOnceAndExcludesRandomSessions() {
+        assertTrue(
+            HistoryPruningPolicy.shouldRecordDetailOpen(
+                galleryId = 512345,
+                isRandomSession = false,
+                lastRecordedGalleryId = -1
+            )
+        )
+        assertFalse(
+            HistoryPruningPolicy.shouldRecordDetailOpen(
+                galleryId = 512345,
+                isRandomSession = false,
+                lastRecordedGalleryId = 512345
+            )
+        )
+        assertTrue(
+            HistoryPruningPolicy.shouldRecordDetailOpen(
+                galleryId = 600001,
+                isRandomSession = false,
+                lastRecordedGalleryId = 512345
+            )
+        )
+        assertFalse(
+            HistoryPruningPolicy.shouldRecordDetailOpen(
+                galleryId = 512345,
+                isRandomSession = true,
+                lastRecordedGalleryId = -1
+            )
+        )
+        assertFalse(
+            HistoryPruningPolicy.shouldRecordDetailOpen(
+                galleryId = 0,
+                isRandomSession = false,
+                lastRecordedGalleryId = -1
+            )
+        )
+    }
 }

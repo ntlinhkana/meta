@@ -18,4 +18,12 @@ object HistoryPruningPolicy {
     fun shouldAutoRaiseStoredCap(configuredCap: Int, existingRowCount: Int): Boolean {
         return configuredCap > UNLIMITED && existingRowCount > configuredCap
     }
+
+    fun shouldRecordDetailOpen(
+        galleryId: Int,
+        isRandomSession: Boolean,
+        lastRecordedGalleryId: Int
+    ): Boolean {
+        return galleryId > 0 && !isRandomSession && galleryId != lastRecordedGalleryId
+    }
 }

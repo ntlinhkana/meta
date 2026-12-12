@@ -256,6 +256,10 @@ jobs:
           APK_NAME: ${{ steps.meta_ver.outputs.apk_name }}
         run: |
           APK_PATH="app/build/outputs/apk/post28/release/$APK_NAME"
+          case "$APK_PATH" in
+            *.apk) ;;
+            *) echo "::error::Refusing non-APK output: $APK_PATH"; exit 1 ;;
+          esac
           test -f "$APK_PATH"
           APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)"
           if [ -z "$APKSIGNER" ]; then
@@ -264,19 +268,34 @@ jobs:
           fi
           "$APKSIGNER" verify --verbose "$APK_PATH"
           python3 - "$APK_PATH" <<'PYEOF'
-          import sys, zipfile
-          with zipfile.ZipFile(sys.argv[1]) as z:
+          import struct, sys, zipfile
+          with open(sys.argv[1], 'rb') as raw, zipfile.ZipFile(raw) as z:
               libs = {i.filename: i for i in z.infolist() if 'libmeta_pascal.so' in i.filename}
               for req in ('lib/arm64-v8a/libmeta_pascal.so', 'lib/armeabi-v7a/libmeta_pascal.so'):
                   assert req in libs, f'Missing {req} in APK'
                   assert libs[req].compress_type == 0, f'{req} must be stored uncompressed'
-              print('Verified dual-ABI uncompressed libmeta_pascal.so in APK:', sorted(libs.keys()))
+                  raw.seek(libs[req].header_offset)
+                  sig, _, _, _, _, _, _, _, _, flen, elen = struct.unpack('<IHHHHHIIIHH', raw.read(30))
+                  assert sig == 0x04034b50
+                  data_off = libs[req].header_offset + 30 + flen + elen
+                  if 'arm64-v8a' in req:
+                      assert data_off % 16384 == 0, f'arm64-v8a offset not 16KB aligned: {data_off}'
+              print('Verified dual-ABI uncompressed 16KB-aligned libmeta_pascal.so in APK:', sorted(libs.keys()))
           PYEOF
           SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
           SIZE_BYTES="$(stat -c%s "$APK_PATH")"
           echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
           echo "size_bytes=$SIZE_BYTES" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Signed Release APK Artifact
+        if: steps.secrets_check.outputs.ready == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: Meta-Release-APK
+          path: ${{ steps.apk_info.outputs.apk_path }}
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Publish GitHub Release
         if: steps.secrets_check.outputs.ready == 'true'
