@@ -80,6 +80,50 @@ class GlobalImeDismissAndAuditTest {
     }
 
     @Test
+    fun textBearingModalSheetsWrapContentInGlobalImeDismissHost() {
+        val uiDir = resolveUiDir()
+        val sheetsFile = File(uiDir, "components/FluentModalSheets.kt")
+        val content = sheetsFile.readText()
+        val modalPattern = Regex("""ModalBottomSheet\s*\(""")
+        val textFieldPattern = Regex("""\b(?:OutlinedTextField|BasicTextField|TextField)\s*\(""")
+        val matches = modalPattern.findAll(content).toList()
+        var textBearingSheets = 0
+        for (i in matches.indices) {
+            val start = matches[i].range.first
+            val end = if (i + 1 < matches.size) matches[i + 1].range.first else content.length
+            val block = content.substring(start, end)
+            if (textFieldPattern.containsMatchIn(block)) {
+                textBearingSheets += 1
+                assertTrue(
+                    "Text-bearing ModalBottomSheet at offset $start must wrap body in GlobalImeDismissHost",
+                    block.contains("GlobalImeDismissHost")
+                )
+            }
+        }
+        assertEquals(2, textBearingSheets)
+    }
+
+    @Test
+    fun bookPageTurnStageAvoidsDualGridAnimatedContentAndRelatedStripDisablesSharedCover() {
+        val uiDir = resolveUiDir()
+        val bookFile = File(uiDir, "components/BookLoadingIndicator.kt").readText()
+        assertTrue(bookFile.contains("fun BookPageTurnStage("))
+        assertFalse(
+            "BookLoadingIndicator must not wrap grids in dual-grid AnimatedContent",
+            bookFile.contains("AnimatedContent(")
+        )
+
+        val detailFile = File(uiDir, "screens/gallery/GalleryDetailScreen.kt").readText()
+        val relatedIdx = detailFile.indexOf("key = { \"rel_\${it.id}\" }")
+        assertTrue("Related carousel block not found", relatedIdx > 0)
+        val relatedSnippet = detailFile.substring(relatedIdx, minOf(detailFile.length, relatedIdx + 420))
+        assertTrue(
+            "Related carousel cards must set enableSharedCover = false",
+            relatedSnippet.contains("enableSharedCover = false")
+        )
+    }
+
+    @Test
     fun zeroAiSlopGradientsRemainOnButtonsFabsChipsCtasOrWaveOverlay() {
         val uiDir = resolveUiDir()
         val files = uiDir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()

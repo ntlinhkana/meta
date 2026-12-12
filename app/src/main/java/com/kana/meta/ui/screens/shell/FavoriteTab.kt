@@ -44,8 +44,7 @@ import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.policy.ScrollFabVisibilityController
-import com.kana.meta.ui.components.BookPageFlipTransition
-import com.kana.meta.ui.components.BookPageTransitionKey
+import com.kana.meta.ui.components.BookPageTurnStage
 import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.FavoriteSyncSheet
 import com.kana.meta.ui.components.FluentCard
@@ -280,14 +279,11 @@ fun FavoriteTab(
                 val bottomPadding = rememberMainShellBottomPadding(
                     extra = if (showFloatingPager) FloatingPagerListClearance else 8.dp
                 )
-                val transitionKey = BookPageTransitionKey(
-                    page = state.page,
-                    sortKey = state.query,
-                    isLoadingPage = false
-                )
-                BookPageFlipTransition(
-                    targetState = transitionKey,
+                BookPageTurnStage(
+                    pageKey = "${state.query}_${state.page}",
                     pageDirection = state.pageDirection,
+                    isLoadingPage = false,
+                    loadingLabel = "Loading...",
                     modifier = Modifier.fillMaxSize()
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {

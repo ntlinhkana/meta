@@ -64,11 +64,9 @@ import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
-import com.kana.meta.ui.components.BookPageFlipTransition
-import com.kana.meta.ui.components.BookPageTransitionKey
+import com.kana.meta.ui.components.BookPageTurnStage
 import com.kana.meta.ui.components.ChangePageSheet
 import com.kana.meta.ui.components.ErgonomicPageSwitcher
-import com.kana.meta.ui.components.FloatingBookLoader
 import com.kana.meta.ui.components.FloatingChildOverlayBottomOffset
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FloatingOverlayClusterGap
@@ -342,32 +340,25 @@ fun FeedSubScreen(
             }
 
             val isFetchingPage = (loading && galleries.isEmpty()) || turningPage
-            val transitionKey = BookPageTransitionKey(
-                page = if (turningPage) requestedPage else page,
-                sortKey = sort.prefValue,
-                isLoadingPage = isFetchingPage
-            )
+            val settledKey = "${sort.prefValue}_$page"
 
             PullToRefreshBox(
                 isRefreshing = refreshing,
                 onRefresh = { fetchPage(1, sort, forceNetwork = true, isPull = true) },
                 modifier = Modifier.weight(1f)
             ) {
-                BookPageFlipTransition(
-                    targetState = transitionKey,
+                BookPageTurnStage(
+                    pageKey = settledKey,
                     pageDirection = pageDirection,
+                    isLoadingPage = isFetchingPage,
+                    loadingLabel = if (turningPage) {
+                        "Turning to Page $requestedPage..."
+                    } else {
+                        "Loading..."
+                    },
                     modifier = Modifier.fillMaxSize()
-                ) { key ->
+                ) {
                     when {
-                        key.isLoadingPage -> {
-                            FloatingBookLoader(
-                                label = if (turningPage) {
-                                    "Turning to Page $requestedPage..."
-                                } else {
-                                    "Loading..."
-                                }
-                            )
-                        }
                         errorMessage != null && galleries.isEmpty() -> {
                             FluentEmptyState(
                                 title = "Search failed",
@@ -378,13 +369,17 @@ fun FeedSubScreen(
                             )
                         }
                         galleries.isEmpty() -> {
-                            FluentEmptyState(
-                                title = "No matching galleries",
-                                subtitle = "Try refining your query or removing restrictive tag filters.",
-                                actionLabel = "Refine Search",
-                                emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY,
-                                onAction = { onRefineSearch(query, sort) }
-                            )
+                            if (!loading) {
+                                FluentEmptyState(
+                                    title = "No matching galleries",
+                                    subtitle = "Try refining your query or removing restrictive tag filters.",
+                                    actionLabel = "Refine Search",
+                                    emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY,
+                                    onAction = { onRefineSearch(query, sort) }
+                                )
+                            } else {
+                                Box(modifier = Modifier.fillMaxSize())
+                            }
                         }
                         else -> {
                             LazyVerticalGrid(

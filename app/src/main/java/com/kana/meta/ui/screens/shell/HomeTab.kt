@@ -39,9 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.SortType
-import com.kana.meta.ui.components.BookPageFlipTransition
-import com.kana.meta.ui.components.BookPageTransitionKey
-import com.kana.meta.ui.components.FloatingBookLoader
+import com.kana.meta.ui.components.BookPageTurnStage
 import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
@@ -189,11 +187,7 @@ fun HomeTab(
             (state.galleries.isNotEmpty() || state.turningPage)
 
         val isFetchingPage = (state.loading && state.galleries.isEmpty()) || state.turningPage
-        val transitionKey = BookPageTransitionKey(
-            page = if (state.turningPage) state.requestedPage else state.page,
-            sortKey = state.sort.prefValue,
-            isLoadingPage = isFetchingPage
-        )
+        val settledPageKey = "${state.sort.prefValue}_${state.loadedPage}"
 
         Box(modifier = Modifier.weight(1f)) {
             PullToRefreshBox(
@@ -201,22 +195,19 @@ fun HomeTab(
                 onRefresh = { viewModel.loadHome(page = 1, forceNetwork = true, isPullRefresh = true) },
                 modifier = Modifier.fillMaxSize()
             ) {
-                BookPageFlipTransition(
-                    targetState = transitionKey,
+                BookPageTurnStage(
+                    pageKey = settledPageKey,
                     pageDirection = state.pageDirection,
+                    isLoadingPage = isFetchingPage,
+                    loadingLabel = if (state.turningPage) {
+                        "Turning to Page ${state.requestedPage}..."
+                    } else {
+                        "Loading..."
+                    },
+                    loaderBottomPadding = rememberMainShellBottomPadding(extra = 20.dp),
                     modifier = Modifier.fillMaxSize()
-                ) { key ->
+                ) {
                     when {
-                        key.isLoadingPage -> {
-                            FloatingBookLoader(
-                                label = if (state.turningPage) {
-                                    "Turning to Page ${state.requestedPage}..."
-                                } else {
-                                    "Loading..."
-                                },
-                                modifier = Modifier.padding(bottom = rememberMainShellBottomPadding(extra = 20.dp))
-                            )
-                        }
                         state.errorMessage != null && state.galleries.isEmpty() -> {
                             FluentEmptyState(
                                 title = "Unable to load feed",
@@ -227,13 +218,17 @@ fun HomeTab(
                             )
                         }
                         state.galleries.isEmpty() -> {
-                            FluentEmptyState(
-                                title = "No galleries found",
-                                subtitle = "Adjust your language or tag filters in Settings to see more results.",
-                                actionLabel = "Refresh",
-                                emptyKind = FluentEmptyKind.HOME_OFFLINE,
-                                onAction = { viewModel.loadHome(page = 1, forceNetwork = true) }
-                            )
+                            if (state.loadedOnce) {
+                                FluentEmptyState(
+                                    title = "No galleries found",
+                                    subtitle = "Adjust your language or tag filters in Settings to see more results.",
+                                    actionLabel = "Refresh",
+                                    emptyKind = FluentEmptyKind.HOME_OFFLINE,
+                                    onAction = { viewModel.loadHome(page = 1, forceNetwork = true) }
+                                )
+                            } else {
+                                Box(modifier = Modifier.fillMaxSize())
+                            }
                         }
                         else -> {
                             val bottomPadding = rememberMainShellBottomPadding(

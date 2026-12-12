@@ -1,6 +1,6 @@
 package com.kana.meta.ui.components
 
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -12,10 +12,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,10 +23,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -41,6 +40,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -50,13 +50,6 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 val SmoothOutEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
-
-@Immutable
-data class BookPageTransitionKey(
-    val page: Int,
-    val sortKey: String,
-    val isLoadingPage: Boolean
-)
 
 @Composable
 fun FloatingBookLoader(
@@ -256,51 +249,69 @@ fun FloatingBookLoader(
 }
 
 @Composable
-fun BookPageFlipTransition(
-    targetState: BookPageTransitionKey,
+fun BookPageTurnStage(
+    pageKey: String,
     pageDirection: Int,
+    isLoadingPage: Boolean,
+    loadingLabel: String,
     modifier: Modifier = Modifier,
-    content: @Composable (BookPageTransitionKey) -> Unit
+    loaderBottomPadding: Dp = 0.dp,
+    content: @Composable () -> Unit
 ) {
+    val fluent = LocalFluentColors.current
     val density = LocalDensity.current
-    val dir = if (pageDirection >= 0) 1 else -1
+    val slideDistancePx = with(density) { 32.dp.toPx() }
+    val dir = if (pageDirection >= 0) 1f else -1f
 
-    AnimatedContent(
-        targetState = targetState,
-        transitionSpec = {
-            if (targetState.isLoadingPage || initialState.isLoadingPage) {
-                fadeIn(tween(180, easing = SmoothOutEasing)) togetherWith
-                    fadeOut(tween(140, easing = SmoothOutEasing))
-            } else {
-                val enter = slideInHorizontally(tween(280, easing = SmoothOutEasing)) { fullW ->
-                    (fullW * 0.14f * dir).toInt()
-                } + fadeIn(tween(240, easing = SmoothOutEasing))
-                val exit = slideOutHorizontally(tween(220, easing = SmoothOutEasing)) { fullW ->
-                    (-fullW * 0.10f * dir).toInt()
-                } + fadeOut(tween(190, easing = SmoothOutEasing))
-                enter togetherWith exit
-            }
-        },
-        label = "bookPageFlip",
-        modifier = modifier
-    ) { state ->
-        val tilt = remember(state.page, state.sortKey, state.isLoadingPage) {
-            Animatable(if (state.isLoadingPage) 0f else (dir * 6f))
+    var lastSettledKey by remember { mutableStateOf<String?>(null) }
+    val turnProgress = remember { Animatable(0f) }
+
+    LaunchedEffect(pageKey, isLoadingPage) {
+        if (isLoadingPage) return@LaunchedEffect
+        val prev = lastSettledKey
+        lastSettledKey = pageKey
+        if (prev != null && prev != pageKey) {
+            turnProgress.snapTo(1f)
+            turnProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 280, easing = SmoothOutEasing)
+            )
         }
-        LaunchedEffect(state.page, state.sortKey, state.isLoadingPage) {
-            if (!state.isLoadingPage && tilt.value != 0f) {
-                tilt.animateTo(0f, tween(280, easing = SmoothOutEasing))
-            }
-        }
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    cameraDistance = 14f * density.density
-                    rotationY = tilt.value
+                    val p = turnProgress.value
+                    if (p > 0.001f) {
+                        translationX = dir * slideDistancePx * p
+                        rotationY = dir * 6.5f * p
+                        alpha = 1f - 0.16f * p
+                        cameraDistance = 14f * density.density
+                    }
                 }
         ) {
-            content(state)
+            content()
+        }
+
+        AnimatedVisibility(
+            visible = isLoadingPage,
+            enter = fadeIn(tween(180, easing = SmoothOutEasing)),
+            exit = fadeOut(tween(150, easing = SmoothOutEasing)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(fluent.canvas)
+            ) {
+                FloatingBookLoader(
+                    label = loadingLabel,
+                    modifier = Modifier.padding(bottom = loaderBottomPadding)
+                )
+            }
         }
     }
 }

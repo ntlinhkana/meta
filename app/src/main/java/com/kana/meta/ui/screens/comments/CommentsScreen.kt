@@ -47,10 +47,8 @@ import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
-import com.kana.meta.ui.components.BookPageFlipTransition
-import com.kana.meta.ui.components.BookPageTransitionKey
+import com.kana.meta.ui.components.BookPageTurnStage
 import com.kana.meta.ui.components.ChangePageSheet
-import com.kana.meta.ui.components.FloatingBookLoader
 import com.kana.meta.ui.components.FloatingPageSwitcherOverlay
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentEmptyKind
@@ -175,28 +173,21 @@ fun CommentsScreen(
         )
 
         val isFetchingPage = (loading && comments.isEmpty()) || turningPage
-        val transitionKey = BookPageTransitionKey(
-            page = if (turningPage) requestedPage else page,
-            sortKey = "comments_$galleryId",
-            isLoadingPage = isFetchingPage
-        )
+        val settledKey = "comments_${galleryId}_$page"
 
         Box(modifier = Modifier.weight(1f)) {
-            BookPageFlipTransition(
-                targetState = transitionKey,
+            BookPageTurnStage(
+                pageKey = settledKey,
                 pageDirection = pageDirection,
+                isLoadingPage = isFetchingPage,
+                loadingLabel = if (turningPage) {
+                    "Turning to Page $requestedPage..."
+                } else {
+                    "Loading comments..."
+                },
                 modifier = Modifier.fillMaxSize()
-            ) { key ->
+            ) {
                 when {
-                    key.isLoadingPage -> {
-                        FloatingBookLoader(
-                            label = if (turningPage) {
-                                "Turning to Page $requestedPage..."
-                            } else {
-                                "Loading comments..."
-                            }
-                        )
-                    }
                     errorMessage != null && comments.isEmpty() -> {
                         FluentEmptyState(
                             title = "Couldn't load comments",
@@ -207,11 +198,15 @@ fun CommentsScreen(
                         )
                     }
                     comments.isEmpty() -> {
-                        FluentEmptyState(
-                            title = "No comments yet",
-                            subtitle = "This gallery has no comments on nhentai.",
-                            emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY
-                        )
+                        if (!loading) {
+                            FluentEmptyState(
+                                title = "No comments yet",
+                                subtitle = "This gallery has no comments on nhentai.",
+                                emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY
+                            )
+                        } else {
+                            Box(modifier = Modifier.fillMaxSize())
+                        }
                     }
                     else -> {
                         LazyColumn(

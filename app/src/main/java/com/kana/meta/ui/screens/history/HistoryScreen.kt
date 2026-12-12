@@ -220,6 +220,7 @@ fun HistoryScreen(
                                 FluentGalleryCard(
                                     gallery = gallery,
                                     showTitles = settings.showTitles,
+                                    enableSharedCover = mode == viewMode,
                                     onClick = { onOpenGallery(gallery) },
                                     onLongClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
