@@ -29,6 +29,7 @@ import com.kana.meta.data.sync.FavoriteSyncEngine
 import com.kana.meta.data.sync.LoginManager
 import com.kana.meta.data.sync.MetaScrapeTagsWorker
 import com.kana.meta.data.sync.RandomGalleryPool
+import com.kana.meta.data.update.AppUpdateManager
 import com.kana.meta.ui.components.StatusFeedbackController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -113,6 +114,10 @@ class MetaContainer private constructor(val appContext: Context) {
         imageLoader = httpProvider.imageLoader,
         networkMonitor = networkMonitor
     )
+    val appUpdateManager: AppUpdateManager = AppUpdateManager(
+        appContext = appContext,
+        settingsStore = settingsStore
+    )
 
     init {
         loginManager = LoginManager(authStore, settingsStore, httpProvider, api, database)
@@ -146,6 +151,7 @@ class MetaContainer private constructor(val appContext: Context) {
                 settingsStore.setLastVersion(BuildConfig.VERSION_NAME)
             }
             downloadRepository.restorePendingFromDatabase()
+            appUpdateManager.cleanupStaleApks()
             MetaScrapeTagsWorker.schedule(appContext, force = false)
             loginManager.ensureIdentityLoaded(force = false)
         }

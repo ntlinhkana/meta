@@ -76,11 +76,13 @@ import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.OtaUpdatePolicy
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.policy.SettingsSearchIndex
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.sync.MetaScrapeTagsWorker
+import com.kana.meta.data.update.OtaPhase
 import com.kana.meta.ui.components.BackupMigrationSheet
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.FluentCard
@@ -131,6 +133,10 @@ fun SettingsTab(
     val container = viewModel.container
     val settings by container.settingsStore.state.collectAsState()
     val account by container.loginManager.accountState.collectAsState()
+    val updateState by container.appUpdateManager.state.collectAsState()
+    val currentDisplayVersion = remember {
+        OtaUpdatePolicy.formatDisplayVersion(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -909,6 +915,46 @@ fun SettingsTab(
                             }
                         }
                         SettingsDivider()
+                        val updateSubtitle = when (updateState.phase) {
+                            OtaPhase.CHECKING -> "Checking for updates..."
+                            OtaPhase.AVAILABLE -> "Update ready: ${updateState.candidate?.displayVersion.orEmpty()} — tap to install"
+                            OtaPhase.DOWNLOADING -> "Downloading ${(updateState.progressFraction * 100f).toInt()}%..."
+                            OtaPhase.READY_TO_INSTALL -> "Downloaded ${updateState.candidate?.displayVersion.orEmpty()} — tap to install"
+                            OtaPhase.UP_TO_DATE -> "Up to date ($currentDisplayVersion)"
+                            OtaPhase.ERROR -> updateState.errorMessage ?: "Check failed — tap to retry"
+                            OtaPhase.IDLE -> "Current version: $currentDisplayVersion"
+                        }
+                        SettingsActionRow(
+                            iconRes = R.drawable.ic_refresh,
+                            title = "Check for Updates (OTA)",
+                            subtitle = updateSubtitle,
+                            onClick = {
+                                if (updateState.phase == OtaPhase.AVAILABLE ||
+                                    updateState.phase == OtaPhase.DOWNLOADING ||
+                                    updateState.phase == OtaPhase.READY_TO_INSTALL
+                                ) {
+                                    container.appUpdateManager.openUpdateSheetIfAvailable()
+                                } else {
+                                    container.appUpdateManager.checkForUpdates(
+                                        userInitiated = true,
+                                        onStatusMessage = { msg -> viewModel.showToast(msg) }
+                                    )
+                                }
+                            }
+                        )
+                        SettingsToggleRow(
+                            title = "Check for Updates on Startup",
+                            subtitle = "Automatically check update.json when Meta opens",
+                            checked = settings.checkUpdateOnStartup,
+                            onCheckedChange = { container.settingsStore.setCheckUpdateOnStartup(it) }
+                        )
+                        SettingsToggleRow(
+                            title = "Beta Updates (Commit Builds)",
+                            subtitle = "Receive 1.0(11)+ beta builds published on every push",
+                            checked = settings.receiveBetaUpdates,
+                            onCheckedChange = { container.settingsStore.setReceiveBetaUpdates(it) }
+                        )
+                        SettingsDivider()
                         SettingsActionRow(
                             iconRes = R.drawable.ic_help,
                             title = "Re-run Setup Wizard",
@@ -922,7 +968,7 @@ fun SettingsTab(
                             subtitle = "Copy version, theme, storage root, and auth diagnostics to clipboard",
                             onClick = {
                                 val report = buildString {
-                                    appendLine("Meta ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) [${BuildConfig.APPLICATION_ID}]")
+                                    appendLine("Meta $currentDisplayVersion [${BuildConfig.APPLICATION_ID}]")
                                     appendLine("Android SDK: ${Build.VERSION.SDK_INT} (${Build.MANUFACTURER} ${Build.MODEL})")
                                     appendLine("Theme: ${settings.themeMode.name}, ReadingMode: ${settings.readingMode.name}, RTL: ${settings.useRtl}")
                                     appendLine("DefaultSort: ${settings.defaultSortType.prefValue}, FeedLang: ${settings.feedLanguage.name}")
@@ -949,7 +995,7 @@ fun SettingsTab(
                                 color = fluent.textSecondary
                             )
                             Text(
-                                text = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                text = currentDisplayVersion,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = fluent.textPrimary

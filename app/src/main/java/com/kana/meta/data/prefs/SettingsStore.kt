@@ -76,7 +76,9 @@ data class MetaSettingsSnapshot(
     val lastVersion: String,
     val lastSyncMillis: Long,
     val lastTagsVersion: Int,
-    val maxKnownId: Int
+    val maxKnownId: Int,
+    val checkUpdateOnStartup: Boolean,
+    val receiveBetaUpdates: Boolean
 ) {
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
@@ -355,6 +357,16 @@ class SettingsStore(private val appContext: Context) {
         }
     }
 
+    fun setCheckUpdateOnStartup(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CHECK_UPDATE, enabled).apply()
+        refresh()
+    }
+
+    fun setReceiveBetaUpdates(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BETA_UPDATES, enabled).apply()
+        refresh()
+    }
+
     fun defaultStorageRoot(): String {
         return appContext.getExternalFilesDir(null)?.absolutePath
             ?: appContext.filesDir.absolutePath
@@ -468,7 +480,9 @@ class SettingsStore(private val appContext: Context) {
             lastVersion = getStringSafe(KEY_LAST_VERSION, "0.0.0") ?: "0.0.0",
             lastSyncMillis = getLongSafe(KEY_LAST_SYNC, 0L),
             lastTagsVersion = getIntSafe(KEY_LAST_TAGS_VERSION, -1),
-            maxKnownId = getIntSafe(KEY_MAX_ID, 300000)
+            maxKnownId = getIntSafe(KEY_MAX_ID, 300000),
+            checkUpdateOnStartup = getBooleanSafe(KEY_CHECK_UPDATE, true),
+            receiveBetaUpdates = getBooleanSafe(KEY_BETA_UPDATES, true)
         )
     }
 
@@ -568,5 +582,7 @@ class SettingsStore(private val appContext: Context) {
         const val KEY_LAST_SYNC: String = "lastSync"
         const val KEY_LAST_TAGS_VERSION: String = "lastTagsVersion"
         const val KEY_MAX_ID: String = "max_id"
+        const val KEY_CHECK_UPDATE: String = "check_update"
+        const val KEY_BETA_UPDATES: String = "meta_beta_updates"
     }
 }

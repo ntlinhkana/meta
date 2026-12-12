@@ -18,31 +18,55 @@ val keystoreProperties = Properties().apply {
     }
 }
 
-val majorVersion = 1
-val minorVersion = 0
-val patchVersion = 0
-val buildVersion = 0
-val version = "${majorVersion}.${minorVersion}.${patchVersion}"
+val envKeystorePath: String? = System.getenv("META_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val envKeystorePassword: String? = System.getenv("META_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val envKeyAlias: String? = System.getenv("META_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val envKeyPassword: String? = System.getenv("META_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val hasEnvKeystore =
+    envKeystorePath != null && envKeystorePassword != null && envKeyAlias != null && envKeyPassword != null
+val hasReleaseSigning = hasEnvKeystore || hasKeystoreProperties
+
+val updateJsonFile: File = rootProject.file("update.json")
+val updateJsonText: String = if (updateJsonFile.exists()) updateJsonFile.readText() else ""
+val betaBlock: String =
+    Regex("\"beta\"\\s*:\\s*\\{([^}]*)\\}").find(updateJsonText)?.groupValues?.getOrNull(1).orEmpty()
+val manifestVersionName: String =
+    Regex("\"versionName\"\\s*:\\s*\"([^\"]+)\"").find(betaBlock)?.groupValues?.getOrNull(1) ?: "1.0"
+val manifestVersionCode: Int =
+    Regex("\"versionCode\"\\s*:\\s*(\\d+)").find(betaBlock)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 11
+
+val resolvedBaseVersionName: String =
+    providers.gradleProperty("metaVersionName").orNull?.trim()?.ifEmpty { null } ?: manifestVersionName
+val resolvedVersionCode: Int =
+    providers.gradleProperty("metaVersionCode").orNull?.trim()?.toIntOrNull() ?: manifestVersionCode
+val resolvedDisplayVersion: String = "${resolvedBaseVersionName}(${resolvedVersionCode})"
+val resolvedApkVersionTag: String = "${resolvedBaseVersionName}_${resolvedVersionCode}"
 
 android {
     signingConfigs {
-        if (hasKeystoreProperties) {
+        if (hasReleaseSigning) {
             create("release") {
-                keyAlias = keystoreProperties["keyAlias"] as String
-                keyPassword = keystoreProperties["keyPassword"] as String
-                val rawStorePath = keystoreProperties["storeFile"] as String
-                val candidateFile = File(rawStorePath)
-                storeFile = if (candidateFile.isAbsolute) candidateFile else rootProject.file(rawStorePath)
-                storePassword = keystoreProperties["storePassword"] as String
+                if (hasEnvKeystore) {
+                    storeFile = File(envKeystorePath!!)
+                    storePassword = envKeystorePassword!!
+                    keyAlias = envKeyAlias!!
+                    keyPassword = envKeyPassword!!
+                } else {
+                    keyAlias = keystoreProperties["keyAlias"] as String
+                    keyPassword = keystoreProperties["keyPassword"] as String
+                    val rawStorePath = keystoreProperties["storeFile"] as String
+                    val candidateFile = File(rawStorePath)
+                    storeFile = if (candidateFile.isAbsolute) candidateFile else rootProject.file(rawStorePath)
+                    storePassword = keystoreProperties["storePassword"] as String
+                }
             }
         }
     }
     compileSdk = 36
     defaultConfig {
         applicationId = "com.kana.meta"
-        versionCode =
-            "%d%d%02d%02d".format(majorVersion, minorVersion, patchVersion, buildVersion).toInt()
-        versionName = version
+        versionCode = resolvedVersionCode
+        versionName = resolvedDisplayVersion
         vectorDrawables.useSupportLibrary = true
         proguardFiles("proguard-rules.pro")
     }
@@ -64,9 +88,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            versionNameSuffix = "-release"
             resValue("string", "app_name", "Meta")
-            if (hasKeystoreProperties) {
+            if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
@@ -148,9 +171,7 @@ androidComponents {
             tasks.register<CreateRenamedApk>("createRenamedApk${variant.flavorName?.capitalized()}${variant.buildType?.capitalized()}") {
                 this.apkFolder.set(variant.artifacts.get(SingleArtifact.APK))
                 this.builtArtifactsLoader.set(variant.artifacts.getBuiltArtifactsLoader())
-                this.versionName.set(
-                    variant.outputs.single().versionName.get().substringBeforeLast("-")
-                )
+                this.versionName.set(resolvedApkVersionTag)
                 this.suffix.set(suffix)
             }.get()
         tasks.whenTaskAdded {

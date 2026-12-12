@@ -1,0 +1,455 @@
+package com.kana.meta.data.update
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.compose.runtime.Immutable
+import androidx.core.content.FileProvider
+import com.kana.meta.BuildConfig
+import com.kana.meta.core.policy.OtaManifest
+import com.kana.meta.core.policy.OtaReleaseInfo
+import com.kana.meta.core.policy.OtaUpdatePolicy
+import com.kana.meta.data.prefs.SettingsStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+
+enum class OtaPhase {
+    IDLE,
+    CHECKING,
+    UP_TO_DATE,
+    AVAILABLE,
+    DOWNLOADING,
+    READY_TO_INSTALL,
+    ERROR
+}
+
+@Immutable
+data class AppUpdateUiState(
+    val phase: OtaPhase = OtaPhase.IDLE,
+    val showSheet: Boolean = false,
+    val manifest: OtaManifest? = null,
+    val candidate: OtaReleaseInfo? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val downloadedApkPath: String? = null,
+    val packageMismatchWarning: Boolean = false,
+    val errorMessage: String? = null,
+    val lastCheckedAtMs: Long = 0L
+) {
+    val progressFraction: Float
+        get() = if (totalBytes > 0L) {
+            (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+}
+
+class AppUpdateManager(
+    private val appContext: Context,
+    private val settingsStore: SettingsStore,
+    private val manifestUrl: String = OtaUpdatePolicy.DEFAULT_MANIFEST_URL
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    private val _state = MutableStateFlow(AppUpdateUiState())
+    val state: StateFlow<AppUpdateUiState> = _state.asStateFlow()
+
+    private var checkJob: Job? = null
+    private var downloadJob: Job? = null
+    private var startupChecked: Boolean = false
+
+    val updatesDir: File
+        get() = File(appContext.cacheDir, "ota_updates").apply { mkdirs() }
+
+    fun cleanupStaleApks() {
+        scope.launch {
+            runCatching {
+                val dir = updatesDir
+                val currentCode = BuildConfig.VERSION_CODE
+                dir.listFiles()?.forEach { file ->
+                    if (!file.isFile) return@forEach
+                    if (file.name.endsWith(".part")) {
+                        file.delete()
+                        return@forEach
+                    }
+                    val code = Regex("_(\\d+)\\.apk$").find(file.name)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    if (code != null && code <= currentCode) {
+                        file.delete()
+                    }
+                }
+            }
+        }
+    }
+
+    fun checkOnStartupIfEnabled() {
+        if (startupChecked) return
+        startupChecked = true
+        if (!settingsStore.current.checkUpdateOnStartup) return
+        checkForUpdates(userInitiated = false)
+    }
+
+    fun checkForUpdates(
+        userInitiated: Boolean,
+        onStatusMessage: ((String) -> Unit)? = null
+    ) {
+        if (checkJob?.isActive == true) return
+        checkJob = scope.launch {
+            _state.update {
+                it.copy(
+                    phase = OtaPhase.CHECKING,
+                    errorMessage = null
+                )
+            }
+            val result = runCatching { fetchManifest() }
+            result.onSuccess { manifest ->
+                val includeBeta = settingsStore.current.receiveBetaUpdates
+                val candidate = OtaUpdatePolicy.selectCandidate(manifest, includeBeta)
+                val available = OtaUpdatePolicy.isUpdateAvailable(
+                    currentVersionCode = BuildConfig.VERSION_CODE,
+                    deviceSdkInt = Build.VERSION.SDK_INT,
+                    manifest = manifest,
+                    candidate = candidate
+                )
+                val mismatch = !OtaUpdatePolicy.isPackageCompatibleForInPlaceUpdate(
+                    installedApplicationId = BuildConfig.APPLICATION_ID,
+                    manifestApplicationId = manifest.applicationId
+                )
+                if (available && candidate != null) {
+                    val existingApk = resolveValidCachedApk(candidate)
+                    _state.update {
+                        it.copy(
+                            phase = if (existingApk != null) OtaPhase.READY_TO_INSTALL else OtaPhase.AVAILABLE,
+                            showSheet = true,
+                            manifest = manifest,
+                            candidate = candidate,
+                            downloadedApkPath = existingApk?.absolutePath,
+                            downloadedBytes = existingApk?.length() ?: 0L,
+                            totalBytes = existingApk?.length() ?: candidate.sizeBytes,
+                            packageMismatchWarning = mismatch,
+                            errorMessage = null,
+                            lastCheckedAtMs = System.currentTimeMillis()
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            phase = OtaPhase.UP_TO_DATE,
+                            showSheet = false,
+                            manifest = manifest,
+                            candidate = candidate,
+                            errorMessage = null,
+                            lastCheckedAtMs = System.currentTimeMillis()
+                        )
+                    }
+                    if (userInitiated) {
+                        val currentDisplay = OtaUpdatePolicy.formatDisplayVersion(
+                            BuildConfig.VERSION_NAME,
+                            BuildConfig.VERSION_CODE
+                        )
+                        withContext(Dispatchers.Main) {
+                            onStatusMessage?.invoke("Up to date · $currentDisplay")
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                val msg = err.message?.takeIf { it.isNotBlank() } ?: "Unable to check for updates"
+                _state.update {
+                    it.copy(
+                        phase = if (userInitiated) OtaPhase.ERROR else OtaPhase.IDLE,
+                        errorMessage = if (userInitiated) msg else null,
+                        lastCheckedAtMs = System.currentTimeMillis()
+                    )
+                }
+                if (userInitiated) {
+                    withContext(Dispatchers.Main) {
+                        onStatusMessage?.invoke("Update check failed")
+                    }
+                }
+            }
+        }
+    }
+
+    fun openUpdateSheetIfAvailable() {
+        val st = _state.value
+        if (st.candidate != null && st.phase in setOf(
+                OtaPhase.AVAILABLE,
+                OtaPhase.DOWNLOADING,
+                OtaPhase.READY_TO_INSTALL,
+                OtaPhase.ERROR
+            )
+        ) {
+            _state.update { it.copy(showSheet = true) }
+        }
+    }
+
+    fun dismissSheet() {
+        _state.update { it.copy(showSheet = false) }
+    }
+
+    fun cancelDownload() {
+        downloadJob?.cancel()
+        downloadJob = null
+        _state.update {
+            it.copy(
+                phase = if (it.candidate != null) OtaPhase.AVAILABLE else OtaPhase.IDLE,
+                downloadedBytes = 0L,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun startDownload(onReadyToInstall: ((File) -> Unit)? = null) {
+        val candidate = _state.value.candidate ?: return
+        if (downloadJob?.isActive == true) return
+        downloadJob = scope.launch {
+            val cached = resolveValidCachedApk(candidate)
+            if (cached != null) {
+                _state.update {
+                    it.copy(
+                        phase = OtaPhase.READY_TO_INSTALL,
+                        downloadedApkPath = cached.absolutePath,
+                        downloadedBytes = cached.length(),
+                        totalBytes = cached.length(),
+                        errorMessage = null
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    onReadyToInstall?.invoke(cached)
+                }
+                return@launch
+            }
+
+            _state.update {
+                it.copy(
+                    phase = OtaPhase.DOWNLOADING,
+                    downloadedBytes = 0L,
+                    totalBytes = candidate.sizeBytes,
+                    errorMessage = null
+                )
+            }
+
+            val fileName = OtaUpdatePolicy.formatApkFileName(candidate.versionName, candidate.versionCode)
+            val targetFile = File(updatesDir, fileName)
+            val partFile = File(updatesDir, "$fileName.part")
+
+            try {
+                val req = Request.Builder()
+                    .url(candidate.apkUrl)
+                    .header("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
+                    .get()
+                    .build()
+
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IOException("Download failed (HTTP ${resp.code})")
+                    }
+                    val body = resp.body
+                    val contentLength = body.contentLength().takeIf { it > 0L } ?: candidate.sizeBytes
+                    _state.update { it.copy(totalBytes = contentLength) }
+
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    val buffer = ByteArray(16 * 1024)
+                    var written = 0L
+                    var lastEmit = 0L
+
+                    body.byteStream().use { input ->
+                        FileOutputStream(partFile).use { output ->
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                output.write(buffer, 0, read)
+                                digest.update(buffer, 0, read)
+                                written += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmit >= 120L || written == contentLength) {
+                                    lastEmit = now
+                                    _state.update {
+                                        it.copy(
+                                            downloadedBytes = written,
+                                            totalBytes = maxOf(contentLength, written)
+                                        )
+                                    }
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
+
+                    if (written < 100_000L) {
+                        partFile.delete()
+                        throw IOException("Downloaded APK file is incomplete")
+                    }
+
+                    val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (!OtaUpdatePolicy.isSha256Valid(candidate.sha256, actualSha)) {
+                        partFile.delete()
+                        throw IOException("APK checksum verification failed")
+                    }
+
+                    if (targetFile.exists()) targetFile.delete()
+                    if (!partFile.renameTo(targetFile)) {
+                        partFile.copyTo(targetFile, overwrite = true)
+                        partFile.delete()
+                    }
+
+                    _state.update {
+                        it.copy(
+                            phase = OtaPhase.READY_TO_INSTALL,
+                            downloadedApkPath = targetFile.absolutePath,
+                            downloadedBytes = targetFile.length(),
+                            totalBytes = targetFile.length(),
+                            errorMessage = null
+                        )
+                    }
+                    withContext(Dispatchers.Main) {
+                        onReadyToInstall?.invoke(targetFile)
+                    }
+                }
+            } catch (e: CancellationException) {
+                runCatching { partFile.delete() }
+                throw e
+            } catch (t: Throwable) {
+                runCatching { partFile.delete() }
+                _state.update {
+                    it.copy(
+                        phase = OtaPhase.ERROR,
+                        errorMessage = t.message?.takeIf { m -> m.isNotBlank() } ?: "APK download failed"
+                    )
+                }
+            }
+        }
+    }
+
+    fun canRequestPackageInstalls(context: Context = appContext): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+        } else {
+            true
+        }
+    }
+
+    fun buildUnknownSourcesSettingsIntent(context: Context = appContext): Intent {
+        return Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${context.packageName}")
+        )
+    }
+
+    fun launchApkInstaller(context: Context, apkFile: File): Boolean {
+        if (!apkFile.isFile) return false
+        return runCatching {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.provider",
+                apkFile
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun resolveValidCachedApk(candidate: OtaReleaseInfo): File? {
+        val fileName = OtaUpdatePolicy.formatApkFileName(candidate.versionName, candidate.versionCode)
+        val file = File(updatesDir, fileName)
+        if (!file.isFile || file.length() < 100_000L) return null
+        if (candidate.sha256.isNotBlank()) {
+            val actual = computeSha256(file) ?: return null
+            if (!OtaUpdatePolicy.isSha256Valid(candidate.sha256, actual)) {
+                runCatching { file.delete() }
+                return null
+            }
+        }
+        return file
+    }
+
+    private fun computeSha256(file: File): String? {
+        return runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(16 * 1024)
+            file.inputStream().use { input ->
+                while (true) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    digest.update(buf, 0, read)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }.getOrNull()
+    }
+
+    private fun fetchManifest(): OtaManifest {
+        val sep = if ('?' in manifestUrl) '&' else '?'
+        val url = "${manifestUrl}${sep}t=${System.currentTimeMillis() / 30_000L}"
+        val req = Request.Builder()
+            .url(url)
+            .header("Cache-Control", "no-cache")
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("Manifest request failed (HTTP ${resp.code})")
+            }
+            val text = resp.body.string()
+            val root = JSONObject(text)
+            return OtaManifest(
+                schemaVersion = root.optInt("schemaVersion", 1),
+                applicationId = root.optString("applicationId", "com.kana.meta"),
+                minSdk = root.optInt("minSdk", 28),
+                beta = parseRelease(root.optJSONObject("beta"), "beta"),
+                stable = parseRelease(root.optJSONObject("stable"), "stable")
+            )
+        }
+    }
+
+    private fun parseRelease(obj: JSONObject?, defaultChannel: String): OtaReleaseInfo? {
+        if (obj == null) return null
+        val code = obj.optInt("versionCode", 0)
+        val url = obj.optString("apkUrl").trim()
+        if (code <= 0 || url.isBlank()) return null
+        val name = obj.optString("versionName", "1.0").trim().ifEmpty { "1.0" }
+        val display = obj.optString("displayVersion").trim()
+            .ifEmpty { OtaUpdatePolicy.formatDisplayVersion(name, code) }
+        return OtaReleaseInfo(
+            versionName = name,
+            versionCode = code,
+            displayVersion = display,
+            channel = obj.optString("channel", defaultChannel).trim().ifEmpty { defaultChannel },
+            apkUrl = url,
+            sha256 = obj.optString("sha256").trim(),
+            sizeBytes = obj.optLong("sizeBytes", 0L).coerceAtLeast(0L),
+            publishedAt = obj.optString("publishedAt").trim(),
+            changelog = obj.optString("changelog").trim()
+        )
+    }
+}

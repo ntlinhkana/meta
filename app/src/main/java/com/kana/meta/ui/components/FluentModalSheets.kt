@@ -65,10 +65,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.kana.meta.BuildConfig
 import com.kana.meta.R
 import com.kana.meta.core.model.LocalSortConfig
 import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.policy.ChangePageDraftPolicy
+import com.kana.meta.core.policy.OtaUpdatePolicy
+import com.kana.meta.core.util.FormattingUtils
+import com.kana.meta.data.update.AppUpdateUiState
+import com.kana.meta.data.update.OtaPhase
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlin.math.roundToInt
 
@@ -1186,6 +1191,216 @@ fun RandomHistorySheet(
                 }
             }
             Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AppUpdateSheet(
+    state: AppUpdateUiState,
+    canInstallPackages: Boolean,
+    onDismiss: () -> Unit,
+    onDownloadAndInstall: () -> Unit,
+    onInstallReadyApk: () -> Unit,
+    onRequestInstallPermission: () -> Unit,
+    onCancelDownload: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val candidate = state.candidate ?: return
+    val currentDisplay = remember {
+        OtaUpdatePolicy.formatDisplayVersion(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = fluent.surfaceElevated,
+        contentColor = fluent.textPrimary,
+        dragHandle = { FluentSheetDragHandle() },
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Update Available",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = fluent.textPrimary
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = fluent.accentContainer,
+                    border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.5f))
+                ) {
+                    Text(
+                        text = candidate.channel.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = fluent.accent,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = fluent.surface,
+                border = BorderStroke(1.dp, fluent.border)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "$currentDisplay  →  ${candidate.displayVersion}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = fluent.textPrimary
+                    )
+                    if (candidate.sizeBytes > 0L) {
+                        Text(
+                            text = "Package size: ${FormattingUtils.formatByteSize(candidate.sizeBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = fluent.textSecondary
+                        )
+                    }
+                    if (candidate.changelog.isNotBlank()) {
+                        Text(
+                            text = candidate.changelog,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = fluent.textSecondary
+                        )
+                    }
+                }
+            }
+
+            if (state.packageMismatchWarning) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = fluent.warning.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, fluent.warning.copy(alpha = 0.5f))
+                ) {
+                    Text(
+                        text = "You are running ${BuildConfig.APPLICATION_ID}. Installing this release updates ${state.manifest?.applicationId ?: "com.kana.meta"} as a separate package.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = fluent.textPrimary,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            if (state.phase == OtaPhase.DOWNLOADING) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val pct = (state.progressFraction * 100f).toInt().coerceIn(0, 100)
+                    val progressLabel = if (state.totalBytes > 0L) {
+                        "Downloading $pct% · ${FormattingUtils.formatByteSize(state.downloadedBytes)} / ${FormattingUtils.formatByteSize(state.totalBytes)}"
+                    } else {
+                        "Downloading ${FormattingUtils.formatByteSize(state.downloadedBytes)}..."
+                    }
+                    Text(
+                        text = progressLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = fluent.textSecondary
+                    )
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { state.progressFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(CircleShape),
+                        color = fluent.accent,
+                        trackColor = fluent.border
+                    )
+                }
+            }
+
+            if (!state.errorMessage.isNullOrBlank()) {
+                Text(
+                    text = state.errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = fluent.danger
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        if (state.phase == OtaPhase.DOWNLOADING) {
+                            onCancelDownload()
+                        } else {
+                            onDismiss()
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(if (state.phase == OtaPhase.DOWNLOADING) "Cancel" else "Later")
+                }
+
+                when (state.phase) {
+                    OtaPhase.DOWNLOADING -> {
+                        Button(
+                            onClick = {},
+                            enabled = false,
+                            modifier = Modifier.weight(1.3f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = fluent.accent,
+                                contentColor = fluent.onAccent
+                            )
+                        ) {
+                            Text("Downloading...")
+                        }
+                    }
+                    OtaPhase.READY_TO_INSTALL -> {
+                        Button(
+                            onClick = {
+                                if (canInstallPackages) onInstallReadyApk() else onRequestInstallPermission()
+                            },
+                            modifier = Modifier.weight(1.3f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = fluent.accent,
+                                contentColor = fluent.onAccent
+                            )
+                        ) {
+                            Text(if (canInstallPackages) "Install Now" else "Allow Installs")
+                        }
+                    }
+                    else -> {
+                        Button(
+                            onClick = onDownloadAndInstall,
+                            modifier = Modifier.weight(1.3f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = fluent.accent,
+                                contentColor = fluent.onAccent
+                            )
+                        ) {
+                            Text("Download & Install")
+                        }
+                    }
+                }
+            }
         }
     }
 }
