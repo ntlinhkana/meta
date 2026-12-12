@@ -16,7 +16,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -44,7 +43,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -91,7 +89,6 @@ fun FluentBottomNavBar(
     onRandomButtonCenterChanged: ((Offset) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
-    val randomInteraction = remember { MutableInteractionSource() }
     val navBarInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val totalHeight = FluentBottomBarCradleProtrusion + FluentBottomBarRowHeight + navBarInset
 
@@ -197,7 +194,11 @@ fun FluentBottomNavBar(
             }
         }
 
-        Box(
+        EditorialScreentoneSurface(
+            shape = CircleShape,
+            onClick = onRandomClick,
+            elevation = 8.dp,
+            pressedScale = 0.92f,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .size(52.dp)
@@ -212,17 +213,6 @@ fun FluentBottomNavBar(
                         )
                     }
                 }
-                .tactilePressScale(randomInteraction, 0.91f)
-                .shadow(elevation = 10.dp, shape = CircleShape, clip = false)
-                .clip(CircleShape)
-                .background(monetGradientBrush(fluent))
-                .border(width = 1.25.dp, color = Color.White.copy(alpha = 0.28f), shape = CircleShape)
-                .clickable(
-                    interactionSource = randomInteraction,
-                    indication = null,
-                    onClick = onRandomClick
-                ),
-            contentAlignment = Alignment.Center
         ) {
             Icon(
                 painter = painterResource(R.drawable.ic_shuffle),
@@ -311,33 +301,24 @@ fun FloatingMonetActionButton(
     shape: Shape = RoundedCornerShape(16.dp)
 ) {
     val fluent = LocalFluentColors.current
-    val interactionSource = remember { MutableInteractionSource() }
     val easing = FastOutSlowInEasing
 
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = fadeIn(tween(140, easing = easing)) +
-            scaleIn(tween(170, easing = easing), initialScale = 0.88f) +
-            slideInHorizontally(tween(180, easing = easing)) { it + 96 },
-        exit = fadeOut(tween(110, easing = easing)) +
-            scaleOut(tween(130, easing = easing), targetScale = 0.88f) +
-            slideOutHorizontally(tween(140, easing = easing)) { it + 96 }
+        enter = fadeIn(tween(240, easing = easing)) +
+            scaleIn(tween(280, easing = easing), initialScale = 0.90f) +
+            slideInHorizontally(tween(320, easing = easing)) { it + 72 },
+        exit = fadeOut(tween(200, easing = easing)) +
+            scaleOut(tween(220, easing = easing), targetScale = 0.90f) +
+            slideOutHorizontally(tween(260, easing = easing)) { it + 72 }
     ) {
-        Box(
-            modifier = Modifier
-                .size(FloatingControlHeight)
-                .tactilePressScale(interactionSource, 0.92f)
-                .shadow(elevation = 10.dp, shape = shape, clip = false)
-                .clip(shape)
-                .background(monetGradientBrush(fluent))
-                .border(width = 1.25.dp, color = Color.White.copy(alpha = 0.28f), shape = shape)
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    onClick = onClick
-                ),
-            contentAlignment = Alignment.Center
+        EditorialScreentoneSurface(
+            shape = shape,
+            onClick = onClick,
+            elevation = 8.dp,
+            pressedScale = 0.94f,
+            modifier = Modifier.size(FloatingControlHeight)
         ) {
             Icon(
                 painter = painterResource(iconRes),

@@ -70,8 +70,6 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -120,14 +118,6 @@ fun Modifier.tactilePressScale(
         scaleX = s
         scaleY = s
     }
-}
-
-fun monetGradientBrush(fluent: FluentColorTokens): Brush {
-    return Brush.linearGradient(
-        colors = listOf(fluent.accent, fluent.accentSecondary),
-        start = Offset(0f, 0f),
-        end = Offset(180f, 180f)
-    )
 }
 
 @Composable

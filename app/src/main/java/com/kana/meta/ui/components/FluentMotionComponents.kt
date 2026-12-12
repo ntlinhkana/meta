@@ -301,17 +301,15 @@ fun RandomWaveOverlay(
         ).toFloat().coerceAtLeast(1f)
         val currentRadius = (26.dp.toPx() + maxRadius * radiusProgress.value).coerceAtLeast(1f)
         drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    fluent.accent.copy(alpha = 0.94f),
-                    fluent.accentSecondary.copy(alpha = 0.88f),
-                    fluent.canvas.copy(alpha = 0.82f)
-                ),
-                center = origin,
-                radius = currentRadius
-            ),
+            color = fluent.accent.copy(alpha = 0.92f),
             radius = currentRadius,
             center = origin
+        )
+        drawCircle(
+            color = fluent.onAccent.copy(alpha = 0.14f),
+            radius = currentRadius,
+            center = origin,
+            style = Stroke(width = 1.5.dp.toPx())
         )
     }
 }

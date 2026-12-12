@@ -116,7 +116,7 @@ import com.kana.meta.ui.components.ResumeOrJumpSheet
 import com.kana.meta.ui.components.SharedGalleryCoverShape
 import com.kana.meta.ui.components.VectorLanguageFlag
 import com.kana.meta.ui.components.metaSharedGalleryCover
-import com.kana.meta.ui.components.monetGradientBrush
+import com.kana.meta.ui.components.EditorialScreentoneSurface
 import com.kana.meta.ui.components.tactilePressScale
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -673,18 +673,16 @@ private fun StartReadingPrimaryCta(
     onStartReading: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
-    val primaryInteraction = remember { MutableInteractionSource() }
     val ctaShape = RoundedCornerShape(14.dp)
 
-    Box(
+    EditorialScreentoneSurface(
+        shape = ctaShape,
+        onClick = onStartReading,
+        elevation = 4.dp,
+        pressedScale = 0.97f,
         modifier = Modifier
             .fillMaxWidth()
             .height(50.dp)
-            .tactilePressScale(primaryInteraction, 0.98f)
-            .clip(ctaShape)
-            .background(monetGradientBrush(fluent))
-            .clickable(interactionSource = primaryInteraction, indication = null, onClick = onStartReading),
-        contentAlignment = Alignment.Center
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
