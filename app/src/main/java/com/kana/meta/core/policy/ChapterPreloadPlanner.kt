@@ -9,7 +9,7 @@ data class ChapterPreloadPlan(
 )
 
 object ChapterPreloadPlanner {
-    const val TIER1_AHEAD: Int = 6
+    const val TIER1_AHEAD: Int = 9
     const val TIER1_BEHIND: Int = 1
     const val LOCAL_WARM_RADIUS: Int = 3
     const val WIFI_CONCURRENCY: Int = 6

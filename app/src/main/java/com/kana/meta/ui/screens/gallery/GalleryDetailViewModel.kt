@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.ReadingStatus
+import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.cache.CachedGallerySnapshot
 import com.kana.meta.data.network.NhentaiApi
@@ -149,6 +150,11 @@ class GalleryDetailViewModel(
                 )
             }
             val titleType = container.settingsStore.current.titleType
+            val persistentCached = if (!onlineOverride && targetId > 0 && localPath.isNullOrBlank()) {
+                withContext(Dispatchers.IO) { container.apiCache.getDetail(targetId) }
+            } else {
+                null
+            }
             val resolved: Result<GalleryDetail> = runCatching {
                 if (!onlineOverride && !localPath.isNullOrBlank()) {
                     val parsed = withContext(Dispatchers.IO) {
@@ -158,11 +164,19 @@ class GalleryDetailViewModel(
                         return@runCatching parsed.detail
                     }
                 }
+                if (persistentCached != null &&
+                    persistentCached.freshness == CacheFreshness.FRESH &&
+                    persistentCached.value != null
+                ) {
+                    return@runCatching persistentCached.value
+                }
                 if (targetId <= 0 && randomMode == "RANDOM") {
                     container.randomGalleryPool.nextRandomGallery()
                 } else {
                     container.api.fetchGalleryDetail(targetId, includeRelatedAndFav = true)
                 }
+            }.recoverCatching { err ->
+                persistentCached?.value ?: throw err
             }
 
             resolved.onSuccess { loaded ->
@@ -173,6 +187,14 @@ class GalleryDetailViewModel(
                 val pendingDl = container.database.isPendingDownload(loaded.id)
                 val diskCount = resolveDiskPageCount(loaded)
 
+                if (!loaded.isLocal) {
+                    withContext(Dispatchers.IO) {
+                        container.apiCache.putDetail(loaded)
+                        if (loaded.related.isNotEmpty()) {
+                            container.apiCache.putRelated(loaded.id, loaded.related)
+                        }
+                    }
+                }
                 container.database.upsertGallery(loaded)
                 if (isRandomSession) {
                     container.randomHistoryStore.record(loaded, titleType)
@@ -348,6 +370,12 @@ class GalleryDetailViewModel(
                 } else {
                     val next = container.randomGalleryPool.nextRandomGallery()
                     val titleType = container.settingsStore.current.titleType
+                    withContext(Dispatchers.IO) {
+                        container.apiCache.putDetail(next)
+                        if (next.related.isNotEmpty()) {
+                            container.apiCache.putRelated(next.id, next.related)
+                        }
+                    }
                     container.database.upsertGallery(next)
                     container.randomHistoryStore.record(next, titleType)
                     val isFav = container.database.isFavorite(next.id) || next.onlineFavorite

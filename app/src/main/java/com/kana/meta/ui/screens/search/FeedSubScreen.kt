@@ -51,7 +51,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.SortType
+import com.kana.meta.core.policy.ApiCachePolicy
+import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
@@ -67,8 +70,10 @@ import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -100,8 +105,36 @@ fun FeedSubScreen(
 
     val gridState = rememberLazyGridState()
 
-    fun fetchPage(targetPage: Int, targetSort: SortType, isPull: Boolean = false) {
+    fun fetchPage(
+        targetPage: Int,
+        targetSort: SortType,
+        forceNetwork: Boolean = false,
+        isPull: Boolean = false
+    ) {
         scope.launch {
+            val cacheKey = ApiCachePolicy.buildFeedCacheKey(
+                scope = "search",
+                query = query,
+                sort = targetSort,
+                feedLanguage = Language.ALL,
+                tagSignature = "",
+                titleType = settings.titleType,
+                page = targetPage
+            )
+            val cached = withContext(Dispatchers.IO) {
+                container.apiCache.getFeed(cacheKey)
+            }
+            if (!forceNetwork && cached.freshness == CacheFreshness.FRESH && cached.value != null) {
+                val list = cached.value.galleries.distinctBy { it.id }
+                galleries = list
+                container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", list)
+                page = cached.value.page
+                totalPages = cached.value.totalPages.coerceAtLeast(1)
+                errorMessage = null
+                loading = false
+                refreshing = false
+                return@launch
+            }
             if (isPull) refreshing = true else loading = true
             errorMessage = null
             val res = runCatching {
@@ -113,6 +146,9 @@ fun FeedSubScreen(
                 )
             }
             res.onSuccess { feed ->
+                withContext(Dispatchers.IO) {
+                    container.apiCache.putFeed(cacheKey, feed)
+                }
                 val list = feed.galleries.distinctBy { it.id }
                 galleries = list
                 container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", list)
@@ -121,7 +157,16 @@ fun FeedSubScreen(
                 loading = false
                 refreshing = false
             }.onFailure { err ->
-                errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to connect to the site")
+                val stale = cached.value
+                if (stale != null) {
+                    val list = stale.galleries.distinctBy { it.id }
+                    galleries = list
+                    page = stale.page
+                    totalPages = stale.totalPages.coerceAtLeast(1)
+                    errorMessage = null
+                } else {
+                    errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to connect to the site")
+                }
                 loading = false
                 refreshing = false
             }
@@ -129,7 +174,7 @@ fun FeedSubScreen(
     }
 
     LaunchedEffect(query, sort) {
-        fetchPage(targetPage = 1, targetSort = sort)
+        fetchPage(targetPage = 1, targetSort = sort, forceNetwork = false)
     }
 
     LaunchedEffect(gridState) {
@@ -206,7 +251,7 @@ fun FeedSubScreen(
                 FluentIconButton(
                     iconRes = R.drawable.ic_refresh,
                     contentDescription = "Refresh results",
-                    onClick = { fetchPage(page, sort) }
+                    onClick = { fetchPage(page, sort, forceNetwork = true) }
                 )
             }
 
@@ -238,7 +283,7 @@ fun FeedSubScreen(
 
             PullToRefreshBox(
                 isRefreshing = refreshing,
-                onRefresh = { fetchPage(1, sort, isPull = true) },
+                onRefresh = { fetchPage(1, sort, forceNetwork = true, isPull = true) },
                 modifier = Modifier.weight(1f)
             ) {
                 when {
@@ -251,7 +296,7 @@ fun FeedSubScreen(
                             subtitle = errorMessage ?: "Unable to connect to the site",
                             actionLabel = "Retry",
                             emptyKind = FluentEmptyKind.HOME_OFFLINE,
-                            onAction = { fetchPage(page, sort) }
+                            onAction = { fetchPage(page, sort, forceNetwork = true) }
                         )
                     }
                     galleries.isEmpty() -> {

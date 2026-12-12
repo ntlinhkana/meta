@@ -41,6 +41,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.kana.meta.R
 import com.kana.meta.core.model.CommentItem
+import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
@@ -53,7 +54,9 @@ import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentListRowShimmer
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun CommentsScreen(
@@ -74,12 +77,27 @@ fun CommentsScreen(
     var errorMessage by remember(galleryId) { mutableStateOf<String?>(null) }
     var showJumpSheet by remember { mutableStateOf(false) }
 
-    fun loadPage(targetPage: Int) {
+    fun loadPage(targetPage: Int, forceNetwork: Boolean = false) {
         scope.launch {
+            val cached = withContext(Dispatchers.IO) {
+                container.apiCache.getComments(galleryId, targetPage)
+            }
+            if (!forceNetwork && cached.freshness == CacheFreshness.FRESH && cached.value != null) {
+                comments = cached.value.comments.distinctBy { it.id }
+                page = cached.value.page
+                totalPages = cached.value.totalPages.coerceAtLeast(1)
+                totalCount = cached.value.totalCount
+                errorMessage = null
+                loading = false
+                return@launch
+            }
             loading = true
             errorMessage = null
             runCatching { container.api.fetchComments(galleryId, targetPage) }
                 .onSuccess { res ->
+                    withContext(Dispatchers.IO) {
+                        container.apiCache.putComments(galleryId, targetPage, res)
+                    }
                     comments = res.comments.distinctBy { it.id }
                     page = res.page
                     totalPages = res.totalPages.coerceAtLeast(1)
@@ -87,14 +105,23 @@ fun CommentsScreen(
                     loading = false
                 }
                 .onFailure { err ->
-                    errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to load comments")
+                    val stale = cached.value
+                    if (stale != null) {
+                        comments = stale.comments.distinctBy { it.id }
+                        page = stale.page
+                        totalPages = stale.totalPages.coerceAtLeast(1)
+                        totalCount = stale.totalCount
+                        errorMessage = null
+                    } else {
+                        errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to load comments")
+                    }
                     loading = false
                 }
         }
     }
 
     LaunchedEffect(galleryId) {
-        loadPage(1)
+        loadPage(1, forceNetwork = false)
     }
 
     Column(
@@ -111,7 +138,7 @@ fun CommentsScreen(
                 FluentIconButton(
                     iconRes = R.drawable.ic_refresh,
                     contentDescription = "Refresh comments",
-                    onClick = { loadPage(page) }
+                    onClick = { loadPage(page, forceNetwork = true) }
                 )
             }
         )
@@ -136,7 +163,7 @@ fun CommentsScreen(
                     subtitle = errorMessage ?: "Check your network connection.",
                     actionLabel = "Retry",
                     emptyKind = FluentEmptyKind.HOME_OFFLINE,
-                    onAction = { loadPage(page) }
+                    onAction = { loadPage(page, forceNetwork = true) }
                 )
             }
             comments.isEmpty() -> {

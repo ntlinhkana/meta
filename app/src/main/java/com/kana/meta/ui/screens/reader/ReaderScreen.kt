@@ -155,8 +155,14 @@ fun ReaderScreen(
                 }
                 if (local?.detail != null) return@runCatching local.detail
             }
+            val cachedDetail = withContext(Dispatchers.IO) {
+                container.apiCache.getDetail(galleryId).value
+            }
+            cachedDetail?.takeIf { it.pages.isNotEmpty() }?.let { return@runCatching it }
             container.database.getGalleryById(galleryId)?.takeIf { it.pages.isNotEmpty() }
-                ?: container.api.fetchGalleryDetail(galleryId, includeRelatedAndFav = false)
+                ?: container.api.fetchGalleryDetail(galleryId, includeRelatedAndFav = false).also { fetched ->
+                    withContext(Dispatchers.IO) { container.apiCache.putDetail(fetched) }
+                }
         }
         loaded.onSuccess { d ->
             detail = d

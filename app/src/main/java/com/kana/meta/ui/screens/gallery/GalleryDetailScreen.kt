@@ -63,6 +63,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -149,32 +150,39 @@ fun GalleryDetailScreen(
     val settings by container.settingsStore.state.collectAsState()
     val downloadsMap by container.downloadRepository.downloads.collectAsState()
     val randomHistory by container.randomHistoryStore.items.collectAsState()
+    val preloadStatus by container.chapterPreloadManager.status.collectAsState()
+    val currentActiveId by rememberUpdatedState(uiState.activeId)
 
     var showRangeSheet by remember { mutableStateOf(false) }
     var showStatusSheet by remember { mutableStateOf(false) }
     var showRandomHistorySheet by remember { mutableStateOf(false) }
     var pendingJumpPage by remember { mutableStateOf<Int?>(null) }
     var shuffleFabVisible by remember { mutableStateOf(true) }
-    var navigatingToReader by remember { mutableStateOf(false) }
 
     val gridState = rememberLazyGridState()
     val isRandomSession = randomMode == "RANDOM" || randomMode == "RANDOM_FAVORITE"
 
     fun openReaderSafely(galleryId: Int, pageOneBased: Int, localPath: String?, protectedJump: Boolean) {
-        navigatingToReader = true
+        container.chapterPreloadManager.markOpeningReader(galleryId)
         onOpenReader(galleryId, pageOneBased, localPath, protectedJump)
     }
 
+    LaunchedEffect(uiState.activeId) {
+        if (uiState.activeId > 0) {
+            container.chapterPreloadManager.onDetailMounted(uiState.activeId)
+        }
+    }
+
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        navigatingToReader = false
+        if (currentActiveId > 0) {
+            container.chapterPreloadManager.onDetailMounted(currentActiveId)
+        }
         viewModel.refreshBadgesOnResume()
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            if (!navigatingToReader) {
-                container.chapterPreloadManager.onLeaveDetailWithoutReader(uiState.activeId)
-            }
+            container.chapterPreloadManager.onLeaveDetailWithoutReader(currentActiveId)
         }
     }
 
@@ -456,11 +464,46 @@ fun GalleryDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(
-                                    text = "Pages (${shownDetail.pages.size})",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = fluent.textPrimary
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 6.dp)
+                                ) {
+                                    Text(
+                                        text = "Pages (${shownDetail.pages.size})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = fluent.textPrimary,
+                                        maxLines = 1
+                                    )
+                                    val showReadyBadge = !shownDetail.isLocal &&
+                                        preloadStatus.galleryId == shownDetail.id &&
+                                        preloadStatus.totalPages > 0 &&
+                                        (preloadStatus.cachedPagesCount > 0 || preloadStatus.isActive)
+                                    if (showReadyBadge) {
+                                        val allReady = preloadStatus.cachedPagesCount >= preloadStatus.totalPages
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = if (allReady) fluent.accentContainer else fluent.surface,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (allReady) fluent.accent.copy(alpha = 0.45f) else fluent.border
+                                            )
+                                        ) {
+                                            Text(
+                                                text = "${preloadStatus.cachedPagesCount}/${preloadStatus.totalPages} ready",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFeatureSettings = "tnum"
+                                                ),
+                                                color = if (allReady) fluent.accent else fluent.textSecondary,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     listOf(1, 2, 3, 4).forEach { cols ->
                                         val selected = previewCols == cols
@@ -485,14 +528,15 @@ fun GalleryDetailScreen(
                         }
 
                         items(shownDetail.pages, key = { "page_${it.index}" }, contentType = { "page_thumb" }) { pageItem ->
+                            val targetPageOneBased = pageItem.index + 1
                             PagePreviewThumb(
                                 galleryId = shownDetail.id,
                                 page = pageItem,
                                 onClick = {
-                                    if (ResumeProgressPolicy.shouldPromptBeforeOpeningPage(resumePage, pageItem.index)) {
-                                        pendingJumpPage = pageItem.index
+                                    if (ResumeProgressPolicy.shouldPromptBeforeOpeningPage(resumePage, targetPageOneBased)) {
+                                        pendingJumpPage = targetPageOneBased
                                     } else {
-                                        openReaderSafely(shownDetail.id, pageItem.index, shownDetail.localFolderPath, false)
+                                        openReaderSafely(shownDetail.id, targetPageOneBased, shownDetail.localFolderPath, false)
                                     }
                                 }
                             )
@@ -1112,9 +1156,10 @@ private fun PagePreviewThumb(
             .border(1.dp, fluent.border, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
     ) {
+        val pageNumOneBased = page.index + 1
         AsyncImage(
             model = thumbRequest,
-            contentDescription = "Page ${page.index}",
+            contentDescription = "Page $pageNumOneBased",
             contentScale = ContentScale.Fit,
             onState = { loadState = it },
             modifier = Modifier.fillMaxSize()
@@ -1136,7 +1181,7 @@ private fun PagePreviewThumb(
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_refresh),
-                        contentDescription = "Retry page ${page.index}",
+                        contentDescription = "Retry page $pageNumOneBased",
                         tint = fluent.accent,
                         modifier = Modifier.size(14.dp)
                     )
@@ -1156,7 +1201,7 @@ private fun PagePreviewThumb(
             color = Color(0xB80E1117)
         ) {
             Text(
-                text = "${page.index}",
+                text = "$pageNumOneBased",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White,
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)

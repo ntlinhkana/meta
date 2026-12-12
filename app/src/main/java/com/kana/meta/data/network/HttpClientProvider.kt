@@ -16,6 +16,7 @@ import com.franmontiel.persistentcookiejar.persistence.SharedPrefsCookiePersisto
 import com.kana.meta.core.policy.HostSecurityPolicy
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.core.util.UrlUtils
+import com.kana.meta.data.cache.NoOpDiskOnlyDecoder
 import com.kana.meta.data.prefs.MetaAuthStore
 import kotlinx.coroutines.runBlocking
 import okhttp3.ConnectionPool
@@ -146,6 +147,7 @@ class HttpClientProvider(
         val diskDir = File(appContext.cacheDir, "coil_image_cache").apply { mkdirs() }
         return ImageLoader.Builder(appContext)
             .components {
+                add(NoOpDiskOnlyDecoder.Factory())
                 add(OkHttpNetworkFetcherFactory(callFactory = { imageClient }))
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     add(AnimatedImageDecoder.Factory())

@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.sync.RelatedGalleryPager
@@ -43,8 +44,10 @@ import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun RelatedGalleriesScreen(
@@ -81,6 +84,9 @@ fun RelatedGalleriesScreen(
                     } else {
                         val merged = (items + batch).distinctBy { it.id }
                         items = merged
+                        withContext(Dispatchers.IO) {
+                            container.apiCache.putRelated(seedGalleryId, merged)
+                        }
                         container.feedThumbnailPrefetcher.prefetchCovers("related", batch)
                     }
                     loading = false
@@ -97,20 +103,37 @@ fun RelatedGalleriesScreen(
     LaunchedEffect(seedGalleryId) {
         loading = true
         errorMessage = null
-        val seedDetail = runCatching {
-            container.api.fetchGalleryDetail(seedGalleryId, includeRelatedAndFav = true)
-        }.getOrNull() ?: container.database.getGalleryById(seedGalleryId)
+        val cachedRelated = withContext(Dispatchers.IO) {
+            container.apiCache.getRelated(seedGalleryId)
+        }
+        val cachedDetail = withContext(Dispatchers.IO) {
+            container.apiCache.getDetail(seedGalleryId)
+        }
+        val seedDetail = if (cachedDetail.freshness == CacheFreshness.FRESH && cachedDetail.value != null) {
+            cachedDetail.value
+        } else {
+            runCatching {
+                container.api.fetchGalleryDetail(seedGalleryId, includeRelatedAndFav = true).also { loaded ->
+                    withContext(Dispatchers.IO) { container.apiCache.putDetail(loaded) }
+                }
+            }.getOrNull() ?: cachedDetail.value ?: container.database.getGalleryById(seedGalleryId)
+        }
 
         if (seedDetail == null) {
             loading = false
             errorMessage = "Could not resolve seed gallery #$seedGalleryId"
             return@LaunchedEffect
         }
+        val initialRelated = if (cachedRelated.freshness == CacheFreshness.FRESH && !cachedRelated.value.isNullOrEmpty()) {
+            cachedRelated.value
+        } else {
+            seedDetail.related
+        }
         val avoided = container.database.getAvoidedTags(settings.useAccountTags)
         val created = RelatedGalleryPager(
             api = container.api,
             sourceGalleryId = seedDetail.id,
-            initialSeeds = seedDetail.related,
+            initialSeeds = initialRelated,
             initialSourceTags = seedDetail.tags.allTags,
             sourceLanguage = seedDetail.language,
             userOnlyLanguage = settings.feedLanguage,
@@ -119,12 +142,24 @@ fun RelatedGalleriesScreen(
             titleType = settings.titleType
         )
         pager = created
-        items = seedDetail.related
-        container.feedThumbnailPrefetcher.prefetchCovers("related", seedDetail.related)
+        items = initialRelated
+        container.feedThumbnailPrefetcher.prefetchCovers("related", initialRelated)
+        if (cachedRelated.freshness == CacheFreshness.FRESH && !cachedRelated.value.isNullOrEmpty()) {
+            loading = false
+            return@LaunchedEffect
+        }
         val firstBatch = runCatching { created.loadNextPage() }.getOrDefault(emptyList())
         if (firstBatch.isNotEmpty()) {
             container.feedThumbnailPrefetcher.prefetchCovers("related", firstBatch)
-            items = (items + firstBatch).distinctBy { it.id }
+            val merged = (items + firstBatch).distinctBy { it.id }
+            items = merged
+            withContext(Dispatchers.IO) {
+                container.apiCache.putRelated(seedGalleryId, merged)
+            }
+        } else if (initialRelated.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                container.apiCache.putRelated(seedGalleryId, initialRelated)
+            }
         }
         loading = false
     }

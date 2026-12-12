@@ -9,6 +9,8 @@ import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.LocalSortConfig
 import com.kana.meta.core.model.SortType
+import com.kana.meta.core.policy.ApiCachePolicy
+import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.LocalSortComparators
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
@@ -39,7 +41,10 @@ data class HomeTabUiState(
     val refreshing: Boolean = false,
     val errorMessage: String? = null,
     val loadedOnce: Boolean = false,
-    val loadedLanguage: Language = Language.ALL
+    val loadedLanguage: Language = Language.ALL,
+    val loadedSort: SortType = SortType.POPULAR_WEEKLY,
+    val loadedPage: Int = 0,
+    val loadedTagRevision: Long = -1L
 )
 
 @Immutable
@@ -136,10 +141,10 @@ class MainShellViewModel(
                 if (defaultSortChanged && (!userManuallySelectedSort || !_homeState.value.loadedOnce)) {
                     _homeState.update { it.copy(sort = snap.defaultSortType, page = 1) }
                     if (_homeState.value.loadedOnce) {
-                        loadHome(page = 1, forceNetwork = true)
+                        loadHome(page = 1, forceNetwork = false)
                     }
                 } else if (langChanged && _homeState.value.loadedOnce) {
-                    loadHome(page = 1, forceNetwork = true)
+                    loadHome(page = 1, forceNetwork = false)
                 }
             }
         }
@@ -155,7 +160,7 @@ class MainShellViewModel(
                     page = 1
                 )
             }
-            loadHome(page = 1, forceNetwork = true)
+            loadHome(page = 1, forceNetwork = false)
         }
     }
 
@@ -171,7 +176,7 @@ class MainShellViewModel(
                 page = 1
             )
         }
-        loadHome(page = 1, forceNetwork = true)
+        loadHome(page = 1, forceNetwork = false)
     }
 
     fun selectTab(tab: MainShellTab) {
@@ -179,7 +184,7 @@ class MainShellViewModel(
         _searchFabVisible.value = true
         when (tab) {
             MainShellTab.HOME -> {
-                if (!_homeState.value.loadedOnce) loadHome(page = 1, forceNetwork = true)
+                if (!_homeState.value.loadedOnce) loadHome(page = 1, forceNetwork = false)
             }
             MainShellTab.FAVORITE -> loadFavorites(page = _favoriteState.value.page)
             MainShellTab.DOWNLOADED -> loadDownloaded(forceRescan = !_downloadedState.value.loadedOnce)
@@ -218,7 +223,7 @@ class MainShellViewModel(
         if (rev != lastAppliedTagRevision) {
             lastAppliedTagRevision = rev
             _homeState.update { it.copy(page = 1) }
-            loadHome(page = 1, forceNetwork = true)
+            loadHome(page = 1, forceNetwork = false)
         }
     }
 
@@ -226,7 +231,7 @@ class MainShellViewModel(
         userManuallySelectedSort = true
         if (_homeState.value.sort == sort && _homeState.value.loadedOnce) return
         _homeState.update { it.copy(sort = sort, page = 1) }
-        loadHome(page = 1, forceNetwork = true)
+        loadHome(page = 1, forceNetwork = false)
     }
 
     fun loadHome(
@@ -236,17 +241,20 @@ class MainShellViewModel(
         isPullRefresh: Boolean = false
     ) {
         val current = _homeState.value
-        if (!forceNetwork && current.loadedOnce && page == current.page && !append) return
+        val snapNow = container.settingsStore.current
+        val revNow = container.tagFilterRevision.value
+        if (!forceNetwork && !append && current.loadedOnce &&
+            page == current.loadedPage &&
+            current.sort == current.loadedSort &&
+            snapNow.feedLanguage == current.loadedLanguage &&
+            revNow == current.loadedTagRevision
+        ) {
+            return
+        }
         homeLoadJob?.cancel()
         homeLoadJob = viewModelScope.launch {
-            _homeState.update {
-                it.copy(
-                    loading = !isPullRefresh && !append,
-                    refreshing = isPullRefresh,
-                    errorMessage = null
-                )
-            }
             val snap = container.settingsStore.current
+            val activeSort = _homeState.value.sort
             val globalTags = runCatching {
                 container.database.getFilteredTags(includeAvoided = snap.removeAvoidedGalleries)
             }.getOrDefault(emptyList())
@@ -255,51 +263,118 @@ class MainShellViewModel(
             }.getOrDefault(emptyList())
             _avoidedTagIds.value = avoided.map { it.id }.toSet()
 
+            val tagSig = ApiCachePolicy.buildTagFilterSignature(globalTags, snap.removeAvoidedGalleries)
+            val cacheKey = ApiCachePolicy.buildFeedCacheKey(
+                scope = "home",
+                query = "",
+                sort = activeSort,
+                feedLanguage = snap.feedLanguage,
+                tagSignature = tagSig,
+                titleType = snap.titleType,
+                page = page
+            )
+
+            val cachedLookup = withContext(Dispatchers.IO) {
+                container.apiCache.getFeed(cacheKey)
+            }
+            if (!forceNetwork && cachedLookup.freshness == CacheFreshness.FRESH && cachedLookup.value != null) {
+                applyLoadedHomeFeed(
+                    feedPage = cachedLookup.value,
+                    page = page,
+                    append = append,
+                    removeAvoided = snap.removeAvoidedGalleries,
+                    feedLanguage = snap.feedLanguage
+                )
+                return@launch
+            }
+
+            _homeState.update {
+                it.copy(
+                    loading = !isPullRefresh && !append,
+                    refreshing = isPullRefresh,
+                    errorMessage = null
+                )
+            }
+
             val result = runCatching {
                 container.api.fetchHomeFeed(
                     page = page,
-                    sort = _homeState.value.sort,
+                    sort = activeSort,
                     feedLanguage = snap.feedLanguage,
                     globalTags = globalTags,
                     titleType = snap.titleType
                 )
             }
             result.onSuccess { feedPage ->
-                val filtered = if (snap.removeAvoidedGalleries && _avoidedTagIds.value.isNotEmpty()) {
-                    feedPage.galleries.filterNot { g ->
-                        g.tags.allTags.any { it.id in _avoidedTagIds.value }
-                    }
-                } else {
-                    feedPage.galleries
+                withContext(Dispatchers.IO) {
+                    container.apiCache.putFeed(cacheKey, feedPage)
                 }
-                val enriched = enrichStatusColors(filtered).distinctBy { it.id }
-                container.feedThumbnailPrefetcher.prefetchCovers("home", enriched)
-                _homeState.update { prev ->
-                    val merged = if (append && page > prev.page) {
-                        (prev.galleries + enriched).distinctBy { it.id }
-                    } else {
-                        enriched
-                    }
-                    prev.copy(
-                        galleries = merged.toImmutableList(),
-                        page = feedPage.page,
-                        totalPages = feedPage.totalPages.coerceAtLeast(1),
-                        loading = false,
-                        refreshing = false,
-                        errorMessage = null,
-                        loadedOnce = true,
-                        loadedLanguage = snap.feedLanguage
-                    )
-                }
+                applyLoadedHomeFeed(
+                    feedPage = feedPage,
+                    page = page,
+                    append = append,
+                    removeAvoided = snap.removeAvoidedGalleries,
+                    feedLanguage = snap.feedLanguage
+                )
             }.onFailure { err ->
-                _homeState.update { prev ->
-                    prev.copy(
-                        loading = false,
-                        refreshing = false,
-                        errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to connect to the site")
+                val stale = cachedLookup.value
+                if (stale != null) {
+                    applyLoadedHomeFeed(
+                        feedPage = stale,
+                        page = page,
+                        append = append,
+                        removeAvoided = snap.removeAvoidedGalleries,
+                        feedLanguage = snap.feedLanguage
                     )
+                    showToast("Offline · showing cached feed")
+                } else {
+                    _homeState.update { prev ->
+                        prev.copy(
+                            loading = false,
+                            refreshing = false,
+                            errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to connect to the site")
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    private suspend fun applyLoadedHomeFeed(
+        feedPage: com.kana.meta.core.model.FeedPage,
+        page: Int,
+        append: Boolean,
+        removeAvoided: Boolean,
+        feedLanguage: Language
+    ) {
+        val filtered = if (removeAvoided && _avoidedTagIds.value.isNotEmpty()) {
+            feedPage.galleries.filterNot { g ->
+                g.tags.allTags.any { it.id in _avoidedTagIds.value }
+            }
+        } else {
+            feedPage.galleries
+        }
+        val enriched = enrichStatusColors(filtered).distinctBy { it.id }
+        container.feedThumbnailPrefetcher.prefetchCovers("home", enriched)
+        _homeState.update { prev ->
+            val merged = if (append && page > prev.page) {
+                (prev.galleries + enriched).distinctBy { it.id }
+            } else {
+                enriched
+            }
+            prev.copy(
+                galleries = merged.toImmutableList(),
+                page = feedPage.page,
+                totalPages = feedPage.totalPages.coerceAtLeast(1),
+                loading = false,
+                refreshing = false,
+                errorMessage = null,
+                loadedOnce = true,
+                loadedLanguage = feedLanguage,
+                loadedSort = prev.sort,
+                loadedPage = feedPage.page,
+                loadedTagRevision = container.tagFilterRevision.value
+            )
         }
     }
 

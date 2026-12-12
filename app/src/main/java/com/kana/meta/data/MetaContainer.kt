@@ -7,6 +7,8 @@ import com.kana.meta.core.policy.OnboardingDefaults
 import com.kana.meta.data.cache.ChapterPreloadManager
 import com.kana.meta.data.cache.FeedThumbnailPrefetcher
 import com.kana.meta.data.cache.GalleryDetailCache
+import com.kana.meta.data.cache.MetaApiCache
+import java.io.File
 import com.kana.meta.data.db.EntriesDatabaseHelper
 import com.kana.meta.data.db.MetaDatabase
 import com.kana.meta.data.download.DownloadRepository
@@ -49,6 +51,7 @@ class MetaContainer private constructor(val appContext: Context) {
     val tagFilterRevision: StateFlow<Long> = _tagFilterRevision.asStateFlow()
 
     fun notifyTagFiltersChanged() {
+        apiCache.invalidateAllFeeds()
         _tagFilterRevision.update { it + 1L }
     }
     val databaseHelper: EntriesDatabaseHelper = EntriesDatabaseHelper(appContext)
@@ -94,6 +97,7 @@ class MetaContainer private constructor(val appContext: Context) {
     val favoriteSyncEngine: FavoriteSyncEngine = FavoriteSyncEngine(database, api, settingsStore)
     val randomGalleryPool: RandomGalleryPool = RandomGalleryPool(api)
     val galleryDetailCache: GalleryDetailCache = GalleryDetailCache()
+    val apiCache: MetaApiCache = MetaApiCache(File(appContext.cacheDir, "meta_api_cache"))
     val feedThumbnailPrefetcher: FeedThumbnailPrefetcher = FeedThumbnailPrefetcher(
         appContext = appContext,
         imageLoader = httpProvider.imageLoader,

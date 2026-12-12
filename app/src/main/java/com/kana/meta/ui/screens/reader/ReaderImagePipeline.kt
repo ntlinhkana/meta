@@ -12,6 +12,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
 import com.kana.meta.core.model.Page
+import com.kana.meta.data.cache.DISK_ONLY_PRELOAD_EXTRA
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -145,9 +146,15 @@ object ReaderImageRequestFactory {
     const val MAX_TEXTURE_WIDTH_PX: Int = 2048
     const val MAX_TEXTURE_HEIGHT_PX: Int = 3840
 
+    fun diskCacheKeyFor(page: Page, overrideUrl: String? = null): String {
+        val local = page.localPath?.takeIf { it.isNotBlank() }
+        if (local != null) return local
+        return overrideUrl?.takeIf { it.isNotBlank() } ?: page.imageUrl
+    }
+
     fun cacheKeyFor(galleryId: Int, page: Page, overrideUrl: String? = null): String {
-        val src = page.localPath ?: overrideUrl ?: page.imageUrl
-        return "meta_reader_${galleryId}_${page.index}_${src.hashCode()}"
+        val canonical = diskCacheKeyFor(page, overrideUrl)
+        return canonical.ifBlank { "meta_reader_${galleryId}_${page.index}" }
     }
 
     fun resolveBoundedSize(
@@ -166,14 +173,21 @@ object ReaderImageRequestFactory {
         maxHeightPx: Int = MAX_TEXTURE_HEIGHT_PX,
         bypassMemoryCache: Boolean = false,
         overrideUrl: String? = null,
-        memoryCachePolicy: CachePolicy? = null
+        memoryCachePolicy: CachePolicy? = null,
+        diskOnlyPreload: Boolean = false
     ): ImageRequest {
-        val data: Any = page.localPath?.let(::File) ?: overrideUrl ?: page.imageUrl
+        val data: Any = page.localPath?.takeIf { it.isNotBlank() }?.let(::File)
+            ?: overrideUrl?.takeIf { it.isNotBlank() }
+            ?: page.imageUrl
         val key = cacheKeyFor(galleryId, page, overrideUrl)
         val (boundedW, boundedH) = resolveBoundedSize(maxWidthPx, maxHeightPx)
-        val resolvedMemPolicy = memoryCachePolicy
-            ?: if (bypassMemoryCache) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED
-        return ImageRequest.Builder(context)
+        val resolvedMemPolicy = when {
+            diskOnlyPreload -> CachePolicy.DISABLED
+            memoryCachePolicy != null -> memoryCachePolicy
+            bypassMemoryCache -> CachePolicy.WRITE_ONLY
+            else -> CachePolicy.ENABLED
+        }
+        val builder = ImageRequest.Builder(context)
             .data(data)
             .memoryCacheKey(key)
             .diskCacheKey(key)
@@ -182,7 +196,10 @@ object ReaderImageRequestFactory {
             .size(boundedW, boundedH)
             .precision(Precision.INEXACT)
             .crossfade(false)
-            .build()
+        if (diskOnlyPreload) {
+            builder.extras.set(DISK_ONLY_PRELOAD_EXTRA, true)
+        }
+        return builder.build()
     }
 }
 

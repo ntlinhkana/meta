@@ -276,7 +276,7 @@ fun ZoomableMangaPage(
                             .coerceIn(0.1f, 6.0f)
                         Image(
                             bitmap = tileBitmap.asImageBitmap(),
-                            contentDescription = "Page ${page.index} slice ${idx + 1}",
+                            contentDescription = "Page ${page.index + 1} slice ${idx + 1}",
                             contentScale = ContentScale.FillWidth,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -288,7 +288,7 @@ fun ZoomableMangaPage(
         } else {
             AsyncImage(
                 model = request,
-                contentDescription = "Page ${page.index}",
+                contentDescription = "Page ${page.index + 1}",
                 contentScale = if (webtoonMode) ContentScale.FillWidth else ContentScale.Fit,
                 onState = { state ->
                     imageState = state
@@ -320,7 +320,7 @@ fun ZoomableMangaPage(
             ) {
                 CircularProgressIndicator(color = fluent.accent, strokeWidth = 2.5.dp)
                 Text(
-                    text = "Page ${page.index}",
+                    text = "Page ${page.index + 1}",
                     style = MaterialTheme.typography.labelMedium,
                     color = fluent.textSecondary
                 )
@@ -332,7 +332,7 @@ fun ZoomableMangaPage(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Failed to load page ${page.index}",
+                    text = "Failed to load page ${page.index + 1}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = fluent.textSecondary
                 )

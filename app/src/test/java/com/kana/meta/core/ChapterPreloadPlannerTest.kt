@@ -18,8 +18,8 @@ class ChapterPreloadPlannerTest {
             completedDiskPages = emptySet(),
             isLocal = false
         )
-        assertEquals(listOf(1, 2, 3, 4, 5, 6, 7), plan.tier1HotPages)
-        assertEquals((8..80).toList(), plan.tier2SweepPages)
+        assertEquals((1..10).toList(), plan.tier1HotPages)
+        assertEquals((11..80).toList(), plan.tier2SweepPages)
         assertEquals(80, plan.tier1HotPages.size + plan.tier2SweepPages.size)
     }
 
@@ -31,14 +31,14 @@ class ChapterPreloadPlannerTest {
             completedDiskPages = emptySet(),
             isLocal = false
         )
-        assertEquals(listOf(40, 41, 42, 43, 44, 45, 46, 39), plan.tier1HotPages)
-        val expectedTier2 = (47..80).toList() + (38 downTo 1).toList()
+        assertEquals(listOf(40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 39), plan.tier1HotPages)
+        val expectedTier2 = (50..80).toList() + (38 downTo 1).toList()
         assertEquals(expectedTier2, plan.tier2SweepPages)
     }
 
     @Test
     fun buildPlan_skipsPagesAlreadyInCompletedDiskSet() {
-        val cached = setOf(47, 48, 49, 10, 11)
+        val cached = setOf(50, 51, 52, 10, 11)
         val plan = ChapterPreloadPlanner.buildPlan(
             totalPages = 60,
             currentPageOneBased = 40,
@@ -46,7 +46,7 @@ class ChapterPreloadPlannerTest {
             isLocal = false
         )
         assertTrue(cached.none { it in plan.tier2SweepPages })
-        assertEquals(50, plan.tier2SweepPages.first())
+        assertEquals(53, plan.tier2SweepPages.first())
     }
 
     @Test
@@ -66,8 +66,8 @@ class ChapterPreloadPlannerTest {
         assertEquals(6, ChapterPreloadPlanner.resolveConcurrency(isWifi = true))
         assertEquals(3, ChapterPreloadPlanner.resolveConcurrency(isWifi = false))
 
-        val remote = Page(index = 1, imageUrl = "https://i.nhentai.net/1.jpg", thumbUrl = "https://t.nhentai.net/1t.jpg")
-        val local = Page(index = 1, imageUrl = "", localPath = "/storage/emulated/0/NClientV3/Download/a/001.jpg")
+        val remote = Page(index = 0, imageUrl = "https://i.nhentai.net/1.jpg", thumbUrl = "https://t.nhentai.net/1t.jpg")
+        val local = Page(index = 0, imageUrl = "", localPath = "/storage/emulated/0/NClientV3/Download/a/001.jpg")
 
         assertEquals("https://i.nhentai.net/1.jpg", ChapterPreloadPlanner.resolveTargetUrl(remote, DataUsageType.FULL))
         assertEquals("https://t.nhentai.net/1t.jpg", ChapterPreloadPlanner.resolveTargetUrl(remote, DataUsageType.THUMBNAIL))

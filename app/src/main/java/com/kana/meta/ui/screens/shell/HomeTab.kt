@@ -96,7 +96,7 @@ fun HomeTab(
             lastVisible to info.totalItemsCount
         }.distinctUntilChanged().collect { (last, total) ->
             if (total > 0 && last >= total - 4 && !state.loading && state.page < state.totalPages) {
-                viewModel.loadHome(page = state.page + 1, forceNetwork = true, append = true)
+                viewModel.loadHome(page = state.page + 1, forceNetwork = false, append = true)
             }
         }
     }
@@ -243,7 +243,7 @@ fun HomeTab(
             visible = showFloatingPager,
             currentPage = state.page,
             totalPages = state.totalPages,
-            onSelectPage = { p -> viewModel.loadHome(page = p, forceNetwork = true) },
+            onSelectPage = { p -> viewModel.loadHome(page = p, forceNetwork = false) },
             onOpenJumpSheet = { showJumpSheet = true },
             hostFabMode = true,
             renderAboveSharedCover = isTabActive
@@ -256,7 +256,7 @@ fun HomeTab(
             currentPage = state.page,
             totalPages = state.totalPages,
             onDismiss = { showJumpSheet = false },
-            onJumpToPage = { p -> viewModel.loadHome(page = p, forceNetwork = true) }
+            onJumpToPage = { p -> viewModel.loadHome(page = p, forceNetwork = false) }
         )
     }
 }
