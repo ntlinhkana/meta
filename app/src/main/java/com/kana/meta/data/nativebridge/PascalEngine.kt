@@ -1,6 +1,8 @@
 package com.kana.meta.data.nativebridge
 
 import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 object PascalEngine {
     const val POW_NOT_IMPLEMENTED: Long = -1L
@@ -59,6 +61,57 @@ object PascalEngine {
         }.getOrElse { POW_NOT_IMPLEMENTED }
     }
 
+    fun loadTagIndex(
+        ids: IntArray,
+        types: ByteArray,
+        counts: IntArray,
+        nameOffsets: IntArray,
+        nameBytes: ByteArray
+    ): Int {
+        if (!isAvailable) {
+            return 0
+        }
+        return indexLock.write {
+            runCatching {
+                nativeLoadTagIndex(ids, types, counts, nameOffsets, nameBytes)
+            }.getOrDefault(0)
+        }
+    }
+
+    fun clearTagIndex() {
+        if (!isAvailable) {
+            return
+        }
+        indexLock.write {
+            runCatching { nativeClearTagIndex() }
+        }
+    }
+
+    fun getTagIndexCount(): Int {
+        if (!isAvailable) {
+            return 0
+        }
+        return indexLock.read {
+            runCatching { nativeGetTagIndexCount() }.getOrDefault(0)
+        }
+    }
+
+    fun searchTags(
+        queryUtf8: ByteArray,
+        typeFilter: Int,
+        minCount: Int,
+        limit: Int
+    ): IntArray {
+        if (!isAvailable || queryUtf8.isEmpty() || limit <= 0) {
+            return IntArray(0)
+        }
+        return indexLock.read {
+            runCatching {
+                nativeSearchTags(queryUtf8, typeFilter, minCount, limit)
+            }.getOrElse { IntArray(0) }
+        }
+    }
+
     @JvmStatic
     external fun nativeGetEngineInfo(): String
 
@@ -72,4 +125,27 @@ object PascalEngine {
         startNonce: Long,
         maxIterations: Int
     ): Long
+
+    @JvmStatic
+    external fun nativeLoadTagIndex(
+        ids: IntArray,
+        types: ByteArray,
+        counts: IntArray,
+        nameOffsets: IntArray,
+        nameBytes: ByteArray
+    ): Int
+
+    @JvmStatic
+    external fun nativeClearTagIndex()
+
+    @JvmStatic
+    external fun nativeGetTagIndexCount(): Int
+
+    @JvmStatic
+    external fun nativeSearchTags(
+        queryUtf8: ByteArray,
+        typeFilter: Int,
+        minCount: Int,
+        limit: Int
+    ): IntArray
 }

@@ -33,6 +33,7 @@ import com.kana.meta.data.sync.FavoriteSyncEngine
 import com.kana.meta.data.sync.LoginManager
 import com.kana.meta.data.sync.MetaScrapeTagsWorker
 import com.kana.meta.data.sync.RandomGalleryPool
+import com.kana.meta.data.tags.PascalTagSearchIndex
 import com.kana.meta.data.update.AppUpdateManager
 import com.kana.meta.ui.components.StatusFeedbackController
 import kotlinx.coroutines.CoroutineScope
@@ -62,6 +63,10 @@ class MetaContainer private constructor(val appContext: Context) {
     }
     val databaseHelper: EntriesDatabaseHelper = EntriesDatabaseHelper(appContext)
     val database: MetaDatabase = MetaDatabase(databaseHelper)
+    val tagSearchIndex: PascalTagSearchIndex = PascalTagSearchIndex(
+        loadCorpus = { database.loadAllTagsCompact() },
+        hydrateTagsByIds = { ids -> database.getTagsByIds(ids) }
+    )
     val networkMonitor: NetworkMonitor = NetworkMonitor(appContext, settingsStore)
     val cloudflareBridge: CloudflareChallengeBridge = CloudflareChallengeBridge()
     val statusFeedback: StatusFeedbackController = StatusFeedbackController()

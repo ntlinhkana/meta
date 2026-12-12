@@ -300,17 +300,32 @@ class ManageTagsViewModel(
         minCount: Int,
         offset: Int
     ): List<Tag> {
+        val isFilteredScope = tab.scopeId == TagFilterPolicy.SCOPE_APPLIED ||
+            tab.scopeId == TagFilterPolicy.SCOPE_ONLINE
+        val trimmed = query.trim()
+        if (!isFilteredScope && trimmed.isNotEmpty()) {
+            val maxFuzzyWindow = 200
+            if (offset >= maxFuzzyWindow) {
+                return emptyList()
+            }
+            val fetchLimit = (offset + TagFilterPolicy.PAGE_SIZE).coerceAtMost(maxFuzzyWindow)
+            val fuzzy = container.tagSearchIndex.searchTags(
+                query = trimmed,
+                type = tab.type,
+                minCount = minCount,
+                limit = fetchLimit
+            )
+            if (fuzzy.isNotEmpty() || container.tagSearchIndex.indexedCount > 0) {
+                return fuzzy.drop(offset).take(TagFilterPolicy.PAGE_SIZE)
+            }
+        }
         return container.database.queryTagsPaged(
             query = query,
             type = tab.type,
             onlyApplied = tab.scopeId == TagFilterPolicy.SCOPE_APPLIED,
             onlyOnline = tab.scopeId == TagFilterPolicy.SCOPE_ONLINE,
             sortByName = sortByName,
-            minCount = if (tab.scopeId == TagFilterPolicy.SCOPE_APPLIED || tab.scopeId == TagFilterPolicy.SCOPE_ONLINE) {
-                0
-            } else {
-                minCount
-            },
+            minCount = if (isFilteredScope) 0 else minCount,
             limit = TagFilterPolicy.PAGE_SIZE,
             offset = offset
         )

@@ -255,6 +255,7 @@ class MetaScrapeTagsWorker(
             }
             if (parsed.isNotEmpty()) {
                 container.database.bulkUpsertScrapedTags(parsed)
+                container.tagSearchIndex.invalidate()
                 container.settingsStore.updateTagsSyncState(now, remoteVersion.coerceAtLeast(1))
             }
             Result.success()

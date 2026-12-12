@@ -8,7 +8,8 @@ uses
 {$endif}
   jni_minimal,
   meta_sha256,
-  meta_pow;
+  meta_pow,
+  meta_fuzzy_tags;
 
 const
 {$ifdef CPUAARCH64}
@@ -102,11 +103,124 @@ begin
   Result := MetaSolvePowChunk(@ChallengeBuf[0], ChallengeLen, Difficulty, StartNonce, MaxIterations);
 end;
 
+function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLoadTagIndex(
+  Env: PJNIEnv;
+  Obj: jobject;
+  Ids: jintArray;
+  Types: jbyteArray;
+  Counts: jintArray;
+  NameOffsets: jintArray;
+  NameBytes: jbyteArray
+): jint; cdecl;
+var
+  TagCount, BytesLen: jsize;
+  BufIds, BufCounts, BufOffsets: array of LongInt;
+  BufTypes, BufNameBytes: array of Byte;
+  NamePtr: PByte;
+begin
+  if (Env = nil) or (Obj = nil) or (Ids = nil) or (Types = nil) or (Counts = nil) or (NameOffsets = nil) or (NameBytes = nil) then
+  begin
+    MetaFuzzyClear;
+    Exit(0);
+  end;
+
+  TagCount := JniGetArrayLength(Env, Ids);
+  if (TagCount <= 0) or
+     (JniGetArrayLength(Env, Types) <> TagCount) or
+     (JniGetArrayLength(Env, Counts) <> TagCount) or
+     (JniGetArrayLength(Env, NameOffsets) <> TagCount + 1) then
+  begin
+    MetaFuzzyClear;
+    Exit(0);
+  end;
+
+  BytesLen := JniGetArrayLength(Env, NameBytes);
+  SetLength(BufIds, TagCount);
+  SetLength(BufTypes, TagCount);
+  SetLength(BufCounts, TagCount);
+  SetLength(BufOffsets, TagCount + 1);
+  if BytesLen > 0 then
+    SetLength(BufNameBytes, BytesLen)
+  else
+    SetLength(BufNameBytes, 1);
+
+  JniGetIntArrayRegion(Env, Ids, 0, TagCount, @BufIds[0]);
+  JniGetByteArrayRegion(Env, Types, 0, TagCount, @BufTypes[0]);
+  JniGetIntArrayRegion(Env, Counts, 0, TagCount, @BufCounts[0]);
+  JniGetIntArrayRegion(Env, NameOffsets, 0, TagCount + 1, @BufOffsets[0]);
+  if BytesLen > 0 then
+  begin
+    JniGetByteArrayRegion(Env, NameBytes, 0, BytesLen, @BufNameBytes[0]);
+    NamePtr := @BufNameBytes[0];
+  end
+  else
+    NamePtr := @BufNameBytes[0];
+
+  Result := MetaFuzzyLoad(@BufIds[0], @BufTypes[0], @BufCounts[0], @BufOffsets[0], TagCount, NamePtr, BytesLen);
+end;
+
+procedure Java_com_kana_meta_data_nativebridge_PascalEngine_nativeClearTagIndex(
+  Env: PJNIEnv;
+  Obj: jobject
+); cdecl;
+begin
+  if (Env = nil) and (Obj = nil) then
+    Exit;
+  MetaFuzzyClear;
+end;
+
+function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetTagIndexCount(
+  Env: PJNIEnv;
+  Obj: jobject
+): jint; cdecl;
+begin
+  if (Env = nil) and (Obj = nil) then
+    Exit(0);
+  Result := MetaFuzzyCount;
+end;
+
+function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchTags(
+  Env: PJNIEnv;
+  Obj: jobject;
+  QueryUtf8: jbyteArray;
+  TypeFilter: jint;
+  MinCount: jint;
+  Limit: jint
+): jintArray; cdecl;
+var
+  QueryBuf: array[0..META_FUZZY_MAX_QUERY_LEN - 1] of Byte;
+  OutIds: array[0..META_FUZZY_MAX_RESULTS - 1] of LongInt;
+  QLen, Found: LongInt;
+  ResArr: jintArray;
+begin
+  if (Env = nil) or (Obj = nil) then
+    Exit(nil);
+  if (QueryUtf8 = nil) or (Limit <= 0) then
+    Exit(JniNewIntArray(Env, 0));
+
+  QLen := JniGetArrayLength(Env, QueryUtf8);
+  if QLen <= 0 then
+    Exit(JniNewIntArray(Env, 0));
+  if QLen > META_FUZZY_MAX_QUERY_LEN then
+    QLen := META_FUZZY_MAX_QUERY_LEN;
+  JniGetByteArrayRegion(Env, QueryUtf8, 0, QLen, @QueryBuf[0]);
+
+  Found := MetaFuzzySearch(@QueryBuf[0], QLen, TypeFilter, MinCount, Limit, @OutIds[0]);
+  ResArr := JniNewIntArray(Env, Found);
+  if (ResArr <> nil) and (Found > 0) then
+    JniSetIntArrayRegion(Env, ResArr, 0, Found, @OutIds[0]);
+  Result := ResArr;
+end;
+
 exports
   JNI_OnLoad name 'JNI_OnLoad',
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetEngineInfo,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSha256,
-  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSolvePowChunk;
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSolvePowChunk,
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLoadTagIndex,
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeClearTagIndex,
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetTagIndexCount,
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchTags;
 
 begin
 end.

@@ -3,7 +3,7 @@ program test_meta_core;
 {$mode objfpc}{$H+}
 
 uses
-  SysUtils, jni_minimal, meta_sha256, meta_pow;
+  SysUtils, jni_minimal, meta_sha256, meta_pow, meta_fuzzy_tags;
 
 var
   TotalTests: Integer = 0;
@@ -140,11 +140,147 @@ begin
   AssertTrue('Difficulty > 0 returns stub sentinel for fallback', MetaSolvePowChunk(@SampleChallenge[1], Length(SampleChallenge), 17, 0, 1024) = META_POW_NOT_IMPLEMENTED);
 end;
 
+procedure TestFuzzyRankingAndBenchmark;
+const
+  BENCH_COUNT = 86411;
+  SAMPLE_NAMES: array[0..7] of AnsiString = (
+    'sole female',
+    'sole male',
+    'big breasts',
+    'stockings',
+    'schoolgirl uniform',
+    'shibari',
+    'touhou project',
+    'glasses'
+  );
+  SAMPLE_TYPES: array[0..7] of Byte = (
+    4, 4, 4, 4, 4, 4, 3, 4
+  );
+  SAMPLE_COUNTS: array[0..7] of LongInt = (
+    125000, 110000, 140000, 82000, 68000, 12000, 54000, 49000
+  );
+var
+  Ids, Counts, Offsets: array of LongInt;
+  Types, NameBytes: array of Byte;
+  OutIds: array[0..63] of LongInt;
+  I, N, Offset, TotalBytes, Found, QIdx: LongInt;
+  S, Q: AnsiString;
+  T0, T1: QWord;
+  AvgMs: Double;
+  BenchQueries: array[0..4] of AnsiString;
+begin
+  N := Length(SAMPLE_NAMES);
+  SetLength(Ids, N);
+  SetLength(Types, N);
+  SetLength(Counts, N);
+  SetLength(Offsets, N + 1);
+  TotalBytes := 0;
+  for I := 0 to N - 1 do
+    Inc(TotalBytes, Length(SAMPLE_NAMES[I]));
+  SetLength(NameBytes, TotalBytes);
+
+  Offset := 0;
+  for I := 0 to N - 1 do
+  begin
+    Ids[I] := 100 + I;
+    Types[I] := SAMPLE_TYPES[I];
+    Counts[I] := SAMPLE_COUNTS[I];
+    Offsets[I] := Offset;
+    S := SAMPLE_NAMES[I];
+    Move(S[1], NameBytes[Offset], Length(S));
+    Inc(Offset, Length(S));
+  end;
+  Offsets[N] := Offset;
+
+  AssertTrue('Load small sample index', MetaFuzzyLoad(@Ids[0], @Types[0], @Counts[0], @Offsets[0], N, @NameBytes[0], TotalBytes) = N);
+  AssertTrue('Loaded count matches', MetaFuzzyCount = N);
+
+  Q := 'stockings';
+  Found := MetaFuzzySearch(@Q[1], Length(Q), -1, 0, 5, @OutIds[0]);
+  AssertTrue('Exact match finds stockings first', (Found >= 1) and (OutIds[0] = 103));
+
+  Q := 'stockngs';
+  Found := MetaFuzzySearch(@Q[1], Length(Q), -1, 0, 5, @OutIds[0]);
+  AssertTrue('Typo 1-deletion finds stockings', (Found >= 1) and (OutIds[0] = 103));
+
+  Q := 'sole femlae';
+  Found := MetaFuzzySearch(@Q[1], Length(Q), -1, 0, 5, @OutIds[0]);
+  AssertTrue('Typo 1-transposition finds sole female', (Found >= 1) and (OutIds[0] = 100));
+
+  Q := 'sf';
+  Found := MetaFuzzySearch(@Q[1], Length(Q), -1, 0, 5, @OutIds[0]);
+  AssertTrue('Acronym sf finds sole female first', (Found >= 1) and (OutIds[0] = 100));
+
+  Q := 'touhou';
+  Found := MetaFuzzySearch(@Q[1], Length(Q), 3, 0, 5, @OutIds[0]);
+  AssertTrue('TypeFilter=3 finds touhou project', (Found = 1) and (OutIds[0] = 106));
+  Found := MetaFuzzySearch(@Q[1], Length(Q), 4, 0, 5, @OutIds[0]);
+  AssertTrue('TypeFilter=4 excludes parody touhou project', Found = 0);
+
+  Q := 'shibari';
+  Found := MetaFuzzySearch(@Q[1], Length(Q), -1, 50000, 5, @OutIds[0]);
+  AssertTrue('MinCount=50000 excludes shibari (12000)', Found = 0);
+
+  SetLength(Ids, BENCH_COUNT);
+  SetLength(Types, BENCH_COUNT);
+  SetLength(Counts, BENCH_COUNT);
+  SetLength(Offsets, BENCH_COUNT + 1);
+  SetLength(NameBytes, BENCH_COUNT * 24);
+  Offset := 0;
+  for I := 0 to BENCH_COUNT - 1 do
+  begin
+    Ids[I] := I + 1;
+    Types[I] := Byte((I mod 7) + 1);
+    Counts[I] := (I * 37) mod 150000;
+    Offsets[I] := Offset;
+    if I < N then
+    begin
+      S := SAMPLE_NAMES[I];
+      Types[I] := SAMPLE_TYPES[I];
+      Counts[I] := SAMPLE_COUNTS[I];
+    end
+    else
+      S := 'tag_' + IntToStr(I) + '_meta';
+    if Offset + Length(S) > Length(NameBytes) then
+      SetLength(NameBytes, Length(NameBytes) * 2);
+    Move(S[1], NameBytes[Offset], Length(S));
+    Inc(Offset, Length(S));
+  end;
+  Offsets[BENCH_COUNT] := Offset;
+
+  T0 := GetTickCount64;
+  AssertTrue('Load 86,411 tags', MetaFuzzyLoad(@Ids[0], @Types[0], @Counts[0], @Offsets[0], BENCH_COUNT, @NameBytes[0], Offset) = BENCH_COUNT);
+  T1 := GetTickCount64;
+  WriteLn('Loaded ', BENCH_COUNT, ' tags in ', (T1 - T0), ' ms');
+
+  BenchQueries[0] := 'sole female';
+  BenchQueries[1] := 'stockngs';
+  BenchQueries[2] := 'touhou';
+  BenchQueries[3] := 'schoolgril';
+  BenchQueries[4] := 'tag_80000';
+
+  T0 := GetTickCount64;
+  for QIdx := 0 to 19 do
+  begin
+    Q := BenchQueries[QIdx mod 5];
+    Found := MetaFuzzySearch(@Q[1], Length(Q), -1, 0, 36, @OutIds[0]);
+    AssertTrue('86k benchmark query returns hit', Found > 0);
+  end;
+  T1 := GetTickCount64;
+  AvgMs := (T1 - T0) / 20.0;
+  WriteLn('86,411-tag fuzzy search avg latency: ', FormatFloat('0.00', AvgMs), ' ms/query');
+  AssertTrue('86,411-tag fuzzy search < 25 ms/query on host', AvgMs < 25.0);
+
+  MetaFuzzyClear;
+  AssertTrue('Clear resets tag count to 0', MetaFuzzyCount = 0);
+end;
+
 begin
   WriteLn('=== Meta Pascal Host Unit Tests (FPC ', {$I %FPCVERSION%}, ' ', {$I %FPCTARGETCPU%}, '-', {$I %FPCTARGETOS%}, ') ===');
   TestJniTableLayout;
   TestSha256NistVectors;
   TestPowBitmaskAndHelpers;
+  TestFuzzyRankingAndBenchmark;
   WriteLn('Ran ', TotalTests, ' checks, ', FailedTests, ' failed.');
   if FailedTests > 0 then
     Halt(1);

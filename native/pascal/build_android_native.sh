@@ -301,6 +301,10 @@ for req in (
     'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetEngineInfo',
     'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSha256',
     'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSolvePowChunk',
+    'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLoadTagIndex',
+    'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeClearTagIndex',
+    'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetTagIndexCount',
+    'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchTags',
 ):
     assert req in syms, f'{abi}: missing symbol {req}'
 needed = subprocess.check_output([readobj, '--needed-libs', so_path], text=True)

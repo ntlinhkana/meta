@@ -16,6 +16,8 @@ import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.GalleryPagesCodec
 import com.kana.meta.core.policy.HistoryPruningPolicy
 import com.kana.meta.core.util.UrlUtils
+import com.kana.meta.data.tags.CompactTagCorpus
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -269,6 +271,43 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
     suspend fun getTagsByIds(ids: Collection<Int>): Map<Int, Tag> = withContext(Dispatchers.IO) {
         getTagsByIdsSync(ids)
+    }
+
+    suspend fun loadAllTagsCompact(): CompactTagCorpus = withContext(Dispatchers.IO) {
+        db.rawQuery("SELECT idTag, name, type, count FROM Tags", null).use { c ->
+            val n = c.count
+            if (n <= 0) return@use CompactTagCorpus.EMPTY
+            val ids = IntArray(n)
+            val types = ByteArray(n)
+            val counts = IntArray(n)
+            val offsets = IntArray(n + 1)
+            val out = ByteArrayOutputStream(n * 14)
+            var idx = 0
+            var currentOffset = 0
+            while (c.moveToNext() && idx < n) {
+                ids[idx] = c.getInt(0)
+                val name = c.getString(1).orEmpty()
+                types[idx] = c.getInt(2).toByte()
+                counts[idx] = c.getInt(3)
+                offsets[idx] = currentOffset
+                val raw = name.toByteArray(Charsets.UTF_8)
+                out.write(raw)
+                currentOffset += raw.size
+                idx++
+            }
+            offsets[idx] = currentOffset
+            if (idx == n) {
+                CompactTagCorpus(ids, types, counts, offsets, out.toByteArray())
+            } else {
+                CompactTagCorpus(
+                    ids = ids.copyOf(idx),
+                    types = types.copyOf(idx),
+                    counts = counts.copyOf(idx),
+                    nameOffsets = offsets.copyOf(idx + 1),
+                    nameBytes = out.toByteArray()
+                )
+            }
+        }
     }
 
     suspend fun queryTags(

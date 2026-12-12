@@ -147,15 +147,37 @@ fun SearchScreen(
 
     LaunchedEffect(activeCategory, tagFilterQuery, advancedOpen) {
         if (!advancedOpen) return@LaunchedEffect
-        delay(120)
-        val hits = container.database.queryTags(
-            query = tagFilterQuery,
-            type = activeCategory,
-            onlineOnly = false,
-            sortByName = false,
-            minCount = 0,
-            limit = 36
-        )
+        delay(80)
+        val trimmed = tagFilterQuery.trim()
+        val hits = if (trimmed.isNotEmpty()) {
+            val fuzzy = container.tagSearchIndex.searchTags(
+                query = trimmed,
+                type = activeCategory,
+                minCount = 0,
+                limit = 36
+            )
+            if (fuzzy.isNotEmpty() || container.tagSearchIndex.indexedCount > 0) {
+                fuzzy
+            } else {
+                container.database.queryTags(
+                    query = trimmed,
+                    type = activeCategory,
+                    onlineOnly = false,
+                    sortByName = false,
+                    minCount = 0,
+                    limit = 36
+                )
+            }
+        } else {
+            container.database.queryTags(
+                query = "",
+                type = activeCategory,
+                onlineOnly = false,
+                sortByName = false,
+                minCount = 0,
+                limit = 36
+            )
+        }
         autocompleteTags = hits
     }
 
