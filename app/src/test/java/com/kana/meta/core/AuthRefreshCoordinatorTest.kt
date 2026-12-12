@@ -14,6 +14,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -150,15 +151,36 @@ class AuthRefreshCoordinatorTest {
     }
 
     @Test
-    fun defaultPowSolverHandlesZeroAndPositiveDifficultyCleanly() = runTest {
+    fun defaultPowSolverHandlesZeroInvalidBitmasksAndLowDifficultySolve() = runTest {
         val solver = DefaultPoWSolver()
         val zero = solver.solve("abc", 0)
         assertTrue(zero is PowSolveResult.Solved)
         assertEquals("", (zero as PowSolveResult.Solved).challenge)
         assertEquals("", zero.nonce)
 
-        val live = solver.solve("9596831d3890f3e3c1e03690f29023ca", 17)
-        assertTrue(live is PowSolveResult.RequiresImplementation)
-        assertEquals(17, (live as PowSolveResult.RequiresImplementation).difficulty)
+        val blankChallenge = solver.solve("   ", 8)
+        assertTrue(blankChallenge is PowSolveResult.RequiresImplementation)
+
+        val tooHard = solver.solve("abc", 257)
+        assertTrue(tooHard is PowSolveResult.RequiresImplementation)
+
+        assertTrue(DefaultPoWSolver.hasLeadingZeroBits(byteArrayOf(0x00, 0x00, 0x7F), 17))
+        assertFalse(DefaultPoWSolver.hasLeadingZeroBits(byteArrayOf(0x00, 0x00, 0x80.toByte()), 17))
+        assertTrue(DefaultPoWSolver.hasLeadingZeroBits(byteArrayOf(0x00, 0x00, 0x3F), 18))
+        assertFalse(DefaultPoWSolver.hasLeadingZeroBits(byteArrayOf(0x00, 0x00, 0x40), 18))
+        assertTrue(DefaultPoWSolver.hasLeadingZeroBits(byteArrayOf(0x00, 0xFF.toByte()), 8))
+        assertFalse(DefaultPoWSolver.hasLeadingZeroBits(byteArrayOf(0x01, 0x00), 8))
+        assertTrue(DefaultPoWSolver.hasLeadingZeroBits(byteArrayOf(0x01, 0xFF.toByte()), 7))
+        assertFalse(DefaultPoWSolver.hasLeadingZeroBits(byteArrayOf(0x02, 0x00), 7))
+
+        val challenge = "9596831d3890f3e3c1e03690f29023ca"
+        val solved = solver.solve(challenge, 8)
+        assertTrue(solved is PowSolveResult.Solved)
+        val ok = solved as PowSolveResult.Solved
+        assertEquals(challenge, ok.challenge)
+        assertTrue(ok.nonce.toLongOrNull() != null)
+        val hash = MessageDigest.getInstance("SHA-256")
+            .digest((ok.challenge + ok.nonce).toByteArray(Charsets.UTF_8))
+        assertTrue(DefaultPoWSolver.hasLeadingZeroBits(hash, 8))
     }
 }

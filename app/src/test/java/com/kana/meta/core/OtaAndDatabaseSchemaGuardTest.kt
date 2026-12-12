@@ -138,12 +138,15 @@ class OtaAndDatabaseSchemaGuardTest {
         val root = JSONObject(updateJsonFile.readText())
         val betaObj = root.getJSONObject("beta")
         val stableObj = root.getJSONObject("stable")
+        val betaBuild = betaObj.getInt("buildNumber")
+        val betaCode = betaObj.getInt("versionCode")
+        val betaVer = betaObj.getString("versionName")
         assertTrue(
             "beta.versionCode must exceed 100000 to avoid downgrade over 1.0.0",
-            betaObj.getInt("versionCode") > OtaUpdatePolicy.VERSION_CODE_BASE
+            betaCode >= OtaUpdatePolicy.VERSION_CODE_BASE + 12
         )
-        assertEquals(100011, betaObj.getInt("versionCode"))
-        assertEquals("1.0(11)", betaObj.getString("displayVersion"))
+        assertEquals(OtaUpdatePolicy.VERSION_CODE_BASE + betaBuild, betaCode)
+        assertEquals("$betaVer($betaBuild)", betaObj.getString("displayVersion"))
         assertEquals(100010, stableObj.getInt("versionCode"))
         assertEquals("1.0(10)", stableObj.getString("displayVersion"))
 

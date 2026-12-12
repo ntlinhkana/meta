@@ -91,30 +91,19 @@ class AuthHygieneAndContractAuditTest {
     }
 
     @Test
-    fun browserFallbackAndChallengeOverlayDoNotAbortOnPat401Subresources() {
+    fun temporaryBrowserFallbackRemovedAndChallengeOverlayDoesNotAbortOnPat401() {
         val src = resolveMainSrcDir()
-        val browserFallback = File(src, "ui/screens/auth/TemporaryBrowserLoginSheet.kt").readText()
-        val authScreens = File(src, "ui/screens/auth/AuthScreens.kt").readText()
+        val removedFallback = File(src, "ui/screens/auth/TemporaryBrowserLoginSheet.kt")
+        assertFalse("TemporaryBrowserLoginSheet.kt must be removed once PoW is active", removedFallback.exists())
 
-        assertFalse("TemporaryBrowserLoginOverlay must not fail on subresource HTTP errors", browserFallback.contains("onReceivedHttpError("))
+        val authScreens = File(src, "ui/screens/auth/AuthScreens.kt").readText()
+        assertFalse("AuthScreens must not reference TemporaryBrowserLoginOverlay", authScreens.contains("TemporaryBrowserLoginOverlay"))
+        assertFalse("AuthScreens must not keep Alternative Sign-In fallback card", authScreens.contains("Alternative Sign-In"))
+
         val cfOverlayIdx = authScreens.indexOf("fun CloudflareChallengeOverlay(")
         assertTrue(cfOverlayIdx > 0)
         val cfOverlaySnippet = authScreens.substring(cfOverlayIdx)
         assertFalse("CloudflareChallengeOverlay must not fail on subresource HTTP errors", cfOverlaySnippet.contains("onReceivedHttpError("))
-    }
-
-    @Test
-    fun temporaryBrowserLoginHandlesAgeGateSpaRedirectsAndDualCookieCapture() {
-        val src = resolveMainSrcDir()
-        val browserFallback = File(src, "ui/screens/auth/TemporaryBrowserLoginSheet.kt").readText()
-
-        assertFalse("TemporaryBrowserLoginOverlay must not override userAgentString", browserFallback.contains("userAgentString"))
-        assertTrue("TemporaryBrowserLoginOverlay must enable third-party cookies", browserFallback.contains("setAcceptThirdPartyCookies(this, true)"))
-        assertTrue("TemporaryBrowserLoginOverlay must watch access_token cookie", browserFallback.contains("LoginManager.LOGIN_COOKIE"))
-        assertFalse("TemporaryBrowserLoginOverlay must not watch legacy sessionid=", browserFallback.contains("sessionid="))
-        assertTrue("TemporaryBrowserLoginOverlay must observe SPA history updates", browserFallback.contains("doUpdateVisitedHistory("))
-        assertTrue("TemporaryBrowserLoginOverlay must verify captured session via GET /api/v2/user", browserFallback.contains("fetchCurrentUser()"))
-        assertTrue("TemporaryBrowserLoginOverlay must flush cookies across age-gate navigation", browserFallback.contains("CookieManager.getInstance().flush()"))
     }
 
     @Test

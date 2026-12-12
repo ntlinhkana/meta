@@ -83,9 +83,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
-private enum class AuthFormMode(val label: String, val powAction: String, val webPath: String) {
-    SIGN_IN("Sign In", "login", "login/"),
-    REGISTER("Create Account", "register", "register/")
+private enum class AuthFormMode(val label: String, val powAction: String) {
+    SIGN_IN("Sign In", "login"),
+    REGISTER("Create Account", "register")
 }
 
 private val SIMPLE_EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
@@ -115,7 +115,6 @@ fun LoginScreen(
     var submitting by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
     var fieldErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var showTemporaryBrowserLogin by remember { mutableStateOf(false) }
 
     suspend fun loadAuthGates(targetMode: AuthFormMode) {
         loadingGates = true
@@ -240,19 +239,6 @@ fun LoginScreen(
                 submitting = false
             }
         }
-    }
-
-    if (showTemporaryBrowserLogin) {
-        TemporaryBrowserLoginOverlay(
-            container = container,
-            initialPath = mode.webPath,
-            onSignedIn = {
-                showTemporaryBrowserLogin = false
-                onBack()
-            },
-            onDismiss = { showTemporaryBrowserLogin = false }
-        )
-        return
     }
 
     Column(
@@ -521,37 +507,6 @@ fun LoginScreen(
                                 color = fluent.onAccent
                             )
                         }
-                    }
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = fluent.surface,
-                border = BorderStroke(1.dp, fluent.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Alternative Sign-In",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = fluent.textPrimary
-                    )
-                    Text(
-                        text = "If proof-of-work verification is not yet enabled in native mode, you can sign in through nhentai.net in a temporary browser view. Meta captures your session tokens cleanly and uses native API requests afterward.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = fluent.textSecondary
-                    )
-                    OutlinedButton(
-                        onClick = { showTemporaryBrowserLogin = true },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Sign in via browser view (temporary)")
                     }
                 }
             }

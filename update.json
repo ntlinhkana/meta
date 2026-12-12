@@ -4,15 +4,15 @@
   "minSdk": 28,
   "beta": {
     "versionName": "1.0",
-    "buildNumber": 11,
-    "versionCode": 100011,
-    "displayVersion": "1.0(11)",
+    "buildNumber": 12,
+    "versionCode": 100012,
+    "displayVersion": "1.0(12)",
     "channel": "beta",
-    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/beta-1.0-11/Meta_1.0_11.apk",
+    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/beta-1.0-12/Meta_1.0_12.apk",
     "sha256": "",
     "sizeBytes": 0,
     "publishedAt": "",
-    "changelog": "Meta 1.0(11) beta — direct in-app OTA update support, monotonic versionCode above 100000, Editorial Manga Screentone UI, frame-0 shared-element zoom, and global tap-outside IME dismiss."
+    "changelog": "Meta 1.0(12) beta — 100% native Compose Login/Register with Turnstile + PoW, CommentComposerSheet, single-flight opaque token rotation, typed API error taxonomy, and bare-int comment count fix."
   },
   "stable": {
     "versionName": "1.0",

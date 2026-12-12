@@ -46,7 +46,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -190,28 +189,17 @@ fun TurnstileWidgetBox(
         }
     }
 
-    Surface(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(82.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = fluent.surface,
-        border = BorderStroke(
-            1.dp,
-            if (widgetErrorText != null) fluent.danger.copy(alpha = 0.45f) else fluent.border
-        )
+            .height(76.dp)
+            .background(fluent.surface),
+        contentAlignment = Alignment.Center
     ) {
-        Box(
+        AndroidView(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 4.dp, vertical = 3.dp)
-                .clip(RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            AndroidView(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(76.dp),
+                .fillMaxWidth()
+                .height(76.dp),
                 factory = { ctx ->
                     WebView(ctx).apply {
                         webViewRef = this
@@ -348,35 +336,40 @@ fun TurnstileWidgetBox(
             }
 
             if (widgetErrorText != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(fluent.surfaceElevated)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = fluent.surfaceElevated,
+                    border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxSize()
                 ) {
-                    Text(
-                        text = widgetErrorText!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = fluent.danger,
-                        maxLines = 2,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(
-                        onClick = {
-                            widgetErrorText = null
-                            widgetReady = false
-                            tokenObtained = false
-                            internalReloadNonce += 1
-                            onRetryRequested?.invoke()
-                        }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Retry")
+                        Text(
+                            text = widgetErrorText!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = fluent.danger,
+                            maxLines = 2,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                widgetErrorText = null
+                                widgetReady = false
+                                tokenObtained = false
+                                internalReloadNonce += 1
+                                onRetryRequested?.invoke()
+                            }
+                        ) {
+                            Text("Retry")
+                        }
                     }
                 }
             }
-        }
     }
 }
 
