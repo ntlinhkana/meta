@@ -131,7 +131,7 @@ function Ensure-CrossToolchains {
             if ($LASTEXITCODE -ne 0) { throw "make compiler aarch64 failed ($LASTEXITCODE)" }
             Copy-Item -Force (Join-Path $srcRoot 'compiler\ppca64.exe') $ppca64
             & $makeExe -C (Join-Path $srcRoot 'rtl') clean 'OS_TARGET=android' 'CPU_TARGET=aarch64' "FPC=$ppca64"
-            & $makeExe -C (Join-Path $srcRoot 'rtl') all 'OS_TARGET=android' 'CPU_TARGET=aarch64' "FPC=$ppca64" 'BINUTILSPREFIX=aarch64-linux-android-' "CROSSBINDIR=$BinutilsDir" "OPT=-O2 -Cg -FD$BinutilsDir -Fl$NdkSysrootLib\aarch64-linux-android\26"
+            & $makeExe -C (Join-Path $srcRoot 'rtl') all 'OS_TARGET=android' 'CPU_TARGET=aarch64' "FPC=$ppca64" 'BINUTILSPREFIX=aarch64-linux-android-' "CROSSBINDIR=$BinutilsDir" "OPT=-n -O2 -Cg -FD$BinutilsDir -Fl$NdkSysrootLib\aarch64-linux-android\26"
             if ($LASTEXITCODE -ne 0) { throw "make rtl aarch64-android failed ($LASTEXITCODE)" }
             Copy-Item -Force (Join-Path $srcRoot 'rtl\units\aarch64-android\*') (Join-Path $InstallDir 'units\aarch64-android\rtl\')
         }
@@ -141,7 +141,7 @@ function Ensure-CrossToolchains {
             if ($LASTEXITCODE -ne 0) { throw "make compiler arm failed ($LASTEXITCODE)" }
             Copy-Item -Force (Join-Path $srcRoot 'compiler\ppcarm.exe') $ppcarm
             & $makeExe -C (Join-Path $srcRoot 'rtl') clean 'OS_TARGET=android' 'CPU_TARGET=arm' "FPC=$ppcarm"
-            & $makeExe -C (Join-Path $srcRoot 'rtl') all 'OS_TARGET=android' 'CPU_TARGET=arm' "FPC=$ppcarm" 'BINUTILSPREFIX=arm-linux-androideabi-' "CROSSBINDIR=$BinutilsDir" "OPT=-O2 -Cg -CpARMv7A -CfVFPV3_D16 -FD$BinutilsDir -Fl$NdkSysrootLib\arm-linux-androideabi\26"
+            & $makeExe -C (Join-Path $srcRoot 'rtl') all 'OS_TARGET=android' 'CPU_TARGET=arm' "FPC=$ppcarm" 'BINUTILSPREFIX=arm-linux-androideabi-' "CROSSBINDIR=$BinutilsDir" "OPT=-n -O2 -Cg -CpARMv7A -CfVFPV3_D16 -FD$BinutilsDir -Fl$NdkSysrootLib\arm-linux-androideabi\26"
             if ($LASTEXITCODE -ne 0) { throw "make rtl arm-android failed ($LASTEXITCODE)" }
             Copy-Item -Force (Join-Path $srcRoot 'rtl\units\arm-android\*') (Join-Path $InstallDir 'units\arm-android\rtl\')
         }

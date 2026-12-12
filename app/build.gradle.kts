@@ -169,10 +169,83 @@ composeCompiler {
     includeSourceInformation.set(false)
 }
 
+val skipPascalNative: Boolean =
+    providers.gradleProperty("skipPascalNative").orNull?.equals("true", ignoreCase = true) == true
+
+val buildPascalNativeLib = tasks.register("buildPascalNativeLib") {
+    group = "build"
+    description = "Compiles dual-ABI Free Pascal native libraries when FPC and Android NDK are available."
+    inputs.files(
+        fileTree(rootProject.file("native/pascal/src")),
+        fileTree(rootProject.file("native/pascal/tests")),
+        fileTree(rootProject.file("native/pascal/tools")),
+        rootProject.file("native/pascal/build_android_native.ps1"),
+        rootProject.file("native/pascal/build_android_native.sh")
+    )
+    outputs.files(
+        file("src/main/jniLibs/arm64-v8a/libmeta_pascal.so"),
+        file("src/main/jniLibs/armeabi-v7a/libmeta_pascal.so")
+    )
+    onlyIf { !skipPascalNative }
+    doLast {
+        val osName = System.getProperty("os.name").orEmpty().lowercase()
+        val isWindows = osName.contains("win")
+        val hasNdk = sequenceOf(
+            System.getenv("ANDROID_NDK_HOME"),
+            System.getenv("ANDROID_NDK_ROOT"),
+            System.getenv("NDK_HOME")
+        ).filterNotNull().any { File(it).isDirectory } || run {
+            val sdkRoot = if (isWindows) {
+                System.getenv("LOCALAPPDATA")?.let { File(it, "Android/Sdk/ndk") }
+            } else {
+                (System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT"))?.let { File(it, "ndk") }
+            }
+            sdkRoot?.listFiles()?.any { it.isDirectory } == true
+        }
+        val hasFpc = if (isWindows) {
+            val envFpc = System.getenv("META_FPC_BIN")?.let { File(it, "fpc.exe") }
+            (envFpc != null && envFpc.isFile) || File("C:\\lazarus\\fpc\\3.2.2\\bin\\x86_64-win64\\fpc.exe").isFile
+        } else {
+            runCatching {
+                ProcessBuilder("sh", "-c", "command -v fpc >/dev/null 2>&1").start().waitFor() == 0
+            }.getOrDefault(false)
+        }
+        if (!hasFpc || !hasNdk) {
+            logger.lifecycle("[buildPascalNativeLib] FPC or Android NDK not found; skipping native build (Kotlin JVM fallback active).")
+            return@doLast
+        }
+        val cmd = if (isWindows) {
+            listOf(
+                "powershell",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                rootProject.file("native/pascal/build_android_native.ps1").absolutePath
+            )
+        } else {
+            listOf(
+                "bash",
+                rootProject.file("native/pascal/build_android_native.sh").absolutePath
+            )
+        }
+        val proc = ProcessBuilder(cmd)
+            .directory(rootProject.projectDir)
+            .inheritIO()
+            .start()
+        val exitCode = proc.waitFor()
+        if (exitCode != 0) {
+            throw GradleException("buildPascalNativeLib failed with exit code $exitCode")
+        }
+    }
+}
+
 androidComponents {
     var apkFolder = layout.buildDirectory.dir("outputs/apk").get()
     var deleteFolder = tasks.register<Delete>("deleteReleaseAPKs") {
         delete(apkFolder.dir("release"))
+    }
+    tasks.named("preBuild") {
+        dependsOn(buildPascalNativeLib)
     }
     tasks.named("assemble") {
         dependsOn(deleteFolder)

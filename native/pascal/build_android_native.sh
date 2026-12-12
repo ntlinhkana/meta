@@ -233,7 +233,7 @@ PYEOF
     make -C "${SRC_ROOT}/rtl" clean OS_TARGET=android CPU_TARGET=aarch64 FPC="${PPCA64}" || true
     make -C "${SRC_ROOT}/rtl" all OS_TARGET=android CPU_TARGET=aarch64 FPC="${PPCA64}" \
       BINUTILSPREFIX=aarch64-linux-android- CROSSBINDIR="${BINUTILS_DIR}" \
-      OPT="-O2 -Cg -FD${BINUTILS_DIR} -Fl${NDK_SYSROOT_LIB}/aarch64-linux-android/26"
+      OPT="-n -O2 -Cg -FD${BINUTILS_DIR} -Fl${NDK_SYSROOT_LIB}/aarch64-linux-android/26"
     cp -f "${SRC_ROOT}/rtl/units/aarch64-android/"* "${INSTALL_DIR}/units/aarch64-android/rtl/"
   fi
 
@@ -245,7 +245,7 @@ PYEOF
     make -C "${SRC_ROOT}/rtl" clean OS_TARGET=android CPU_TARGET=arm FPC="${PPCARM}" || true
     make -C "${SRC_ROOT}/rtl" all OS_TARGET=android CPU_TARGET=arm FPC="${PPCARM}" \
       BINUTILSPREFIX=arm-linux-androideabi- CROSSBINDIR="${BINUTILS_DIR}" \
-      OPT="-O2 -Cg -CpARMv7A -CfVFPV3_D16 -FD${BINUTILS_DIR} -Fl${NDK_SYSROOT_LIB}/arm-linux-androideabi/26"
+      OPT="-n -O2 -Cg -CpARMv7A -CfVFPV3_D16 -FD${BINUTILS_DIR} -Fl${NDK_SYSROOT_LIB}/arm-linux-androideabi/26"
     cp -f "${SRC_ROOT}/rtl/units/arm-android/"* "${INSTALL_DIR}/units/arm-android/rtl/"
   fi
 fi

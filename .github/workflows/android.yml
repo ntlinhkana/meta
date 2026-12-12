@@ -27,11 +27,33 @@ jobs:
                     distribution: 'temurin'
                     cache: gradle
 
+            -   name: Install Free Pascal compiler
+                run: |
+                    sudo apt-get update
+                    sudo apt-get install -y --no-install-recommends fp-compiler fp-units-rtl fp-units-base make curl python3
+
+            -   name: Ensure Android NDK r27c
+                run: |
+                    NDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk/27.2.12479018"
+                    if [ ! -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/ld.lld" ]; then
+                        yes | "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
+                    fi
+                    echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+
+            -   name: Cache FPC 3.2.2 dual-ABI Android toolchain
+                uses: actions/cache@v4
+                with:
+                    path: native/pascal/toolchain/install
+                    key: fpc-3.2.2-android-dualabi-ndk27-v1-${{ runner.os }}
+
+            -   name: Build & test Free Pascal dual-ABI native core
+                run: bash native/pascal/build_android_native.sh
+
             -   name: Grant execute permission for gradlew
                 run: chmod +x gradlew
 
             -   name: Run unit tests
-                run: ./gradlew testPost28DebugUnitTest
+                run: ./gradlew testPost28DebugUnitTest -PskipPascalNative=true
 
             -   name: Upload test report
                 if: always()
@@ -42,10 +64,10 @@ jobs:
                     retention-days: 30
 
             -   name: Assemble Debug with Gradle
-                run: ./gradlew assembleDebug
+                run: ./gradlew assembleDebug -PskipPascalNative=true
 
             -   name: Bundle Debug with Gradle
-                run: ./gradlew bundleDebug
+                run: ./gradlew bundleDebug -PskipPascalNative=true
 
             -   name: Upload Artifact
                 uses: actions/upload-artifact@v7
@@ -59,7 +81,7 @@ jobs:
             # the trend visible on every PR instead of only when someone runs lint by hand.
             -   name: Lint
                 if: always()
-                run: ./gradlew lintPost28Debug
+                run: ./gradlew lintPost28Debug -PskipPascalNative=true
 
             -   name: Upload lint report
                 if: always()

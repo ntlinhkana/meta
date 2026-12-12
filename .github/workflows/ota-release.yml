@@ -196,6 +196,32 @@ jobs:
           distribution: 'temurin'
           cache: gradle
 
+      - name: Install Free Pascal compiler
+        if: steps.secrets_check.outputs.ready == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fp-compiler fp-units-rtl fp-units-base make curl python3
+
+      - name: Ensure Android NDK r27c
+        if: steps.secrets_check.outputs.ready == 'true'
+        run: |
+          NDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk/27.2.12479018"
+          if [ ! -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/ld.lld" ]; then
+            yes | "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
+          fi
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+
+      - name: Cache FPC 3.2.2 dual-ABI Android toolchain
+        if: steps.secrets_check.outputs.ready == 'true'
+        uses: actions/cache@v4
+        with:
+          path: native/pascal/toolchain/install
+          key: fpc-3.2.2-android-dualabi-ndk27-v1-${{ runner.os }}
+
+      - name: Build & test Free Pascal dual-ABI native core
+        if: steps.secrets_check.outputs.ready == 'true'
+        run: bash native/pascal/build_android_native.sh
+
       - name: Decode release keystore
         if: steps.secrets_check.outputs.ready == 'true'
         env:
@@ -220,6 +246,7 @@ jobs:
             -PmetaVersionName="$VNAME" \
             -PmetaBuildNumber="$BNUM" \
             -PmetaVersionCode="$VCODE" \
+            -PskipPascalNative=true \
             --no-daemon
 
       - name: Verify APK signature and checksum
@@ -236,6 +263,15 @@ jobs:
             exit 1
           fi
           "$APKSIGNER" verify --verbose "$APK_PATH"
+          python3 - "$APK_PATH" <<'PYEOF'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              libs = {i.filename: i for i in z.infolist() if 'libmeta_pascal.so' in i.filename}
+              for req in ('lib/arm64-v8a/libmeta_pascal.so', 'lib/armeabi-v7a/libmeta_pascal.so'):
+                  assert req in libs, f'Missing {req} in APK'
+                  assert libs[req].compress_type == 0, f'{req} must be stored uncompressed'
+              print('Verified dual-ABI uncompressed libmeta_pascal.so in APK:', sorted(libs.keys()))
+          PYEOF
           SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
           SIZE_BYTES="$(stat -c%s "$APK_PATH")"
           echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"

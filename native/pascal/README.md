@@ -8,9 +8,12 @@ Lightweight, zero-bloat Free Pascal (`FPC 3.2.2`) native core compiled via JNI i
 ## Directory Layout
 
 - `src/jni_minimal.pas` — Zero-dependency NDK `<jni.h>` vtable bindings (233 pointer slots, pointer-width agnostic across 64-bit & 32-bit ABIs).
+- `src/meta_sha256.pas` — Allocation-free FIPS 180-4 SHA-256 kernel verified against official NIST test vectors.
+- `src/meta_pow.pas` — Leading-zero-bit verifier, ASCII formatter, and owner-maintained native PoW chunk bridge (delegates cleanly to `DefaultPoWSolver` when unimplemented).
+- `src/meta_fuzzy_tags.pas` — Flat-RAM fuzzy tag search index (~86,411 tags loaded in 1 JNI call, 26-bit prefilter mask + exact/prefix/word-boundary/substring/acronym/1-edit typo scorer + stack-allocated top-K min-heap).
 - `src/meta_pascal.lpr` — Shared library entry point exporting `JNI_OnLoad` and `Java_com_kana_meta_data_nativebridge_PascalEngine_*`.
 - `tools/ndk_binutils_shim.lpr` — Minimal Windows NDK r27+ Clang/LLD binutils adapter (keeps `C:\lazarus` completely untouched).
-- `tests/test_meta_core.lpr` — Host-native unit test & benchmark executable.
+- `tests/test_meta_core.lpr` — Host-native unit test & 86,411-tag benchmark executable.
 - `build_android_native.ps1` — Reproducible Windows build script (local Lazarus/FPC 3.2.2 + Android NDK r27+).
 - `build_android_native.sh` — Reproducible Linux build script (used by GitHub Actions CI).
 
