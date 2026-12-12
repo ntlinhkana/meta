@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Mechanically verify jni_minimal.pas against Android NDK <jni.h> and audit compiled Android ELF binaries."""
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+
+
+SLOT_CONST_TO_JNI_NAME = {
+    "JNI_SLOT_GET_VERSION": ("GetVersion", 1),
+    "JNI_SLOT_NEW_STRING_UTF": ("NewStringUTF", 2),
+    "JNI_SLOT_GET_ARRAY_LENGTH": ("GetArrayLength", 2),
+    "JNI_SLOT_NEW_BYTE_ARRAY": ("NewByteArray", 2),
+    "JNI_SLOT_NEW_INT_ARRAY": ("NewIntArray", 2),
+    "JNI_SLOT_GET_BYTE_ARRAY_REGION": ("GetByteArrayRegion", 5),
+    "JNI_SLOT_GET_INT_ARRAY_REGION": ("GetIntArrayRegion", 5),
+    "JNI_SLOT_SET_BYTE_ARRAY_REGION": ("SetByteArrayRegion", 5),
+    "JNI_SLOT_SET_INT_ARRAY_REGION": ("SetIntArrayRegion", 5),
+}
+
+REQUIRED_EXPORTS = (
+    "JNI_OnLoad",
+    "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetEngineInfo",
+    "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSha256",
+    "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSolvePowChunk",
+    "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLoadTagIndex",
+    "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeClearTagIndex",
+    "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetTagIndexCount",
+    "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchTags",
+)
+
+FORBIDDEN_ARM64_SYSCALLS = {
+    163: "__NR_getrlimit (banned by Android API 26+ seccomp; triggers SIGSYS)",
+    164: "__NR_setrlimit (banned by Android API 26+ seccomp; triggers SIGSYS)",
+}
+
+
+def parse_ndk_jni_h(jni_h_path: str):
+    with open(jni_h_path, "r", encoding="utf-8") as f:
+        text = f.read()
+    m = re.search(r"struct\s+JNINativeInterface\s*\{(.*?)\};", text, re.S)
+    if not m:
+        raise RuntimeError(f"struct JNINativeInterface not found in {jni_h_path}")
+    body = re.sub(r"/\*.*?\*/", "", m.group(1), flags=re.S)
+    body = re.sub(r"//.*", "", body)
+    entries = [e.strip() for e in body.split(";") if e.strip()]
+    slots = {}
+    for idx, entry in enumerate(entries):
+        fm = re.search(r"\(\s*\*\s*(\w+)\s*\)\s*\((.*)\)", entry, re.S)
+        if fm:
+            name = fm.group(1)
+            params_raw = " ".join(fm.group(2).split())
+            param_count = 0 if (not params_raw or params_raw == "void") else len(params_raw.split(","))
+            slots[name] = (idx, param_count, " ".join(entry.split()))
+        else:
+            tokens = re.findall(r"\w+", entry)
+            slots[tokens[-1]] = (idx, 0, " ".join(entry.split()))
+    return len(entries), slots
+
+
+def verify_pascal_jni_header(jni_h_path: str, jni_pas_path: str):
+    total_slots, ndk_slots = parse_ndk_jni_h(jni_h_path)
+    with open(jni_pas_path, "r", encoding="utf-8") as f:
+        pas_text = f.read()
+
+    arr_m = re.search(r"TJNINativeInterface\s*=\s*array\s*\[\s*0\s*\.\.\s*(\d+)\s*\]\s*of\s+Pointer", pas_text)
+    if not arr_m:
+        raise RuntimeError(f"TJNINativeInterface array declaration missing in {jni_pas_path}")
+    pas_total = int(arr_m.group(1)) + 1
+    if pas_total != total_slots:
+        raise RuntimeError(
+            f"JNINativeInterface size mismatch: jni_minimal.pas has {pas_total} slots, NDK jni.h has {total_slots}"
+        )
+
+    for const_name, (jni_name, expected_params) in SLOT_CONST_TO_JNI_NAME.items():
+        cm = re.search(rf"\b{const_name}\s*=\s*(\d+)\s*;", pas_text)
+        if not cm:
+            raise RuntimeError(f"Constant {const_name} not found in {jni_pas_path}")
+        pas_idx = int(cm.group(1))
+        if jni_name not in ndk_slots:
+            raise RuntimeError(f"JNI function {jni_name} not found in NDK {jni_h_path}")
+        ndk_idx, ndk_params, sig = ndk_slots[jni_name]
+        if pas_idx != ndk_idx:
+            raise RuntimeError(
+                f"VTABLE SLOT MISMATCH for {jni_name} ({const_name}): "
+                f"jni_minimal.pas={pas_idx} vs NDK jni.h={ndk_idx} ({sig})"
+            )
+        if expected_params != ndk_params:
+            raise RuntimeError(
+                f"PARAMETER COUNT MISMATCH for {jni_name}: expected={expected_params}, NDK={ndk_params} ({sig})"
+            )
+
+    print(
+        f"[OK] JNI vtable verified against NDK jni.h: {len(SLOT_CONST_TO_JNI_NAME)}/{len(SLOT_CONST_TO_JNI_NAME)} "
+        f"slots exact across {total_slots}-slot JNINativeInterface"
+    )
+
+
+def audit_android_elf(readobj: str, objdump: str, so_path: str, abi: str, min_align: int):
+    if not os.path.isfile(so_path):
+        raise RuntimeError(f"Missing shared library: {so_path}")
+
+    ph = subprocess.check_output([readobj, "--program-headers", so_path], text=True)
+    aligns = [int(m.group(1)) for m in re.finditer(r"Type:\s+PT_LOAD[\s\S]*?Alignment:\s+(\d+)", ph)]
+    if not aligns:
+        raise RuntimeError(f"{abi}: no PT_LOAD segments in {so_path}")
+    for a in aligns:
+        if a < min_align:
+            raise RuntimeError(f"{abi}: PT_LOAD alignment {a} < required {min_align}")
+
+    syms = subprocess.check_output([readobj, "--dyn-syms", so_path], text=True)
+    for req in REQUIRED_EXPORTS:
+        if req not in syms:
+            raise RuntimeError(f"{abi}: missing required exported symbol {req}")
+
+    needed = subprocess.check_output([readobj, "--needed-libs", so_path], text=True)
+    if "libpthread.so" in needed:
+        raise RuntimeError(f"{abi}: forbidden DT_NEEDED libpthread.so in {so_path}")
+
+    dyn = subprocess.check_output([readobj, "--dynamic-table", so_path], text=True)
+    if "TEXTREL" in dyn:
+        raise RuntimeError(f"{abi}: forbidden TEXTREL relocation in {so_path}")
+
+    disasm = subprocess.check_output([objdump, "-d", so_path], text=True)
+    if abi == "arm64-v8a":
+        for nr, reason in FORBIDDEN_ARM64_SYSCALLS.items():
+            pat = re.compile(rf"mov\s+x0,\s*#0x{nr:x}\b.*\n\s*[0-9a-f]+:\s+[0-9a-f]+\s+bl\b", re.I)
+            if pat.search(disasm):
+                raise RuntimeError(f"{abi}: forbidden Android seccomp syscall #{nr} detected: {reason}")
+        if re.search(r"mov\s+x0,\s*#0x86\b", disasm, re.I):
+            raise RuntimeError(f"{abi}: raw SYS_rt_sigaction (134) detected; must not bypass Android libsigchain")
+    elif abi == "armeabi-v7a":
+        if re.search(r"mov\s+r0,\s*#191\b", disasm, re.I):
+            raise RuntimeError(f"{abi}: raw SYS_ugetrlimit (191) detected; must not call legacy getrlimit on Android")
+        if re.search(r"mov\s+r0,\s*#174\b", disasm, re.I):
+            raise RuntimeError(f"{abi}: raw SYS_rt_sigaction (174) detected; must not bypass Android libsigchain")
+
+    if "pthread_key_create" in syms:
+        raise RuntimeError(f"{abi}: cthreads/pthread_key_create linked into JNI library; keep JNI exports foreign-thread-safe without FPC TLS")
+
+    size_kb = os.path.getsize(so_path) / 1024.0
+    print(
+        f"[OK] {abi}: {so_path} ({size_kb:.1f} KB, PT_LOADs={len(aligns)}, minAlign>={min_align}, "
+        f"symbols={len(REQUIRED_EXPORTS)}, zero TEXTREL, zero banned seccomp syscalls, zero FPC TLS)"
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--jni-h", required=True, help="Path to Android NDK <jni.h>")
+    parser.add_argument("--jni-pas", required=True, help="Path to native/pascal/src/jni_minimal.pas")
+    parser.add_argument("--readobj", help="Path to llvm-readobj")
+    parser.add_argument("--objdump", help="Path to llvm-objdump")
+    parser.add_argument("--so", action="append", default=[], help="Audit spec: abi:min_align:path")
+    args = parser.parse_args()
+
+    verify_pascal_jni_header(args.jni_h, args.jni_pas)
+    for spec in args.so:
+        abi, min_align_s, so_path = spec.split(":", 2)
+        if not args.readobj or not args.objdump:
+            raise RuntimeError("--readobj and --objdump are required when using --so")
+        audit_android_elf(args.readobj, args.objdump, so_path, abi, int(min_align_s))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)

@@ -18,7 +18,13 @@ object PascalEngine {
         var errorMessage: String? = null
         try {
             System.loadLibrary("meta_pascal")
-            loaded = true
+            val info = nativeGetEngineInfo()
+            loaded = info.isNotBlank()
+            if (!loaded) {
+                errorMessage = "Empty native engine info"
+            }
+        } catch (e: UnsatisfiedLinkError) {
+            errorMessage = e.message ?: "UnsatisfiedLinkError"
         } catch (t: Throwable) {
             errorMessage = t.message ?: t::class.java.simpleName
         }
@@ -30,21 +36,40 @@ object PascalEngine {
         if (!isAvailable) {
             return "Fallback: Kotlin JVM"
         }
-        return runCatching { nativeGetEngineInfo() }.getOrElse { "Fallback: Kotlin JVM" }
+        return try {
+            nativeGetEngineInfo().ifBlank { "Fallback: Kotlin JVM" }
+        } catch (_: UnsatisfiedLinkError) {
+            "Fallback: Kotlin JVM"
+        } catch (_: Throwable) {
+            "Fallback: Kotlin JVM"
+        }
     }
 
     fun diagnosticSummary(): String {
         if (!isAvailable) {
             return "Fallback: Kotlin JVM"
         }
-        return runCatching { "Active: ${nativeGetEngineInfo()}" }.getOrElse { "Fallback: Kotlin JVM" }
+        return try {
+            val info = nativeGetEngineInfo()
+            if (info.isBlank()) "Fallback: Kotlin JVM" else "Active: $info"
+        } catch (_: UnsatisfiedLinkError) {
+            "Fallback: Kotlin JVM"
+        } catch (_: Throwable) {
+            "Fallback: Kotlin JVM"
+        }
     }
 
     fun sha256(input: ByteArray): ByteArray? {
         if (!isAvailable) {
             return null
         }
-        return runCatching { nativeSha256(input) }.getOrNull()
+        return try {
+            nativeSha256(input)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     fun solvePowChunk(
@@ -56,9 +81,13 @@ object PascalEngine {
         if (!isAvailable) {
             return POW_NOT_IMPLEMENTED
         }
-        return runCatching {
+        return try {
             nativeSolvePowChunk(challengeUtf8, difficulty, startNonce, maxIterations)
-        }.getOrElse { POW_NOT_IMPLEMENTED }
+        } catch (_: UnsatisfiedLinkError) {
+            POW_NOT_IMPLEMENTED
+        } catch (_: Throwable) {
+            POW_NOT_IMPLEMENTED
+        }
     }
 
     fun loadTagIndex(
@@ -72,9 +101,13 @@ object PascalEngine {
             return 0
         }
         return indexLock.write {
-            runCatching {
+            try {
                 nativeLoadTagIndex(ids, types, counts, nameOffsets, nameBytes)
-            }.getOrDefault(0)
+            } catch (_: UnsatisfiedLinkError) {
+                0
+            } catch (_: Throwable) {
+                0
+            }
         }
     }
 
@@ -83,7 +116,11 @@ object PascalEngine {
             return
         }
         indexLock.write {
-            runCatching { nativeClearTagIndex() }
+            try {
+                nativeClearTagIndex()
+            } catch (_: UnsatisfiedLinkError) {
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -92,7 +129,13 @@ object PascalEngine {
             return 0
         }
         return indexLock.read {
-            runCatching { nativeGetTagIndexCount() }.getOrDefault(0)
+            try {
+                nativeGetTagIndexCount()
+            } catch (_: UnsatisfiedLinkError) {
+                0
+            } catch (_: Throwable) {
+                0
+            }
         }
     }
 
@@ -106,9 +149,13 @@ object PascalEngine {
             return IntArray(0)
         }
         return indexLock.read {
-            runCatching {
+            try {
                 nativeSearchTags(queryUtf8, typeFilter, minCount, limit)
-            }.getOrElse { IntArray(0) }
+            } catch (_: UnsatisfiedLinkError) {
+                IntArray(0)
+            } catch (_: Throwable) {
+                IntArray(0)
+            }
         }
     }
 

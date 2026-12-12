@@ -5,11 +5,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 SRC_DIR="${SCRIPT_DIR}/src"
 TESTS_DIR="${SCRIPT_DIR}/tests"
+TOOLS_DIR="${SCRIPT_DIR}/tools"
 BUILD_DIR="${SCRIPT_DIR}/build"
 TOOLCHAIN_DIR="${SCRIPT_DIR}/toolchain"
 BINUTILS_DIR="${TOOLCHAIN_DIR}/binutils"
 INSTALL_DIR="${TOOLCHAIN_DIR}/install"
 JNILIBS_ROOT="${REPO_ROOT}/app/src/main/jniLibs"
+RTL_PATCH_STAMP="${INSTALL_DIR}/android_seccomp_v2.stamp"
 
 resolve_ndk() {
   for cand in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}" "${NDK_HOME:-}"; do
@@ -35,7 +37,9 @@ NDK_ROOT="$(resolve_ndk)"
 NDK_PREBUILT="${NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64"
 NDK_BIN="${NDK_PREBUILT}/bin"
 NDK_SYSROOT_LIB="${NDK_PREBUILT}/sysroot/usr/lib"
+NDK_JNI_H="${NDK_PREBUILT}/sysroot/usr/include/jni.h"
 READOBJ="${NDK_BIN}/llvm-readobj"
+OBJDUMP="${NDK_BIN}/llvm-objdump"
 
 if ! command -v fpc >/dev/null 2>&1; then
   echo "Host Free Pascal compiler (fpc) not found on PATH." >&2
@@ -202,7 +206,7 @@ PPCARM="${INSTALL_DIR}/bin/ppcrossarm"
 ARM64_RTL="${INSTALL_DIR}/units/aarch64-android/rtl/system.ppu"
 ARM32_RTL="${INSTALL_DIR}/units/arm-android/rtl/system.ppu"
 
-if [[ ! -x "${PPCA64}" || ! -x "${PPCARM}" || ! -f "${ARM64_RTL}" || ! -f "${ARM32_RTL}" ]]; then
+if [[ ! -f "${RTL_PATCH_STAMP}" || ! -x "${PPCA64}" || ! -x "${PPCARM}" || ! -f "${ARM64_RTL}" || ! -f "${ARM32_RTL}" ]]; then
   SRC_ROOT="${TOOLCHAIN_DIR}/source-release_3_2_2"
   if [[ ! -f "${SRC_ROOT}/compiler/pp.pas" ]]; then
     mkdir -p "${TOOLCHAIN_DIR}"
@@ -212,24 +216,20 @@ if [[ ! -x "${PPCA64}" || ! -x "${PPCARM}" || ! -f "${ARM64_RTL}" || ! -f "${ARM
     tar -xzf "${TAR_PATH}" -C "${TOOLCHAIN_DIR}"
   fi
 
-  python3 - "${SRC_ROOT}/compiler/arm/agarmgas.pas" <<'PYEOF'
-import sys, pathlib
-p = pathlib.Path(sys.argv[1])
-txt = p.read_text(encoding='utf-8')
-old = 'if GenerateThumb2Code then'
-new = 'if GenerateThumb2Code or (target_info.system = system_arm_android) then'
-if old in txt and new not in txt:
-    p.write_text(txt.replace(old, new, 1), encoding='utf-8')
-PYEOF
+  python3 "${TOOLS_DIR}/patch_fpc_android_rtl.py" "${SRC_ROOT}"
 
   mkdir -p "${INSTALL_DIR}/bin" "${INSTALL_DIR}/units/aarch64-android/rtl" "${INSTALL_DIR}/units/arm-android/rtl"
   export PATH="${BINUTILS_DIR}:${PATH}"
 
-  if [[ ! -x "${PPCA64}" || ! -f "${ARM64_RTL}" ]]; then
-    echo "Bootstrapping FPC 3.2.2 aarch64-android cross-compiler & RTL..."
+  if [[ ! -x "${PPCA64}" ]]; then
+    echo "Bootstrapping FPC 3.2.2 aarch64-android cross-compiler..."
     make -C "${SRC_ROOT}/compiler" aarch64 FPC="${HOST_PPC}" OPT="-O2"
     cp -f "${SRC_ROOT}/compiler/ppca64" "${PPCA64}"
     chmod +x "${PPCA64}"
+  fi
+
+  if [[ ! -f "${RTL_PATCH_STAMP}" || ! -f "${ARM64_RTL}" ]]; then
+    echo "Building seccomp-safe FPC 3.2.2 aarch64-android RTL..."
     make -C "${SRC_ROOT}/rtl" clean OS_TARGET=android CPU_TARGET=aarch64 FPC="${PPCA64}" || true
     make -C "${SRC_ROOT}/rtl" all OS_TARGET=android CPU_TARGET=aarch64 FPC="${PPCA64}" \
       BINUTILSPREFIX=aarch64-linux-android- CROSSBINDIR="${BINUTILS_DIR}" \
@@ -237,17 +237,23 @@ PYEOF
     cp -f "${SRC_ROOT}/rtl/units/aarch64-android/"* "${INSTALL_DIR}/units/aarch64-android/rtl/"
   fi
 
-  if [[ ! -x "${PPCARM}" || ! -f "${ARM32_RTL}" ]]; then
-    echo "Bootstrapping FPC 3.2.2 arm-android cross-compiler & RTL..."
+  if [[ ! -x "${PPCARM}" ]]; then
+    echo "Bootstrapping FPC 3.2.2 arm-android cross-compiler..."
     make -C "${SRC_ROOT}/compiler" arm FPC="${HOST_PPC}" OPT="-O2"
     cp -f "${SRC_ROOT}/compiler/ppcarm" "${PPCARM}"
     chmod +x "${PPCARM}"
+  fi
+
+  if [[ ! -f "${RTL_PATCH_STAMP}" || ! -f "${ARM32_RTL}" ]]; then
+    echo "Building seccomp-safe FPC 3.2.2 arm-android RTL..."
     make -C "${SRC_ROOT}/rtl" clean OS_TARGET=android CPU_TARGET=arm FPC="${PPCARM}" || true
     make -C "${SRC_ROOT}/rtl" all OS_TARGET=android CPU_TARGET=arm FPC="${PPCARM}" \
       BINUTILSPREFIX=arm-linux-androideabi- CROSSBINDIR="${BINUTILS_DIR}" \
       OPT="-n -O2 -Cg -CpARMv7A -CfVFPV3_D16 -FD${BINUTILS_DIR} -Fl${NDK_SYSROOT_LIB}/arm-linux-androideabi/26"
     cp -f "${SRC_ROOT}/rtl/units/arm-android/"* "${INSTALL_DIR}/units/arm-android/rtl/"
   fi
+
+  printf 'v2-seccomp-libsigchain-mte-safe' > "${RTL_PATCH_STAMP}"
 fi
 
 echo "=== Compiling & running host Pascal tests ==="
@@ -283,38 +289,12 @@ ARM32_SO="${JNILIBS_ROOT}/armeabi-v7a/libmeta_pascal.so"
   -o"${ARM32_SO}" \
   "${SRC_DIR}/meta_pascal.lpr"
 
-verify_so() {
-  local so_path="$1"
-  local abi="$2"
-  local min_align="$3"
-  python3 - "${READOBJ}" "${so_path}" "${abi}" "${min_align}" <<'PYEOF'
-import re, subprocess, sys
-readobj, so_path, abi, min_align = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
-ph = subprocess.check_output([readobj, '--program-headers', so_path], text=True)
-aligns = [int(m.group(1)) for m in re.finditer(r'Type:\s+PT_LOAD[\s\S]*?Alignment:\s+(\d+)', ph)]
-assert aligns, f'{abi}: no PT_LOAD segments'
-for a in aligns:
-    assert a >= min_align, f'{abi}: PT_LOAD alignment {a} < {min_align}'
-syms = subprocess.check_output([readobj, '--dyn-syms', so_path], text=True)
-for req in (
-    'JNI_OnLoad',
-    'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetEngineInfo',
-    'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSha256',
-    'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSolvePowChunk',
-    'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLoadTagIndex',
-    'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeClearTagIndex',
-    'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetTagIndexCount',
-    'Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchTags',
-):
-    assert req in syms, f'{abi}: missing symbol {req}'
-needed = subprocess.check_output([readobj, '--needed-libs', so_path], text=True)
-assert 'libpthread.so' not in needed, f'{abi}: invalid DT_NEEDED libpthread.so'
-dyn = subprocess.check_output([readobj, '--dynamic-table', so_path], text=True)
-assert 'TEXTREL' not in dyn, f'{abi}: forbidden TEXTREL found'
-print(f'[OK] {abi}: {so_path} (PT_LOADs={len(aligns)}, minAlign>={min_align}, symbols verified)')
-PYEOF
-}
-
-verify_so "${ARM64_SO}" "arm64-v8a" 16384
-verify_so "${ARM32_SO}" "armeabi-v7a" 4096
+echo "=== Verifying NDK jni.h vtable & Android ELF seccomp/alignment invariants ==="
+python3 "${TESTS_DIR}/verify_jni_vtable.py" \
+  --jni-h "${NDK_JNI_H}" \
+  --jni-pas "${SRC_DIR}/jni_minimal.pas" \
+  --readobj "${READOBJ}" \
+  --objdump "${OBJDUMP}" \
+  --so "arm64-v8a:16384:${ARM64_SO}" \
+  --so "armeabi-v7a:4096:${ARM32_SO}"
 echo "=== Dual-ABI Pascal native build completed successfully ==="

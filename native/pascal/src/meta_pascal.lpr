@@ -3,9 +3,6 @@ library meta_pascal;
 {$mode objfpc}{$H+}
 
 uses
-{$ifdef ANDROID}
-  cthreads,
-{$endif}
   jni_minimal,
   meta_sha256,
   meta_pow,
@@ -114,11 +111,11 @@ function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLoadTagIndex(
 ): jint; cdecl;
 var
   TagCount, BytesLen: jsize;
-  BufIds, BufCounts, BufOffsets: array of LongInt;
-  BufTypes, BufNameBytes: array of Byte;
-  NamePtr: PByte;
+  DstIds, DstCounts, DstOffsets: PLongInt;
+  DstTypes, DstNameBytes: PByte;
 begin
-  if (Env = nil) or (Obj = nil) or (Ids = nil) or (Types = nil) or (Counts = nil) or (NameOffsets = nil) or (NameBytes = nil) then
+  if (Env = nil) or (Obj = nil) or (Ids = nil) or (Types = nil) or
+     (Counts = nil) or (NameOffsets = nil) or (NameBytes = nil) then
   begin
     MetaFuzzyClear;
     Exit(0);
@@ -135,28 +132,23 @@ begin
   end;
 
   BytesLen := JniGetArrayLength(Env, NameBytes);
-  SetLength(BufIds, TagCount);
-  SetLength(BufTypes, TagCount);
-  SetLength(BufCounts, TagCount);
-  SetLength(BufOffsets, TagCount + 1);
-  if BytesLen > 0 then
-    SetLength(BufNameBytes, BytesLen)
-  else
-    SetLength(BufNameBytes, 1);
-
-  JniGetIntArrayRegion(Env, Ids, 0, TagCount, @BufIds[0]);
-  JniGetByteArrayRegion(Env, Types, 0, TagCount, @BufTypes[0]);
-  JniGetIntArrayRegion(Env, Counts, 0, TagCount, @BufCounts[0]);
-  JniGetIntArrayRegion(Env, NameOffsets, 0, TagCount + 1, @BufOffsets[0]);
-  if BytesLen > 0 then
+  if BytesLen < 0 then
   begin
-    JniGetByteArrayRegion(Env, NameBytes, 0, BytesLen, @BufNameBytes[0]);
-    NamePtr := @BufNameBytes[0];
-  end
-  else
-    NamePtr := @BufNameBytes[0];
+    MetaFuzzyClear;
+    Exit(0);
+  end;
 
-  Result := MetaFuzzyLoad(@BufIds[0], @BufTypes[0], @BufCounts[0], @BufOffsets[0], TagCount, NamePtr, BytesLen);
+  if not MetaFuzzyPrepareBuffers(TagCount, BytesLen, DstIds, DstTypes, DstCounts, DstOffsets, DstNameBytes) then
+    Exit(0);
+
+  JniGetIntArrayRegion(Env, Ids, 0, TagCount, DstIds);
+  JniGetByteArrayRegion(Env, Types, 0, TagCount, DstTypes);
+  JniGetIntArrayRegion(Env, Counts, 0, TagCount, DstCounts);
+  JniGetIntArrayRegion(Env, NameOffsets, 0, TagCount + 1, DstOffsets);
+  if BytesLen > 0 then
+    JniGetByteArrayRegion(Env, NameBytes, 0, BytesLen, DstNameBytes);
+
+  Result := MetaFuzzyFinalizeBuffers(TagCount, BytesLen);
 end;
 
 procedure Java_com_kana_meta_data_nativebridge_PascalEngine_nativeClearTagIndex(

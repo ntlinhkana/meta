@@ -10,6 +10,16 @@ const
 
 procedure MetaFuzzyClear;
 function MetaFuzzyCount: LongInt;
+function MetaFuzzyPrepareBuffers(
+  TagCount: LongInt;
+  NameBytesLen: LongInt;
+  out OutIds: PLongInt;
+  out OutTypes: PByte;
+  out OutCounts: PLongInt;
+  out OutOffsets: PLongInt;
+  out OutNameBytes: PByte
+): Boolean;
+function MetaFuzzyFinalizeBuffers(TagCount: LongInt; NameBytesLen: LongInt): LongInt;
 function MetaFuzzyLoad(
   Ids: PLongInt;
   Types: PByte;
@@ -30,6 +40,11 @@ function MetaFuzzySearch(
 
 implementation
 
+{$if defined(ANDROID) or defined(UNIX)}
+function c_malloc(Size: PtrUInt): Pointer; cdecl; external 'c' name 'malloc';
+procedure c_free(P: Pointer); cdecl; external 'c' name 'free';
+{$endif}
+
 type
   THeapEntry = record
     Score: LongInt;
@@ -39,12 +54,37 @@ type
 
 var
   FTagCount: LongInt = 0;
-  FTagIds: array of LongInt;
-  FTagTypes: array of Byte;
-  FTagCounts: array of LongInt;
-  FNameOffsets: array of LongInt;
-  FNameBytes: array of Byte;
-  FNameMasks: array of DWord;
+  FNameBytesLen: LongInt = 0;
+  FTagIds: PLongInt = nil;
+  FTagTypes: PByte = nil;
+  FTagCounts: PLongInt = nil;
+  FNameOffsets: PLongInt = nil;
+  FNameBytes: PByte = nil;
+  FNameMasks: PDWord = nil;
+
+function RawAlloc(Bytes: PtrUInt): Pointer; inline;
+begin
+  if Bytes = 0 then
+    Bytes := 1;
+{$if defined(ANDROID) or defined(UNIX)}
+  Result := c_malloc(Bytes);
+{$else}
+  GetMem(Result, Bytes);
+{$endif}
+end;
+
+procedure RawFree(var P: Pointer); inline;
+begin
+  if P <> nil then
+  begin
+{$if defined(ANDROID) or defined(UNIX)}
+    c_free(P);
+{$else}
+    FreeMem(P);
+{$endif}
+    P := nil;
+  end;
+end;
 
 function AsciiLower(B: Byte): Byte; inline;
 begin
@@ -87,14 +127,17 @@ begin
 end;
 
 procedure MetaFuzzyClear;
+var
+  P: Pointer;
 begin
   FTagCount := 0;
-  SetLength(FTagIds, 0);
-  SetLength(FTagTypes, 0);
-  SetLength(FTagCounts, 0);
-  SetLength(FNameOffsets, 0);
-  SetLength(FNameBytes, 0);
-  SetLength(FNameMasks, 0);
+  FNameBytesLen := 0;
+  P := FTagIds; RawFree(P); FTagIds := nil;
+  P := FTagTypes; RawFree(P); FTagTypes := nil;
+  P := FTagCounts; RawFree(P); FTagCounts := nil;
+  P := FNameOffsets; RawFree(P); FNameOffsets := nil;
+  P := FNameBytes; RawFree(P); FNameBytes := nil;
+  P := FNameMasks; RawFree(P); FNameMasks := nil;
 end;
 
 function MetaFuzzyCount: LongInt;
@@ -102,41 +145,61 @@ begin
   Result := FTagCount;
 end;
 
-function MetaFuzzyLoad(
-  Ids: PLongInt;
-  Types: PByte;
-  Counts: PLongInt;
-  NameOffsets: PLongInt;
+function MetaFuzzyPrepareBuffers(
   TagCount: LongInt;
-  NameBytes: PByte;
-  NameBytesLen: LongInt
-): LongInt;
+  NameBytesLen: LongInt;
+  out OutIds: PLongInt;
+  out OutTypes: PByte;
+  out OutCounts: PLongInt;
+  out OutOffsets: PLongInt;
+  out OutNameBytes: PByte
+): Boolean;
+begin
+  OutIds := nil;
+  OutTypes := nil;
+  OutCounts := nil;
+  OutOffsets := nil;
+  OutNameBytes := nil;
+  MetaFuzzyClear;
+
+  if (TagCount <= 0) or (NameBytesLen < 0) or (TagCount > 5000000) then
+    Exit(False);
+
+  FTagIds := PLongInt(RawAlloc(PtrUInt(TagCount) * SizeOf(LongInt)));
+  FTagTypes := PByte(RawAlloc(PtrUInt(TagCount)));
+  FTagCounts := PLongInt(RawAlloc(PtrUInt(TagCount) * SizeOf(LongInt)));
+  FNameOffsets := PLongInt(RawAlloc(PtrUInt(TagCount + 1) * SizeOf(LongInt)));
+  FNameBytes := PByte(RawAlloc(PtrUInt(NameBytesLen)));
+  FNameMasks := PDWord(RawAlloc(PtrUInt(TagCount) * SizeOf(DWord)));
+
+  if (FTagIds = nil) or (FTagTypes = nil) or (FTagCounts = nil) or
+     (FNameOffsets = nil) or (FNameBytes = nil) or (FNameMasks = nil) then
+  begin
+    MetaFuzzyClear;
+    Exit(False);
+  end;
+
+  OutIds := FTagIds;
+  OutTypes := FTagTypes;
+  OutCounts := FTagCounts;
+  OutOffsets := FNameOffsets;
+  OutNameBytes := FNameBytes;
+  Result := True;
+end;
+
+function MetaFuzzyFinalizeBuffers(TagCount: LongInt; NameBytesLen: LongInt): LongInt;
 var
   I, StartOff, EndOff, SegLen: LongInt;
 begin
-  if (TagCount <= 0) or (Ids = nil) or (Types = nil) or (Counts = nil) or (NameOffsets = nil) or (NameBytes = nil) or (NameBytesLen < 0) then
+  if (TagCount <= 0) or (NameBytesLen < 0) or (FTagIds = nil) or (FNameOffsets = nil) or
+     (FNameBytes = nil) or (FNameMasks = nil) then
   begin
     MetaFuzzyClear;
     Exit(0);
   end;
 
-  SetLength(FTagIds, TagCount);
-  SetLength(FTagTypes, TagCount);
-  SetLength(FTagCounts, TagCount);
-  SetLength(FNameOffsets, TagCount + 1);
-  SetLength(FNameBytes, NameBytesLen);
-  SetLength(FNameMasks, TagCount);
-
-  Move(Ids^, FTagIds[0], SizeInt(TagCount) * SizeOf(LongInt));
-  Move(Types^, FTagTypes[0], SizeInt(TagCount));
-  Move(Counts^, FTagCounts[0], SizeInt(TagCount) * SizeOf(LongInt));
-  Move(NameOffsets^, FNameOffsets[0], SizeInt(TagCount + 1) * SizeOf(LongInt));
-  if NameBytesLen > 0 then
-  begin
-    Move(NameBytes^, FNameBytes[0], SizeInt(NameBytesLen));
-    for I := 0 to NameBytesLen - 1 do
-      FNameBytes[I] := AsciiLower(FNameBytes[I]);
-  end;
+  for I := 0 to NameBytesLen - 1 do
+    FNameBytes[I] := AsciiLower(FNameBytes[I]);
 
   for I := 0 to TagCount - 1 do
   begin
@@ -159,7 +222,41 @@ begin
   end;
 
   FTagCount := TagCount;
+  FNameBytesLen := NameBytesLen;
   Result := FTagCount;
+end;
+
+function MetaFuzzyLoad(
+  Ids: PLongInt;
+  Types: PByte;
+  Counts: PLongInt;
+  NameOffsets: PLongInt;
+  TagCount: LongInt;
+  NameBytes: PByte;
+  NameBytesLen: LongInt
+): LongInt;
+var
+  DstIds, DstCounts, DstOffsets: PLongInt;
+  DstTypes, DstNameBytes: PByte;
+begin
+  if (TagCount <= 0) or (Ids = nil) or (Types = nil) or (Counts = nil) or
+     (NameOffsets = nil) or (NameBytes = nil) or (NameBytesLen < 0) then
+  begin
+    MetaFuzzyClear;
+    Exit(0);
+  end;
+
+  if not MetaFuzzyPrepareBuffers(TagCount, NameBytesLen, DstIds, DstTypes, DstCounts, DstOffsets, DstNameBytes) then
+    Exit(0);
+
+  Move(Ids^, DstIds^, SizeInt(TagCount) * SizeOf(LongInt));
+  Move(Types^, DstTypes^, SizeInt(TagCount));
+  Move(Counts^, DstCounts^, SizeInt(TagCount) * SizeOf(LongInt));
+  Move(NameOffsets^, DstOffsets^, SizeInt(TagCount + 1) * SizeOf(LongInt));
+  if NameBytesLen > 0 then
+    Move(NameBytes^, DstNameBytes^, SizeInt(NameBytesLen));
+
+  Result := MetaFuzzyFinalizeBuffers(TagCount, NameBytesLen);
 end;
 
 function BytesEqualAt(A: PByte; B: PByte; Len: LongInt): Boolean; inline;
@@ -449,9 +546,10 @@ var
   AllBitsPresent, AllowTypo: Boolean;
   Heap: array[0..META_FUZZY_MAX_RESULTS - 1] of THeapEntry;
   Cand: THeapEntry;
-  NameBasePtr: PByte;
 begin
-  if (FTagCount <= 0) or (OutIds = nil) or (Limit <= 0) or (QueryUtf8 = nil) or (QueryLen <= 0) then
+  if (FTagCount <= 0) or (FTagIds = nil) or (FTagTypes = nil) or (FTagCounts = nil) or
+     (FNameOffsets = nil) or (FNameBytes = nil) or (FNameMasks = nil) or
+     (OutIds = nil) or (Limit <= 0) or (QueryUtf8 = nil) or (QueryLen <= 0) then
     Exit(0);
 
   TrimStart := 0;
@@ -476,10 +574,6 @@ begin
   QMask := ComputeBitmask(@QBuf[0], CleanLen);
   AllowTypo := CleanLen >= 4;
   HeapSize := 0;
-  if Length(FNameBytes) > 0 then
-    NameBasePtr := @FNameBytes[0]
-  else
-    NameBasePtr := nil;
 
   for I := 0 to FTagCount - 1 do
   begin
@@ -501,10 +595,10 @@ begin
     StartOff := FNameOffsets[I];
     EndOff := FNameOffsets[I + 1];
     NameLen := EndOff - StartOff;
-    if (NameLen <= 0) or (NameBasePtr = nil) then
+    if (NameLen <= 0) or (StartOff < 0) or (EndOff > FNameBytesLen) then
       Continue;
 
-    Score := ScoreCandidate(@NameBasePtr[StartOff], NameLen, @QBuf[0], CleanLen, AllBitsPresent);
+    Score := ScoreCandidate(@FNameBytes[StartOff], NameLen, @QBuf[0], CleanLen, AllBitsPresent);
     if Score <= 0 then
       Continue;
 
