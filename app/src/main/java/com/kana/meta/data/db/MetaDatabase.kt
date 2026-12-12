@@ -530,6 +530,11 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
     }
 
+    suspend fun removeHistory(galleryId: Int) = runWrite { d ->
+        if (galleryId <= 0) return@runWrite
+        d.delete("History", "id = ?", arrayOf(galleryId.toString()))
+    }
+
     suspend fun clearHistory() = runWrite { d ->
         d.delete("History", null, null)
     }
@@ -876,8 +881,17 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                     val mediaId = c.getInt(1)
                     val raw = c.getString(2).orEmpty()
                     val decoded = GalleryPagesCodec.decode(raw, mediaId)
-                    if (decoded.declaredCount > 0) {
-                        out[gid] = decoded.declaredCount
+                    var count = decoded.declaredCount
+                    if (count <= 0 &&
+                        decoded.format == GalleryPagesCodec.Format.FAVORITE_SUMMARY_JSON &&
+                        !decoded.summaryJson.isNullOrBlank()
+                    ) {
+                        count = runCatching {
+                            JSONObject(decoded.summaryJson).optInt("num_pages", 0)
+                        }.getOrDefault(0)
+                    }
+                    if (count > 0) {
+                        out[gid] = count
                     }
                 }
             }
@@ -891,8 +905,9 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         for (chunk in galleryIds.chunked(500)) {
             val placeholders = chunk.joinToString(",") { "?" }
             val args = chunk.map { it.toString() }.toTypedArray()
-            val sql = "SELECT sg.gallery, sm.name, sm.color FROM StatusGalleries sg " +
-                "INNER JOIN StatusManager sm ON sg.status = sm.name WHERE sg.gallery IN ($placeholders)"
+            val sql = "SELECT StatusManga.gallery, Status.name, Status.color " +
+                "FROM StatusManga INNER JOIN Status ON Status.name = StatusManga.name " +
+                "WHERE StatusManga.gallery IN ($placeholders)"
             db.rawQuery(sql, args).use { c ->
                 while (c.moveToNext()) {
                     out[c.getInt(0)] = ReadingStatus(c.getString(1).orEmpty(), c.getInt(2))

@@ -657,6 +657,10 @@ fun GalleryDetailScreen(
             onSelectItem = { item ->
                 viewModel.loadGallery(item.id, localPath = null, onlineOverride = false)
             },
+            onRemoveItem = { item ->
+                container.randomHistoryStore.remove(item.id)
+                container.statusFeedback.show("Removed from random history")
+            },
             onClearHistory = {
                 container.randomHistoryStore.clearAll()
             }

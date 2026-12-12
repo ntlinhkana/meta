@@ -1,9 +1,11 @@
 package com.kana.meta.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,8 +24,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -1066,17 +1070,21 @@ fun ResumeOrJumpSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun RandomHistorySheet(
     items: List<RandomHistoryItem>,
     activeGalleryId: Int,
     onDismiss: () -> Unit,
     onSelectItem: (RandomHistoryItem) -> Unit,
-    onClearHistory: () -> Unit
+    onClearHistory: () -> Unit,
+    onRemoveItem: ((RandomHistoryItem) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val uniqueItems = remember(items) { items.distinctBy { it.id } }
+    var pendingDeleteItem by remember { mutableStateOf<RandomHistoryItem?>(null) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -1098,17 +1106,17 @@ fun RandomHistorySheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Random Roll History (${items.size})",
+                    text = "Random Roll History (${uniqueItems.size})",
                     style = MaterialTheme.typography.titleLarge,
                     color = fluent.textPrimary
                 )
-                if (items.isNotEmpty()) {
+                if (uniqueItems.isNotEmpty()) {
                     TextButton(onClick = onClearHistory) {
                         Text("Clear", color = fluent.danger)
                     }
                 }
             }
-            if (items.isEmpty()) {
+            if (uniqueItems.isEmpty()) {
                 Text(
                     text = "Shuffled random galleries appear here so you can revisit them anytime.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -1122,7 +1130,7 @@ fun RandomHistorySheet(
                         .height(360.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(items, key = { it.id }, contentType = { "random_hist_row" }) { item ->
+                    items(uniqueItems, key = { it.id }, contentType = { "random_hist_row" }) { item ->
                         val isCurrent = item.id == activeGalleryId
                         val thumbReq = remember(context, item.coverUrl) {
                             ImageRequest.Builder(context)
@@ -1134,10 +1142,20 @@ fun RandomHistorySheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    onDismiss()
-                                    onSelectItem(item)
-                                },
+                                .combinedClickable(
+                                    onClick = {
+                                        onDismiss()
+                                        onSelectItem(item)
+                                    },
+                                    onLongClick = if (onRemoveItem != null) {
+                                        {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            pendingDeleteItem = item
+                                        }
+                                    } else {
+                                        null
+                                    }
+                                ),
                             shape = RoundedCornerShape(12.dp),
                             color = if (isCurrent) fluent.accentContainer else fluent.surfaceElevated,
                             border = BorderStroke(1.dp, if (isCurrent) fluent.accent else fluent.border)
@@ -1192,6 +1210,21 @@ fun RandomHistorySheet(
             }
             Spacer(Modifier.height(8.dp))
         }
+    }
+
+    val deleteTarget = pendingDeleteItem
+    if (deleteTarget != null && onRemoveItem != null) {
+        ConfirmActionSheet(
+            title = "Remove from random history?",
+            message = "${deleteTarget.title} (#${deleteTarget.id})",
+            confirmLabel = "Remove",
+            destructive = true,
+            onDismiss = { pendingDeleteItem = null },
+            onConfirm = {
+                onRemoveItem(deleteTarget)
+                pendingDeleteItem = null
+            }
+        )
     }
 }
 

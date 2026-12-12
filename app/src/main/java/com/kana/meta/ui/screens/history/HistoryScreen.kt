@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -42,7 +41,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
@@ -71,6 +72,7 @@ fun HistoryScreen(
     onOpenGallery: (GallerySummary) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
     val randomItems by container.randomHistoryStore.items.collectAsState()
     val scope = rememberCoroutineScope()
@@ -85,9 +87,10 @@ fun HistoryScreen(
     var readingItems by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var pendingDeleteItem by remember { mutableStateOf<GallerySummary?>(null) }
 
     val randomSummaries = remember(randomItems) {
-        randomItems.map { it.toGallerySummary() }
+        randomItems.distinctBy { it.id }.map { it.toGallerySummary() }
     }
 
     suspend fun reloadReading() {
@@ -201,7 +204,11 @@ fun HistoryScreen(
                                 FluentGalleryCard(
                                     gallery = gallery,
                                     showTitles = settings.showTitles,
-                                    onClick = { onOpenGallery(gallery) }
+                                    onClick = { onOpenGallery(gallery) },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        pendingDeleteItem = gallery
+                                    }
                                 )
                             }
                         }
@@ -216,6 +223,31 @@ fun HistoryScreen(
                 }
             }
         }
+    }
+
+    val deleteTarget = pendingDeleteItem
+    if (deleteTarget != null) {
+        val isReading = viewMode == HistoryViewMode.READING
+        ConfirmActionSheet(
+            title = if (isReading) "Remove from reading history?" else "Remove from random history?",
+            message = "${deleteTarget.title} (#${deleteTarget.id})",
+            confirmLabel = "Remove",
+            destructive = true,
+            onDismiss = { pendingDeleteItem = null },
+            onConfirm = {
+                pendingDeleteItem = null
+                if (isReading) {
+                    readingItems = readingItems.filterNot { it.id == deleteTarget.id }
+                    scope.launch {
+                        container.database.removeHistory(deleteTarget.id)
+                    }
+                    container.statusFeedback.show("Removed from reading history")
+                } else {
+                    container.randomHistoryStore.remove(deleteTarget.id)
+                    container.statusFeedback.show("Removed from random history")
+                }
+            }
+        )
     }
 
     if (showClearConfirm) {
