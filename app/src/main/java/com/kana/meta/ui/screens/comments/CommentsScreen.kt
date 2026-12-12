@@ -8,12 +8,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,11 +24,22 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,22 +55,33 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
-import com.kana.meta.R
+import com.kana.meta.core.model.CaptchaInfo
 import com.kana.meta.core.model.CommentItem
+import com.kana.meta.core.model.MetaApiError
+import com.kana.meta.core.model.MetaApiException
+import com.kana.meta.core.model.PowChallenge
+import com.kana.meta.core.policy.ApiErrorParser
 import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.auth.PowSolveResult
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.ui.components.BookPageTurnStage
 import com.kana.meta.ui.components.ChangePageSheet
+import com.kana.meta.ui.components.EditorialScreentoneSurface
 import com.kana.meta.ui.components.FloatingPageSwitcherOverlay
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.GlobalImeDismissHost
 import com.kana.meta.ui.components.SpinningRefreshIconButton
+import com.kana.meta.ui.components.TurnstileWidgetBox
+import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -70,6 +95,7 @@ fun CommentsScreen(
 ) {
     val fluent = LocalFluentColors.current
     val scope = rememberCoroutineScope()
+    val account by container.loginManager.accountState.collectAsState()
 
     var comments by remember(galleryId) { mutableStateOf<List<CommentItem>>(emptyList()) }
     var page by remember(galleryId) { mutableIntStateOf(1) }
@@ -81,6 +107,7 @@ fun CommentsScreen(
     var loading by remember(galleryId) { mutableStateOf(true) }
     var errorMessage by remember(galleryId) { mutableStateOf<String?>(null) }
     var showJumpSheet by remember { mutableStateOf(false) }
+    var showComposerSheet by remember { mutableStateOf(false) }
     var scrollToTopNonce by remember(galleryId) { mutableIntStateOf(0) }
     val listState = rememberLazyListState()
 
@@ -164,6 +191,25 @@ fun CommentsScreen(
             subtitle = if (totalCount > 0) "$totalCount · $galleryTitle" else galleryTitle,
             onBack = onBack,
             actions = {
+                if (account.isSignedIn || account.hasValidApiKey) {
+                    IconButton(
+                        onClick = {
+                            if (account.isSignedIn) {
+                                showComposerSheet = true
+                            } else {
+                                container.statusFeedback.show(
+                                    "Posting comments requires a user account (API keys cannot post comments)"
+                                )
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Write comment",
+                            tint = fluent.accent
+                        )
+                    }
+                }
                 SpinningRefreshIconButton(
                     refreshing = loading,
                     contentDescription = "Refresh comments",
@@ -257,6 +303,313 @@ fun CommentsScreen(
             onDismiss = { showJumpSheet = false },
             onJumpToPage = { p -> loadPage(p) }
         )
+    }
+
+    if (showComposerSheet) {
+        CommentComposerSheet(
+            container = container,
+            galleryId = galleryId,
+            onDismiss = { showComposerSheet = false },
+            onCommentPosted = { posted ->
+                showComposerSheet = false
+                comments = (listOf(posted) + comments).distinctBy { it.id }
+                totalCount += 1
+                scrollToTopNonce += 1
+                scope.launch(Dispatchers.IO) {
+                    container.apiCache.invalidateComments(galleryId, 1)
+                }
+                container.statusFeedback.show("Comment posted")
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CommentComposerSheet(
+    container: MetaContainer,
+    galleryId: Int,
+    onDismiss: () -> Unit,
+    onCommentPosted: (CommentItem) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val scope = rememberCoroutineScope()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    var commentText by remember { mutableStateOf("") }
+    var captchaInfo by remember { mutableStateOf<CaptchaInfo?>(null) }
+    var overrideCaptchaKey by remember { mutableStateOf<String?>(null) }
+    var powChallenge by remember { mutableStateOf<PowChallenge?>(null) }
+    var loadingGates by remember { mutableStateOf(true) }
+    var gateError by remember { mutableStateOf<String?>(null) }
+    var turnstileToken by remember { mutableStateOf<String?>(null) }
+    var turnstileResetNonce by remember { mutableIntStateOf(0) }
+    var submitting by remember { mutableStateOf(false) }
+    var submitError by remember { mutableStateOf<String?>(null) }
+    var bodyFieldError by remember { mutableStateOf<String?>(null) }
+
+    suspend fun loadCommentGates() {
+        loadingGates = true
+        gateError = null
+        val loaded = runCatching {
+            coroutineScope {
+                val cap = async { container.api.fetchCaptchaInfo() }
+                val pow = async { container.api.fetchPowChallenge("comment") }
+                cap.await() to pow.await()
+            }
+        }
+        loadingGates = false
+        loaded.onSuccess { (cap, pow) ->
+            captchaInfo = cap
+            powChallenge = pow
+            gateError = null
+        }.onFailure { err ->
+            gateError = ApiErrorParser.classifyThrowable(err, "Unable to load comment verification").userMessage
+        }
+    }
+
+    LaunchedEffect(galleryId) {
+        loadCommentGates()
+    }
+
+    fun submitComment() {
+        if (submitting) return
+        val trimmed = commentText.trim()
+        submitError = null
+        bodyFieldError = null
+        if (trimmed.length < 10) {
+            bodyFieldError = "Comment must be at least 10 characters"
+            return
+        }
+        if (trimmed.length > 1000) {
+            bodyFieldError = "Comment must be 1000 characters or fewer"
+            return
+        }
+        submitting = true
+        scope.launch {
+            try {
+                val activePow = powChallenge ?: container.api.fetchPowChallenge("comment").also {
+                    powChallenge = it
+                }
+                when (val solved = container.powSolver.solve(activePow.challenge, activePow.difficulty)) {
+                    is PowSolveResult.RequiresImplementation -> {
+                        submitError = solved.reason
+                        submitting = false
+                        return@launch
+                    }
+                    is PowSolveResult.Solved -> {
+                        val created = container.api.postComment(
+                            galleryId = galleryId,
+                            commentBody = trimmed,
+                            powChallenge = solved.challenge,
+                            powNonce = solved.nonce,
+                            captchaResponse = turnstileToken
+                        )
+                        submitting = false
+                        onCommentPosted(created)
+                    }
+                }
+            } catch (e: MetaApiException) {
+                when (val err = e.apiError) {
+                    is MetaApiError.ForbiddenCaptcha -> {
+                        overrideCaptchaKey = err.captchaPublicKey
+                        turnstileToken = null
+                        turnstileResetNonce += 1
+                        submitError = err.userMessage
+                    }
+                    is MetaApiError.ValidationError -> {
+                        bodyFieldError = err.fieldErrors["body"]
+                        submitError = err.userMessage
+                        turnstileToken = null
+                        turnstileResetNonce += 1
+                    }
+                    is MetaApiError.ForbiddenBusiness,
+                    is MetaApiError.RateLimited,
+                    is MetaApiError.FeatureDisabled,
+                    is MetaApiError.BadRequest,
+                    is MetaApiError.Unauthorized,
+                    is MetaApiError.Conflict,
+                    is MetaApiError.CloudflareChallenge,
+                    is MetaApiError.NetworkTransport,
+                    is MetaApiError.ServerError -> {
+                        submitError = err.userMessage
+                        turnstileToken = null
+                        turnstileResetNonce += 1
+                    }
+                }
+                runCatching { container.api.fetchPowChallenge("comment") }.onSuccess {
+                    powChallenge = it
+                }
+                submitting = false
+            } catch (e: Exception) {
+                submitError = ApiErrorParser.classifyThrowable(e, "Failed to post comment").userMessage
+                turnstileToken = null
+                turnstileResetNonce += 1
+                submitting = false
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!submitting) onDismiss() },
+        sheetState = sheetState,
+        containerColor = fluent.surfaceElevated
+    ) {
+        GlobalImeDismissHost(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Write a Comment",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = fluent.textPrimary
+                    )
+                    Text(
+                        text = "${commentText.trim().length} / 1000",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (commentText.trim().length in 10..1000) fluent.accent else fluent.textTertiary
+                    )
+                }
+
+                OutlinedTextField(
+                    value = commentText,
+                    onValueChange = {
+                        if (it.length <= 1050) {
+                            commentText = it
+                            if (bodyFieldError != null) bodyFieldError = null
+                        }
+                    },
+                    label = { Text("Your comment (10–1000 characters)") },
+                    minLines = 3,
+                    maxLines = 6,
+                    isError = bodyFieldError != null,
+                    supportingText = bodyFieldError?.let { msg ->
+                        { Text(msg, color = fluent.danger) }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .registerFocusedTextFieldBounds()
+                )
+
+                val effectiveSiteKey = overrideCaptchaKey?.takeIf { it.isNotBlank() }
+                    ?: captchaInfo?.siteKey?.takeIf { it.isNotBlank() }
+
+                when {
+                    loadingGates -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(68.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = fluent.accent
+                            )
+                            Text(
+                                text = "Loading verification...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fluent.textSecondary
+                            )
+                        }
+                    }
+                    gateError != null -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = gateError!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fluent.danger,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { scope.launch { loadCommentGates() } }) {
+                                Text("Retry")
+                            }
+                        }
+                    }
+                    effectiveSiteKey != null -> {
+                        TurnstileWidgetBox(
+                            siteKey = effectiveSiteKey,
+                            resetNonce = turnstileResetNonce,
+                            onTokenReceived = { tok -> turnstileToken = tok },
+                            onTokenExpired = { turnstileToken = null },
+                            onWidgetError = { code ->
+                                turnstileToken = null
+                                submitError = "Verification widget error ($code)"
+                            }
+                        )
+                    }
+                }
+
+                if (!submitError.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = fluent.danger.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = submitError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = fluent.danger,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
+                val canPost = !submitting && !loadingGates && commentText.trim().length in 10..1000
+                EditorialScreentoneSurface(
+                    shape = RoundedCornerShape(14.dp),
+                    onClick = { if (canPost) submitComment() },
+                    elevation = if (canPost) 4.dp else 0.dp,
+                    containerColor = if (canPost) fluent.accent else fluent.accent.copy(alpha = 0.48f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (submitting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = fluent.onAccent
+                            )
+                        }
+                        Text(
+                            text = if (submitting) "Posting..." else "Post Comment",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.onAccent
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+            }
+        }
     }
 }
 
