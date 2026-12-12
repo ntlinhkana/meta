@@ -17,15 +17,17 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.policy.DeepLinkTarget
+import com.kana.meta.core.policy.SafeBackPopGuard
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.LocalAnimatedVisibilityScope
 import com.kana.meta.ui.components.LocalSharedTransitionScope
@@ -66,6 +68,19 @@ fun MetaNavHost(
     val sharedCoverByEntryId = remember { mutableStateMapOf<String, Int>() }
     val heroVisibleByEntryId = remember { mutableStateMapOf<String, Boolean>() }
     var pendingSharedCoverId by remember { mutableIntStateOf(-1) }
+    val backPopGuard = remember { SafeBackPopGuard() }
+
+    fun safePopBack(entry: NavBackStackEntry) {
+        val allowed = backPopGuard.canPop(
+            entryId = entry.id,
+            currentTopEntryId = navController.currentBackStackEntry?.id,
+            hasPreviousEntry = navController.previousBackStackEntry != null,
+            isLifecycleAtLeastStarted = entry.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        )
+        if (allowed) {
+            navController.popBackStack()
+        }
+    }
 
     fun navigateToDetailWithSharedCover(targetId: Int, localPath: String? = null, randomMode: String = "NONE", enableShared: Boolean) {
         val chosen = if (enableShared && targetId > 0) targetId else -1
@@ -210,7 +225,7 @@ fun MetaNavHost(
                 initialQuery = q,
                 initialSort = s,
                 initialAdvancedOpen = adv,
-                onBack = { navController.popBackStack() },
+                onBack = { safePopBack(entry) },
                 onSubmitSearch = { submittedQuery, submittedSort ->
                     navController.navigate(MetaRoutes.feedSub(submittedQuery, submittedSort, submittedQuery))
                 },
@@ -237,7 +252,7 @@ fun MetaNavHost(
                     query = q,
                     initialSort = s,
                     displayTitle = t,
-                    onBack = { navController.popBackStack() },
+                    onBack = { safePopBack(entry) },
                     onRefineSearch = { curQ, curSort ->
                         navController.navigate(MetaRoutes.search(curQ, curSort))
                     },
@@ -273,20 +288,23 @@ fun MetaNavHost(
             val id = entry.arguments?.getInt("id") ?: 0
             val localPath = MetaRoutes.decodeArg(entry.arguments?.getString("localPath"))
             val randomMode = entry.arguments?.getString("randomMode").orEmpty()
-            remember(entry.id) {
+            val entrySharedId = remember(entry.id) {
                 sharedCoverByEntryId.getOrPut(entry.id) {
                     val picked = pendingSharedCoverId
                     pendingSharedCoverId = -1
                     picked
                 }
             }
+            val effectiveSharedId = sharedCoverByEntryId[entry.id] ?: entrySharedId
+            val allowSharedCover = effectiveSharedId > 0 && effectiveSharedId == id
             CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
                 GalleryDetailScreen(
                     container = container,
                     initialGalleryId = id,
                     initialLocalPath = localPath.ifBlank { null },
                     randomMode = randomMode,
-                    onBack = { navController.popBackStack() },
+                    allowSharedCover = allowSharedCover,
+                    onBack = { safePopBack(entry) },
                     onOpenReader = { gId, page, lp, protectedJump ->
                         navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump))
                     },
@@ -327,7 +345,7 @@ fun MetaNavHost(
                     container = container,
                     seedGalleryId = id,
                     seedTitle = title,
-                    onBack = { navController.popBackStack() },
+                    onBack = { safePopBack(entry) },
                     onOpenGallery = { g ->
                         container.rememberGalleryPreview(g)
                         navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
@@ -356,14 +374,14 @@ fun MetaNavHost(
                 localPath = localPath.ifBlank { null },
                 protectedJump = protectedJump,
                 volumeKeyEvents = volumeKeyEvents,
-                onBack = { navController.popBackStack() }
+                onBack = { safePopBack(entry) }
             )
         }
 
-        composable(MetaRoutes.MANAGE_TAGS) {
+        composable(MetaRoutes.MANAGE_TAGS) { entry ->
             ManageTagsScreen(
                 container = container,
-                onBack = { navController.popBackStack() },
+                onBack = { safePopBack(entry) },
                 onGoHome = {
                     shellViewModel.selectTab(MainShellTab.HOME)
                     shellViewModel.requestHomeScrollToTop()
@@ -386,7 +404,7 @@ fun MetaNavHost(
                 container = container,
                 galleryId = id,
                 galleryTitle = title,
-                onBack = { navController.popBackStack() },
+                onBack = { safePopBack(entry) },
                 onOpenUserProfile = { uid, slug, username ->
                     navController.navigate(MetaRoutes.userProfile(uid, slug, username))
                 }
@@ -409,7 +427,7 @@ fun MetaNavHost(
                 userId = uid,
                 slug = slug,
                 initialUsername = username,
-                onBack = { navController.popBackStack() },
+                onBack = { safePopBack(entry) },
                 onOpenGalleryById = { id ->
                     navigateToDetailWithSharedCover(id, enableShared = false)
                 },
@@ -430,7 +448,7 @@ fun MetaNavHost(
                 StatusViewerScreen(
                     container = container,
                     initialStatusName = statusName,
-                    onBack = { navController.popBackStack() },
+                    onBack = { safePopBack(entry) },
                     onOpenGallery = { g ->
                         container.rememberGalleryPreview(g)
                         navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
@@ -440,21 +458,21 @@ fun MetaNavHost(
             }
         }
 
-        composable(MetaRoutes.STATUS_MANAGER) {
+        composable(MetaRoutes.STATUS_MANAGER) { entry ->
             StatusManagerScreen(
                 container = container,
-                onBack = { navController.popBackStack() },
+                onBack = { safePopBack(entry) },
                 onOpenStatusViewer = { name ->
                     navController.navigate(MetaRoutes.statusViewer(name))
                 }
             )
         }
 
-        composable(MetaRoutes.HISTORY) {
+        composable(MetaRoutes.HISTORY) { entry ->
             CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
                 HistoryScreen(
                     container = container,
-                    onBack = { navController.popBackStack() },
+                    onBack = { safePopBack(entry) },
                     onOpenGallery = { g ->
                         container.rememberGalleryPreview(g)
                         navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
@@ -463,17 +481,17 @@ fun MetaNavHost(
             }
         }
 
-        composable(MetaRoutes.LOGIN) {
+        composable(MetaRoutes.LOGIN) { entry ->
             LoginScreen(
                 container = container,
-                onBack = { navController.popBackStack() }
+                onBack = { safePopBack(entry) }
             )
         }
 
-        composable(MetaRoutes.API_KEY) {
+        composable(MetaRoutes.API_KEY) { entry ->
             ApiKeyScreen(
                 container = container,
-                onBack = { navController.popBackStack() }
+                onBack = { safePopBack(entry) }
             )
         }
             }

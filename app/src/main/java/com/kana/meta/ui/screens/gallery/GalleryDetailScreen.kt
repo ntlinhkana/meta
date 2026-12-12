@@ -133,6 +133,7 @@ fun GalleryDetailScreen(
     initialGalleryId: Int,
     initialLocalPath: String?,
     randomMode: String,
+    allowSharedCover: Boolean = true,
     onBack: () -> Unit,
     onOpenReader: (galleryId: Int, pageOneBased: Int, localPath: String?, protectedJump: Boolean) -> Unit,
     onOpenComments: (galleryId: Int, title: String) -> Unit,
@@ -333,7 +334,7 @@ fun GalleryDetailScreen(
                             null
                         }
                     }
-                    if (!isRandomSession && initialGalleryId > 0) {
+                    if (allowSharedCover && !isRandomSession && initialGalleryId > 0) {
                         HeroLoadingPreviewLayout(
                             galleryId = initialGalleryId,
                             preview = previewSummary,
@@ -383,7 +384,7 @@ fun GalleryDetailScreen(
                                     displayTitle = displayTitle,
                                     creator = creator,
                                     currentStatus = currentStatus,
-                                    enableSharedCover = !isRandomSession,
+                                    enableSharedCover = allowSharedCover && !isRandomSession && heroCoverVisible,
                                     onCoverClick = {
                                         openReaderSafely(shownDetail.id, resumePage, shownDetail.localFolderPath, false)
                                     },

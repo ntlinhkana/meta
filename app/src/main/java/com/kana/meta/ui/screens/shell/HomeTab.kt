@@ -74,9 +74,20 @@ fun HomeTab(
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val columns = (if (isLandscape) settings.colLandMain else settings.colPortMain).coerceIn(1, 6)
 
-    val gridState = rememberLazyGridState()
+    val gridState = rememberLazyGridState(
+        initialFirstVisibleItemIndex = viewModel.savedHomeScrollIndex,
+        initialFirstVisibleItemScrollOffset = viewModel.savedHomeScrollOffset
+    )
     var showThemeBadge by remember { mutableStateOf(false) }
     var themeBadgeNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(gridState) {
+        snapshotFlow {
+            gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
+        }.distinctUntilChanged().collect { (idx, off) ->
+            viewModel.saveHomeScrollPosition(idx, off)
+        }
+    }
 
     LaunchedEffect(themeBadgeNonce) {
         if (themeBadgeNonce > 0) {
@@ -98,7 +109,7 @@ fun HomeTab(
     }
 
     LaunchedEffect(scrollToTopNonce) {
-        if (scrollToTopNonce > 0L) {
+        if (viewModel.consumeHomeScrollToTop(scrollToTopNonce)) {
             gridState.scrollToItem(0, 0)
         }
     }

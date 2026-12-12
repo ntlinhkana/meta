@@ -110,7 +110,18 @@ fun DownloadedTab(
     var showSortSheet by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showColdShimmer by remember { mutableStateOf(false) }
-    val gridState = rememberLazyGridState()
+    val gridState = rememberLazyGridState(
+        initialFirstVisibleItemIndex = viewModel.savedDownloadedScrollIndex,
+        initialFirstVisibleItemScrollOffset = viewModel.savedDownloadedScrollOffset
+    )
+
+    LaunchedEffect(gridState) {
+        snapshotFlow {
+            gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
+        }.distinctUntilChanged().collect { (idx, off) ->
+            viewModel.saveDownloadedScrollPosition(idx, off)
+        }
+    }
 
     LaunchedEffect(state.loading, state.loadedOnce) {
         if (!state.loadedOnce && state.loading) {

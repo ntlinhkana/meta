@@ -86,7 +86,18 @@ fun FavoriteTab(
     var filterText by remember { mutableStateOf(state.query) }
     var showSyncSheet by remember { mutableStateOf(false) }
     var showColdShimmer by remember { mutableStateOf(false) }
-    val gridState = rememberLazyGridState()
+    val gridState = rememberLazyGridState(
+        initialFirstVisibleItemIndex = viewModel.savedFavoriteScrollIndex,
+        initialFirstVisibleItemScrollOffset = viewModel.savedFavoriteScrollOffset
+    )
+
+    LaunchedEffect(gridState) {
+        snapshotFlow {
+            gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
+        }.distinctUntilChanged().collect { (idx, off) ->
+            viewModel.saveFavoriteScrollPosition(idx, off)
+        }
+    }
 
     LaunchedEffect(state.loading, state.loadedOnce) {
         if (!state.loadedOnce && state.loading) {
@@ -98,7 +109,7 @@ fun FavoriteTab(
     }
 
     LaunchedEffect(scrollToTopNonce) {
-        if (scrollToTopNonce > 0L) {
+        if (viewModel.consumeFavoriteScrollToTop(scrollToTopNonce)) {
             gridState.scrollToItem(0, 0)
         }
     }

@@ -12,6 +12,7 @@ import com.kana.meta.core.model.SortType
 import com.kana.meta.core.policy.ApiCachePolicy
 import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.LocalSortComparators
+import com.kana.meta.core.policy.OneShotScrollNonceTracker
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.ui.components.MainShellTab
@@ -115,6 +116,22 @@ class MainShellViewModel(
     private val _favoriteScrollToTopNonce = MutableStateFlow(0L)
     val favoriteScrollToTopNonce: StateFlow<Long> = _favoriteScrollToTopNonce.asStateFlow()
 
+    private val homeScrollNonceTracker = OneShotScrollNonceTracker()
+    private val favoriteScrollNonceTracker = OneShotScrollNonceTracker()
+
+    var savedHomeScrollIndex: Int = 0
+        private set
+    var savedHomeScrollOffset: Int = 0
+        private set
+    var savedFavoriteScrollIndex: Int = 0
+        private set
+    var savedFavoriteScrollOffset: Int = 0
+        private set
+    var savedDownloadedScrollIndex: Int = 0
+        private set
+    var savedDownloadedScrollOffset: Int = 0
+        private set
+
     private var homeLoadJob: Job? = null
     private var favLoadJob: Job? = null
     private var localLoadJob: Job? = null
@@ -188,7 +205,32 @@ class MainShellViewModel(
     }
 
     fun requestHomeScrollToTop() {
+        savedHomeScrollIndex = 0
+        savedHomeScrollOffset = 0
         _homeScrollToTopNonce.update { it + 1L }
+    }
+
+    fun consumeHomeScrollToTop(nonce: Long): Boolean {
+        return homeScrollNonceTracker.consumeIfPending(nonce)
+    }
+
+    fun saveHomeScrollPosition(firstVisibleItemIndex: Int, firstVisibleItemScrollOffset: Int) {
+        savedHomeScrollIndex = firstVisibleItemIndex.coerceAtLeast(0)
+        savedHomeScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0)
+    }
+
+    fun consumeFavoriteScrollToTop(nonce: Long): Boolean {
+        return favoriteScrollNonceTracker.consumeIfPending(nonce)
+    }
+
+    fun saveFavoriteScrollPosition(firstVisibleItemIndex: Int, firstVisibleItemScrollOffset: Int) {
+        savedFavoriteScrollIndex = firstVisibleItemIndex.coerceAtLeast(0)
+        savedFavoriteScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0)
+    }
+
+    fun saveDownloadedScrollPosition(firstVisibleItemIndex: Int, firstVisibleItemScrollOffset: Int) {
+        savedDownloadedScrollIndex = firstVisibleItemIndex.coerceAtLeast(0)
+        savedDownloadedScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0)
     }
 
     fun selectTab(tab: MainShellTab) {
@@ -198,7 +240,10 @@ class MainShellViewModel(
             MainShellTab.HOME -> {
                 if (!_homeState.value.loadedOnce) loadHome(page = 1, forceNetwork = false)
             }
-            MainShellTab.FAVORITE -> loadFavorites(page = _favoriteState.value.page)
+            MainShellTab.FAVORITE -> loadFavorites(
+                page = _favoriteState.value.page,
+                scrollToTop = !_favoriteState.value.loadedOnce
+            )
             MainShellTab.DOWNLOADED -> loadDownloaded(forceRescan = !_downloadedState.value.loadedOnce)
             MainShellTab.SETTINGS -> Unit
         }
@@ -402,6 +447,8 @@ class MainShellViewModel(
             )
         }
         if (!append) {
+            savedHomeScrollIndex = 0
+            savedHomeScrollOffset = 0
             _homeScrollToTopNonce.update { it + 1L }
         }
     }
@@ -409,7 +456,8 @@ class MainShellViewModel(
     fun loadFavorites(
         page: Int = _favoriteState.value.page,
         query: String = _favoriteState.value.query,
-        append: Boolean = false
+        append: Boolean = false,
+        scrollToTop: Boolean = true
     ) {
         val direction = if (page >= _favoriteState.value.page) 1 else -1
         favLoadJob?.cancel()
@@ -447,7 +495,9 @@ class MainShellViewModel(
                     loadedOnce = true
                 )
             }
-            if (!append) {
+            if (!append && scrollToTop) {
+                savedFavoriteScrollIndex = 0
+                savedFavoriteScrollOffset = 0
                 _favoriteScrollToTopNonce.update { it + 1L }
             }
         }
