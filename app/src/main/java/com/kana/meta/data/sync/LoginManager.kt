@@ -1,7 +1,6 @@
 package com.kana.meta.data.sync
 
 import android.os.SystemClock
-import android.util.Base64
 import com.kana.meta.core.model.AuthSessionPayload
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.data.db.MetaDatabase
@@ -17,9 +16,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import org.json.JSONObject
-import java.nio.charset.StandardCharsets
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class AccountState(
@@ -57,6 +53,10 @@ class LoginManager(
         return authStore.getUserToken() != null || httpProvider.cookieJar.getCookie(LOGIN_COOKIE) != null
     }
 
+    fun hasUserTokenSession(): Boolean {
+        return authStore.getUserToken() != null || httpProvider.cookieJar.getCookie(LOGIN_COOKIE) != null
+    }
+
     fun refreshLocalFlags() {
         _accountState.value = _accountState.value.copy(
             isSignedIn = hasLoginSession(),
@@ -65,7 +65,9 @@ class LoginManager(
     }
 
     fun ensureIdentityLoaded(force: Boolean = false) {
-        if (!hasLoginSession()) {
+        val signedIn = hasLoginSession()
+        val hasApiKey = authStore.hasValidApiKey()
+        if (!signedIn && !hasApiKey) {
             refreshLocalFlags()
             return
         }
@@ -79,11 +81,14 @@ class LoginManager(
                 val id = runCatching { api.fetchSignedInIdentity() }.getOrNull()
                 if (id != null) {
                     _accountState.value = _accountState.value.copy(
-                        isSignedIn = true,
+                        isSignedIn = hasLoginSession(),
                         hasValidApiKey = authStore.hasValidApiKey(),
                         identity = id
                     )
                     syncOnlineBlacklist()
+                    if (hasLoginSession()) {
+                        syncSessionExpiryHint()
+                    }
                 }
             } finally {
                 fetchInFlight.set(false)
@@ -91,15 +96,43 @@ class LoginManager(
         }
     }
 
-    fun onWebViewLoginCompleted() {
+    fun onNativeSessionEstablished(session: AuthSessionPayload) {
+        authStore.saveUserSession(
+            accessToken = session.accessToken,
+            refreshToken = session.refreshToken,
+            expiresAtMillis = System.currentTimeMillis() + MetaAuthStore.DEFAULT_SESSION_TTL_MS
+        )
+        val user = session.user
+        _accountState.value = _accountState.value.copy(
+            isSignedIn = true,
+            hasValidApiKey = authStore.hasValidApiKey(),
+            identity = AccountIdentity(
+                username = user.username,
+                id = user.id,
+                slug = user.slug.ifBlank { user.username },
+                avatarUrl = user.avatarUrl
+            )
+        )
+        scope.launch {
+            syncOnlineBlacklist()
+            syncSessionExpiryHint()
+        }
+    }
+
+    fun onWebViewLoginCompleted(): Boolean {
         httpProvider.importWebViewCookies()
-        val cookie = httpProvider.cookieJar.getCookie(LOGIN_COOKIE)
-        if (cookie != null) {
-            val exp = extractJwtExpiryMillis(cookie.value) ?: (System.currentTimeMillis() + TimeUnit.DAYS.toMillis(30))
-            authStore.saveUserToken(cookie.value, exp)
+        val accessCookie = httpProvider.cookieJar.getCookie(LOGIN_COOKIE)?.value?.trim().orEmpty()
+        val refreshCookie = httpProvider.cookieJar.getCookie(REFRESH_COOKIE)?.value?.trim().orEmpty()
+        if (accessCookie.isNotEmpty()) {
+            authStore.saveUserSession(
+                accessToken = accessCookie,
+                refreshToken = refreshCookie.ifBlank { authStore.getRefreshToken() },
+                expiresAtMillis = System.currentTimeMillis() + MetaAuthStore.DEFAULT_SESSION_TTL_MS
+            )
         }
         refreshLocalFlags()
         ensureIdentityLoaded(force = true)
+        return accessCookie.isNotEmpty() || authStore.getUserToken() != null
     }
 
     suspend fun syncOnlineBlacklist() {
@@ -111,7 +144,14 @@ class LoginManager(
     }
 
     suspend fun logout() {
+        val currentAccess = authStore.getUserToken()
+        val currentRefresh = authStore.getRefreshToken()
+        if (!currentAccess.isNullOrBlank() && !currentRefresh.isNullOrBlank()) {
+            runCatching { api.logoutSession(currentAccess, currentRefresh) }
+                .onFailure { MetaLog.w("Best-effort server logout failed", it) }
+        }
         httpProvider.cookieJar.removeCookie(LOGIN_COOKIE)
+        httpProvider.cookieJar.removeCookie(REFRESH_COOKIE)
         httpProvider.cookieJar.clearSession()
         httpProvider.clearWebViewCookies()
         authStore.clearUserToken()
@@ -143,6 +183,7 @@ class LoginManager(
     fun onSessionExpiredFromInterceptor() {
         if (!hasLoginSession()) return
         httpProvider.cookieJar.removeCookie(LOGIN_COOKIE)
+        httpProvider.cookieJar.removeCookie(REFRESH_COOKIE)
         httpProvider.cookieJar.clearSession()
         authStore.clearUserToken()
         scope.launch {
@@ -158,19 +199,22 @@ class LoginManager(
         refreshLocalFlags()
     }
 
-    private fun extractJwtExpiryMillis(jwt: String): Long? {
-        val parts = jwt.split('.')
-        if (parts.size != 3) return null
-        return runCatching {
-            val bytes = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-            val json = JSONObject(String(bytes, StandardCharsets.UTF_8))
-            val expSec = json.optLong("exp", 0L)
-            if (expSec > 0L) expSec * 1000L else null
-        }.getOrNull()
+    private suspend fun syncSessionExpiryHint() {
+        runCatching {
+            val sessions = api.fetchActiveSessions()
+            val latestExpirySec = sessions
+                .firstOrNull { it.current }?.expiresAtSeconds
+                ?: sessions.maxOfOrNull { it.expiresAtSeconds }
+                ?: 0L
+            if (latestExpirySec > 0L) {
+                authStore.updateSessionExpiry(latestExpirySec * 1000L)
+            }
+        }
     }
 
     companion object {
         const val LOGIN_COOKIE: String = "access_token"
+        const val REFRESH_COOKIE: String = "refresh_token"
         private const val USER_FETCH_COOLDOWN_MS: Long = 30_000L
     }
 }

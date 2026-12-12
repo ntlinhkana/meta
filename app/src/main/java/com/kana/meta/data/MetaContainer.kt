@@ -5,6 +5,8 @@ import com.kana.meta.BuildConfig
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.policy.HistoryPruningPolicy
 import com.kana.meta.core.policy.OnboardingDefaults
+import com.kana.meta.data.auth.DefaultPoWSolver
+import com.kana.meta.data.auth.PoWSolver
 import com.kana.meta.data.cache.ChapterPreloadManager
 import com.kana.meta.data.cache.FeedThumbnailPrefetcher
 import com.kana.meta.data.cache.GalleryDetailCache
@@ -62,6 +64,7 @@ class MetaContainer private constructor(val appContext: Context) {
     val networkMonitor: NetworkMonitor = NetworkMonitor(appContext, settingsStore)
     val cloudflareBridge: CloudflareChallengeBridge = CloudflareChallengeBridge()
     val statusFeedback: StatusFeedbackController = StatusFeedbackController()
+    val powSolver: PoWSolver = DefaultPoWSolver()
     val notifications: MetaNotificationHelper = MetaNotificationHelper(appContext)
 
     lateinit var loginManager: LoginManager
