@@ -74,17 +74,20 @@ build_target_archive() {
   rm -rf "${obj_dir}" "${out_dir}"
   mkdir -p "${obj_dir}" "${out_dir}"
 
-  local define_args=()
   if [[ -n "${extra_define}" ]]; then
-    define_args+=("-d${extra_define}")
+    "${PPCA64}" -n -Tdarwin -Paarch64 -O3 -Cg -a -s \
+      "-d${extra_define}" \
+      -Fu"${RTL_DIR}" \
+      -Fu"${SRC_DIR}" \
+      -FU"${obj_dir}" \
+      "${SRC_DIR}/meta_pascal_capi.pas"
+  else
+    "${PPCA64}" -n -Tdarwin -Paarch64 -O3 -Cg -a -s \
+      -Fu"${RTL_DIR}" \
+      -Fu"${SRC_DIR}" \
+      -FU"${obj_dir}" \
+      "${SRC_DIR}/meta_pascal_capi.pas"
   fi
-
-  "${PPCA64}" -n -Tdarwin -Paarch64 -O3 -Cg -a -s \
-    "${define_args[@]}" \
-    -Fu"${RTL_DIR}" \
-    -Fu"${SRC_DIR}" \
-    -FU"${obj_dir}" \
-    "${SRC_DIR}/meta_pascal_capi.pas"
 
   local units=(meta_sha256 meta_pow meta_fuzzy_tags meta_pascal_capi)
   local objs=()
