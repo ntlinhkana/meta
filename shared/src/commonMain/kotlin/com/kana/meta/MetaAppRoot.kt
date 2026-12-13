@@ -1,20 +1,29 @@
 package com.kana.meta
 
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import coil3.compose.setSingletonImageLoaderFactory
 import com.kana.meta.core.policy.DeepLinkParser
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.platform.IosBackDispatcher
+import com.kana.meta.platform.LocalIosBackDispatcher
 import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.PlatformPhotosAndShare
 import com.kana.meta.platform.PlatformStartupTheme
 import com.kana.meta.platform.withLock
+import kotlin.math.abs
 import com.kana.meta.ui.components.AppUpdateSheet
 import com.kana.meta.ui.components.GlobalImeDismissHost
 import com.kana.meta.ui.components.InstantStatusPillHost
@@ -190,47 +199,80 @@ fun MetaAppRoot() {
         container.appUpdateManager.checkOnStartupIfEnabled()
     }
 
+    val iosBackDispatcher = remember { IosBackDispatcher() }
+    val density = LocalDensity.current
+    val edgeThresholdPx = with(density) { 20.dp.toPx() }
+    val triggerDragPx = with(density) { 64.dp.toPx() }
+
     MetaTheme(themeMode = settings.themeMode) {
-        GlobalImeDismissHost(modifier = Modifier.fillMaxSize()) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                MetaNavHost(
-                    container = container,
-                    pendingDeepLink = parsedDeepLink,
-                    onDeepLinkConsumed = { container.consumeDeepLink(rawDeepLink) }
-                )
-
-                CloudflareChallengeOverlay(container = container)
-
-                InstantStatusPillHost(controller = container.statusFeedback)
-
-                if (updateState.showSheet && updateState.candidate != null) {
-                    AppUpdateSheet(
-                        state = updateState,
-                        onDismiss = { container.appUpdateManager.dismissSheet() },
-                        onDownloadIpa = {
-                            container.appUpdateManager.startDownload { path ->
-                                PlatformPhotosAndShare.shareFile(path, path.name)
+        CompositionLocalProvider(LocalIosBackDispatcher provides iosBackDispatcher) {
+            GlobalImeDismissHost(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(iosBackDispatcher, edgeThresholdPx, triggerDragPx) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                if (down.position.x > edgeThresholdPx || !iosBackDispatcher.hasActiveHandler()) {
+                                    return@awaitEachGesture
+                                }
+                                val startX = down.position.x
+                                val startY = down.position.y
+                                var lastX = startX
+                                var lastY = startY
+                                do {
+                                    val event = awaitPointerEvent()
+                                    val tracked = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    lastX = tracked.position.x
+                                    lastY = tracked.position.y
+                                } while (tracked.pressed)
+                                val dx = lastX - startX
+                                val dy = lastY - startY
+                                if (dx > triggerDragPx && abs(dx) > abs(dy) * 1.5f) {
+                                    iosBackDispatcher.dispatchTop()
+                                }
                             }
-                        },
-                        onShareReadyIpa = {
-                            if (!container.appUpdateManager.shareDownloadedIpa()) {
-                                container.statusFeedback.show("IPA package not found; tap Download .ipa")
-                            }
-                        },
-                        onOpenInSideloader = {
-                            if (!container.appUpdateManager.openInSideStoreOrAltStore()) {
-                                container.statusFeedback.show("Unable to open external download link")
-                            }
-                        },
-                        onCopyUrl = {
-                            if (container.appUpdateManager.copyDownloadUrl()) {
-                                container.statusFeedback.show("Download URL copied")
-                            }
-                        },
-                        onCancelDownload = {
-                            container.appUpdateManager.cancelDownload()
                         }
+                ) {
+                    MetaNavHost(
+                        container = container,
+                        pendingDeepLink = parsedDeepLink,
+                        onDeepLinkConsumed = { container.consumeDeepLink(rawDeepLink) }
                     )
+
+                    CloudflareChallengeOverlay(container = container)
+
+                    InstantStatusPillHost(controller = container.statusFeedback)
+
+                    if (updateState.showSheet && updateState.candidate != null) {
+                        AppUpdateSheet(
+                            state = updateState,
+                            onDismiss = { container.appUpdateManager.dismissSheet() },
+                            onDownloadIpa = {
+                                container.appUpdateManager.startDownload { path ->
+                                    PlatformPhotosAndShare.shareFile(path, path.name)
+                                }
+                            },
+                            onShareReadyIpa = {
+                                if (!container.appUpdateManager.shareDownloadedIpa()) {
+                                    container.statusFeedback.show("IPA package not found; tap Download .ipa")
+                                }
+                            },
+                            onOpenInSideloader = {
+                                if (!container.appUpdateManager.openInSideStoreOrAltStore()) {
+                                    container.statusFeedback.show("Unable to open external download link")
+                                }
+                            },
+                            onCopyUrl = {
+                                if (container.appUpdateManager.copyDownloadUrl()) {
+                                    container.statusFeedback.show("Download URL copied")
+                                }
+                            },
+                            onCancelDownload = {
+                                container.appUpdateManager.cancelDownload()
+                            }
+                        )
+                    }
                 }
             }
         }

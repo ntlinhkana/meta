@@ -1,5 +1,6 @@
 package com.kana.meta
 
+import com.kana.meta.platform.IosBackDispatcher
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -55,5 +56,28 @@ class SmokeBootstrapTest {
         MetaIosRuntimeBridge.onDeepLink("meta://g/177013")
         assertEquals("meta://g/177013", MetaIosRuntimeBridge.consumePendingColdStartDeepLink())
         assertNull(MetaIosRuntimeBridge.consumePendingColdStartDeepLink())
+    }
+
+    @Test
+    fun iosBackDispatcherDispatchesTopEnabledHandlerInLifoOrder() {
+        val dispatcher = IosBackDispatcher()
+        assertFalse(dispatcher.hasActiveHandler())
+        assertFalse(dispatcher.dispatchTop())
+
+        val calls = mutableListOf<String>()
+        val firstId = dispatcher.register { calls.add("first") }
+        val secondId = dispatcher.register { calls.add("second") }
+
+        assertTrue(dispatcher.hasActiveHandler())
+        assertTrue(dispatcher.dispatchTop())
+        assertEquals(listOf("second"), calls)
+
+        dispatcher.unregister(secondId)
+        assertTrue(dispatcher.dispatchTop())
+        assertEquals(listOf("second", "first"), calls)
+
+        dispatcher.unregister(firstId)
+        assertFalse(dispatcher.hasActiveHandler())
+        assertFalse(dispatcher.dispatchTop())
     }
 }

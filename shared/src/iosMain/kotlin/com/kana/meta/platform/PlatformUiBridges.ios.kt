@@ -206,6 +206,18 @@ actual fun PlatformBackHandler(
     enabled: Boolean,
     onBack: () -> Unit
 ) {
+    val dispatcher = LocalIosBackDispatcher.current ?: return
+    val latestOnBack by rememberUpdatedState(onBack)
+    DisposableEffect(dispatcher, enabled) {
+        if (!enabled) {
+            onDispose { }
+        } else {
+            val id = dispatcher.register { latestOnBack() }
+            onDispose {
+                dispatcher.unregister(id)
+            }
+        }
+    }
 }
 
 private class WeakTurnstileMessageHandler(

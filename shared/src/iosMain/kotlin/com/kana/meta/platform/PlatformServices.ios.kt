@@ -57,9 +57,11 @@ import platform.ImageIO.CGImageSourceCreateImageAtIndex
 import platform.ImageIO.CGImageSourceCreateThumbnailAtIndex
 import platform.ImageIO.CGImageSourceCreateWithURL
 import platform.ImageIO.CGImageSourceGetCount
+import platform.ImageIO.kCGImagePropertyOrientation
 import platform.ImageIO.kCGImagePropertyPixelHeight
 import platform.ImageIO.kCGImagePropertyPixelWidth
 import platform.ImageIO.kCGImageSourceCreateThumbnailFromImageAlways
+import platform.ImageIO.kCGImageSourceCreateThumbnailWithTransform
 import platform.ImageIO.kCGImageSourceShouldCache
 import platform.ImageIO.kCGImageSourceThumbnailMaxPixelSize
 import platform.Photos.PHAccessLevelAddOnly
@@ -506,29 +508,41 @@ actual object PlatformTallStripDecoder {
                 return null
             }
             val props = CGImageSourceCopyPropertiesAtIndex(source, 0uL, null) ?: return null
-            val width: Int
-            val height: Int
+            val rawWidth: Int
+            val rawHeight: Int
+            val orientation: Int
             try {
-                width = readCfInt(props, kCGImagePropertyPixelWidth)
-                height = readCfInt(props, kCGImagePropertyPixelHeight)
+                rawWidth = readCfInt(props, kCGImagePropertyPixelWidth)
+                rawHeight = readCfInt(props, kCGImagePropertyPixelHeight)
+                orientation = readCfInt(props, kCGImagePropertyOrientation).let { if (it in 1..8) it else 1 }
             } finally {
                 CFRelease(props)
             }
 
+            val swapAxes = orientation in 5..8
+            val width = if (swapAxes) rawHeight else rawWidth
+            val height = if (swapAxes) rawWidth else rawHeight
+
             if (!TallStripTilingPolicy.shouldTile(width, height)) return null
 
             val sample = TallStripTilingPolicy.computeSampleSize(width)
+            val needsTransformOrScale = sample > 1 || orientation != 1
             val opts = CFDictionaryCreateMutable(
                 null,
-                3,
+                4,
                 kCFTypeDictionaryKeyCallBacks.ptr,
                 kCFTypeDictionaryValueCallBacks.ptr
             ) ?: return null
-            val cfMaxPx = if (sample > 1) CFBridgingRetain(NSNumber(int = maxOf(width, height) / sample)) else null
+            val cfMaxPx = if (needsTransformOrScale) {
+                CFBridgingRetain(NSNumber(int = (maxOf(width, height) / sample).coerceAtLeast(1)))
+            } else {
+                null
+            }
             val cgImage = try {
                 CFDictionaryAddValue(opts, kCGImageSourceShouldCache, kCFBooleanFalse)
-                if (sample > 1 && cfMaxPx != null) {
+                if (needsTransformOrScale && cfMaxPx != null) {
                     CFDictionaryAddValue(opts, kCGImageSourceCreateThumbnailFromImageAlways, kCFBooleanTrue)
+                    CFDictionaryAddValue(opts, kCGImageSourceCreateThumbnailWithTransform, kCFBooleanTrue)
                     CFDictionaryAddValue(opts, kCGImageSourceThumbnailMaxPixelSize, cfMaxPx)
                     CGImageSourceCreateThumbnailAtIndex(source, 0uL, opts as CFDictionaryRef)
                 } else {

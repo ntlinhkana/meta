@@ -3,6 +3,8 @@ package com.kana.meta.data.tags
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagType
 import com.kana.meta.data.nativebridge.PascalEngine
+import com.kana.meta.platform.PlatformLock
+import com.kana.meta.platform.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -66,6 +68,10 @@ class PascalTagSearchIndex(
     private val isNativeAvailable: () -> Boolean = { PascalEngine.isAvailable }
 ) {
     private val loadMutex = Mutex()
+    private val stateLock = PlatformLock()
+
+    @Volatile
+    private var generation: Int = 0
 
     @Volatile
     private var loaded: Boolean = false
@@ -79,7 +85,10 @@ class PascalTagSearchIndex(
     val indexedCount: Int get() = indexedCountValue
 
     fun invalidate() {
-        loaded = false
+        stateLock.withLock {
+            generation += 1
+            loaded = false
+        }
     }
 
     suspend fun ensureLoaded(): Int {
@@ -87,35 +96,46 @@ class PascalTagSearchIndex(
             return indexedCountValue
         }
         return loadMutex.withLock {
-            if (loaded) {
-                return@withLock indexedCountValue
-            }
-            val corpus = loadCorpus()
-            val loadedCount = withContext(Dispatchers.Default) {
-                if (corpus.size == 0) {
-                    if (isNativeAvailable()) {
-                        PascalEngine.clearTagIndex()
+            var resultCount = indexedCountValue
+            while (!loaded) {
+                val startGen = stateLock.withLock { generation }
+                val corpus = loadCorpus()
+                val loadedCount = withContext(Dispatchers.Default) {
+                    if (corpus.size == 0) {
+                        if (isNativeAvailable()) {
+                            PascalEngine.clearTagIndex()
+                        }
+                        fallbackCorpus = null
+                        0
+                    } else if (isNativeAvailable()) {
+                        fallbackCorpus = null
+                        PascalEngine.loadTagIndex(
+                            ids = corpus.ids,
+                            types = corpus.types,
+                            counts = corpus.counts,
+                            nameOffsets = corpus.nameOffsets,
+                            nameBytes = corpus.nameBytes
+                        )
+                    } else {
+                        val prepared = TagFuzzyScorer.prepare(corpus)
+                        fallbackCorpus = prepared
+                        prepared.size
                     }
-                    fallbackCorpus = null
-                    0
-                } else if (isNativeAvailable()) {
-                    fallbackCorpus = null
-                    PascalEngine.loadTagIndex(
-                        ids = corpus.ids,
-                        types = corpus.types,
-                        counts = corpus.counts,
-                        nameOffsets = corpus.nameOffsets,
-                        nameBytes = corpus.nameBytes
-                    )
-                } else {
-                    val prepared = TagFuzzyScorer.prepare(corpus)
-                    fallbackCorpus = prepared
-                    prepared.size
+                }
+                val committed = stateLock.withLock {
+                    if (generation == startGen) {
+                        indexedCountValue = loadedCount
+                        loaded = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (committed) {
+                    resultCount = loadedCount
                 }
             }
-            indexedCountValue = loadedCount
-            loaded = true
-            loadedCount
+            resultCount
         }
     }
 

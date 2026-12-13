@@ -78,16 +78,16 @@ fun ZoomableMangaPage(
     var imageState by remember(galleryId, page.index, retryNonce) {
         mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
     }
-    var decodedTallStrip by remember(galleryId, page.index, retryNonce) {
+    var decodedTallStrip by remember(galleryId, page.index, webtoonMode, retryNonce) {
         mutableStateOf<DecodedTallStrip?>(null)
     }
     val knownTall = remember(webtoonMode, page.width, page.height) {
         webtoonMode && TallStripTilingPolicy.shouldTile(page.width, page.height)
     }
-    var tallTileAttempted by remember(galleryId, page.index, retryNonce) {
+    var tallTileAttempted by remember(galleryId, page.index, webtoonMode, retryNonce) {
         mutableStateOf(false)
     }
-    var tallTileLoading by remember(galleryId, page.index, retryNonce) {
+    var tallTileLoading by remember(galleryId, page.index, webtoonMode, retryNonce) {
         mutableStateOf(knownTall)
     }
     var resolvedRatio by remember(galleryId, page.index, page.width, page.height) {

@@ -4,6 +4,8 @@ import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagType
 import com.kana.meta.data.tags.CompactTagCorpus
 import com.kana.meta.data.tags.PascalTagSearchIndex
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -90,5 +92,41 @@ class PascalTagSearchIndexTest {
             crossIds.containsAll(setOf(13, 14, 15, 16)),
             "Cross-type exact collisions (ARTIST/GROUP/CHARACTER/TAG) must all be retained in top-4, got=$crossIds"
         )
+    }
+
+    @Test
+    fun invalidateDuringInFlightLoadRetriesAndPublishesFreshCorpus() = runTest {
+        val staleTag = Tag(101, "stale_tag", 500, TagType.TAG)
+        val freshTag = Tag(202, "fresh_tag", 900, TagType.TAG)
+        val allById = mapOf(staleTag.id to staleTag, freshTag.id to freshTag)
+        val firstLoadEntered = CompletableDeferred<Unit>()
+        val allowFirstLoadFinish = CompletableDeferred<Unit>()
+        var loadAttempt = 0
+
+        val index = PascalTagSearchIndex(
+            loadCorpus = {
+                loadAttempt += 1
+                if (loadAttempt == 1) {
+                    firstLoadEntered.complete(Unit)
+                    allowFirstLoadFinish.await()
+                    CompactTagCorpus.fromTags(listOf(staleTag))
+                } else {
+                    CompactTagCorpus.fromTags(listOf(freshTag))
+                }
+            },
+            hydrateTagsByIds = { ids -> ids.mapNotNull { id -> allById[id]?.let { id to it } }.toMap() },
+            isNativeAvailable = { false }
+        )
+
+        val loadDeferred = async { index.ensureLoaded() }
+        firstLoadEntered.await()
+        index.invalidate()
+        allowFirstLoadFinish.complete(Unit)
+
+        val count = loadDeferred.await()
+        assertEquals(1, count)
+        assertEquals(2, loadAttempt, "Mid-load invalidate must trigger reload of fresh corpus")
+        assertEquals(listOf(freshTag.id), index.searchTags("fresh_tag").map { it.id })
+        assertTrue(index.searchTags("stale_tag").isEmpty(), "Stale corpus must not win after mid-load invalidate")
     }
 }

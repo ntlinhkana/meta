@@ -1,8 +1,39 @@
 package com.kana.meta.platform
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
 import com.kana.meta.core.model.ThemeMode
+
+class IosBackDispatcher {
+    private val lock = PlatformLock()
+    private var nextId: Long = 1L
+    private val entries = ArrayList<Pair<Long, () -> Unit>>()
+
+    fun register(onBack: () -> Unit): Long = lock.withLock {
+        val id = nextId
+        nextId += 1L
+        entries.add(id to onBack)
+        id
+    }
+
+    fun unregister(id: Long) {
+        lock.withLock {
+            val idx = entries.indexOfFirst { it.first == id }
+            if (idx >= 0) entries.removeAt(idx)
+        }
+    }
+
+    fun hasActiveHandler(): Boolean = lock.withLock { entries.isNotEmpty() }
+
+    fun dispatchTop(): Boolean {
+        val top = lock.withLock { entries.lastOrNull()?.second } ?: return false
+        top()
+        return true
+    }
+}
+
+val LocalIosBackDispatcher = compositionLocalOf<IosBackDispatcher?> { null }
 
 expect object PlatformSystemChrome {
     fun syncAppearance(themeMode: ThemeMode, canvasArgb: Int)
