@@ -1,0 +1,590 @@
+package com.kana.meta.data.prefs
+
+import androidx.compose.runtime.Immutable
+import com.kana.meta.core.model.DataUsageType
+import com.kana.meta.core.model.Language
+import com.kana.meta.core.model.LocalSortConfig
+import com.kana.meta.core.model.ReadingMode
+import com.kana.meta.core.model.SortType
+import com.kana.meta.core.model.ThemeMode
+import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.OnboardingDefaults
+import com.kana.meta.core.policy.SavedImageConfig
+import com.kana.meta.core.policy.ThemePolicy
+import com.kana.meta.core.util.UrlUtils
+import com.kana.meta.platform.KeyValueStore
+import com.kana.meta.platform.KeyValueStoreFactory
+import com.kana.meta.platform.MetaPlatformPaths
+import com.kana.meta.platform.PlatformFs
+import com.kana.meta.platform.PlatformPaths
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+@Immutable
+data class MetaSettingsSnapshot(
+    val themeMode: ThemeMode,
+    val lastDarkThemePref: String,
+    val onboardingCompleted: Boolean,
+    val defaultSortType: SortType,
+    val feedLanguage: Language,
+    val titleType: TitleType,
+    val readingMode: ReadingMode,
+    val useRtl: Boolean,
+    val detailPreviewColumns: Int,
+    val defaultZoomPercent: Int,
+    val offscreenLimit: Int,
+    val zoomOneColumn: Boolean,
+    val volumeOverride: Boolean,
+    val volumeSide: Boolean,
+    val disableLock: Boolean,
+    val edgeTapZones: Boolean,
+    val showTitles: Boolean,
+    val keepSearchHistory: Boolean,
+    val exactTagMatch: Boolean,
+    val removeAvoidedGalleries: Boolean,
+    val ignoreOtherTagsOnClick: Boolean,
+    val useAccountTags: Boolean,
+    val favoriteTagLimit: Int,
+    val maxHistorySize: Int,
+    val historyUnlimited: Boolean,
+    val infiniteScrollHome: Boolean,
+    val infiniteScrollFavorite: Boolean,
+    val colPortMain: Int,
+    val colLandMain: Int,
+    val colPortDownload: Int,
+    val colLandDownload: Int,
+    val colPortFavorite: Int,
+    val colLandFavorite: Int,
+    val colPortHistory: Int,
+    val colLandHistory: Int,
+    val colPortStatus: Int,
+    val colLandStatus: Int,
+    val wifiUsage: DataUsageType,
+    val mobileUsage: DataUsageType,
+    val maxNotifications: Int,
+    val hideMultitasking: Boolean,
+    val hasCredentialsLock: Boolean,
+    val fakeCalculatorIcon: Boolean,
+    val appLanguageTag: String,
+    val savePath: String,
+    val savedImageMode: SavedImageConfig.Destination,
+    val savedImageTreeUri: String?,
+    val savedImageTreeLabel: String,
+    val localSortConfig: LocalSortConfig,
+    val favoriteSyncBaselineReady: Boolean,
+    val siteMirror: String,
+    val lastVersion: String,
+    val lastSyncMillis: Long,
+    val lastTagsVersion: Int,
+    val maxKnownId: Int,
+    val checkUpdateOnStartup: Boolean,
+    val receiveBetaUpdates: Boolean
+) {
+    val effectiveHistoryCap: Int
+        get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
+}
+
+class SettingsStore(
+    val prefs: KeyValueStore = KeyValueStoreFactory.open(PREFS_NAME, secure = false),
+    private val paths: MetaPlatformPaths = PlatformPaths
+) {
+    private val _state = MutableStateFlow(readSnapshot())
+    val state: StateFlow<MetaSettingsSnapshot> = _state.asStateFlow()
+
+    val current: MetaSettingsSnapshot
+        get() = _state.value
+
+    init {
+        UrlUtils.configuredMirror = _state.value.siteMirror
+    }
+
+    fun refresh() {
+        val snap = readSnapshot()
+        UrlUtils.configuredMirror = snap.siteMirror
+        _state.value = snap
+    }
+
+    fun hasExplicitOnboardingKey(): Boolean = prefs.contains(KEY_ONBOARDING_COMPLETED)
+
+    fun hasLastVersion(): Boolean = prefs.contains(KEY_LAST_VERSION)
+
+    fun setThemeMode(mode: ThemeMode) {
+        val nextLastDark = ThemePolicy.resolveNextLastDarkPref(mode, current.lastDarkThemePref)
+        prefs.edit {
+            putString(KEY_THEME_SELECT, mode.prefValue)
+            putBoolean(KEY_BLACK_THEME, ThemePolicy.toBlackThemeFlag(mode))
+            putString(KEY_LAST_DARK_THEME, nextLastDark)
+        }
+        _state.value = _state.value.copy(themeMode = mode, lastDarkThemePref = nextLastDark)
+    }
+
+    fun toggleDarkLightMode(): ThemeMode {
+        val target = ThemePolicy.resolveCycleNextMode(current.themeMode)
+        setThemeMode(target)
+        return target
+    }
+
+    fun setOnboardingCompleted(completed: Boolean) {
+        prefs.edit { putBoolean(KEY_ONBOARDING_COMPLETED, completed) }
+        _state.value = _state.value.copy(onboardingCompleted = completed)
+    }
+
+    fun setDefaultSortType(sort: SortType) {
+        prefs.edit {
+            putString(KEY_DEFAULT_SORT_TYPE, sort.prefValue)
+            putInt(KEY_IS_BY_POPULAR, sort.ordinal)
+        }
+        _state.value = _state.value.copy(defaultSortType = sort)
+    }
+
+    fun setFeedLanguage(language: Language) {
+        val normalized = if (language == Language.UNKNOWN) Language.ALL else language
+        prefs.edit {
+            putString(KEY_FEED_LANGUAGE, normalized.name)
+            putInt(KEY_ONLY_LANGUAGE, normalized.ordinal)
+        }
+        _state.value = _state.value.copy(feedLanguage = normalized)
+    }
+
+    fun setTitleType(titleType: TitleType) {
+        prefs.edit { putString(KEY_TITLE_TYPE, titleType.prefValue) }
+        _state.value = _state.value.copy(titleType = titleType)
+    }
+
+    fun setReadingMode(mode: ReadingMode) {
+        prefs.edit { putInt(KEY_ZOOM_SCROLL_TYPE, mode.prefValue) }
+        _state.value = _state.value.copy(readingMode = mode)
+    }
+
+    fun setUseRtl(rtl: Boolean) {
+        prefs.edit { putBoolean(KEY_USE_RTL, rtl) }
+        _state.value = _state.value.copy(useRtl = rtl)
+    }
+
+    fun setDetailPreviewColumns(columns: Int) {
+        val clamped = OnboardingDefaults.clampColumnCount(columns)
+        prefs.edit { putInt(KEY_COLUMN_COUNT, clamped) }
+        _state.value = _state.value.copy(detailPreviewColumns = clamped)
+    }
+
+    fun setDefaultZoomPercent(percent: Int) {
+        val clamped = percent.coerceIn(100, 400)
+        prefs.edit { putInt(KEY_DEFAULT_ZOOM, clamped) }
+        _state.value = _state.value.copy(defaultZoomPercent = clamped)
+    }
+
+    fun setOffscreenLimit(limit: Int) {
+        val clamped = limit.coerceIn(1, 20)
+        prefs.edit { putInt(KEY_OFFSCREEN_LIMIT, clamped) }
+        _state.value = _state.value.copy(offscreenLimit = clamped)
+    }
+
+    fun setZoomOneColumn(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_ZOOM_ONE_COLUMN, enabled) }
+        _state.value = _state.value.copy(zoomOneColumn = enabled)
+    }
+
+    fun setVolumeOverride(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_VOLUME_OVERRIDE, enabled) }
+        _state.value = _state.value.copy(volumeOverride = enabled)
+    }
+
+    fun flipVolumeSide(): Boolean {
+        val next = !current.volumeSide
+        prefs.edit { putBoolean(KEY_VOLUME_SIDE, next) }
+        _state.value = _state.value.copy(volumeSide = next)
+        return next
+    }
+
+    fun setDisableLock(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_DISABLE_LOCK, enabled) }
+        _state.value = _state.value.copy(disableLock = enabled)
+    }
+
+    fun setEdgeTapZones(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_CHANGE_PAGE_BUTTONS, enabled) }
+        _state.value = _state.value.copy(edgeTapZones = enabled)
+    }
+
+    fun setShowTitles(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_SHOW_TITLES, enabled) }
+        _state.value = _state.value.copy(showTitles = enabled)
+    }
+
+    fun setKeepSearchHistory(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_KEEP_HISTORY, enabled) }
+        _state.value = _state.value.copy(keepSearchHistory = enabled)
+    }
+
+    fun setExactTagMatch(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_PRECISE_TAG, enabled) }
+        _state.value = _state.value.copy(exactTagMatch = enabled)
+    }
+
+    fun setRemoveAvoidedGalleries(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_REMOVE_IGNORED, enabled) }
+        _state.value = _state.value.copy(removeAvoidedGalleries = enabled)
+    }
+
+    fun setIgnoreOtherTagsOnClick(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_IGNORE_TAGS, enabled) }
+        _state.value = _state.value.copy(ignoreOtherTagsOnClick = enabled)
+    }
+
+    fun setUseAccountTags(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_USE_ACCOUNT_TAGS, enabled) }
+        _state.value = _state.value.copy(useAccountTags = enabled)
+    }
+
+    fun setFavoriteTagLimit(limit: Int) {
+        val clamped = limit.coerceIn(0, 30)
+        prefs.edit { putInt(KEY_FAVORITE_LIMIT, clamped) }
+        _state.value = _state.value.copy(favoriteTagLimit = clamped)
+    }
+
+    fun setMaxHistorySize(cap: Int) {
+        val safePositive = cap.coerceIn(1, 1000)
+        prefs.edit {
+            putInt(KEY_MAX_HISTORY_SIZE, safePositive)
+            putBoolean(KEY_HISTORY_UNLIMITED, false)
+        }
+        _state.value = _state.value.copy(maxHistorySize = safePositive, historyUnlimited = false)
+    }
+
+    fun setHistoryUnlimited(unlimited: Boolean) {
+        val nextCap = if (unlimited) {
+            maxOf(current.maxHistorySize, 1000).coerceIn(1, 1000)
+        } else if (current.maxHistorySize <= 0) {
+            1000
+        } else {
+            current.maxHistorySize
+        }
+        prefs.edit {
+            putBoolean(KEY_HISTORY_UNLIMITED, unlimited)
+            putInt(KEY_MAX_HISTORY_SIZE, nextCap)
+        }
+        _state.value = _state.value.copy(historyUnlimited = unlimited, maxHistorySize = nextCap)
+    }
+
+    fun setInfiniteScrollHome(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_INFINITE_SCROLL_MAIN, enabled) }
+        _state.value = _state.value.copy(infiniteScrollHome = enabled)
+    }
+
+    fun setInfiniteScrollFavorite(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_INFINITE_SCROLL_FAVO, enabled) }
+        _state.value = _state.value.copy(infiniteScrollFavorite = enabled)
+    }
+
+    fun setGridColumn(key: String, count: Int) {
+        val clamped = count.coerceIn(1, 8)
+        prefs.edit { putInt(key, clamped) }
+        val s = _state.value
+        _state.value = when (key) {
+            KEY_COL_PORT_MAIN -> s.copy(colPortMain = clamped.coerceIn(1, 6))
+            KEY_COL_LAND_MAIN -> s.copy(colLandMain = clamped)
+            KEY_COL_PORT_DOWN -> s.copy(colPortDownload = clamped.coerceIn(1, 6))
+            KEY_COL_LAND_DOWN -> s.copy(colLandDownload = clamped)
+            KEY_COL_PORT_FAVO -> s.copy(colPortFavorite = clamped.coerceIn(1, 6))
+            KEY_COL_LAND_FAVO -> s.copy(colLandFavorite = clamped)
+            KEY_COL_PORT_HIST -> s.copy(colPortHistory = clamped.coerceIn(1, 6))
+            KEY_COL_LAND_HIST -> s.copy(colLandHistory = clamped)
+            KEY_COL_PORT_STAT -> s.copy(colPortStatus = clamped.coerceIn(1, 6))
+            KEY_COL_LAND_STAT -> s.copy(colLandStatus = clamped)
+            else -> s
+        }
+    }
+
+    fun setWifiUsage(usage: DataUsageType) {
+        prefs.edit { putInt(KEY_WIFI_USAGE, usage.ordinal) }
+        _state.value = _state.value.copy(wifiUsage = usage)
+    }
+
+    fun setMobileUsage(usage: DataUsageType) {
+        prefs.edit { putInt(KEY_MOBILE_USAGE, usage.ordinal) }
+        _state.value = _state.value.copy(mobileUsage = usage)
+    }
+
+    fun setMaxNotifications(count: Int) {
+        val clamped = count.coerceIn(1, 50)
+        prefs.edit { putInt(KEY_MAX_NOTIFICATION, clamped) }
+        _state.value = _state.value.copy(maxNotifications = clamped)
+    }
+
+    fun setHideMultitasking(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_HIDE_MULTITASKING, enabled) }
+        _state.value = _state.value.copy(hideMultitasking = enabled)
+    }
+
+    fun setHasCredentialsLock(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_HAS_CREDENTIALS, enabled) }
+        _state.value = _state.value.copy(hasCredentialsLock = enabled)
+    }
+
+    fun setFakeCalculatorIcon(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_FAKE_ICON, enabled) }
+        _state.value = _state.value.copy(fakeCalculatorIcon = enabled)
+    }
+
+    fun setAppLanguageTag(tag: String) {
+        prefs.edit { putString(KEY_LANGUAGE, tag) }
+        _state.value = _state.value.copy(appLanguageTag = tag)
+    }
+
+    fun setSavePath(path: String) {
+        prefs.edit { putString(KEY_SAVE_PATH, path) }
+        _state.value = _state.value.copy(savePath = path)
+    }
+
+    fun setSavedImageDestination(dest: SavedImageConfig.Destination) {
+        prefs.edit { putString(SavedImageConfig.PREF_KEY_MODE, dest.prefValue) }
+        _state.value = _state.value.copy(savedImageMode = dest)
+    }
+
+    fun setSavedImageCustomTree(uriString: String, label: String) {
+        prefs.edit {
+            putString(SavedImageConfig.PREF_KEY_MODE, SavedImageConfig.Destination.CUSTOM_SAF.prefValue)
+            putString(SavedImageConfig.PREF_KEY_TREE_URI, uriString)
+            putString(SavedImageConfig.PREF_KEY_TREE_LABEL, label)
+        }
+        _state.value = _state.value.copy(
+            savedImageMode = SavedImageConfig.Destination.CUSTOM_SAF,
+            savedImageTreeUri = uriString,
+            savedImageTreeLabel = label
+        )
+    }
+
+    fun setLocalSortConfig(config: LocalSortConfig) {
+        prefs.edit { putInt(KEY_LOCAL_SORT_TYPE, config.encode()) }
+        _state.value = _state.value.copy(localSortConfig = config)
+    }
+
+    fun setFavoriteSyncBaselineReady(ready: Boolean) {
+        prefs.edit { putBoolean(KEY_FAVORITE_SYNC_BASELINE_READY, ready) }
+        _state.value = _state.value.copy(favoriteSyncBaselineReady = ready)
+    }
+
+    fun setSiteMirror(mirror: String) {
+        val cleaned = mirror.trim().ifEmpty { UrlUtils.ORIGINAL_HOST }
+        prefs.edit { putString(KEY_SITE_MIRROR, cleaned) }
+        UrlUtils.configuredMirror = cleaned
+        _state.value = _state.value.copy(siteMirror = cleaned)
+    }
+
+    fun setLastVersion(versionName: String) {
+        prefs.edit { putString(KEY_LAST_VERSION, versionName) }
+        _state.value = _state.value.copy(lastVersion = versionName)
+    }
+
+    fun updateTagsSyncState(syncTimeMillis: Long, tagsVersion: Int) {
+        prefs.edit {
+            putLong(KEY_LAST_SYNC, syncTimeMillis)
+            putInt(KEY_LAST_TAGS_VERSION, tagsVersion)
+        }
+        _state.value = _state.value.copy(lastSyncMillis = syncTimeMillis, lastTagsVersion = tagsVersion)
+    }
+
+    fun setMaxKnownId(id: Int) {
+        if (id > current.maxKnownId) {
+            prefs.edit { putInt(KEY_MAX_ID, id) }
+            _state.value = _state.value.copy(maxKnownId = id)
+        }
+    }
+
+    fun setCheckUpdateOnStartup(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_CHECK_UPDATE, enabled) }
+        _state.value = _state.value.copy(checkUpdateOnStartup = enabled)
+    }
+
+    fun setReceiveBetaUpdates(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_BETA_UPDATES, enabled) }
+        _state.value = _state.value.copy(receiveBetaUpdates = enabled)
+    }
+
+    fun defaultStorageRoot(): String = paths.documentsDir.toString()
+
+    private fun readSnapshot(): MetaSettingsSnapshot {
+        val defaultRoot = defaultStorageRoot()
+        val rawSavePath = getStringSafe(KEY_SAVE_PATH, null)
+        val readable = rawSavePath != null && PlatformFs.isReadableDirectory(rawSavePath)
+        val effectiveSavePath = if (rawSavePath != null && rawSavePath.startsWith("/storage/emulated/") && !readable) {
+            defaultRoot
+        } else {
+            OnboardingDefaults.resolveSafeSavePath(
+                savedPath = rawSavePath,
+                currentPackageName = paths.bundleId,
+                defaultPackageRoot = defaultRoot,
+                isSavedPathReadable = readable
+            )
+        }
+        val themeStr = getStringSafe(KEY_THEME_SELECT, null)
+        val blackFlag = getBooleanSafe(KEY_BLACK_THEME, false)
+        val themeMode = ThemePolicy.resolveStartupMode(themeStr, blackFlag)
+        val lastDark = getStringSafe(KEY_LAST_DARK_THEME, if (themeMode == ThemeMode.AMOLED) "black" else "dark")
+            ?: "dark"
+
+        val defaultSortPref = getStringSafe(KEY_DEFAULT_SORT_TYPE, null)
+        val defaultSort = if (!defaultSortPref.isNullOrBlank()) {
+            SortType.fromPreferenceValue(defaultSortPref)
+        } else {
+            SortType.fromLegacyOrdinal(getIntSafe(KEY_IS_BY_POPULAR, 0))
+        }
+
+        val feedLangStr = getStringSafe(KEY_FEED_LANGUAGE, null)
+        val feedLang = if (!feedLangStr.isNullOrBlank()) {
+            Language.fromPrefName(feedLangStr)
+        } else {
+            Language.fromOrdinal(getIntSafe(KEY_ONLY_LANGUAGE, Language.ALL.ordinal))
+        }
+
+        val rawSavedImgMode = SavedImageConfig.parseDestination(
+            getStringSafe(SavedImageConfig.PREF_KEY_MODE, null),
+            paths.osApiLevel
+        )
+        val savedImgTree = getStringSafe(SavedImageConfig.PREF_KEY_TREE_URI, null)
+        val effectiveSavedImgMode = SavedImageConfig.resolveEffectiveDestination(
+            rawSavedImgMode,
+            savedImgTree,
+            paths.osApiLevel
+        )
+        val savedImgLabel = getStringSafe(SavedImageConfig.PREF_KEY_TREE_LABEL, null)
+            ?.takeIf { it.isNotBlank() }
+            ?: SavedImageConfig.extractDisplayLabelFromTreeUri(savedImgTree)
+
+        val rawHistoryCap = getIntSafe(KEY_MAX_HISTORY_SIZE, 25)
+        val hasExplicitUnlimited = prefs.contains(KEY_HISTORY_UNLIMITED)
+        val historyUnlimited = if (hasExplicitUnlimited) {
+            getBooleanSafe(KEY_HISTORY_UNLIMITED, false)
+        } else {
+            rawHistoryCap <= 0
+        }
+        val safeHistoryCap = if (rawHistoryCap <= 0) 1000 else rawHistoryCap.coerceIn(1, 1000)
+
+        return MetaSettingsSnapshot(
+            themeMode = themeMode,
+            lastDarkThemePref = lastDark,
+            onboardingCompleted = getBooleanSafe(KEY_ONBOARDING_COMPLETED, false),
+            defaultSortType = defaultSort,
+            feedLanguage = feedLang,
+            titleType = TitleType.fromPrefValue(getStringSafe(KEY_TITLE_TYPE, "pretty")),
+            readingMode = ReadingMode.fromPrefValue(getIntSafe(KEY_ZOOM_SCROLL_TYPE, 0)),
+            useRtl = getBooleanSafe(KEY_USE_RTL, false),
+            detailPreviewColumns = OnboardingDefaults.clampColumnCount(getIntSafe(KEY_COLUMN_COUNT, 2)),
+            defaultZoomPercent = getIntSafe(KEY_DEFAULT_ZOOM, 100).coerceIn(100, 400),
+            offscreenLimit = getIntSafe(KEY_OFFSCREEN_LIMIT, 5).coerceIn(1, 20),
+            zoomOneColumn = getBooleanSafe(KEY_ZOOM_ONE_COLUMN, false),
+            volumeOverride = getBooleanSafe(KEY_VOLUME_OVERRIDE, false),
+            volumeSide = getBooleanSafe(KEY_VOLUME_SIDE, true),
+            disableLock = getBooleanSafe(KEY_DISABLE_LOCK, false),
+            edgeTapZones = getBooleanSafe(KEY_CHANGE_PAGE_BUTTONS, true),
+            showTitles = getBooleanSafe(KEY_SHOW_TITLES, true),
+            keepSearchHistory = getBooleanSafe(KEY_KEEP_HISTORY, true),
+            exactTagMatch = getBooleanSafe(KEY_PRECISE_TAG, false),
+            removeAvoidedGalleries = getBooleanSafe(KEY_REMOVE_IGNORED, true),
+            ignoreOtherTagsOnClick = getBooleanSafe(KEY_IGNORE_TAGS, true),
+            useAccountTags = getBooleanSafe(KEY_USE_ACCOUNT_TAGS, false),
+            favoriteTagLimit = getIntSafe(KEY_FAVORITE_LIMIT, 10).coerceIn(0, 30),
+            maxHistorySize = safeHistoryCap,
+            historyUnlimited = historyUnlimited,
+            infiniteScrollHome = getBooleanSafe(KEY_INFINITE_SCROLL_MAIN, false),
+            infiniteScrollFavorite = getBooleanSafe(KEY_INFINITE_SCROLL_FAVO, false),
+            colPortMain = getIntSafe(KEY_COL_PORT_MAIN, 2).coerceIn(1, 6),
+            colLandMain = getIntSafe(KEY_COL_LAND_MAIN, 4).coerceIn(1, 8),
+            colPortDownload = getIntSafe(KEY_COL_PORT_DOWN, 2).coerceIn(1, 6),
+            colLandDownload = getIntSafe(KEY_COL_LAND_DOWN, 4).coerceIn(1, 8),
+            colPortFavorite = getIntSafe(KEY_COL_PORT_FAVO, 2).coerceIn(1, 6),
+            colLandFavorite = getIntSafe(KEY_COL_LAND_FAVO, 4).coerceIn(1, 8),
+            colPortHistory = getIntSafe(KEY_COL_PORT_HIST, 2).coerceIn(1, 6),
+            colLandHistory = getIntSafe(KEY_COL_LAND_HIST, 4).coerceIn(1, 8),
+            colPortStatus = getIntSafe(KEY_COL_PORT_STAT, 2).coerceIn(1, 6),
+            colLandStatus = getIntSafe(KEY_COL_LAND_STAT, 4).coerceIn(1, 8),
+            wifiUsage = DataUsageType.fromOrdinal(getIntSafe(KEY_WIFI_USAGE, DataUsageType.FULL.ordinal)),
+            mobileUsage = DataUsageType.fromOrdinal(getIntSafe(KEY_MOBILE_USAGE, DataUsageType.FULL.ordinal)),
+            maxNotifications = getIntSafe(KEY_MAX_NOTIFICATION, 25).coerceIn(1, 50),
+            hideMultitasking = getBooleanSafe(KEY_HIDE_MULTITASKING, false),
+            hasCredentialsLock = getBooleanSafe(KEY_HAS_CREDENTIALS, false),
+            fakeCalculatorIcon = getBooleanSafe(KEY_FAKE_ICON, false),
+            appLanguageTag = getStringSafe(KEY_LANGUAGE, "default_value") ?: "default_value",
+            savePath = effectiveSavePath,
+            savedImageMode = effectiveSavedImgMode,
+            savedImageTreeUri = savedImgTree,
+            savedImageTreeLabel = savedImgLabel,
+            localSortConfig = LocalSortConfig.decode(getIntSafe(KEY_LOCAL_SORT_TYPE, LocalSortConfig().encode())),
+            favoriteSyncBaselineReady = getBooleanSafe(KEY_FAVORITE_SYNC_BASELINE_READY, false),
+            siteMirror = getStringSafe(KEY_SITE_MIRROR, UrlUtils.ORIGINAL_HOST) ?: UrlUtils.ORIGINAL_HOST,
+            lastVersion = getStringSafe(KEY_LAST_VERSION, "0.0.0") ?: "0.0.0",
+            lastSyncMillis = getLongSafe(KEY_LAST_SYNC, 0L),
+            lastTagsVersion = getIntSafe(KEY_LAST_TAGS_VERSION, -1),
+            maxKnownId = getIntSafe(KEY_MAX_ID, 300000),
+            checkUpdateOnStartup = getBooleanSafe(KEY_CHECK_UPDATE, true),
+            receiveBetaUpdates = getBooleanSafe(KEY_BETA_UPDATES, true)
+        )
+    }
+
+    fun getIntSafe(key: String, default: Int): Int = prefs.getInt(key, default)
+    fun getLongSafe(key: String, default: Long): Long = prefs.getLong(key, default)
+    fun getBooleanSafe(key: String, default: Boolean): Boolean = prefs.getBoolean(key, default)
+    fun getStringSafe(key: String, default: String?): String? = prefs.getString(key, default)
+
+    companion object {
+        const val PREFS_NAME: String = "Settings"
+        const val KEY_ONBOARDING_COMPLETED: String = "onboarding_completed"
+        const val KEY_THEME_SELECT: String = "theme_select"
+        const val KEY_BLACK_THEME: String = "black_theme"
+        const val KEY_LAST_DARK_THEME: String = "meta_last_dark_theme"
+        const val KEY_DEFAULT_SORT_TYPE: String = "default_sort_type"
+        const val KEY_IS_BY_POPULAR: String = "is_by_popular"
+        const val KEY_FEED_LANGUAGE: String = "meta_feed_language"
+        const val KEY_ONLY_LANGUAGE: String = "only_language"
+        const val KEY_TITLE_TYPE: String = "title_type_str"
+        const val KEY_ZOOM_SCROLL_TYPE: String = "zoomScrollType"
+        const val KEY_USE_RTL: String = "use_rtl"
+        const val KEY_COLUMN_COUNT: String = "column_count"
+        const val KEY_DEFAULT_ZOOM: String = "default_zoom"
+        const val KEY_OFFSCREEN_LIMIT: String = "offscreen_limit"
+        const val KEY_ZOOM_ONE_COLUMN: String = "zoom_one_column"
+        const val KEY_VOLUME_OVERRIDE: String = "volume_override"
+        const val KEY_VOLUME_SIDE: String = "volumeSide"
+        const val KEY_DISABLE_LOCK: String = "disable_lock"
+        const val KEY_CHANGE_PAGE_BUTTONS: String = "change_page_buttons"
+        const val KEY_SHOW_TITLES: String = "show_titles"
+        const val KEY_KEEP_HISTORY: String = "keep_history"
+        const val KEY_PRECISE_TAG: String = "precise_tag"
+        const val KEY_REMOVE_IGNORED: String = "remove_ignored"
+        const val KEY_IGNORE_TAGS: String = "ignore_tags"
+        const val KEY_USE_ACCOUNT_TAGS: String = "use_account_tags"
+        const val KEY_FAVORITE_LIMIT: String = "favorite_limit"
+        const val KEY_MAX_HISTORY_SIZE: String = "max_history_size"
+        const val KEY_HISTORY_UNLIMITED: String = "meta_history_unlimited"
+        const val KEY_INFINITE_SCROLL_MAIN: String = "key_infinite_scroll"
+        const val KEY_INFINITE_SCROLL_FAVO: String = "infinite_scroll_favo"
+        const val KEY_COL_PORT_MAIN: String = "column_port_main"
+        const val KEY_COL_LAND_MAIN: String = "column_land_main"
+        const val KEY_COL_PORT_DOWN: String = "column_port_down"
+        const val KEY_COL_LAND_DOWN: String = "column_land_down"
+        const val KEY_COL_PORT_FAVO: String = "column_port_favo"
+        const val KEY_COL_LAND_FAVO: String = "column_land_favo"
+        const val KEY_COL_PORT_HIST: String = "column_port_hist"
+        const val KEY_COL_LAND_HIST: String = "column_land_hist"
+        const val KEY_COL_PORT_STAT: String = "column_port_stat"
+        const val KEY_COL_LAND_STAT: String = "column_land_stat"
+        const val KEY_WIFI_USAGE: String = "wifi_usage"
+        const val KEY_MOBILE_USAGE: String = "mobile_usage"
+        const val KEY_MAX_NOTIFICATION: String = "maximum_notification"
+        const val KEY_HIDE_MULTITASKING: String = "hide_multitasking"
+        const val KEY_HAS_CREDENTIALS: String = "has_credentials"
+        const val KEY_FAKE_ICON: String = "fake_icon"
+        const val KEY_LANGUAGE: String = "key_language"
+        const val KEY_SAVE_PATH: String = "save_path"
+        const val KEY_LOCAL_SORT_TYPE: String = "local_sort_type"
+        const val KEY_FAVORITE_SYNC_BASELINE_READY: String = "favorite_sync_baseline_ready"
+        const val KEY_SITE_MIRROR: String = "site_mirror"
+        const val KEY_LAST_VERSION: String = "last_version"
+        const val KEY_LAST_SYNC: String = "lastSync"
+        const val KEY_LAST_TAGS_VERSION: String = "lastTagsVersion"
+        const val KEY_MAX_ID: String = "max_id"
+        const val KEY_CHECK_UPDATE: String = "check_update"
+        const val KEY_BETA_UPDATES: String = "meta_beta_updates"
+    }
+}

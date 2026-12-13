@@ -22,6 +22,9 @@ kotlin {
         iosArm64(),
         iosSimulatorArm64()
     ).forEach { iosTarget ->
+        iosTarget.compilations.getByName("main") {
+            cinterops.create("sqlite3")
+        }
         iosTarget.binaries.framework {
             baseName = "ComposeApp"
             isStatic = true
