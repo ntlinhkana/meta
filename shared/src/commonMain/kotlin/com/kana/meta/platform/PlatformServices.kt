@@ -10,6 +10,7 @@ import com.kana.meta.data.cache.NoOpDiskOnlyDecoder
 import io.ktor.client.HttpClient
 import okio.FileSystem
 import okio.Path
+import okio.use
 
 expect object PlatformCoilSupport {
     fun platformContext(): PlatformContext
