@@ -178,6 +178,10 @@ jobs:
                   assert plist.get("NSPhotoLibraryAddUsageDescription"), "Missing NSPhotoLibraryAddUsageDescription"
                   assert plist.get("CFBundleIdentifier") == "com.kana.meta", f"Bad bundle id: {plist.get('CFBundleIdentifier')}"
                   assert plist.get("MinimumOSVersion") == "16.0", f"Bad min OS: {plist.get('MinimumOSVersion')}"
+                  cf_icons = plist.get("CFBundleIcons") or {}
+                  alt_icons = cf_icons.get("CFBundleAlternateIcons") or {}
+                  assert "CalculatorIcon" in alt_icons, f"Missing CalculatorIcon in compiled Info.plist CFBundleAlternateIcons: {cf_icons}"
+                  print("VERIFIED CFBundleAlternateIcons -> CalculatorIcon IN COMPILED Info.plist")
 
                   bin_bytes = open(bin_path, "rb").read()
                   assert b"FPC 3.2.2 (aarch64-ios, static C-ABI v1)" in bin_bytes, "Missing linked Free Pascal static core banner in Meta binary!"
@@ -216,4 +220,44 @@ jobs:
               --title "Meta iOS ${VNAME}(${BNUM})" \
               --notes "Automated unsigned iOS arm64 .ipa build from branch ios." \
               --prerelease
+          fi
+          python3 - "$IPA_PATH" "$VNAME" "$BNUM" "$TAG" "$IPA_NAME" <<'PYEOF'
+          import datetime, hashlib, json, os, sys
+          ipa_path, vname, bnum_s, tag, ipa_name = sys.argv[1:6]
+          bnum = int(bnum_s)
+          vcode = bnum if bnum >= 100000 else 100000 + bnum
+          sha = hashlib.sha256(open(ipa_path, "rb").read()).hexdigest()
+          size = os.path.getsize(ipa_path)
+          now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          url = f"https://github.com/ntlinhkana/meta/releases/download/{tag}/{ipa_name}"
+          manifest_path = "update-ios.json"
+          data = json.load(open(manifest_path, "r", encoding="utf-8")) if os.path.isfile(manifest_path) else {
+              "schemaVersion": 1,
+              "applicationId": "com.kana.meta",
+              "minSdk": 0,
+              "minIosVersion": "16.0",
+          }
+          data["beta"] = {
+              "versionName": vname,
+              "versionCode": vcode,
+              "displayVersion": f"{vname}({bnum})",
+              "channel": "beta",
+              "ipaUrl": url,
+              "altStoreSourceUrl": "",
+              "minIosVersion": "16.0",
+              "sha256": sha,
+              "sizeBytes": size,
+              "publishedAt": now,
+              "changelog": f"Meta for iOS {vname}({bnum}) automated pre-release build.",
+          }
+          with open(manifest_path, "w", encoding="utf-8", newline="\n") as f:
+              json.dump(data, f, indent=2)
+              f.write("\n")
+          PYEOF
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add update-ios.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(ios): update update-ios.json for ${VNAME}(${BNUM}) [skip ci]"
+            git push origin HEAD:ios
           fi

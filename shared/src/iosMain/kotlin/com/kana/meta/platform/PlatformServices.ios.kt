@@ -3,6 +3,7 @@ package com.kana.meta.platform
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asComposeImageBitmap
 import coil3.PlatformContext
+import com.kana.meta.MetaIosRuntimeBridge
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.ui.screens.reader.TallStripTilingPolicy
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -48,6 +49,7 @@ import platform.Foundation.NSFileManager
 import platform.Foundation.NSNumber
 import platform.Foundation.NSProcessInfo
 import platform.Foundation.NSTemporaryDirectory
+import platform.Foundation.NSThread
 import platform.Foundation.NSURL
 import platform.Foundation.create
 import platform.ImageIO.CGImageSourceCopyPropertiesAtIndex
@@ -88,6 +90,7 @@ import platform.UserNotifications.UNUserNotificationCenter
 import platform.darwin.NSObject
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
+import platform.darwin.dispatch_sync
 import kotlin.coroutines.resume
 
 actual object PlatformCoilSupport {
@@ -134,12 +137,21 @@ actual object PlatformNotifications {
 
 actual object PlatformBackgroundTask {
     actual fun begin(name: String): Long {
-        val app = UIApplication.sharedApplication
         var taskId = UIBackgroundTaskInvalid
-        taskId = app.beginBackgroundTaskWithName(name) {
-            if (taskId != UIBackgroundTaskInvalid) {
-                app.endBackgroundTask(taskId)
-                taskId = UIBackgroundTaskInvalid
+        val startOnMain = {
+            val app = UIApplication.sharedApplication
+            taskId = app.beginBackgroundTaskWithName(name) {
+                if (taskId != UIBackgroundTaskInvalid) {
+                    app.endBackgroundTask(taskId)
+                    taskId = UIBackgroundTaskInvalid
+                }
+            }
+        }
+        if (NSThread.isMainThread) {
+            startOnMain()
+        } else {
+            dispatch_sync(dispatch_get_main_queue()) {
+                startOnMain()
             }
         }
         return taskId.toLong()
@@ -253,14 +265,18 @@ actual object PlatformPhotosAndShare {
             }
             val url = NSURL.fileURLWithPath(sourcePath.toString())
             val picker = UIDocumentPickerViewController(forExportingURLs = listOf(url), asCopy = true)
+            configureIpadPopover(picker, top)
+            MetaIosRuntimeBridge.beginSystemModalOrAuth()
             val delegate = object : NSObject(), UIDocumentPickerDelegateProtocol {
                 override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
                     activePickerDelegate = null
+                    MetaIosRuntimeBridge.endSystemModalOrAuth()
                     onFinished(true, "Backup exported to Files")
                 }
 
                 override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
                     activePickerDelegate = null
+                    MetaIosRuntimeBridge.endSystemModalOrAuth()
                     onFinished(false, "Export cancelled")
                 }
             }
@@ -278,9 +294,12 @@ actual object PlatformPhotosAndShare {
                 return@dispatch_async
             }
             val picker = UIDocumentPickerViewController(forOpeningContentTypes = listOf(UTTypeZIP), asCopy = true)
+            configureIpadPopover(picker, top)
+            MetaIosRuntimeBridge.beginSystemModalOrAuth()
             val delegate = object : NSObject(), UIDocumentPickerDelegateProtocol {
                 override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
                     activePickerDelegate = null
+                    MetaIosRuntimeBridge.endSystemModalOrAuth()
                     val pickedUrl = didPickDocumentsAtURLs.firstOrNull() as? NSURL
                     if (pickedUrl == null) {
                         onPickedPath(null)
@@ -307,6 +326,7 @@ actual object PlatformPhotosAndShare {
 
                 override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
                     activePickerDelegate = null
+                    MetaIosRuntimeBridge.endSystemModalOrAuth()
                     onPickedPath(null)
                 }
             }
@@ -320,16 +340,24 @@ actual object PlatformPhotosAndShare {
         dispatch_async(dispatch_get_main_queue()) {
             val top = findTopViewController() ?: return@dispatch_async
             val vc = UIActivityViewController(activityItems = items, applicationActivities = null)
-            vc.popoverPresentationController?.let { pop ->
-                pop.sourceView = top.view
-                pop.sourceRect = CGRectMake(
-                    top.view.bounds.useContents { size.width } / 2.0,
-                    top.view.bounds.useContents { size.height } / 2.0,
-                    1.0,
-                    1.0
-                )
+            configureIpadPopover(vc, top)
+            MetaIosRuntimeBridge.beginSystemModalOrAuth()
+            vc.completionWithItemsHandler = { _, _, _, _ ->
+                MetaIosRuntimeBridge.endSystemModalOrAuth()
             }
             top.presentViewController(vc, animated = true, completion = null)
+        }
+    }
+
+    private fun configureIpadPopover(vc: UIViewController, host: UIViewController) {
+        vc.popoverPresentationController?.let { pop ->
+            pop.sourceView = host.view
+            pop.sourceRect = CGRectMake(
+                host.view.bounds.useContents { size.width } / 2.0,
+                host.view.bounds.useContents { size.height } / 2.0,
+                1.0,
+                1.0
+            )
         }
     }
 

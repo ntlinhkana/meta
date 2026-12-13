@@ -213,6 +213,21 @@ class MetaContainer private constructor() {
         }
     }
 
+    fun flushResumePageBeforeBackground(onComplete: () -> Unit) {
+        val (gid, page) = activeReaderLock.withLock { activeReaderGalleryId to activeReaderPageOneBased }
+        if (gid <= 0 || page <= 0) {
+            onComplete()
+            return
+        }
+        appScope.launch {
+            try {
+                runCatching { database.setResumePage(gid, page) }
+            } finally {
+                onComplete()
+            }
+        }
+    }
+
     fun currentThemeBackgroundHex(): Long {
         return when (settingsStore.current.themeMode) {
             ThemeMode.LIGHT -> 0xFFF7F7FA

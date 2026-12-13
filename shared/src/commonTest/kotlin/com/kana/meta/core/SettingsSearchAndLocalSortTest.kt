@@ -38,6 +38,25 @@ class SettingsSearchAndLocalSortTest {
     }
 
     @Test
+    fun settingsSearchSupportsIosKeywordsAndContainsNoStaleAndroidCopy() {
+        assertTrue(SettingsSearchIndex.search("face id").any { it.key == "has_credentials" })
+        assertTrue(SettingsSearchIndex.search("photos").any { it.key == "meta_saved_image_folder" })
+        assertTrue(SettingsSearchIndex.search("files").any { it.key == "save_path" || it.key == "meta_saved_image_folder" })
+        assertTrue(SettingsSearchIndex.search("ipa").any { it.key == "check_update" })
+
+        val forbidden = listOf("android", "saf", "logcat", "flag_secure")
+        for (entry in SettingsSearchIndex.defaultEntries) {
+            val text = "${entry.title} ${entry.summary} ${entry.keywords}".lowercase()
+            for (bad in forbidden) {
+                assertFalse(
+                    Regex("\\b$bad\\b").containsMatchIn(text),
+                    "Stale Android term '$bad' found in SettingsSearchIndex entry '${entry.key}'"
+                )
+            }
+        }
+    }
+
+    @Test
     fun localSortComparatorsOrderCorrectlyAndPushEmptyKeysLastWhenAscending() {
         val items = listOf(
             FakeLocalItem("Charlie", 100L, 40, "", "g2"),

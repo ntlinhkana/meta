@@ -43,13 +43,41 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
             forTaskWithIdentifier: "com.kana.meta.downloads",
             using: nil
         ) { task in
-            task.setTaskCompleted(success: true)
+            var completed = false
+            let finish: (Bool) -> Void = { success in
+                DispatchQueue.main.async {
+                    guard !completed else { return }
+                    completed = true
+                    task.setTaskCompleted(success: success)
+                }
+            }
+            task.expirationHandler = {
+                MetaIosRuntimeBridge.shared.cancelBackgroundDownloads()
+                finish(false)
+            }
+            MetaIosRuntimeBridge.shared.startBackgroundDownloads { success in
+                finish(success.boolValue)
+            }
         }
         BGTaskScheduler.shared.register(
             forTaskWithIdentifier: "com.kana.meta.tagsync",
             using: nil
         ) { task in
-            task.setTaskCompleted(success: true)
+            var completed = false
+            let finish: (Bool) -> Void = { success in
+                DispatchQueue.main.async {
+                    guard !completed else { return }
+                    completed = true
+                    task.setTaskCompleted(success: success)
+                }
+            }
+            task.expirationHandler = {
+                MetaIosRuntimeBridge.shared.cancelBackgroundTagSync()
+                finish(false)
+            }
+            MetaIosRuntimeBridge.shared.startBackgroundTagSync { success in
+                finish(success.boolValue)
+            }
         }
     }
 
@@ -86,14 +114,33 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     @objc private func handleWillResignActive() {
-        MetaIosRuntimeBridge.shared.onEnterBackground()
-        if MetaIosRuntimeBridge.shared.shouldHideInMultitasking() {
+        if MetaIosRuntimeBridge.shared.shouldHideInMultitasking() &&
+            !MetaIosRuntimeBridge.shared.isSystemModalOrAuthActive() {
             showPrivacyVeil()
         }
     }
 
     @objc private func handleDidEnterBackground() {
-        MetaIosRuntimeBridge.shared.onEnterBackground()
+        if MetaIosRuntimeBridge.shared.shouldHideInMultitasking() &&
+            !MetaIosRuntimeBridge.shared.isSystemModalOrAuthActive() {
+            showPrivacyVeil()
+        }
+        let app = UIApplication.shared
+        var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+        let endTask: () -> Void = {
+            DispatchQueue.main.async {
+                if bgTaskId != .invalid {
+                    app.endBackgroundTask(bgTaskId)
+                    bgTaskId = .invalid
+                }
+            }
+        }
+        bgTaskId = app.beginBackgroundTask(withName: "MetaResumeFlush") {
+            endTask()
+        }
+        MetaIosRuntimeBridge.shared.flushBackgroundState {
+            endTask()
+        }
     }
 
     @objc private func handleDidBecomeActive() {
@@ -108,7 +155,8 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
                 .first(where: { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive })
             else { return }
             let veilWindow = UIWindow(windowScene: scene)
-            veilWindow.windowLevel = .alert + 1
+            veilWindow.windowLevel = .normal + 1
+            veilWindow.isUserInteractionEnabled = false
             let vc = UIViewController()
             let argb = MetaIosRuntimeBridge.shared.currentThemeBackgroundHex()
             let r = CGFloat((argb >> 16) & 0xFF) / 255.0
@@ -126,7 +174,7 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
                 label.centerYAnchor.constraint(equalTo: vc.view.centerYAnchor)
             ])
             veilWindow.rootViewController = vc
-            veilWindow.makeKeyAndVisible()
+            veilWindow.isHidden = false
             self.privacyVeilWindow = veilWindow
         }
     }

@@ -63,6 +63,7 @@ import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.update.AppBuildInfo
 import com.kana.meta.data.update.OtaPhase
 import com.kana.meta.platform.PlatformAppIconController
+import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformAppLocale
 import com.kana.meta.platform.PlatformCoilSupport
 import com.kana.meta.platform.PlatformPhotosAndShare
@@ -923,11 +924,17 @@ fun SettingsTab(
                 PlatformPhotosAndShare.presentBackupImportPicker { pickedPath ->
                     if (pickedPath != null) {
                         scope.launch {
-                            val res = container.backupManager.importFromPath(pickedPath)
-                            viewModel.showToast(res.message)
-                            if (res.success) {
-                                viewModel.loadFavorites(page = 1)
-                                viewModel.loadDownloaded(forceRescan = true)
+                            try {
+                                val res = container.backupManager.importFromPath(pickedPath)
+                                viewModel.showToast(res.message)
+                                if (res.success) {
+                                    viewModel.loadFavorites(page = 1)
+                                    viewModel.loadDownloaded(forceRescan = true)
+                                }
+                            } finally {
+                                if (pickedPath.name.startsWith("meta_import_") && pickedPath.name.endsWith(".zip")) {
+                                    runCatching { PlatformFs.fileSystem.delete(pickedPath) }
+                                }
                             }
                         }
                     }

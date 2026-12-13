@@ -261,12 +261,8 @@ def write_rgb_png(path, width, height, rgb_bytes):
         f.write(png)
 
 
-def extract_bg_color(values_xml_path, default_rgb):
-    tree = ET.parse(values_xml_path)
-    for elem in tree.getroot():
-        if elem.text and elem.text.strip().startswith("#"):
-            return parse_hex_color(elem.text.strip(), default_rgb)
-    return default_rgb
+REAL_BG_RGB = (31, 31, 31)
+CALC_BG_RGB = (255, 126, 0)
 
 
 def write_json(path, obj):
@@ -278,22 +274,20 @@ def write_json(path, obj):
 
 def main():
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-    res_dir = os.path.join(repo_root, "app", "src", "main", "res")
+    drawable_dir = os.path.join(
+        repo_root, "shared", "src", "commonMain", "composeResources", "drawable"
+    )
     assets_dir = os.path.join(repo_root, "iosApp", "Meta", "Assets.xcassets")
-    alt_dir = os.path.join(repo_root, "iosApp", "Meta", "AlternateIcons")
 
     write_json(
         os.path.join(assets_dir, "Contents.json"),
         {"info": {"author": "xcode", "version": 1}},
     )
 
-    real_bg = extract_bg_color(
-        os.path.join(res_dir, "values", "ic_launcher_background.xml"), (31, 31, 31)
-    )
     real_vw, real_vh, real_shapes = extract_vector_shapes(
-        os.path.join(res_dir, "drawable", "ic_launcher_foreground.xml")
+        os.path.join(drawable_dir, "ic_launcher_foreground.xml")
     )
-    app_icon_rgb = rasterize_shapes(1024, real_bg, real_vw, real_vh, real_shapes, ss=2)
+    app_icon_rgb = rasterize_shapes(1024, REAL_BG_RGB, real_vw, real_vh, real_shapes, ss=2)
     write_rgb_png(
         os.path.join(assets_dir, "AppIcon.appiconset", "AppIcon.png"),
         1024,
@@ -315,14 +309,10 @@ def main():
         },
     )
 
-    calc_bg = extract_bg_color(
-        os.path.join(res_dir, "values", "ic_launcher_calculator_background.xml"),
-        (255, 126, 0),
-    )
     calc_vw, calc_vh, calc_shapes = extract_vector_shapes(
-        os.path.join(res_dir, "drawable", "ic_launcher_calculator_foreground.xml")
+        os.path.join(drawable_dir, "ic_launcher_calculator_foreground.xml")
     )
-    calc_1024 = rasterize_shapes(1024, calc_bg, calc_vw, calc_vh, calc_shapes, ss=2)
+    calc_1024 = rasterize_shapes(1024, CALC_BG_RGB, calc_vw, calc_vh, calc_shapes, ss=2)
     write_rgb_png(
         os.path.join(assets_dir, "CalculatorIcon.appiconset", "CalculatorIcon.png"),
         1024,
@@ -344,11 +334,7 @@ def main():
         },
     )
 
-    calc_120 = rasterize_shapes(120, calc_bg, calc_vw, calc_vh, calc_shapes, ss=2)
-    calc_180 = rasterize_shapes(180, calc_bg, calc_vw, calc_vh, calc_shapes, ss=2)
-    write_rgb_png(os.path.join(alt_dir, "CalculatorIcon@2x.png"), 120, 120, calc_120)
-    write_rgb_png(os.path.join(alt_dir, "CalculatorIcon@3x.png"), 180, 180, calc_180)
-    print("Generated iOS AppIcon (1024x1024) and CalculatorIcon (1024x1024, @2x, @3x) successfully.")
+    print("Generated iOS AppIcon (1024x1024) and CalculatorIcon (1024x1024) in Assets.xcassets successfully.")
 
 
 if __name__ == "__main__":

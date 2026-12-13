@@ -303,7 +303,6 @@
     <string name="meta_inline_search_downloaded_hint">Filter downloaded manga…</string>
     <string name="meta_inline_search_favorites_hint">Filter favorites by title…</string>
     <string name="meta_inline_search_settings_hint">Search settings, themes, reader…</string>
-    <string name="meta_ios_boot_subtitle">Kotlin Multiplatform Core Ready</string>
     <string name="meta_logout_msg">Sign out of your nhentai account on this device?</string>
     <string name="meta_nav_downloaded">Downloaded</string>
     <string name="meta_nav_favorite">Favorite</string>
@@ -339,7 +338,7 @@
     <string name="meta_onboard_reader_title">Reading style</string>
     <string name="meta_onboard_rtl">Right to Left</string>
     <string name="meta_onboard_rtl_sub">Traditional manga flow</string>
-    <string name="meta_onboard_save_sub">Choose where saved manga pages go. Public Gallery makes images instantly visible in Messenger, Discord, and Photos.</string>
+    <string name="meta_onboard_save_sub">Choose where saved manga pages go. Photos Library makes images instantly visible in Photos, Messenger, and Discord.</string>
     <string name="meta_onboard_save_title">Saved images folder</string>
     <string name="meta_onboard_skip">Skip</string>
     <string name="meta_onboard_skip_all">Skip all</string>
@@ -379,12 +378,12 @@
     <string name="meta_run_onboarding_summary">Reconfigure account, feed defaults, tags, and reading style</string>
     <string name="meta_run_onboarding_title">Run setup wizard</string>
     <string name="meta_saved_image_folder_title">Saved images folder</string>
-    <string name="meta_saved_image_private_desc">Kept inside app storage and hidden from gallery apps</string>
+    <string name="meta_saved_image_private_desc">Kept inside Files app (On My iPhone → Meta → NClientV3/Screen)</string>
     <string name="meta_saved_image_private_title">App-Private (NClientV3/Screen/)</string>
-    <string name="meta_saved_image_public_desc">Visible immediately in Messenger, Discord, and Photos — no storage permission needed on Android 10+</string>
-    <string name="meta_saved_image_public_recommended">Public Gallery (Pictures/Meta) · Recommended</string>
-    <string name="meta_saved_image_public_title">Public Gallery (Pictures/Meta)</string>
-    <string name="meta_saved_image_saf_desc">Pick any folder on your device via Android folder picker</string>
+    <string name="meta_saved_image_public_desc">Visible immediately in Apple Photos, Messenger, and Discord</string>
+    <string name="meta_saved_image_public_recommended">Photos Library · Recommended</string>
+    <string name="meta_saved_image_public_title">Photos Library</string>
+    <string name="meta_saved_image_saf_desc">Choose a folder via the Apple Files picker</string>
     <string name="meta_saved_image_saf_fallback">Folder access revoked — saved to %s</string>
     <string name="meta_saved_image_saf_pick">Choose custom folder…</string>
     <string name="meta_saved_image_saf_selected">Selected: %s</string>
@@ -548,7 +547,7 @@
     <string name="remove_from_online_favorites">Remove from online favorites</string>
     <string name="remove_ignored_galleries">Remove ignored galleries</string>
     <string name="remove_status">None</string>
-    <string name="request_storage_manager_summary">Due to some restriction in Android 11 to the storage access this app will require you to give additional permission to use custom paths.\nIf you want to give those permission please enable the setting in the next dialog.</string>
+    <string name="request_storage_manager_summary">Grant Files access to browse or import custom manga library folders.</string>
     <string name="requesting_storage_access">Requesting storage access</string>
     <string name="reset">Reset</string>
     <string name="resume">Resume</string>
@@ -573,7 +572,7 @@
     <string name="setting_api_key_summary_valid">Saved and validated. Open this entry if you want to replace or remove it.</string>
     <string name="setting_api_key_title">API key</string>
     <string name="setting_device_credentials">Enable Device Credentials to enter the app</string>
-    <string name="setting_device_credentials_low_sdk">Only available for Android 11 or higher</string>
+    <string name="setting_device_credentials_low_sdk">Configure Face ID, Touch ID, or a device passcode in iOS Settings</string>
     <string name="setting_off_ignore_tags">Other tags will be queried when a tag is selected from the gallery menu</string>
     <string name="setting_off_remove_ignored">The galleries with ignored tags will be blurred</string>
     <string name="setting_off_use_account_tag">Account tags will be ignored for the query</string>

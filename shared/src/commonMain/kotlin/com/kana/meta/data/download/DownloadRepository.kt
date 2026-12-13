@@ -256,10 +256,66 @@ class DownloadRepository(
         }
     }
 
+    private var bgTaskJob: kotlinx.coroutines.Job? = null
+
     fun scheduleWorker() {
         scope.launch {
             processQueueInWorker()
         }
+    }
+
+    fun startBackgroundDownloadTask(onComplete: (Boolean) -> Unit) {
+        bgTaskJob?.cancel()
+        bgTaskJob = scope.launch {
+            var completedOk = false
+            try {
+                restorePendingFromDatabaseSync()
+                resumeAll()
+                processQueueInWorker()
+                completedOk = true
+            } catch (e: CancellationException) {
+                pauseAll()
+                completedOk = false
+            } catch (t: Throwable) {
+                MetaLog.w("Background download task failed", t)
+                completedOk = false
+            } finally {
+                onComplete(completedOk)
+            }
+        }
+    }
+
+    fun cancelBackgroundDownloadTask() {
+        pauseAll()
+        bgTaskJob?.cancel()
+        bgTaskJob = null
+    }
+
+    private suspend fun restorePendingFromDatabaseSync() {
+        val pending = runCatching { database.getAllPendingDownloads() }.getOrDefault(emptyList())
+        if (pending.isEmpty()) return
+        val restored = LinkedHashMap<Int, ActiveDownloadState>()
+        for ((detail, rangeStart, rangeEnd) in pending) {
+            stateLock.withLock {
+                cachedDetails[detail.id] = detail
+                pausedIds.add(detail.id)
+            }
+            val title = detail.displayTitle(settingsStore.current.titleType)
+            val folder = storageTree.findGalleryFolder(detail.id, UrlUtils.sanitizeFolderName(title, detail.id))
+            val existingPages = scanner.countOnDiskPages(folder)
+            val total = resolveRangeCount(detail.pageCount, rangeStart, rangeEnd)
+            restored[detail.id] = ActiveDownloadState(
+                galleryId = detail.id,
+                title = title,
+                thumbnailUrl = detail.thumbnailUrl.ifBlank { detail.coverUrl },
+                status = DownloadStatus.PAUSED,
+                downloadedPages = existingPages,
+                totalPages = total,
+                rangeStart = rangeStart,
+                rangeEnd = rangeEnd
+            )
+        }
+        _downloads.update { current -> restored + current }
     }
 
     suspend fun processQueueInWorker() {

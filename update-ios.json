@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "applicationId": "com.kana.meta",
+  "minSdk": 0,
+  "minIosVersion": "16.0",
+  "beta": {
+    "versionName": "1.0",
+    "versionCode": 100012,
+    "displayVersion": "1.0(12)",
+    "channel": "beta",
+    "ipaUrl": "https://github.com/ntlinhkana/meta/releases/download/ios-v1.0-12/Meta_iOS_1.0_12.ipa",
+    "altStoreSourceUrl": "",
+    "minIosVersion": "16.0",
+    "sha256": "",
+    "sizeBytes": 0,
+    "publishedAt": "2026-12-13T00:00:00Z",
+    "changelog": "Meta for iOS 1.0(12) — Full Compose Multiplatform reader, native Free Pascal 3.2.2 C-ABI core, 120Hz ProMotion, and bidirectional Android backup compatibility."
+  },
+  "stable": {
+    "versionName": "1.0",
+    "versionCode": 100012,
+    "displayVersion": "1.0(12)",
+    "channel": "stable",
+    "ipaUrl": "https://github.com/ntlinhkana/meta/releases/download/ios-v1.0-12/Meta_iOS_1.0_12.ipa",
+    "altStoreSourceUrl": "",
+    "minIosVersion": "16.0",
+    "sha256": "",
+    "sizeBytes": 0,
+    "publishedAt": "2026-12-13T00:00:00Z",
+    "changelog": "Meta for iOS 1.0(12) — Full Compose Multiplatform reader, native Free Pascal 3.2.2 C-ABI core, 120Hz ProMotion, and bidirectional Android backup compatibility."
+  }
+}

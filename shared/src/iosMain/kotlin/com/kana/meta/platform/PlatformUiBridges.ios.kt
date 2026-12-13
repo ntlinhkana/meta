@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.UIKitView
+import com.kana.meta.MetaIosRuntimeBridge
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.policy.HostSecurityPolicy
 import com.kana.meta.core.policy.TurnstileWebViewErrorPolicy
@@ -57,6 +58,7 @@ private fun argbToUiColor(argb: Int): UIColor {
 actual object PlatformSystemChrome {
     actual fun syncAppearance(themeMode: ThemeMode, canvasArgb: Int) {
         dispatch_async(dispatch_get_main_queue()) {
+            MetaIosRuntimeBridge.notifyThemeChanged(themeMode.isDark)
             val bg = argbToUiColor(canvasArgb)
             val style = if (themeMode.isDark) {
                 UIUserInterfaceStyle.UIUserInterfaceStyleDark
@@ -110,11 +112,13 @@ actual object PlatformBiometricAuthenticator {
             return
         }
         val reason = subtitle.ifBlank { title.ifBlank { "Unlock Meta" } }
+        MetaIosRuntimeBridge.beginSystemModalOrAuth()
         ctx.evaluatePolicy(
             policy = LAPolicyDeviceOwnerAuthentication,
             localizedReason = reason
         ) { success, err ->
             dispatch_async(dispatch_get_main_queue()) {
+                MetaIosRuntimeBridge.endSystemModalOrAuth()
                 onResult(success, err?.localizedDescription)
             }
         }
@@ -153,12 +157,15 @@ actual object PlatformAppIconController {
 actual object PlatformAppLocale {
     actual fun applyLanguageCode(code: String) {
         val defaults = NSUserDefaults.standardUserDefaults
-        if (code.isBlank() || code.equals("system", ignoreCase = true) || code.equals("sys", ignoreCase = true)) {
+        if (code.isBlank() ||
+            code.equals("default_value", ignoreCase = true) ||
+            code.equals("system", ignoreCase = true) ||
+            code.equals("sys", ignoreCase = true)
+        ) {
             defaults.removeObjectForKey("AppleLanguages")
         } else {
             defaults.setObject(listOf(code), forKey = "AppleLanguages")
         }
-        defaults.synchronize()
     }
 }
 

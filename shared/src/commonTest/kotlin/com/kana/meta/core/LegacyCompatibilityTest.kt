@@ -116,6 +116,46 @@ class LegacyCompatibilityTest {
     }
 
     @Test
+    fun iosSavePath_alwaysFallsBackFromAndroidBackupPathsEvenWhenPackageIdMatches() {
+        val iosDocs = "/var/mobile/Containers/Data/Application/UUID-1234/Documents"
+        val androidSamePkg = OnboardingDefaults.resolveSafeSavePath(
+            savedPath = "/storage/emulated/0/Android/data/com.kana.meta/files",
+            currentPackageName = "com.kana.meta",
+            defaultPackageRoot = iosDocs,
+            isSavedPathReadable = false,
+            isIos = true
+        )
+        assertEquals(iosDocs, androidSamePkg)
+
+        val androidSharedSd = OnboardingDefaults.resolveSafeSavePath(
+            savedPath = "/sdcard/NClientV3",
+            currentPackageName = "com.kana.meta",
+            defaultPackageRoot = iosDocs,
+            isSavedPathReadable = true,
+            isIos = true
+        )
+        assertEquals(iosDocs, androidSharedSd)
+
+        val androidContentUri = OnboardingDefaults.resolveSafeSavePath(
+            savedPath = "content://com.android.externalstorage.documents/tree/primary%3AMeta",
+            currentPackageName = "com.kana.meta",
+            defaultPackageRoot = iosDocs,
+            isSavedPathReadable = true,
+            isIos = true
+        )
+        assertEquals(iosDocs, androidContentUri)
+
+        val validIosPath = OnboardingDefaults.resolveSafeSavePath(
+            savedPath = iosDocs,
+            currentPackageName = "com.kana.meta",
+            defaultPackageRoot = iosDocs,
+            isSavedPathReadable = true,
+            isIos = true
+        )
+        assertEquals(iosDocs, validIosPath)
+    }
+
+    @Test
     fun legacyIdFileRegex_supportsOneThroughEightDigitIds() {
         assertTrue(OnboardingDefaults.ID_FILE_REGEX.matches(".1"))
         assertTrue(OnboardingDefaults.ID_FILE_REGEX.matches(".702542"))

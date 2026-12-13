@@ -11,13 +11,108 @@ import androidx.compose.ui.Modifier
 import coil3.compose.setSingletonImageLoaderFactory
 import com.kana.meta.core.policy.DeepLinkParser
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.PlatformPhotosAndShare
+import com.kana.meta.platform.withLock
 import com.kana.meta.ui.components.AppUpdateSheet
 import com.kana.meta.ui.components.GlobalImeDismissHost
 import com.kana.meta.ui.components.InstantStatusPillHost
 import com.kana.meta.ui.navigation.MetaNavHost
 import com.kana.meta.ui.screens.auth.CloudflareChallengeOverlay
 import com.kana.meta.ui.theme.MetaTheme
+
+object MetaIosRuntimeBridge {
+    private val stateLock = PlatformLock()
+    private var activeSystemModalCount: Int = 0
+    private var themeObserver: ((Boolean) -> Unit)? = null
+    private var lastKnownDark: Boolean = true
+
+    fun beginSystemModalOrAuth() {
+        stateLock.withLock {
+            activeSystemModalCount += 1
+        }
+    }
+
+    fun endSystemModalOrAuth() {
+        stateLock.withLock {
+            if (activeSystemModalCount > 0) {
+                activeSystemModalCount -= 1
+            }
+        }
+    }
+
+    fun isSystemModalOrAuthActive(): Boolean {
+        return stateLock.withLock { activeSystemModalCount > 0 }
+    }
+
+    fun isDarkTheme(): Boolean {
+        return MetaContainer.getOrNull()?.settingsStore?.current?.themeMode?.isDark
+            ?: stateLock.withLock { lastKnownDark }
+    }
+
+    fun registerThemeObserver(observer: (Boolean) -> Unit) {
+        val currentDark = isDarkTheme()
+        stateLock.withLock {
+            themeObserver = observer
+            lastKnownDark = currentDark
+        }
+        observer(currentDark)
+    }
+
+    fun notifyThemeChanged(isDark: Boolean) {
+        val obs = stateLock.withLock {
+            lastKnownDark = isDark
+            themeObserver
+        }
+        obs?.invoke(isDark)
+    }
+
+    fun onMemoryWarning() {
+        MetaContainer.getOrNull()?.onMemoryWarning()
+    }
+
+    fun onEnterBackground() {
+        MetaContainer.getOrNull()?.onEnterBackground()
+    }
+
+    fun flushBackgroundState(onComplete: () -> Unit) {
+        val container = MetaContainer.getOrNull()
+        if (container == null) {
+            onComplete()
+            return
+        }
+        container.flushResumePageBeforeBackground(onComplete)
+    }
+
+    fun startBackgroundDownloads(onComplete: (Boolean) -> Unit) {
+        MetaContainer.get().downloadRepository.startBackgroundDownloadTask(onComplete)
+    }
+
+    fun cancelBackgroundDownloads() {
+        MetaContainer.getOrNull()?.downloadRepository?.cancelBackgroundDownloadTask()
+    }
+
+    fun startBackgroundTagSync(onComplete: (Boolean) -> Unit) {
+        MetaContainer.get().tagsRefreshScheduler.runBackgroundRefresh(onComplete)
+    }
+
+    fun cancelBackgroundTagSync() {
+        MetaContainer.getOrNull()?.tagsRefreshScheduler?.cancelBackgroundRefresh()
+    }
+
+    fun onDeepLink(url: String) {
+        if (url.isBlank()) return
+        MetaContainer.getOrNull()?.submitDeepLink(url)
+    }
+
+    fun shouldHideInMultitasking(): Boolean {
+        return MetaContainer.getOrNull()?.settingsStore?.current?.hideMultitasking ?: false
+    }
+
+    fun currentThemeBackgroundHex(): Long {
+        return MetaContainer.getOrNull()?.currentThemeBackgroundHex() ?: 0xFF000000L
+    }
+}
 
 @Composable
 fun MetaAppRoot() {

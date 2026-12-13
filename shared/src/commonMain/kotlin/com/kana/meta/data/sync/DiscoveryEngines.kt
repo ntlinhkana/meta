@@ -234,6 +234,25 @@ class TagsRefreshScheduler(
         }
     }
 
+    fun runBackgroundRefresh(onComplete: (Boolean) -> Unit) {
+        activeJob?.cancel()
+        activeJob = scope.launch {
+            var ok = false
+            try {
+                ok = runRefresh(force = false)
+            } catch (e: CancellationException) {
+                ok = false
+            } finally {
+                onComplete(ok)
+            }
+        }
+    }
+
+    fun cancelBackgroundRefresh() {
+        activeJob?.cancel()
+        activeJob = null
+    }
+
     suspend fun runRefresh(force: Boolean = false): Boolean = runMutex.withLock {
         val settings = settingsStore.current
         val now = PlatformTime.currentTimeMillis()

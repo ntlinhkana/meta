@@ -408,16 +408,13 @@ class SettingsStore(
         val defaultRoot = defaultStorageRoot()
         val rawSavePath = getStringSafe(KEY_SAVE_PATH, null)
         val readable = rawSavePath != null && PlatformFs.isReadableDirectory(rawSavePath)
-        val effectiveSavePath = if (rawSavePath != null && rawSavePath.startsWith("/storage/emulated/") && !readable) {
-            defaultRoot
-        } else {
-            OnboardingDefaults.resolveSafeSavePath(
-                savedPath = rawSavePath,
-                currentPackageName = paths.bundleId,
-                defaultPackageRoot = defaultRoot,
-                isSavedPathReadable = readable
-            )
-        }
+        val effectiveSavePath = OnboardingDefaults.resolveSafeSavePath(
+            savedPath = rawSavePath,
+            currentPackageName = paths.bundleId,
+            defaultPackageRoot = defaultRoot,
+            isSavedPathReadable = readable,
+            isIos = paths.isIos
+        )
         val themeStr = getStringSafe(KEY_THEME_SELECT, null)
         val blackFlag = getBooleanSafe(KEY_BLACK_THEME, false)
         val themeMode = ThemePolicy.resolveStartupMode(themeStr, blackFlag)

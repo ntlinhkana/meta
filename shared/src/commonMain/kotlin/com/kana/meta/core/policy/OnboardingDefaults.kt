@@ -66,10 +66,22 @@ object OnboardingDefaults {
         savedPath: String?,
         currentPackageName: String,
         defaultPackageRoot: String,
-        isSavedPathReadable: Boolean
+        isSavedPathReadable: Boolean,
+        isIos: Boolean = false
     ): String {
         val trimmed = savedPath?.trim().orEmpty()
         if (trimmed.isEmpty()) return defaultPackageRoot
+        if (isIos) {
+            val lower = trimmed.lowercase()
+            val isAndroidStylePath = lower.startsWith("/storage/") ||
+                lower.startsWith("/sdcard/") ||
+                lower.startsWith("/data/") ||
+                lower.startsWith("content://")
+            if (isAndroidStylePath || !isSavedPathReadable) {
+                return defaultPackageRoot
+            }
+            return trimmed
+        }
         val match = FOREIGN_APP_DATA_REGEX.matchEntire(trimmed)
         if (match != null) {
             val ownerPackage = match.groupValues[1]
