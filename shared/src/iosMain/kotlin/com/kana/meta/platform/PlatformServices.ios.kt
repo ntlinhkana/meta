@@ -1,0 +1,479 @@
+package com.kana.meta.platform
+
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
+import coil3.PlatformContext
+import com.kana.meta.core.util.MetaLog
+import com.kana.meta.ui.screens.reader.TallStripTilingPolicy
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.autoreleasepool
+import kotlinx.cinterop.useContents
+import kotlinx.cinterop.usePinned
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okio.Path
+import okio.Path.Companion.toPath
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.ImageInfo
+import platform.CoreFoundation.CFDictionaryAddValue
+import platform.CoreFoundation.CFDictionaryCreateMutable
+import platform.CoreFoundation.CFDictionaryGetValue
+import platform.CoreFoundation.CFDictionaryRef
+import platform.CoreFoundation.CFNumberGetValue
+import platform.CoreFoundation.CFNumberRef
+import platform.CoreFoundation.CFRelease
+import platform.CoreFoundation.kCFBooleanFalse
+import platform.CoreFoundation.kCFBooleanTrue
+import platform.CoreFoundation.kCFNumberSInt32Type
+import platform.CoreFoundation.kCFTypeDictionaryKeyCallBacks
+import platform.CoreFoundation.kCFTypeDictionaryValueCallBacks
+import platform.CoreGraphics.CGBitmapContextCreate
+import platform.CoreGraphics.CGColorSpaceCreateDeviceRGB
+import platform.CoreGraphics.CGColorSpaceRelease
+import platform.CoreGraphics.CGContextDrawImage
+import platform.CoreGraphics.CGContextRelease
+import platform.CoreGraphics.CGImageAlphaInfo
+import platform.CoreGraphics.CGImageCreateWithImageInRect
+import platform.CoreGraphics.CGImageGetHeight
+import platform.CoreGraphics.CGImageGetWidth
+import platform.CoreGraphics.CGImageRelease
+import platform.CoreGraphics.CGRectMake
+import platform.CoreGraphics.kCGBitmapByteOrder32Big
+import platform.Foundation.CFBridgingRetain
+import platform.Foundation.NSData
+import platform.Foundation.NSFileManager
+import platform.Foundation.NSNumber
+import platform.Foundation.NSProcessInfo
+import platform.Foundation.NSTemporaryDirectory
+import platform.Foundation.NSURL
+import platform.Foundation.create
+import platform.ImageIO.CGImageSourceCopyPropertiesAtIndex
+import platform.ImageIO.CGImageSourceCreateImageAtIndex
+import platform.ImageIO.CGImageSourceCreateThumbnailAtIndex
+import platform.ImageIO.CGImageSourceCreateWithURL
+import platform.ImageIO.CGImageSourceGetCount
+import platform.ImageIO.kCGImagePropertyPixelHeight
+import platform.ImageIO.kCGImagePropertyPixelWidth
+import platform.ImageIO.kCGImageSourceCreateThumbnailFromImageAlways
+import platform.ImageIO.kCGImageSourceShouldCache
+import platform.ImageIO.kCGImageSourceThumbnailMaxPixelSize
+import platform.Photos.PHAccessLevelAddOnly
+import platform.Photos.PHAssetCreationRequest
+import platform.Photos.PHAssetResourceTypePhoto
+import platform.Photos.PHAuthorizationStatusAuthorized
+import platform.Photos.PHAuthorizationStatusLimited
+import platform.Photos.PHPhotoLibrary
+import platform.UIKit.UIActivityViewController
+import platform.UIKit.UIApplication
+import platform.UIKit.UIBackgroundTaskInvalid
+import platform.UIKit.UIDocumentPickerDelegateProtocol
+import platform.UIKit.UIDocumentPickerViewController
+import platform.UIKit.UIGraphicsPDFRenderer
+import platform.UIKit.UIGraphicsPDFRendererFormat
+import platform.UIKit.UIImage
+import platform.UIKit.UIPasteboard
+import platform.UIKit.UIViewController
+import platform.UIKit.UIWindow
+import platform.UIKit.UIWindowScene
+import platform.UIKit.popoverPresentationController
+import platform.UniformTypeIdentifiers.UTTypeZIP
+import platform.UserNotifications.UNAuthorizationOptionAlert
+import platform.UserNotifications.UNAuthorizationOptionSound
+import platform.UserNotifications.UNMutableNotificationContent
+import platform.UserNotifications.UNNotificationRequest
+import platform.UserNotifications.UNUserNotificationCenter
+import platform.darwin.NSObject
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_main_queue
+import kotlin.coroutines.resume
+
+actual object PlatformCoilSupport {
+    actual fun platformContext(): PlatformContext = PlatformContext.INSTANCE
+
+    actual fun recommendedMemoryCacheBytes(): Long {
+        val physicalBytes = NSProcessInfo.processInfo.physicalMemory.toLong()
+        val gib = 1024L * 1024L * 1024L
+        return when {
+            physicalBytes <= 4L * gib -> 96L * 1024L * 1024L
+            physicalBytes <= 6L * gib -> 144L * 1024L * 1024L
+            else -> 192L * 1024L * 1024L
+        }
+    }
+}
+
+actual object PlatformNotifications {
+    actual fun ensurePermissionAndChannels() {
+        val center = UNUserNotificationCenter.currentNotificationCenter()
+        center.requestAuthorizationWithOptions(
+            UNAuthorizationOptionAlert or UNAuthorizationOptionSound
+        ) { _, _ -> }
+    }
+
+    actual fun post(id: String, title: String, body: String) {
+        val content = UNMutableNotificationContent().apply {
+            setTitle(title)
+            setBody(body)
+        }
+        val req = UNNotificationRequest.requestWithIdentifier(
+            identifier = id,
+            content = content,
+            trigger = null
+        )
+        UNUserNotificationCenter.currentNotificationCenter().addNotificationRequest(req, withCompletionHandler = null)
+    }
+
+    actual fun cancel(id: String) {
+        val center = UNUserNotificationCenter.currentNotificationCenter()
+        center.removePendingNotificationRequestsWithIdentifiers(listOf(id))
+        center.removeDeliveredNotificationsWithIdentifiers(listOf(id))
+    }
+}
+
+actual object PlatformBackgroundTask {
+    actual fun begin(name: String): Long {
+        val app = UIApplication.sharedApplication
+        var taskId = UIBackgroundTaskInvalid
+        taskId = app.beginBackgroundTaskWithName(name) {
+            if (taskId != UIBackgroundTaskInvalid) {
+                app.endBackgroundTask(taskId)
+                taskId = UIBackgroundTaskInvalid
+            }
+        }
+        return taskId.toLong()
+    }
+
+    actual fun end(token: Long) {
+        val ul = token.toULong()
+        if (ul == UIBackgroundTaskInvalid) return
+        dispatch_async(dispatch_get_main_queue()) {
+            UIApplication.sharedApplication.endBackgroundTask(ul)
+        }
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual object PlatformPdfExporter {
+    actual fun exportImagesToPdf(imagePaths: List<Path>, outputPdfPath: Path): Boolean {
+        if (imagePaths.isEmpty()) return false
+        outputPdfPath.parent?.let { parent ->
+            NSFileManager.defaultManager.createDirectoryAtPath(
+                parent.toString(),
+                withIntermediateDirectories = true,
+                attributes = null,
+                error = null
+            )
+        }
+        val outUrl = NSURL.fileURLWithPath(outputPdfPath.toString())
+        val firstBounds = CGRectMake(0.0, 0.0, 595.0, 842.0)
+        val renderer = UIGraphicsPDFRenderer(bounds = firstBounds, format = UIGraphicsPDFRendererFormat())
+        return runCatching {
+            renderer.writePDFToURL(outUrl, withActions = { ctx ->
+                for (imgPath in imagePaths) {
+                    autoreleasepool {
+                        val uiImage = UIImage.imageWithContentsOfFile(imgPath.toString()) ?: return@autoreleasepool
+                        val (w, h) = uiImage.size.useContents { width to height }
+                        if (w <= 0.0 || h <= 0.0) return@autoreleasepool
+                        val pageRect = CGRectMake(0.0, 0.0, w, h)
+                        ctx?.beginPageWithBounds(pageRect, pageInfo = emptyMap<Any?, Any?>())
+                        uiImage.drawInRect(pageRect)
+                    }
+                }
+            }, error = null)
+        }.getOrDefault(false)
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual object PlatformPhotosAndShare {
+    private var activePickerDelegate: NSObject? = null
+
+    actual suspend fun saveImageToPhotos(bytes: ByteArray, fileName: String): Pair<Boolean, String> {
+        return suspendCancellableCoroutine { cont ->
+            PHPhotoLibrary.requestAuthorizationForAccessLevel(PHAccessLevelAddOnly) { status ->
+                val allowed = status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited
+                if (!allowed) {
+                    if (cont.isActive) cont.resume(false to "Photos permission denied")
+                    return@requestAuthorizationForAccessLevel
+                }
+                val nsData: NSData = if (bytes.isEmpty()) {
+                    NSData()
+                } else {
+                    bytes.usePinned { pinned ->
+                        NSData.create(bytes = pinned.addressOf(0), length = bytes.size.toULong())
+                    }
+                }
+                PHPhotoLibrary.sharedPhotoLibrary().performChanges({
+                    val req = PHAssetCreationRequest.creationRequestForAsset()
+                    req.addResourceWithType(PHAssetResourceTypePhoto, data = nsData, options = null)
+                }) { success, error ->
+                    if (cont.isActive) {
+                        if (success) {
+                            cont.resume(true to "Photos Library")
+                        } else {
+                            cont.resume(false to (error?.localizedDescription ?: "Failed saving to Photos"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    actual fun shareFile(path: Path, title: String) {
+        val url = NSURL.fileURLWithPath(path.toString())
+        presentActivitySheet(listOf(url))
+    }
+
+    actual fun shareText(text: String) {
+        presentActivitySheet(listOf(text))
+    }
+
+    actual fun openExternalUrl(url: String): Boolean {
+        val nsUrl = NSURL.URLWithString(url) ?: return false
+        dispatch_async(dispatch_get_main_queue()) {
+            UIApplication.sharedApplication.openURL(nsUrl, options = emptyMap<Any?, Any?>(), completionHandler = null)
+        }
+        return true
+    }
+
+    actual fun copyToClipboard(text: String) {
+        dispatch_async(dispatch_get_main_queue()) {
+            UIPasteboard.generalPasteboard.string = text
+        }
+    }
+
+    actual fun presentBackupExportPicker(sourcePath: Path, onFinished: (Boolean, String) -> Unit) {
+        dispatch_async(dispatch_get_main_queue()) {
+            val top = findTopViewController()
+            if (top == null) {
+                onFinished(false, "Unable to locate active screen")
+                return@dispatch_async
+            }
+            val url = NSURL.fileURLWithPath(sourcePath.toString())
+            val picker = UIDocumentPickerViewController(forExportingURLs = listOf(url), asCopy = true)
+            val delegate = object : NSObject(), UIDocumentPickerDelegateProtocol {
+                override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
+                    activePickerDelegate = null
+                    onFinished(true, "Backup exported to Files")
+                }
+
+                override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
+                    activePickerDelegate = null
+                    onFinished(false, "Export cancelled")
+                }
+            }
+            activePickerDelegate = delegate
+            picker.delegate = delegate
+            top.presentViewController(picker, animated = true, completion = null)
+        }
+    }
+
+    actual fun presentBackupImportPicker(onPickedPath: (Path?) -> Unit) {
+        dispatch_async(dispatch_get_main_queue()) {
+            val top = findTopViewController()
+            if (top == null) {
+                onPickedPath(null)
+                return@dispatch_async
+            }
+            val picker = UIDocumentPickerViewController(forOpeningContentTypes = listOf(UTTypeZIP), asCopy = true)
+            val delegate = object : NSObject(), UIDocumentPickerDelegateProtocol {
+                override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
+                    activePickerDelegate = null
+                    val pickedUrl = didPickDocumentsAtURLs.firstOrNull() as? NSURL
+                    if (pickedUrl == null) {
+                        onPickedPath(null)
+                        return
+                    }
+                    val accessed = pickedUrl.startAccessingSecurityScopedResource()
+                    try {
+                        val srcPath = pickedUrl.path
+                        if (srcPath != null) {
+                            val tmpCopy = "${NSTemporaryDirectory().trimEnd('/')}/meta_import_${PlatformTime.currentTimeMillis()}.zip"
+                            val fm = NSFileManager.defaultManager
+                            if (fm.fileExistsAtPath(tmpCopy)) {
+                                fm.removeItemAtPath(tmpCopy, error = null)
+                            }
+                            val copied = fm.copyItemAtPath(srcPath, toPath = tmpCopy, error = null)
+                            onPickedPath(if (copied) tmpCopy.toPath() else srcPath.toPath())
+                        } else {
+                            onPickedPath(null)
+                        }
+                    } finally {
+                        if (accessed) pickedUrl.stopAccessingSecurityScopedResource()
+                    }
+                }
+
+                override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
+                    activePickerDelegate = null
+                    onPickedPath(null)
+                }
+            }
+            activePickerDelegate = delegate
+            picker.delegate = delegate
+            top.presentViewController(picker, animated = true, completion = null)
+        }
+    }
+
+    private fun presentActivitySheet(items: List<Any>) {
+        dispatch_async(dispatch_get_main_queue()) {
+            val top = findTopViewController() ?: return@dispatch_async
+            val vc = UIActivityViewController(activityItems = items, applicationActivities = null)
+            vc.popoverPresentationController?.let { pop ->
+                pop.sourceView = top.view
+                pop.sourceRect = CGRectMake(
+                    top.view.bounds.useContents { size.width } / 2.0,
+                    top.view.bounds.useContents { size.height } / 2.0,
+                    1.0,
+                    1.0
+                )
+            }
+            top.presentViewController(vc, animated = true, completion = null)
+        }
+    }
+
+    private fun findTopViewController(): UIViewController? {
+        val scenes = UIApplication.sharedApplication.connectedScenes
+        var root: UIViewController? = null
+        for (scene in scenes) {
+            val ws = scene as? UIWindowScene ?: continue
+            val keyWin = ws.windows.firstOrNull { (it as? UIWindow)?.isKeyWindow() == true } as? UIWindow
+            if (keyWin?.rootViewController != null) {
+                root = keyWin.rootViewController
+                break
+            }
+        }
+        var current = root
+        while (current?.presentedViewController != null) {
+            current = current.presentedViewController
+        }
+        return current
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual object PlatformTallStripDecoder {
+    actual fun decodeTallStrip(path: Path): DecodedPlatformStrip? {
+        val url = NSURL.fileURLWithPath(path.toString())
+        val cfUrl = CFBridgingRetain(url) ?: return null
+        val source = CGImageSourceCreateWithURL(cfUrl as platform.CoreFoundation.CFURLRef, null)
+        CFRelease(cfUrl)
+        if (source == null) return null
+
+        try {
+            if (CGImageSourceGetCount(source) > 1uL) {
+                return null
+            }
+            val props = CGImageSourceCopyPropertiesAtIndex(source, 0uL, null) ?: return null
+            val width: Int
+            val height: Int
+            try {
+                width = readCfInt(props, kCGImagePropertyPixelWidth)
+                height = readCfInt(props, kCGImagePropertyPixelHeight)
+            } finally {
+                CFRelease(props)
+            }
+
+            if (!TallStripTilingPolicy.shouldTile(width, height)) return null
+
+            val sample = TallStripTilingPolicy.computeSampleSize(width)
+            val opts = CFDictionaryCreateMutable(
+                null,
+                3,
+                kCFTypeDictionaryKeyCallBacks.ptr,
+                kCFTypeDictionaryValueCallBacks.ptr
+            ) ?: return null
+            val cfMaxPx = if (sample > 1) CFBridgingRetain(NSNumber(int = maxOf(width, height) / sample)) else null
+            val cgImage = try {
+                CFDictionaryAddValue(opts, kCGImageSourceShouldCache, kCFBooleanFalse)
+                if (sample > 1 && cfMaxPx != null) {
+                    CFDictionaryAddValue(opts, kCGImageSourceCreateThumbnailFromImageAlways, kCFBooleanTrue)
+                    CFDictionaryAddValue(opts, kCGImageSourceThumbnailMaxPixelSize, cfMaxPx)
+                    CGImageSourceCreateThumbnailAtIndex(source, 0uL, opts as CFDictionaryRef)
+                } else {
+                    CGImageSourceCreateImageAtIndex(source, 0uL, opts as CFDictionaryRef)
+                }
+            } finally {
+                CFRelease(opts)
+                if (cfMaxPx != null) CFRelease(cfMaxPx)
+            } ?: return null
+
+            try {
+                val decodedW = CGImageGetWidth(cgImage).toInt()
+                val decodedH = CGImageGetHeight(cgImage).toInt()
+                if (decodedW <= 0 || decodedH <= 0) return null
+                val slices = TallStripTilingPolicy.computeTileSlices(decodedW, decodedH)
+                val tiles = ArrayList<ImageBitmap>(slices.size)
+                val colorSpace = CGColorSpaceCreateDeviceRGB() ?: return null
+                try {
+                    for (slice in slices) {
+                        val rect = CGRectMake(
+                            slice.left.toDouble(),
+                            slice.top.toDouble(),
+                            slice.width.toDouble(),
+                            slice.height.toDouble()
+                        )
+                        val cropped = CGImageCreateWithImageInRect(cgImage, rect) ?: continue
+                        try {
+                            val sw = slice.width
+                            val sh = slice.height
+                            val bytesPerRow = sw * 4
+                            val pixels = ByteArray(bytesPerRow * sh)
+                            val bitmapInfo = CGImageAlphaInfo.kCGImageAlphaPremultipliedLast.value or kCGBitmapByteOrder32Big
+                            pixels.usePinned { pinned ->
+                                val ctx = CGBitmapContextCreate(
+                                    data = pinned.addressOf(0),
+                                    width = sw.toULong(),
+                                    height = sh.toULong(),
+                                    bitsPerComponent = 8uL,
+                                    bytesPerRow = bytesPerRow.toULong(),
+                                    space = colorSpace,
+                                    bitmapInfo = bitmapInfo
+                                )
+                                if (ctx != null) {
+                                    try {
+                                        CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, sw.toDouble(), sh.toDouble()), cropped)
+                                    } finally {
+                                        CGContextRelease(ctx)
+                                    }
+                                }
+                            }
+                            val skiaBitmap = Bitmap()
+                            val info = ImageInfo(
+                                width = sw,
+                                height = sh,
+                                colorType = ColorType.RGBA_8888,
+                                alphaType = ColorAlphaType.PREMUL
+                            )
+                            skiaBitmap.allocPixels(info)
+                            skiaBitmap.installPixels(info, pixels, bytesPerRow)
+                            tiles.add(skiaBitmap.asComposeImageBitmap())
+                        } finally {
+                            CGImageRelease(cropped)
+                        }
+                    }
+                } finally {
+                    CGColorSpaceRelease(colorSpace)
+                }
+                return if (tiles.isEmpty()) null else DecodedPlatformStrip(width, height, tiles)
+            } finally {
+                CGImageRelease(cgImage)
+            }
+        } catch (t: Throwable) {
+            MetaLog.w("ImageIO tall strip decode failed for $path", t)
+            return null
+        } finally {
+            CFRelease(source)
+        }
+    }
+
+    private fun readCfInt(dict: CFDictionaryRef, key: platform.CoreFoundation.CFStringRef?): Int {
+        if (key == null) return 0
+        val ref = CFDictionaryGetValue(dict, key) ?: return 0
+        val out = IntArray(1)
+        out.usePinned { pinned ->
+            CFNumberGetValue(ref as CFNumberRef, kCFNumberSInt32Type, pinned.addressOf(0))
+        }
+        return out[0]
+    }
+}

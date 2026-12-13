@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.kana.meta.data.MetaContainer
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.app_name
 import com.kana.meta.resources.meta_ios_boot_subtitle
@@ -25,18 +26,25 @@ import org.jetbrains.compose.resources.stringResource
 
 object MetaIosRuntimeBridge {
     fun onMemoryWarning() {
+        MetaContainer.getOrNull()?.onMemoryWarning()
     }
 
     fun onEnterBackground() {
+        MetaContainer.getOrNull()?.onEnterBackground()
     }
 
     fun onDeepLink(url: String) {
         if (url.isBlank()) return
+        MetaContainer.getOrNull()?.submitDeepLink(url)
     }
 
-    fun shouldHideInMultitasking(): Boolean = false
+    fun shouldHideInMultitasking(): Boolean {
+        return MetaContainer.getOrNull()?.settingsStore?.current?.hideMultitasking ?: false
+    }
 
-    fun currentThemeBackgroundHex(): Long = 0xFF000000L
+    fun currentThemeBackgroundHex(): Long {
+        return MetaContainer.getOrNull()?.currentThemeBackgroundHex() ?: 0xFF000000L
+    }
 }
 
 @Composable

@@ -44,6 +44,8 @@ expect object PlatformCpu {
 
 expect fun classifyPlatformNetworkError(error: Throwable): NetworkErrorKind
 
+fun PlatformCrypto.sha256Hex(input: ByteArray): String = sha256(input).toLowerHexString()
+
 fun ByteArray.toLowerHexString(): String {
     val chars = "0123456789abcdef"
     val sb = StringBuilder(size * 2)

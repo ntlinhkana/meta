@@ -1,0 +1,479 @@
+package com.kana.meta.data.update
+
+import androidx.compose.runtime.Immutable
+import com.kana.meta.core.policy.OtaManifest
+import com.kana.meta.core.policy.OtaReleaseInfo
+import com.kana.meta.core.policy.OtaUpdatePolicy
+import com.kana.meta.core.util.MetaJson
+import com.kana.meta.core.util.optInt
+import com.kana.meta.core.util.optLong
+import com.kana.meta.core.util.optObject
+import com.kana.meta.core.util.optString
+import com.kana.meta.data.prefs.SettingsStore
+import com.kana.meta.platform.HttpClientRole
+import com.kana.meta.platform.PlatformCrypto
+import com.kana.meta.platform.sha256Hex
+import com.kana.meta.platform.PlatformFs
+import com.kana.meta.platform.PlatformHttpEngineFactory
+import com.kana.meta.platform.PlatformPaths
+import com.kana.meta.platform.PlatformPhotosAndShare
+import com.kana.meta.platform.PlatformTime
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
+import io.ktor.http.contentLength
+import io.ktor.http.isSuccess
+import io.ktor.utils.io.readAvailable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import okio.FileSystem
+import okio.Path
+import okio.buffer
+
+object AppBuildInfo {
+    const val APPLICATION_ID: String = "com.kana.meta"
+    const val VERSION_NAME: String = "1.0"
+    const val VERSION_CODE: Int = 100012
+    const val PLATFORM_NAME: String = "iOS"
+    const val MIN_IOS_VERSION: String = "16.0"
+}
+
+enum class OtaPhase {
+    IDLE,
+    CHECKING,
+    UP_TO_DATE,
+    AVAILABLE,
+    DOWNLOADING,
+    READY_TO_INSTALL,
+    ERROR
+}
+
+@Immutable
+data class AppUpdateUiState(
+    val phase: OtaPhase = OtaPhase.IDLE,
+    val showSheet: Boolean = false,
+    val manifest: OtaManifest? = null,
+    val candidate: OtaReleaseInfo? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val downloadedPackagePath: String? = null,
+    val packageMismatchWarning: Boolean = false,
+    val errorMessage: String? = null,
+    val lastCheckedAtMs: Long = 0L
+) {
+    val progressFraction: Float
+        get() = if (totalBytes > 0L) {
+            (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+}
+
+class AppUpdateManager(
+    private val settingsStore: SettingsStore,
+    private val manifestUrl: String = OtaUpdatePolicy.DEFAULT_IOS_MANIFEST_URL,
+    private val httpClient: HttpClient = HttpClient(PlatformHttpEngineFactory.create(HttpClientRole.API)),
+    private val fs: FileSystem = PlatformFs.fileSystem,
+    private val cacheDir: Path = PlatformPaths.cacheDir
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _state = MutableStateFlow(AppUpdateUiState())
+    val state: StateFlow<AppUpdateUiState> = _state.asStateFlow()
+
+    private var checkJob: Job? = null
+    private var downloadJob: Job? = null
+    private var startupChecked: Boolean = false
+
+    val updatesDir: Path
+        get() {
+            val dir = cacheDir / "ota_updates"
+            if (!fs.exists(dir)) runCatching { fs.createDirectories(dir) }
+            return dir
+        }
+
+    fun cleanupStalePackages() {
+        scope.launch {
+            runCatching {
+                val dir = updatesDir
+                val currentCode = AppBuildInfo.VERSION_CODE
+                val children = fs.listOrNull(dir).orEmpty()
+                for (path in children) {
+                    val meta = fs.metadataOrNull(path) ?: continue
+                    if (!meta.isRegularFile) continue
+                    val name = path.name
+                    if (name.endsWith(".part")) {
+                        runCatching { fs.delete(path) }
+                        continue
+                    }
+                    if (OtaUpdatePolicy.isStaleCachedApk(name, currentCode) || isStaleCachedIpa(name, currentCode)) {
+                        runCatching { fs.delete(path) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun checkOnStartupIfEnabled() {
+        if (startupChecked) return
+        startupChecked = true
+        if (!settingsStore.current.checkUpdateOnStartup) return
+        checkForUpdates(userInitiated = false)
+    }
+
+    fun checkForUpdates(
+        userInitiated: Boolean,
+        onStatusMessage: ((String) -> Unit)? = null
+    ) {
+        if (checkJob?.isActive == true) return
+        checkJob = scope.launch {
+            _state.update { it.copy(phase = OtaPhase.CHECKING, errorMessage = null) }
+            val result = runCatching { fetchManifest() }
+            result.onSuccess { manifest ->
+                val includeBeta = settingsStore.current.receiveBetaUpdates
+                val candidate = OtaUpdatePolicy.selectCandidate(manifest, includeBeta)
+                val available = OtaUpdatePolicy.isUpdateAvailable(
+                    currentVersionCode = AppBuildInfo.VERSION_CODE,
+                    deviceSdkInt = 35,
+                    manifest = manifest,
+                    candidate = candidate
+                )
+                val mismatch = !OtaUpdatePolicy.isPackageCompatibleForInPlaceUpdate(
+                    installedApplicationId = AppBuildInfo.APPLICATION_ID,
+                    manifestApplicationId = manifest.applicationId
+                )
+                if (available && candidate != null) {
+                    val existing = resolveValidCachedIpa(candidate)
+                    val existingSize = existing?.let { fs.metadataOrNull(it)?.size } ?: 0L
+                    _state.update {
+                        it.copy(
+                            phase = if (existing != null) OtaPhase.READY_TO_INSTALL else OtaPhase.AVAILABLE,
+                            showSheet = true,
+                            manifest = manifest,
+                            candidate = candidate,
+                            downloadedPackagePath = existing?.toString(),
+                            downloadedBytes = existingSize,
+                            totalBytes = if (existingSize > 0L) existingSize else candidate.sizeBytes,
+                            packageMismatchWarning = mismatch,
+                            errorMessage = null,
+                            lastCheckedAtMs = PlatformTime.currentTimeMillis()
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            phase = OtaPhase.UP_TO_DATE,
+                            showSheet = false,
+                            manifest = manifest,
+                            candidate = candidate,
+                            errorMessage = null,
+                            lastCheckedAtMs = PlatformTime.currentTimeMillis()
+                        )
+                    }
+                    if (userInitiated) {
+                        val currentDisplay = OtaUpdatePolicy.formatDisplayVersion(
+                            AppBuildInfo.VERSION_NAME,
+                            AppBuildInfo.VERSION_CODE
+                        )
+                        withContext(Dispatchers.Main) {
+                            onStatusMessage?.invoke("Up to date · $currentDisplay")
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                val msg = err.message?.takeIf { it.isNotBlank() } ?: "Unable to check for updates"
+                _state.update {
+                    it.copy(
+                        phase = if (userInitiated) OtaPhase.ERROR else OtaPhase.IDLE,
+                        errorMessage = if (userInitiated) msg else null,
+                        lastCheckedAtMs = PlatformTime.currentTimeMillis()
+                    )
+                }
+                if (userInitiated) {
+                    withContext(Dispatchers.Main) {
+                        onStatusMessage?.invoke("Update check failed")
+                    }
+                }
+            }
+        }
+    }
+
+    fun openUpdateSheetIfAvailable() {
+        val st = _state.value
+        if (st.candidate != null && st.phase in setOf(
+                OtaPhase.AVAILABLE,
+                OtaPhase.DOWNLOADING,
+                OtaPhase.READY_TO_INSTALL,
+                OtaPhase.ERROR
+            )
+        ) {
+            _state.update { it.copy(showSheet = true) }
+        }
+    }
+
+    fun dismissSheet() {
+        _state.update { it.copy(showSheet = false) }
+    }
+
+    fun cancelDownload() {
+        downloadJob?.cancel()
+        downloadJob = null
+        _state.update {
+            it.copy(
+                phase = if (it.candidate != null) OtaPhase.AVAILABLE else OtaPhase.IDLE,
+                downloadedBytes = 0L,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun resolvedDownloadUrl(candidate: OtaReleaseInfo? = _state.value.candidate): String {
+        if (candidate == null) return ""
+        return candidate.ipaUrl.ifBlank { candidate.apkUrl }.trim()
+    }
+
+    fun openDownloadInBrowser(): Boolean {
+        val url = resolvedDownloadUrl()
+        if (url.isBlank()) return false
+        return PlatformPhotosAndShare.openExternalUrl(url)
+    }
+
+    fun openInSideStoreOrAltStore(): Boolean {
+        val candidate = _state.value.candidate ?: return false
+        val sourceUrl = candidate.altStoreSourceUrl.trim()
+        if (sourceUrl.isNotBlank()) {
+            if (PlatformPhotosAndShare.openExternalUrl("sidestore://source?url=$sourceUrl")) return true
+            if (PlatformPhotosAndShare.openExternalUrl("altstore://source?url=$sourceUrl")) return true
+        }
+        return openDownloadInBrowser()
+    }
+
+    fun copyDownloadUrl(): Boolean {
+        val url = resolvedDownloadUrl()
+        if (url.isBlank()) return false
+        PlatformPhotosAndShare.copyToClipboard(url)
+        return true
+    }
+
+    fun startDownload(onReadyToShare: ((Path) -> Unit)? = null) {
+        val candidate = _state.value.candidate ?: return
+        val downloadUrl = resolvedDownloadUrl(candidate)
+        if (downloadUrl.isBlank()) return
+        if (downloadJob?.isActive == true) return
+        downloadJob = scope.launch {
+            val cached = resolveValidCachedIpa(candidate)
+            if (cached != null) {
+                val len = fs.metadataOrNull(cached)?.size ?: 0L
+                _state.update {
+                    it.copy(
+                        phase = OtaPhase.READY_TO_INSTALL,
+                        downloadedPackagePath = cached.toString(),
+                        downloadedBytes = len,
+                        totalBytes = len,
+                        errorMessage = null
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    onReadyToShare?.invoke(cached)
+                }
+                return@launch
+            }
+
+            _state.update {
+                it.copy(
+                    phase = OtaPhase.DOWNLOADING,
+                    downloadedBytes = 0L,
+                    totalBytes = candidate.sizeBytes,
+                    errorMessage = null
+                )
+            }
+
+            val fileName = OtaUpdatePolicy.formatIpaFileName(candidate.versionName, candidate.versionCode)
+            val targetPath = updatesDir / fileName
+            val partPath = updatesDir / "$fileName.part"
+
+            try {
+                httpClient.prepareGet(downloadUrl) {
+                    header(HttpHeaders.Accept, "application/octet-stream, */*")
+                }.execute { resp ->
+                    if (!resp.status.isSuccess()) {
+                        throw okio.IOException("Download failed (HTTP ${resp.status.value})")
+                    }
+                    val contentLength = resp.contentLength()?.takeIf { it > 0L } ?: candidate.sizeBytes
+                    _state.update { it.copy(totalBytes = contentLength) }
+
+                    val channel = resp.bodyAsChannel()
+                    val buffer = ByteArray(32 * 1024)
+                    var written = 0L
+                    var lastEmit = 0L
+
+                    fs.sink(partPath).buffer().use { sink ->
+                        while (true) {
+                            val read = channel.readAvailable(buffer, 0, buffer.size)
+                            if (read < 0) break
+                            if (read > 0) {
+                                sink.write(buffer, 0, read)
+                                written += read
+                                val now = PlatformTime.currentTimeMillis()
+                                if (now - lastEmit >= 120L || written == contentLength) {
+                                    lastEmit = now
+                                    _state.update {
+                                        it.copy(
+                                            downloadedBytes = written,
+                                            totalBytes = maxOf(contentLength, written)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        sink.flush()
+                    }
+
+                    if (written < 100_000L) {
+                        runCatching { fs.delete(partPath) }
+                        throw okio.IOException("Downloaded IPA package is incomplete")
+                    }
+
+                    if (candidate.sha256.isNotBlank()) {
+                        val bytes = fs.read(partPath) { readByteArray() }
+                        val actualSha = PlatformCrypto.sha256Hex(bytes)
+                        if (!OtaUpdatePolicy.isSha256Valid(candidate.sha256, actualSha)) {
+                            runCatching { fs.delete(partPath) }
+                            throw okio.IOException("IPA checksum verification failed")
+                        }
+                    }
+
+                    if (fs.exists(targetPath)) runCatching { fs.delete(targetPath) }
+                    runCatching { fs.atomicMove(partPath, targetPath) }.onFailure {
+                        fs.copy(partPath, targetPath)
+                        runCatching { fs.delete(partPath) }
+                    }
+
+                    val finalSize = fs.metadataOrNull(targetPath)?.size ?: written
+                    _state.update {
+                        it.copy(
+                            phase = OtaPhase.READY_TO_INSTALL,
+                            downloadedPackagePath = targetPath.toString(),
+                            downloadedBytes = finalSize,
+                            totalBytes = finalSize,
+                            errorMessage = null
+                        )
+                    }
+                    withContext(Dispatchers.Main) {
+                        onReadyToShare?.invoke(targetPath)
+                    }
+                }
+            } catch (e: CancellationException) {
+                runCatching { fs.delete(partPath) }
+                throw e
+            } catch (t: Throwable) {
+                runCatching { fs.delete(partPath) }
+                _state.update {
+                    it.copy(
+                        phase = OtaPhase.ERROR,
+                        errorMessage = t.message?.takeIf { m -> m.isNotBlank() } ?: "IPA download failed"
+                    )
+                }
+            }
+        }
+    }
+
+    fun shareDownloadedIpa(): Boolean {
+        val raw = _state.value.downloadedPackagePath ?: return false
+        val path = okio.Path.Companion.run { raw.toPath() }
+        if (fs.metadataOrNull(path)?.isRegularFile != true) return false
+        PlatformPhotosAndShare.shareFile(path, path.name)
+        return true
+    }
+
+    private fun resolveValidCachedIpa(candidate: OtaReleaseInfo): Path? {
+        val fileName = OtaUpdatePolicy.formatIpaFileName(candidate.versionName, candidate.versionCode)
+        val path = updatesDir / fileName
+        val meta = runCatching { fs.metadataOrNull(path) }.getOrNull() ?: return null
+        if (!meta.isRegularFile || (meta.size ?: 0L) < 100_000L) return null
+        if (candidate.sha256.isNotBlank()) {
+            val bytes = runCatching { fs.read(path) { readByteArray() } }.getOrNull() ?: return null
+            val actual = PlatformCrypto.sha256Hex(bytes)
+            if (!OtaUpdatePolicy.isSha256Valid(candidate.sha256, actual)) {
+                runCatching { fs.delete(path) }
+                return null
+            }
+        }
+        return path
+    }
+
+    private fun isStaleCachedIpa(fileName: String, currentVersionCode: Int): Boolean {
+        val parsed = Regex("_(\\d+)\\.ipa$").find(fileName)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: return false
+        return OtaUpdatePolicy.versionCodeForBuild(parsed) <= currentVersionCode
+    }
+
+    private suspend fun fetchManifest(): OtaManifest {
+        val sep = if ('?' in manifestUrl) '&' else '?'
+        val url = "${manifestUrl}${sep}t=${PlatformTime.currentTimeMillis() / 30_000L}"
+        val resp = httpClient.get(url) {
+            header(HttpHeaders.CacheControl, "no-cache")
+        }
+        if (!resp.status.isSuccess()) {
+            throw okio.IOException("Manifest request failed (HTTP ${resp.status.value})")
+        }
+        val text = resp.bodyAsText()
+        val root = MetaJson.parseObjectOrNull(text)
+            ?: throw okio.IOException("Invalid update manifest JSON")
+        return parseManifest(root)
+    }
+
+    companion object {
+        fun parseManifest(root: JsonObject): OtaManifest {
+            return OtaManifest(
+                schemaVersion = root.optInt("schemaVersion", 1),
+                applicationId = root.optString("applicationId", AppBuildInfo.APPLICATION_ID),
+                minSdk = root.optInt("minSdk", 0),
+                beta = parseRelease(root.optObject("beta"), "beta"),
+                stable = parseRelease(root.optObject("stable"), "stable"),
+                minIosVersion = root.optString("minIosVersion", AppBuildInfo.MIN_IOS_VERSION)
+            )
+        }
+
+        private fun parseRelease(obj: JsonObject?, defaultChannel: String): OtaReleaseInfo? {
+            if (obj == null) return null
+            val code = obj.optInt("versionCode", 0)
+            val ipaUrl = obj.optString("ipaUrl").trim()
+            val apkUrl = obj.optString("apkUrl").trim()
+            if (code <= 0 || (ipaUrl.isBlank() && apkUrl.isBlank())) return null
+            val name = obj.optString("versionName", AppBuildInfo.VERSION_NAME).trim().ifEmpty { AppBuildInfo.VERSION_NAME }
+            val display = obj.optString("displayVersion").trim()
+                .ifEmpty { OtaUpdatePolicy.formatDisplayVersion(name, code) }
+            return OtaReleaseInfo(
+                versionName = name,
+                versionCode = code,
+                displayVersion = display,
+                channel = obj.optString("channel", defaultChannel).trim().ifEmpty { defaultChannel },
+                apkUrl = apkUrl,
+                sha256 = obj.optString("sha256").trim(),
+                sizeBytes = obj.optLong("sizeBytes", 0L).coerceAtLeast(0L),
+                publishedAt = obj.optString("publishedAt").trim(),
+                changelog = obj.optString("changelog").trim(),
+                ipaUrl = ipaUrl,
+                altStoreSourceUrl = obj.optString("altStoreSourceUrl").trim(),
+                minIosVersion = obj.optString("minIosVersion", AppBuildInfo.MIN_IOS_VERSION).trim()
+            )
+        }
+    }
+}

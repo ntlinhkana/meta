@@ -1,0 +1,288 @@
+package com.kana.meta.data
+
+import coil3.ImageLoader
+import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.ThemeMode
+import com.kana.meta.core.policy.HistoryPruningPolicy
+import com.kana.meta.core.policy.OnboardingDefaults
+import com.kana.meta.data.auth.DefaultPoWSolver
+import com.kana.meta.data.auth.PascalPoWSolver
+import com.kana.meta.data.auth.PoWSolver
+import com.kana.meta.data.cache.ChapterPreloadManager
+import com.kana.meta.data.cache.FeedThumbnailPrefetcher
+import com.kana.meta.data.cache.GalleryDetailCache
+import com.kana.meta.data.cache.MetaApiCache
+import com.kana.meta.data.db.EntriesDatabaseHelper
+import com.kana.meta.data.db.MetaDatabase
+import com.kana.meta.data.download.DownloadRepository
+import com.kana.meta.data.download.MetaNotificationHelper
+import com.kana.meta.data.network.CloudflareChallengeBridge
+import com.kana.meta.data.network.HttpClientProvider
+import com.kana.meta.data.network.NetworkMonitor
+import com.kana.meta.data.network.NhentaiApi
+import com.kana.meta.data.prefs.MetaAuthStore
+import com.kana.meta.data.prefs.RandomHistoryStore
+import com.kana.meta.data.prefs.SearchHistoryStore
+import com.kana.meta.data.prefs.SettingsStore
+import com.kana.meta.data.storage.BackupManager
+import com.kana.meta.data.storage.LocalLibraryScanner
+import com.kana.meta.data.storage.PageImageSaver
+import com.kana.meta.data.storage.StorageTree
+import com.kana.meta.data.sync.FavoriteSyncEngine
+import com.kana.meta.data.sync.LoginManager
+import com.kana.meta.data.sync.RandomGalleryPool
+import com.kana.meta.data.sync.TagsRefreshScheduler
+import com.kana.meta.data.tags.PascalTagSearchIndex
+import com.kana.meta.data.update.AppBuildInfo
+import com.kana.meta.data.update.AppUpdateManager
+import com.kana.meta.platform.MetaImageLoaderFactory
+import com.kana.meta.platform.PlatformFs
+import com.kana.meta.platform.PlatformLock
+import com.kana.meta.platform.PlatformPaths
+import com.kana.meta.platform.withLock
+import com.kana.meta.ui.components.StatusFeedbackController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlin.concurrent.Volatile
+
+class MetaContainer private constructor() {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    val settingsStore: SettingsStore = SettingsStore()
+    val authStore: MetaAuthStore = MetaAuthStore()
+    val searchHistoryStore: SearchHistoryStore = SearchHistoryStore()
+    val randomHistoryStore: RandomHistoryStore = RandomHistoryStore()
+    val storageTree: StorageTree = StorageTree(settingsStore)
+
+    private val _tagFilterRevision = MutableStateFlow(0L)
+    val tagFilterRevision: StateFlow<Long> = _tagFilterRevision.asStateFlow()
+
+    private val _incomingDeepLink = MutableStateFlow<String?>(null)
+    val incomingDeepLink: StateFlow<String?> = _incomingDeepLink.asStateFlow()
+
+    fun notifyTagFiltersChanged() {
+        apiCache.invalidateAllFeeds()
+        _tagFilterRevision.update { it + 1L }
+    }
+
+    fun submitDeepLink(url: String) {
+        if (url.isBlank()) return
+        _incomingDeepLink.value = url
+    }
+
+    fun consumeDeepLink(expected: String? = null) {
+        if (expected == null || _incomingDeepLink.value == expected) {
+            _incomingDeepLink.value = null
+        }
+    }
+
+    val databaseHelper: EntriesDatabaseHelper = EntriesDatabaseHelper()
+    val database: MetaDatabase = MetaDatabase(databaseHelper)
+    val tagSearchIndex: PascalTagSearchIndex = PascalTagSearchIndex(
+        loadCorpus = { database.loadAllTagsCompact() },
+        hydrateTagsByIds = { ids -> database.getTagsByIds(ids) }
+    )
+    val networkMonitor: NetworkMonitor = NetworkMonitor(settingsStore)
+    val cloudflareBridge: CloudflareChallengeBridge = CloudflareChallengeBridge()
+    val statusFeedback: StatusFeedbackController = StatusFeedbackController()
+    val powSolver: PoWSolver = PascalPoWSolver(fallback = DefaultPoWSolver())
+    val notifications: MetaNotificationHelper = MetaNotificationHelper()
+
+    lateinit var loginManager: LoginManager
+        private set
+
+    val httpProvider: HttpClientProvider = HttpClientProvider(
+        authStore = authStore,
+        cloudflareBridge = cloudflareBridge
+    )
+
+    val imageLoader: ImageLoader = MetaImageLoaderFactory.build(
+        imageHttpClient = httpProvider.imageClient,
+        cacheRoot = PlatformPaths.cacheDir
+    )
+
+    val api: NhentaiApi = NhentaiApi(
+        httpProvider = httpProvider,
+        tagResolver = { ids -> database.getTagsByIds(ids) }
+    )
+    val localScanner: LocalLibraryScanner = LocalLibraryScanner(storageTree)
+    val pageImageSaver: PageImageSaver = PageImageSaver(
+        settingsStore = settingsStore,
+        storageTree = storageTree,
+        imageLoader = imageLoader,
+        imageHttpClient = httpProvider.imageClient
+    )
+    val backupManager: BackupManager = BackupManager(database, settingsStore, searchHistoryStore)
+    val downloadRepository: DownloadRepository = DownloadRepository(
+        database = database,
+        api = api,
+        imageClient = httpProvider.imageClient,
+        storageTree = storageTree,
+        scanner = localScanner,
+        settingsStore = settingsStore,
+        notifications = notifications
+    )
+    val favoriteSyncEngine: FavoriteSyncEngine = FavoriteSyncEngine(database, api, settingsStore)
+    val randomGalleryPool: RandomGalleryPool = RandomGalleryPool(api)
+    val galleryDetailCache: GalleryDetailCache = GalleryDetailCache()
+    val apiCache: MetaApiCache = MetaApiCache(PlatformPaths.cacheDir / "meta_api_cache")
+    val feedThumbnailPrefetcher: FeedThumbnailPrefetcher = FeedThumbnailPrefetcher(
+        imageLoader = imageLoader,
+        networkMonitor = networkMonitor
+    )
+    val chapterPreloadManager: ChapterPreloadManager = ChapterPreloadManager(
+        imageLoader = imageLoader,
+        networkMonitor = networkMonitor
+    )
+    val tagsRefreshScheduler: TagsRefreshScheduler = TagsRefreshScheduler(
+        httpProvider = httpProvider,
+        database = database,
+        settingsStore = settingsStore,
+        tagSearchIndex = tagSearchIndex
+    )
+    val appUpdateManager: AppUpdateManager = AppUpdateManager(
+        settingsStore = settingsStore
+    )
+
+    private val previewLock = PlatformLock()
+    private val gallerySummaryPreviews = LinkedHashMap<Int, GallerySummary>(128)
+    private val activeReaderLock = PlatformLock()
+    private var activeReaderGalleryId: Int = -1
+    private var activeReaderPageOneBased: Int = -1
+
+    fun rememberGalleryPreview(summary: GallerySummary) {
+        if (summary.id <= 0) return
+        previewLock.withLock {
+            gallerySummaryPreviews.remove(summary.id)
+            gallerySummaryPreviews[summary.id] = summary
+            while (gallerySummaryPreviews.size > 256) {
+                val oldest = gallerySummaryPreviews.keys.firstOrNull() ?: break
+                gallerySummaryPreviews.remove(oldest)
+            }
+        }
+    }
+
+    fun getGalleryPreview(galleryId: Int): GallerySummary? {
+        if (galleryId <= 0) return null
+        return previewLock.withLock {
+            val found = gallerySummaryPreviews.remove(galleryId) ?: return@withLock null
+            gallerySummaryPreviews[galleryId] = found
+            found
+        }
+    }
+
+    fun registerActiveReaderPage(galleryId: Int, pageOneBased: Int) {
+        activeReaderLock.withLock {
+            activeReaderGalleryId = galleryId
+            activeReaderPageOneBased = pageOneBased
+        }
+    }
+
+    fun clearActiveReaderPage() {
+        activeReaderLock.withLock {
+            activeReaderGalleryId = -1
+            activeReaderPageOneBased = -1
+        }
+    }
+
+    fun persistResumePageAsync(galleryId: Int, pageOneBased: Int) {
+        if (galleryId <= 0 || pageOneBased <= 0) return
+        appScope.launch {
+            runCatching { database.setResumePage(galleryId, pageOneBased) }
+        }
+    }
+
+    fun onMemoryWarning() {
+        runCatching { imageLoader.memoryCache?.clear() }
+        apiCache.clearMemoryOnly()
+        galleryDetailCache.clear()
+        previewLock.withLock { gallerySummaryPreviews.clear() }
+    }
+
+    fun onEnterBackground() {
+        val (gid, page) = activeReaderLock.withLock { activeReaderGalleryId to activeReaderPageOneBased }
+        if (gid > 0 && page > 0) {
+            persistResumePageAsync(gid, page)
+        }
+    }
+
+    fun currentThemeBackgroundHex(): Long {
+        return when (settingsStore.current.themeMode) {
+            ThemeMode.LIGHT -> 0xFFF7F7FA
+            ThemeMode.DARK -> 0xFF141418
+            ThemeMode.AMOLED -> 0xFF000000
+        }
+    }
+
+    init {
+        loginManager = LoginManager(authStore, settingsStore, httpProvider, api, database)
+        httpProvider.onSessionExpired = {
+            loginManager.onSessionExpiredFromInterceptor()
+        }
+        httpProvider.onSessionRefreshed = { session ->
+            loginManager.onSessionRefreshedFromInterceptor(session)
+        }
+        runStartupChecks()
+    }
+
+    private fun runStartupChecks() {
+        appScope.launch {
+            runCatching { storageTree.ensureDirectories() }
+            runCatching { notifications.ensureChannels() }
+            val favCount = runCatching { database.getFavoriteCount() }.getOrDefault(0)
+            val histCount = runCatching { database.getHistoryCount() }.getOrDefault(0)
+            val (acc, av) = runCatching { database.getFilteredTagCounts() }.getOrDefault(0 to 0)
+            if (OnboardingDefaults.shouldAutoSkipOnboarding(
+                    hasExplicitOnboardingKey = settingsStore.hasExplicitOnboardingKey(),
+                    hasLastVersion = settingsStore.hasLastVersion(),
+                    favoriteCount = favCount,
+                    historyCount = histCount,
+                    filteredTagCount = acc + av
+                )
+            ) {
+                settingsStore.setOnboardingCompleted(true)
+            }
+            val configuredHistoryCap = settingsStore.current.effectiveHistoryCap
+            if (HistoryPruningPolicy.shouldAutoRaiseStoredCap(configuredHistoryCap, histCount)) {
+                settingsStore.setMaxHistorySize(histCount.coerceAtMost(HistoryPruningPolicy.MAX_SLIDER_CAP))
+            }
+            if (settingsStore.current.lastVersion != AppBuildInfo.VERSION_NAME) {
+                runCatching {
+                    val fs = PlatformFs.fileSystem
+                    if (fs.exists(storageTree.updateFolder)) {
+                        fs.deleteRecursively(storageTree.updateFolder)
+                    }
+                    fs.createDirectories(storageTree.updateFolder)
+                }
+                settingsStore.setLastVersion(AppBuildInfo.VERSION_NAME)
+            }
+            runCatching { database.clearOrphanedGalleriesAsync() }
+            downloadRepository.restorePendingFromDatabase()
+            appUpdateManager.cleanupStalePackages()
+            tagsRefreshScheduler.schedule(force = false)
+            loginManager.ensureIdentityLoaded(force = false)
+        }
+    }
+
+    companion object {
+        private val initLock = PlatformLock()
+
+        @Volatile
+        private var instance: MetaContainer? = null
+
+        fun getOrNull(): MetaContainer? = instance
+
+        fun get(): MetaContainer {
+            return instance ?: initLock.withLock {
+                instance ?: MetaContainer().also { instance = it }
+            }
+        }
+    }
+}

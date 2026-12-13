@@ -15,7 +15,6 @@ import platform.Foundation.NSHTTPCookiePath
 import platform.Foundation.NSHTTPCookieSecure
 import platform.Foundation.NSHTTPCookieStorage
 import platform.Foundation.NSHTTPCookieValue
-import platform.Foundation.NSOperationQueue
 import platform.Foundation.dateWithTimeIntervalSince1970
 import platform.Foundation.distantPast
 import platform.Foundation.timeIntervalSince1970
