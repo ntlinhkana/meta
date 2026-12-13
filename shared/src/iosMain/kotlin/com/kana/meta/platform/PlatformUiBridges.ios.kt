@@ -512,17 +512,6 @@ actual fun PlatformCloudflareWebView(
         modifier = modifier,
         factory = {
             val dataStore = WKWebsiteDataStore.defaultDataStore()
-            dataStore.httpCookieStore.getAllCookies { existing ->
-                if (existing != null) {
-                    for (item in existing) {
-                        val c = item as? platform.Foundation.NSHTTPCookie ?: continue
-                        if (c.name == "cf_clearance" && c.value.isNotEmpty()) {
-                            holder.initialClearance = c.value
-                            break
-                        }
-                    }
-                }
-            }
             val config = WKWebViewConfiguration().apply {
                 websiteDataStore = dataStore
             }
@@ -538,16 +527,39 @@ actual fun PlatformCloudflareWebView(
             holder.webView = webView
             holder.delegate = delegate
             holder.lastUrl = targetUrl
-            NSURL.URLWithString(targetUrl)?.let { nsUrl ->
-                webView.loadRequest(NSURLRequest.requestWithURL(nsUrl))
+            holder.initialClearanceCaptured = false
+            dataStore.httpCookieStore.getAllCookies { existing ->
+                var captured: String? = null
+                if (existing != null) {
+                    for (item in existing) {
+                        val c = item as? platform.Foundation.NSHTTPCookie ?: continue
+                        if (c.name == "cf_clearance" && c.value.isNotEmpty()) {
+                            captured = c.value
+                            break
+                        }
+                    }
+                }
+                dispatch_async(dispatch_get_main_queue()) {
+                    val activeWebView = holder.webView ?: return@dispatch_async
+                    holder.initialClearance = captured
+                    holder.initialClearanceCaptured = true
+                    val urlToLoad = holder.lastUrl
+                    if (urlToLoad.isNotBlank()) {
+                        NSURL.URLWithString(urlToLoad)?.let { nsUrl ->
+                            activeWebView.loadRequest(NSURLRequest.requestWithURL(nsUrl))
+                        }
+                    }
+                }
             }
             webView
         },
         update = { webView ->
             if (holder.lastUrl != targetUrl && targetUrl.isNotBlank()) {
                 holder.lastUrl = targetUrl
-                NSURL.URLWithString(targetUrl)?.let { nsUrl ->
-                    webView.loadRequest(NSURLRequest.requestWithURL(nsUrl))
+                if (holder.initialClearanceCaptured) {
+                    NSURL.URLWithString(targetUrl)?.let { nsUrl ->
+                        webView.loadRequest(NSURLRequest.requestWithURL(nsUrl))
+                    }
                 }
             }
         }
@@ -559,4 +571,5 @@ private class CloudflareWebViewHolder {
     var delegate: CloudflareNavigationDelegate? = null
     var lastUrl: String = ""
     var initialClearance: String? = null
+    var initialClearanceCaptured: Boolean = false
 }

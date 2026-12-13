@@ -16,13 +16,17 @@ import com.kana.meta.platform.PlatformCoilSupport
 import com.kana.meta.platform.PlatformCrypto
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformPaths
+import com.kana.meta.platform.PlatformStartupTheme
 import com.kana.meta.platform.PlatformTime
+import com.kana.meta.platform.PlatformUserAgent
 import com.kana.meta.platform.PlatformZip
 import com.kana.meta.platform.ZipCompression
 import com.kana.meta.platform.sha256Hex
 import kotlinx.coroutines.test.runTest
+import platform.Foundation.NSUserDefaults
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class IosNativePersistenceAndMediaTest {
@@ -119,6 +123,35 @@ class IosNativePersistenceAndMediaTest {
         } finally {
             helper.close()
             runCatching { fs.deleteRecursively(root) }
+        }
+    }
+
+    @Test
+    fun startupThemeReadsPersistedUserDefaultsWithoutContainer() {
+        val defaults = NSUserDefaults(suiteName = "com.kana.meta.${SettingsStore.PREFS_NAME}")
+            ?: NSUserDefaults.standardUserDefaults
+        val prevTheme = defaults.objectForKey(SettingsStore.KEY_THEME_SELECT)
+        val prevBlack = defaults.objectForKey(SettingsStore.KEY_BLACK_THEME)
+        try {
+            defaults.setObject("light", forKey = SettingsStore.KEY_THEME_SELECT)
+            defaults.setBool(false, forKey = SettingsStore.KEY_BLACK_THEME)
+            assertFalse(PlatformStartupTheme.isPersistedDarkTheme())
+
+            defaults.setObject("black", forKey = SettingsStore.KEY_THEME_SELECT)
+            assertTrue(PlatformStartupTheme.isPersistedDarkTheme())
+
+            assertTrue(PlatformUserAgent.current().contains("AppleWebKit"))
+        } finally {
+            if (prevTheme == null) {
+                defaults.removeObjectForKey(SettingsStore.KEY_THEME_SELECT)
+            } else {
+                defaults.setObject(prevTheme, forKey = SettingsStore.KEY_THEME_SELECT)
+            }
+            if (prevBlack == null) {
+                defaults.removeObjectForKey(SettingsStore.KEY_BLACK_THEME)
+            } else {
+                defaults.setObject(prevBlack, forKey = SettingsStore.KEY_BLACK_THEME)
+            }
         }
     }
 }

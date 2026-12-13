@@ -17,6 +17,8 @@ import platform.Foundation.NSHTTPCookiePath
 import platform.Foundation.NSHTTPCookieSecure
 import platform.Foundation.NSHTTPCookieStorage
 import platform.Foundation.NSHTTPCookieValue
+import platform.Foundation.NSProcessInfo
+import platform.Foundation.NSUserDefaults
 import platform.Foundation.dateWithTimeIntervalSince1970
 import platform.Foundation.distantPast
 import platform.Foundation.timeIntervalSince1970
@@ -58,7 +60,8 @@ actual object PlatformHttpEngineFactory {
                     HTTPMaximumConnectionsPerHost = 32
                 }
             }
-            HTTPCookieAcceptPolicy = platform.Foundation.NSHTTPCookieAcceptPolicy.NSHTTPCookieAcceptPolicyAlways
+            HTTPShouldSetCookies = false
+            HTTPCookieAcceptPolicy = platform.Foundation.NSHTTPCookieAcceptPolicy.NSHTTPCookieAcceptPolicyNever
         }
     }
 }
@@ -66,6 +69,9 @@ actual object PlatformHttpEngineFactory {
 actual object PlatformUserAgent {
     private const val FALLBACK_UA: String =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
+    private const val SUITE_NAME: String = "com.kana.meta.Network"
+    private const val KEY_UA: String = "meta_cached_webkit_ua"
+    private const val KEY_OS: String = "meta_cached_webkit_ua_os"
 
     @Volatile
     private var cachedUa: String = FALLBACK_UA
@@ -75,11 +81,23 @@ actual object PlatformUserAgent {
 
     private var uaProbeWebView: WKWebView? = null
 
+    init {
+        val currentOs = NSProcessInfo.processInfo.operatingSystemVersionString
+        val defaults = NSUserDefaults(suiteName = SUITE_NAME) ?: NSUserDefaults.standardUserDefaults
+        val storedOs = defaults.objectForKey(KEY_OS) as? String
+        val storedUa = (defaults.objectForKey(KEY_UA) as? String)?.trim()
+        if (storedOs == currentOs && !storedUa.isNullOrBlank()) {
+            cachedUa = storedUa
+            warmed = true
+        }
+    }
+
     actual fun current(): String = cachedUa
 
     actual fun warmUpAsync() {
         if (warmed) return
         warmed = true
+        val currentOs = NSProcessInfo.processInfo.operatingSystemVersionString
         dispatch_async(dispatch_get_main_queue()) {
             val probe = WKWebView()
             uaProbeWebView = probe
@@ -87,6 +105,9 @@ actual object PlatformUserAgent {
                 val resolved = (result as? String)?.trim()
                 if (!resolved.isNullOrBlank()) {
                     cachedUa = resolved
+                    val defaults = NSUserDefaults(suiteName = SUITE_NAME) ?: NSUserDefaults.standardUserDefaults
+                    defaults.setObject(resolved, forKey = KEY_UA)
+                    defaults.setObject(currentOs, forKey = KEY_OS)
                 }
                 uaProbeWebView = null
             }
