@@ -234,6 +234,12 @@ class TagsRefreshScheduler(
         }
     }
 
+    fun isSyncDue(): Boolean {
+        val settings = settingsStore.current
+        val now = PlatformTime.currentTimeMillis()
+        return settings.lastSyncMillis <= 0L || (now - settings.lastSyncMillis) >= SEVEN_DAYS_MS
+    }
+
     fun runBackgroundRefresh(onComplete: (Boolean) -> Unit) {
         activeJob?.cancel()
         activeJob = scope.launch {

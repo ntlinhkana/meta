@@ -10,12 +10,15 @@ import androidx.compose.ui.viewinterop.UIKitView
 import com.kana.meta.MetaIosRuntimeBridge
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.policy.HostSecurityPolicy
+import com.kana.meta.core.policy.ThemePolicy
 import com.kana.meta.core.policy.TurnstileWebViewErrorPolicy
+import com.kana.meta.data.prefs.SettingsStore
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCSignatureOverride
 import kotlinx.cinterop.readValue
 import platform.CoreGraphics.CGRectZero
 import platform.Foundation.NSError
+import platform.Foundation.NSNumber
 import platform.Foundation.NSSelectorFromString
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLRequest
@@ -82,6 +85,21 @@ actual object PlatformSystemChrome {
         dispatch_async(dispatch_get_main_queue()) {
             MetaIosRuntimeBridge.notifyStatusBarHiddenChanged(hidden)
         }
+    }
+}
+
+actual object PlatformStartupTheme {
+    actual fun isPersistedDarkTheme(): Boolean {
+        val defaults = NSUserDefaults(suiteName = "com.kana.meta.${SettingsStore.PREFS_NAME}")
+            ?: NSUserDefaults.standardUserDefaults
+        val themeStr = defaults.objectForKey(SettingsStore.KEY_THEME_SELECT) as? String
+        val blackFlag = when (val raw = defaults.objectForKey(SettingsStore.KEY_BLACK_THEME)) {
+            is Boolean -> raw
+            is NSNumber -> raw.boolValue
+            is String -> raw.equals("true", ignoreCase = true)
+            else -> false
+        }
+        return ThemePolicy.resolveStartupMode(themeStr, blackFlag).isDark
     }
 }
 

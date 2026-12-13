@@ -9,6 +9,10 @@ expect object PlatformSystemChrome {
     fun setImmersiveStatusBar(hidden: Boolean)
 }
 
+expect object PlatformStartupTheme {
+    fun isPersistedDarkTheme(): Boolean
+}
+
 expect object PlatformIme {
     fun dismissKeyboard()
 }

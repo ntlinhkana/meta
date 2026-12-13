@@ -125,6 +125,7 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
             !MetaIosRuntimeBridge.shared.isSystemModalOrAuthActive() {
             showPrivacyVeil()
         }
+        scheduleBackgroundTasksIfNeeded()
         let app = UIApplication.shared
         var bgTaskId: UIBackgroundTaskIdentifier = .invalid
         let endTask: () -> Void = {
@@ -143,8 +144,45 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
         }
     }
 
+    private func scheduleBackgroundTasksIfNeeded() {
+        if MetaIosRuntimeBridge.shared.hasPendingDownloads() {
+            let req = BGProcessingTaskRequest(identifier: "com.kana.meta.downloads")
+            req.requiresNetworkConnectivity = true
+            req.requiresExternalPower = false
+            do {
+                try BGTaskScheduler.shared.submit(req)
+            } catch {
+                NSLog("Meta BG downloads submit skipped: %@", error.localizedDescription)
+            }
+        }
+        if MetaIosRuntimeBridge.shared.isTagSyncDue() {
+            let req = BGAppRefreshTaskRequest(identifier: "com.kana.meta.tagsync")
+            req.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+            do {
+                try BGTaskScheduler.shared.submit(req)
+            } catch {
+                NSLog("Meta BG tagsync submit skipped: %@", error.localizedDescription)
+            }
+        }
+    }
+
     @objc private func handleDidBecomeActive() {
         hidePrivacyVeil()
+        if !hasPresentedSystemModal() {
+            MetaIosRuntimeBridge.shared.resetStaleSystemModalsIfIdle()
+        }
+    }
+
+    private func hasPresentedSystemModal() -> Bool {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let ws = scene as? UIWindowScene else { continue }
+            for window in ws.windows where window !== privacyVeilWindow {
+                if window.rootViewController?.presentedViewController != nil {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private func showPrivacyVeil() {

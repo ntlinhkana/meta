@@ -13,6 +13,7 @@ import com.kana.meta.core.policy.DeepLinkParser
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.PlatformPhotosAndShare
+import com.kana.meta.platform.PlatformStartupTheme
 import com.kana.meta.platform.withLock
 import com.kana.meta.ui.components.AppUpdateSheet
 import com.kana.meta.ui.components.GlobalImeDismissHost
@@ -26,8 +27,10 @@ object MetaIosRuntimeBridge {
     private var activeSystemModalCount: Int = 0
     private var themeObserver: ((Boolean) -> Unit)? = null
     private var statusBarObserver: ((Boolean) -> Unit)? = null
+    private var hasExplicitThemeNotification: Boolean = false
     private var lastKnownDark: Boolean = true
     private var lastKnownStatusBarHidden: Boolean = false
+    private var pendingColdStartDeepLink: String? = null
 
     fun beginSystemModalOrAuth() {
         stateLock.withLock {
@@ -43,13 +46,20 @@ object MetaIosRuntimeBridge {
         }
     }
 
+    fun resetStaleSystemModalsIfIdle() {
+        stateLock.withLock {
+            activeSystemModalCount = 0
+        }
+    }
+
     fun isSystemModalOrAuthActive(): Boolean {
         return stateLock.withLock { activeSystemModalCount > 0 }
     }
 
     fun isDarkTheme(): Boolean {
-        return MetaContainer.getOrNull()?.settingsStore?.current?.themeMode?.isDark
-            ?: stateLock.withLock { lastKnownDark }
+        MetaContainer.getOrNull()?.settingsStore?.current?.themeMode?.isDark?.let { return it }
+        val (notified, cached) = stateLock.withLock { hasExplicitThemeNotification to lastKnownDark }
+        return if (notified) cached else PlatformStartupTheme.isPersistedDarkTheme()
     }
 
     fun isStatusBarHidden(): Boolean {
@@ -67,6 +77,7 @@ object MetaIosRuntimeBridge {
 
     fun notifyThemeChanged(isDark: Boolean) {
         val obs = stateLock.withLock {
+            hasExplicitThemeNotification = true
             lastKnownDark = isDark
             themeObserver
         }
@@ -106,6 +117,14 @@ object MetaIosRuntimeBridge {
         container.flushResumePageBeforeBackground(onComplete)
     }
 
+    fun hasPendingDownloads(): Boolean {
+        return MetaContainer.getOrNull()?.downloadRepository?.hasPendingOrActiveDownloads() ?: false
+    }
+
+    fun isTagSyncDue(): Boolean {
+        return MetaContainer.getOrNull()?.tagsRefreshScheduler?.isSyncDue() ?: false
+    }
+
     fun startBackgroundDownloads(onComplete: (Boolean) -> Unit) {
         MetaContainer.get().downloadRepository.startBackgroundDownloadTask(onComplete)
     }
@@ -124,7 +143,22 @@ object MetaIosRuntimeBridge {
 
     fun onDeepLink(url: String) {
         if (url.isBlank()) return
-        MetaContainer.getOrNull()?.submitDeepLink(url)
+        val container = MetaContainer.getOrNull()
+        if (container != null) {
+            container.submitDeepLink(url)
+        } else {
+            stateLock.withLock {
+                pendingColdStartDeepLink = url
+            }
+        }
+    }
+
+    fun consumePendingColdStartDeepLink(): String? {
+        return stateLock.withLock {
+            val buffered = pendingColdStartDeepLink
+            pendingColdStartDeepLink = null
+            buffered
+        }
     }
 
     fun shouldHideInMultitasking(): Boolean {
@@ -132,7 +166,8 @@ object MetaIosRuntimeBridge {
     }
 
     fun currentThemeBackgroundHex(): Long {
-        return MetaContainer.getOrNull()?.currentThemeBackgroundHex() ?: 0xFF000000L
+        MetaContainer.getOrNull()?.let { return it.currentThemeBackgroundHex() }
+        return if (isDarkTheme()) 0xFF000000L else 0xFFF7F7FAL
     }
 }
 
@@ -149,6 +184,9 @@ fun MetaAppRoot() {
     }
 
     LaunchedEffect(container) {
+        MetaIosRuntimeBridge.consumePendingColdStartDeepLink()?.let { buffered ->
+            container.submitDeepLink(buffered)
+        }
         container.appUpdateManager.checkOnStartupIfEnabled()
     }
 

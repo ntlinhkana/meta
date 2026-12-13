@@ -69,6 +69,7 @@ import platform.Photos.PHAuthorizationStatusAuthorized
 import platform.Photos.PHAuthorizationStatusLimited
 import platform.Photos.PHPhotoLibrary
 import platform.UIKit.UIActivityViewController
+import platform.UIKit.UIAdaptivePresentationControllerDelegateProtocol
 import platform.UIKit.UIApplication
 import platform.UIKit.UIBackgroundTaskInvalid
 import platform.UIKit.UIDocumentPickerDelegateProtocol
@@ -77,10 +78,12 @@ import platform.UIKit.UIGraphicsPDFRenderer
 import platform.UIKit.UIGraphicsPDFRendererFormat
 import platform.UIKit.UIImage
 import platform.UIKit.UIPasteboard
+import platform.UIKit.UIPresentationController
 import platform.UIKit.UIViewController
 import platform.UIKit.UIWindow
 import platform.UIKit.UIWindowScene
 import platform.UIKit.popoverPresentationController
+import platform.UIKit.presentationController
 import platform.UniformTypeIdentifiers.UTTypeZIP
 import platform.UserNotifications.UNAuthorizationOptionAlert
 import platform.UserNotifications.UNAuthorizationOptionSound
@@ -90,7 +93,6 @@ import platform.UserNotifications.UNUserNotificationCenter
 import platform.darwin.NSObject
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
-import platform.darwin.dispatch_sync
 import kotlin.coroutines.resume
 
 actual object PlatformCoilSupport {
@@ -136,32 +138,79 @@ actual object PlatformNotifications {
 }
 
 actual object PlatformBackgroundTask {
+    private data class BgTaskEntry(
+        var iosTaskId: ULong = UIBackgroundTaskInvalid,
+        var ended: Boolean = false
+    )
+
+    private val lock = PlatformLock()
+    private var nextToken: Long = 1L
+    private val activeTasks = HashMap<Long, BgTaskEntry>()
+
     actual fun begin(name: String): Long {
-        var taskId = UIBackgroundTaskInvalid
-        val startOnMain = {
-            val app = UIApplication.sharedApplication
-            taskId = app.beginBackgroundTaskWithName(name) {
-                if (taskId != UIBackgroundTaskInvalid) {
-                    app.endBackgroundTask(taskId)
-                    taskId = UIBackgroundTaskInvalid
+        val token = lock.withLock {
+            val assigned = nextToken
+            nextToken += 1L
+            activeTasks[assigned] = BgTaskEntry()
+            assigned
+        }
+        dispatch_async(dispatch_get_main_queue()) {
+            val alreadyEnded = lock.withLock {
+                val entry = activeTasks[token]
+                if (entry == null || entry.ended) {
+                    activeTasks.remove(token)
+                    true
+                } else {
+                    false
                 }
             }
-        }
-        if (NSThread.isMainThread) {
-            startOnMain()
-        } else {
-            dispatch_sync(dispatch_get_main_queue()) {
-                startOnMain()
+            if (alreadyEnded) return@dispatch_async
+
+            val app = UIApplication.sharedApplication
+            var startedId = UIBackgroundTaskInvalid
+            startedId = app.beginBackgroundTaskWithName(name) {
+                val idToEnd = lock.withLock {
+                    val entry = activeTasks.remove(token)
+                    val captured = entry?.iosTaskId ?: startedId
+                    if (entry != null) entry.ended = true
+                    captured
+                }
+                if (idToEnd != UIBackgroundTaskInvalid) {
+                    app.endBackgroundTask(idToEnd)
+                }
+            }
+            val endImmediately = lock.withLock {
+                val entry = activeTasks[token]
+                if (entry == null || entry.ended) {
+                    activeTasks.remove(token)
+                    true
+                } else {
+                    entry.iosTaskId = startedId
+                    false
+                }
+            }
+            if (endImmediately && startedId != UIBackgroundTaskInvalid) {
+                app.endBackgroundTask(startedId)
             }
         }
-        return taskId.toLong()
+        return token
     }
 
     actual fun end(token: Long) {
-        val ul = token.toULong()
-        if (ul == UIBackgroundTaskInvalid) return
-        dispatch_async(dispatch_get_main_queue()) {
-            UIApplication.sharedApplication.endBackgroundTask(ul)
+        if (token <= 0L) return
+        val iosIdToEnd = lock.withLock {
+            val entry = activeTasks[token] ?: return@withLock UIBackgroundTaskInvalid
+            entry.ended = true
+            val currentIosId = entry.iosTaskId
+            if (currentIosId != UIBackgroundTaskInvalid) {
+                activeTasks.remove(token)
+            }
+            currentIosId
+        }
+        if (iosIdToEnd != UIBackgroundTaskInvalid) {
+            dispatch_async(dispatch_get_main_queue()) {
+                UIApplication.sharedApplication.endBackgroundTask(iosIdToEnd)
+            }
         }
     }
 }
@@ -201,6 +250,25 @@ actual object PlatformPdfExporter {
 @OptIn(ExperimentalForeignApi::class)
 actual object PlatformPhotosAndShare {
     private var activePickerDelegate: NSObject? = null
+    private var activeActivityDismissDelegate: NSObject? = null
+
+    private fun makeOneShotModalRelease(): () -> Unit {
+        val releaseLock = PlatformLock()
+        var released = false
+        return {
+            val shouldEnd = releaseLock.withLock {
+                if (released) {
+                    false
+                } else {
+                    released = true
+                    true
+                }
+            }
+            if (shouldEnd) {
+                MetaIosRuntimeBridge.endSystemModalOrAuth()
+            }
+        }
+    }
 
     actual suspend fun saveImageToPhotos(bytes: ByteArray, fileName: String): Pair<Boolean, String> {
         return suspendCancellableCoroutine { cont ->
@@ -267,21 +335,38 @@ actual object PlatformPhotosAndShare {
             val picker = UIDocumentPickerViewController(forExportingURLs = listOf(url), asCopy = true)
             configureIpadPopover(picker, top)
             MetaIosRuntimeBridge.beginSystemModalOrAuth()
-            val delegate = object : NSObject(), UIDocumentPickerDelegateProtocol {
-                override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
+            val releaseModal = makeOneShotModalRelease()
+            val callbackLock = PlatformLock()
+            var finished = false
+            fun finishOnce(ok: Boolean, msg: String) {
+                val fire = callbackLock.withLock {
+                    if (finished) false else {
+                        finished = true
+                        true
+                    }
+                }
+                if (fire) {
                     activePickerDelegate = null
-                    MetaIosRuntimeBridge.endSystemModalOrAuth()
-                    onFinished(true, "Backup exported to Files")
+                    releaseModal()
+                    onFinished(ok, msg)
+                }
+            }
+            val delegate = object : NSObject(), UIDocumentPickerDelegateProtocol, UIAdaptivePresentationControllerDelegateProtocol {
+                override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
+                    finishOnce(true, "Backup exported to Files")
                 }
 
                 override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
-                    activePickerDelegate = null
-                    MetaIosRuntimeBridge.endSystemModalOrAuth()
-                    onFinished(false, "Export cancelled")
+                    finishOnce(false, "Export cancelled")
+                }
+
+                override fun presentationControllerDidDismiss(presentationController: UIPresentationController) {
+                    finishOnce(false, "Export cancelled")
                 }
             }
             activePickerDelegate = delegate
             picker.delegate = delegate
+            picker.presentationController?.delegate = delegate
             top.presentViewController(picker, animated = true, completion = null)
         }
     }
@@ -296,13 +381,27 @@ actual object PlatformPhotosAndShare {
             val picker = UIDocumentPickerViewController(forOpeningContentTypes = listOf(UTTypeZIP), asCopy = true)
             configureIpadPopover(picker, top)
             MetaIosRuntimeBridge.beginSystemModalOrAuth()
-            val delegate = object : NSObject(), UIDocumentPickerDelegateProtocol {
-                override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
+            val releaseModal = makeOneShotModalRelease()
+            val callbackLock = PlatformLock()
+            var finished = false
+            fun finishOnce(path: Path?) {
+                val fire = callbackLock.withLock {
+                    if (finished) false else {
+                        finished = true
+                        true
+                    }
+                }
+                if (fire) {
                     activePickerDelegate = null
-                    MetaIosRuntimeBridge.endSystemModalOrAuth()
+                    releaseModal()
+                    onPickedPath(path)
+                }
+            }
+            val delegate = object : NSObject(), UIDocumentPickerDelegateProtocol, UIAdaptivePresentationControllerDelegateProtocol {
+                override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
                     val pickedUrl = didPickDocumentsAtURLs.firstOrNull() as? NSURL
                     if (pickedUrl == null) {
-                        onPickedPath(null)
+                        finishOnce(null)
                         return
                     }
                     val accessed = pickedUrl.startAccessingSecurityScopedResource()
@@ -315,9 +414,9 @@ actual object PlatformPhotosAndShare {
                                 fm.removeItemAtPath(tmpCopy, error = null)
                             }
                             val copied = fm.copyItemAtPath(srcPath, toPath = tmpCopy, error = null)
-                            onPickedPath(if (copied) tmpCopy.toPath() else srcPath.toPath())
+                            finishOnce(if (copied) tmpCopy.toPath() else srcPath.toPath())
                         } else {
-                            onPickedPath(null)
+                            finishOnce(null)
                         }
                     } finally {
                         if (accessed) pickedUrl.stopAccessingSecurityScopedResource()
@@ -325,13 +424,16 @@ actual object PlatformPhotosAndShare {
                 }
 
                 override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
-                    activePickerDelegate = null
-                    MetaIosRuntimeBridge.endSystemModalOrAuth()
-                    onPickedPath(null)
+                    finishOnce(null)
+                }
+
+                override fun presentationControllerDidDismiss(presentationController: UIPresentationController) {
+                    finishOnce(null)
                 }
             }
             activePickerDelegate = delegate
             picker.delegate = delegate
+            picker.presentationController?.delegate = delegate
             top.presentViewController(picker, animated = true, completion = null)
         }
     }
@@ -342,8 +444,18 @@ actual object PlatformPhotosAndShare {
             val vc = UIActivityViewController(activityItems = items, applicationActivities = null)
             configureIpadPopover(vc, top)
             MetaIosRuntimeBridge.beginSystemModalOrAuth()
+            val releaseModal = makeOneShotModalRelease()
+            val dismissDelegate = object : NSObject(), UIAdaptivePresentationControllerDelegateProtocol {
+                override fun presentationControllerDidDismiss(presentationController: UIPresentationController) {
+                    activeActivityDismissDelegate = null
+                    releaseModal()
+                }
+            }
+            activeActivityDismissDelegate = dismissDelegate
+            vc.presentationController?.delegate = dismissDelegate
             vc.completionWithItemsHandler = { _, _, _, _ ->
-                MetaIosRuntimeBridge.endSystemModalOrAuth()
+                activeActivityDismissDelegate = null
+                releaseModal()
             }
             top.presentViewController(vc, animated = true, completion = null)
         }

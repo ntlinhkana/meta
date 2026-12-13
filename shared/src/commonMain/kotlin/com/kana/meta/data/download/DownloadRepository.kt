@@ -132,6 +132,14 @@ class DownloadRepository(
 
     fun getCachedDetail(galleryId: Int): GalleryDetail? = stateLock.withLock { cachedDetails[galleryId] }
 
+    fun hasPendingOrActiveDownloads(): Boolean {
+        return _downloads.value.values.any { state ->
+            state.status == DownloadStatus.NOT_STARTED ||
+                state.status == DownloadStatus.DOWNLOADING ||
+                state.status == DownloadStatus.PAUSED
+        }
+    }
+
     fun enqueue(detail: GalleryDetail, rangeStart: Int = -1, rangeEnd: Int = -1) {
         val id = detail.id
         if (id <= 0) return

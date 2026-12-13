@@ -13,6 +13,10 @@ actual object PlatformSystemChrome {
     }
 }
 
+actual object PlatformStartupTheme {
+    actual fun isPersistedDarkTheme(): Boolean = true
+}
+
 actual object PlatformIme {
     actual fun dismissKeyboard() {
     }
