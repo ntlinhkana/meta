@@ -124,4 +124,25 @@ object UrlUtils {
         count >= 1_000 -> "${FormattingUtils.formatFixed1(count / 1_000.0)}k"
         else -> count.coerceAtLeast(0).toString()
     }
+
+    fun encodeQueryParam(value: String): String {
+        val bytes = value.encodeToByteArray()
+        val hex = "0123456789ABCDEF"
+        val sb = StringBuilder(bytes.size + 16)
+        for (b in bytes) {
+            val c = b.toInt() and 0xFF
+            val unreserved = (c in 'A'.code..'Z'.code) ||
+                (c in 'a'.code..'z'.code) ||
+                (c in '0'.code..'9'.code) ||
+                c == '-'.code || c == '_'.code || c == '.'.code || c == '~'.code
+            if (unreserved) {
+                sb.append(c.toChar())
+            } else {
+                sb.append('%')
+                sb.append(hex[c ushr 4])
+                sb.append(hex[c and 0x0F])
+            }
+        }
+        return sb.toString()
+    }
 }

@@ -5,6 +5,7 @@ import com.kana.meta.core.policy.OtaManifest
 import com.kana.meta.core.policy.OtaReleaseInfo
 import com.kana.meta.core.policy.OtaUpdatePolicy
 import com.kana.meta.core.util.MetaJson
+import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.core.util.optInt
 import com.kana.meta.core.util.optLong
 import com.kana.meta.core.util.optObject
@@ -12,12 +13,12 @@ import com.kana.meta.core.util.optString
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.platform.HttpClientRole
 import com.kana.meta.platform.PlatformCrypto
-import com.kana.meta.platform.sha256Hex
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformHttpEngineFactory
 import com.kana.meta.platform.PlatformPaths
 import com.kana.meta.platform.PlatformPhotosAndShare
 import com.kana.meta.platform.PlatformTime
+import com.kana.meta.platform.sha256FileHex
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -48,8 +49,10 @@ import okio.use
 
 object AppBuildInfo {
     const val APPLICATION_ID: String = "com.kana.meta"
-    const val VERSION_NAME: String = "1.0"
-    const val VERSION_CODE: Int = 100012
+    val VERSION_NAME: String
+        get() = PlatformPaths.appVersionName
+    val VERSION_CODE: Int
+        get() = OtaUpdatePolicy.versionCodeForBuild(PlatformPaths.appBuildNumber)
     const val PLATFORM_NAME: String = "iOS"
     const val MIN_IOS_VERSION: String = "16.0"
 }
@@ -257,12 +260,24 @@ class AppUpdateManager(
 
     fun openInSideStoreOrAltStore(): Boolean {
         val candidate = _state.value.candidate ?: return false
+        val urls = buildSideStoreFallbackUrls(candidate)
+        if (urls.isEmpty()) return false
+        return PlatformPhotosAndShare.openExternalUrlWithFallback(urls)
+    }
+
+    internal fun buildSideStoreFallbackUrls(candidate: OtaReleaseInfo): List<String> {
+        val urls = ArrayList<String>(3)
         val sourceUrl = candidate.altStoreSourceUrl.trim()
         if (sourceUrl.isNotBlank()) {
-            if (PlatformPhotosAndShare.openExternalUrl("sidestore://source?url=$sourceUrl")) return true
-            if (PlatformPhotosAndShare.openExternalUrl("altstore://source?url=$sourceUrl")) return true
+            val encoded = UrlUtils.encodeQueryParam(sourceUrl)
+            urls.add("sidestore://source?url=$encoded")
+            urls.add("altstore://source?url=$encoded")
         }
-        return openDownloadInBrowser()
+        val direct = resolvedDownloadUrl(candidate)
+        if (direct.isNotBlank()) {
+            urls.add(direct)
+        }
+        return urls
     }
 
     fun copyDownloadUrl(): Boolean {
@@ -352,8 +367,7 @@ class AppUpdateManager(
                     }
 
                     if (candidate.sha256.isNotBlank()) {
-                        val bytes = fs.read(partPath) { readByteArray() }
-                        val actualSha = PlatformCrypto.sha256Hex(bytes)
+                        val actualSha = PlatformCrypto.sha256FileHex(partPath)
                         if (!OtaUpdatePolicy.isSha256Valid(candidate.sha256, actualSha)) {
                             runCatching { fs.delete(partPath) }
                             throw okio.IOException("IPA checksum verification failed")
@@ -409,8 +423,7 @@ class AppUpdateManager(
         val meta = runCatching { fs.metadataOrNull(path) }.getOrNull() ?: return null
         if (!meta.isRegularFile || (meta.size ?: 0L) < 100_000L) return null
         if (candidate.sha256.isNotBlank()) {
-            val bytes = runCatching { fs.read(path) { readByteArray() } }.getOrNull() ?: return null
-            val actual = PlatformCrypto.sha256Hex(bytes)
+            val actual = runCatching { PlatformCrypto.sha256FileHex(path) }.getOrNull() ?: return null
             if (!OtaUpdatePolicy.isSha256Valid(candidate.sha256, actual)) {
                 runCatching { fs.delete(path) }
                 return null

@@ -8,17 +8,20 @@ import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.RelatedQueryPlanner
-import com.kana.meta.core.util.MetaJson
 import com.kana.meta.core.util.MetaLog
-import com.kana.meta.core.util.optInt
-import com.kana.meta.core.util.optString
 import com.kana.meta.data.db.MetaDatabase
 import com.kana.meta.data.network.HttpClientProvider
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.tags.PascalTagSearchIndex
+import com.kana.meta.platform.PlatformFs
+import com.kana.meta.platform.PlatformPaths
 import com.kana.meta.platform.PlatformTime
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpMethod
+import io.ktor.http.isSuccess
+import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,7 +32,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.JsonArray
+import okio.BufferedSource
+import okio.buffer
+import okio.use
 import kotlin.concurrent.Volatile
 
 class RandomGalleryPool(
@@ -274,24 +279,42 @@ class TagsRefreshScheduler(
                 return@withLock true
             }
 
-            val tagsResp = httpProvider.executeApiRequest(method = HttpMethod.Get, url = TAGS_URL)
-            if (tagsResp.statusCode !in 200..299) return@withLock false
-            val jsonText = tagsResp.bodyText
-            val arr = MetaJson.parseArrayOrNull(jsonText) ?: return@withLock false
-            val parsed = ArrayList<Tag>(arr.size)
-            for (elem in arr) {
-                val entry = elem as? JsonArray ?: continue
-                if (entry.size < 4) continue
-                val id = entry.optInt(0, -1)
-                val name = entry.optString(1).trim()
-                val count = entry.optInt(2, 0)
-                val typeId = entry.optInt(3, 0)
-                if (id > 0 && name.isNotEmpty()) {
-                    parsed.add(Tag(id = id, name = name, count = count, type = TagType.fromId(typeId)))
+            val fs = PlatformFs.fileSystem
+            val tmpPath = PlatformPaths.cacheDir / "tags_refresh_${PlatformTime.currentTimeMillis()}.json.tmp"
+            var totalUpserted = 0
+            try {
+                val downloaded = httpProvider.apiClient.prepareGet(TAGS_URL).execute { resp ->
+                    if (!resp.status.isSuccess()) return@execute false
+                    val channel = resp.bodyAsChannel()
+                    val buf = ByteArray(64 * 1024)
+                    fs.sink(tmpPath).buffer().use { sink ->
+                        while (true) {
+                            val read = channel.readAvailable(buf, 0, buf.size)
+                            if (read < 0) break
+                            if (read > 0) sink.write(buf, 0, read)
+                        }
+                        sink.flush()
+                    }
+                    true
+                }
+                if (!downloaded) return@withLock false
+
+                val preservedStatuses = database.getPreservedTagStatusMap()
+                fs.source(tmpPath).buffer().use { source ->
+                    totalUpserted = TagsJsonStreamParser.parseBatches(
+                        source = source,
+                        batchSize = STREAM_UPSERT_BATCH_SIZE
+                    ) { batch ->
+                        database.bulkUpsertScrapedTags(batch, preservedStatuses)
+                    }
+                }
+            } finally {
+                runCatching {
+                    if (fs.exists(tmpPath)) fs.delete(tmpPath)
                 }
             }
-            if (parsed.isNotEmpty()) {
-                database.bulkUpsertScrapedTags(parsed)
+
+            if (totalUpserted > 0) {
                 tagSearchIndex.invalidate()
                 settingsStore.updateTagsSyncState(now, remoteVersion.coerceAtLeast(1))
             }
@@ -306,8 +329,265 @@ class TagsRefreshScheduler(
 
     companion object {
         private const val SEVEN_DAYS_MS: Long = 7L * 24L * 60L * 60L * 1000L
+        private const val STREAM_UPSERT_BATCH_SIZE: Int = 5_000
         private const val DATA_BASE: String = "https://raw.githubusercontent.com/maxwai/NClientV3/main/data/"
         private const val VERSION_URL: String = "${DATA_BASE}tagsVersion"
         private const val TAGS_URL: String = "${DATA_BASE}tags.json"
+    }
+}
+
+object TagsJsonStreamParser {
+    suspend fun parseBatches(
+        source: BufferedSource,
+        batchSize: Int = 5_000,
+        onBatch: suspend (List<Tag>) -> Unit
+    ): Int {
+        val reader = StreamCharReader(source)
+        val safeBatchSize = batchSize.coerceAtLeast(1)
+        val batch = ArrayList<Tag>(safeBatchSize)
+        var total = 0
+
+        if (reader.skipWhitespaceAndPeek() != '['.code) return 0
+        reader.nextChar()
+
+        while (true) {
+            val ch = reader.skipWhitespaceAndPeek()
+            if (ch < 0 || ch == ']'.code) break
+            if (ch == ','.code) {
+                reader.nextChar()
+                continue
+            }
+            if (ch != '['.code) {
+                reader.skipJsonValue()
+                continue
+            }
+            reader.nextChar()
+            val id = reader.readIntOrNull()
+            if (reader.skipWhitespaceAndPeek() == ','.code) reader.nextChar()
+            val rawName = reader.readStringOrNull()
+            if (reader.skipWhitespaceAndPeek() == ','.code) reader.nextChar()
+            val count = reader.readIntOrNull()
+            if (reader.skipWhitespaceAndPeek() == ','.code) reader.nextChar()
+            val typeId = reader.readIntOrNull()
+
+            while (true) {
+                val tail = reader.skipWhitespaceAndPeek()
+                if (tail < 0) break
+                if (tail == ']'.code) {
+                    reader.nextChar()
+                    break
+                }
+                if (tail == ','.code) {
+                    reader.nextChar()
+                    continue
+                }
+                reader.skipJsonValue()
+            }
+
+            val trimmedName = rawName?.trim().orEmpty()
+            if (id != null && id > 0 && trimmedName.isNotEmpty() && count != null && typeId != null) {
+                batch.add(
+                    Tag(
+                        id = id,
+                        name = trimmedName,
+                        count = count,
+                        type = TagType.fromId(typeId)
+                    )
+                )
+                total++
+                if (batch.size >= safeBatchSize) {
+                    onBatch(batch.toList())
+                    batch.clear()
+                }
+            }
+        }
+        if (batch.isNotEmpty()) {
+            onBatch(batch.toList())
+            batch.clear()
+        }
+        return total
+    }
+
+    private class StreamCharReader(private val source: BufferedSource) {
+        private var hasPushedBack: Boolean = false
+        private var pushedChar: Int = -1
+
+        fun nextChar(): Int {
+            if (hasPushedBack) {
+                hasPushedBack = false
+                return pushedChar
+            }
+            if (source.exhausted()) return -1
+            return source.readUtf8CodePoint()
+        }
+
+        fun peekChar(): Int {
+            if (!hasPushedBack) {
+                pushedChar = nextChar()
+                hasPushedBack = true
+            }
+            return pushedChar
+        }
+
+        fun skipWhitespaceAndPeek(): Int {
+            while (true) {
+                val c = peekChar()
+                if (c == ' '.code || c == '\n'.code || c == '\r'.code || c == '\t'.code || c == 0xFEFF) {
+                    nextChar()
+                } else {
+                    return c
+                }
+            }
+        }
+
+        fun readIntOrNull(): Int? {
+            val first = skipWhitespaceAndPeek()
+            if (first < 0) return null
+            if (first == '"'.code) {
+                return readStringOrNull()?.trim()?.toIntOrNull()
+            }
+            var negative = false
+            var c = first
+            if (c == '-'.code) {
+                negative = true
+                nextChar()
+                c = peekChar()
+            }
+            if (c !in '0'.code..'9'.code) {
+                skipJsonValue()
+                return null
+            }
+            var value = 0L
+            while (true) {
+                val d = peekChar()
+                if (d in '0'.code..'9'.code) {
+                    nextChar()
+                    value = value * 10L + (d - '0'.code)
+                } else {
+                    break
+                }
+            }
+            if (peekChar() == '.'.code || peekChar() == 'e'.code || peekChar() == 'E'.code) {
+                while (true) {
+                    val x = peekChar()
+                    if (x < 0 || x == ','.code || x == ']'.code || x == '}'.code || x == ' '.code || x == '\n'.code || x == '\r'.code || x == '\t'.code) {
+                        break
+                    }
+                    nextChar()
+                }
+            }
+            val signed = if (negative) -value else value
+            return signed.toInt()
+        }
+
+        fun readStringOrNull(): String? {
+            val first = skipWhitespaceAndPeek()
+            if (first != '"'.code) {
+                skipJsonValue()
+                return null
+            }
+            nextChar()
+            val sb = StringBuilder(32)
+            while (true) {
+                val c = nextChar()
+                if (c < 0 || c == '"'.code) break
+                if (c == '\\'.code) {
+                    when (val esc = nextChar()) {
+                        '"'.code -> sb.append('"')
+                        '\\'.code -> sb.append('\\')
+                        '/'.code -> sb.append('/')
+                        'b'.code -> sb.append('\b')
+                        'f'.code -> sb.append('\u000C')
+                        'n'.code -> sb.append('\n')
+                        'r'.code -> sb.append('\r')
+                        't'.code -> sb.append('\t')
+                        'u'.code -> {
+                            val codeUnit = readHex4()
+                            if (codeUnit >= 0) sb.append(codeUnit.toChar())
+                        }
+                        else -> if (esc >= 0) appendCodePoint(sb, esc)
+                    }
+                } else {
+                    appendCodePoint(sb, c)
+                }
+            }
+            return sb.toString()
+        }
+
+        private fun readHex4(): Int {
+            var acc = 0
+            for (i in 0 until 4) {
+                val c = nextChar()
+                val digit = when (c) {
+                    in '0'.code..'9'.code -> c - '0'.code
+                    in 'a'.code..'f'.code -> 10 + (c - 'a'.code)
+                    in 'A'.code..'F'.code -> 10 + (c - 'A'.code)
+                    else -> return -1
+                }
+                acc = (acc shl 4) or digit
+            }
+            return acc
+        }
+
+        private fun appendCodePoint(sb: StringBuilder, cp: Int) {
+            if (cp <= 0xFFFF) {
+                sb.append(cp.toChar())
+            } else {
+                val adjusted = cp - 0x10000
+                sb.append(((adjusted ushr 10) + 0xD800).toChar())
+                sb.append(((adjusted and 0x3FF) + 0xDC00).toChar())
+            }
+        }
+
+        fun skipJsonValue() {
+            when (skipWhitespaceAndPeek()) {
+                '"'.code -> {
+                    readStringOrNull()
+                }
+                '['.code -> {
+                    nextChar()
+                    while (true) {
+                        val c = skipWhitespaceAndPeek()
+                        if (c < 0) return
+                        if (c == ']'.code) {
+                            nextChar()
+                            return
+                        }
+                        if (c == ','.code) {
+                            nextChar()
+                            continue
+                        }
+                        skipJsonValue()
+                    }
+                }
+                '{'.code -> {
+                    nextChar()
+                    while (true) {
+                        val c = skipWhitespaceAndPeek()
+                        if (c < 0) return
+                        if (c == '}'.code) {
+                            nextChar()
+                            return
+                        }
+                        if (c == ','.code || c == ':'.code) {
+                            nextChar()
+                            continue
+                        }
+                        skipJsonValue()
+                    }
+                }
+                else -> {
+                    while (true) {
+                        val c = peekChar()
+                        if (c < 0 || c == ','.code || c == ']'.code || c == '}'.code ||
+                            c == ' '.code || c == '\n'.code || c == '\r'.code || c == '\t'.code
+                        ) {
+                            return
+                        }
+                        nextChar()
+                    }
+                }
+            }
+        }
     }
 }

@@ -12,6 +12,10 @@ interface MetaPlatformPaths {
     val bundleId: String
     val osApiLevel: Int
     val isIos: Boolean
+    val appVersionName: String
+        get() = "1.0"
+    val appBuildNumber: Int
+        get() = 12
 }
 
 expect object PlatformPaths : MetaPlatformPaths

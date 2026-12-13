@@ -174,7 +174,9 @@ class MetaContainer internal constructor(
         tagSearchIndex = tagSearchIndex
     )
     val appUpdateManager: AppUpdateManager = AppUpdateManager(
-        settingsStore = settingsStore
+        settingsStore = settingsStore,
+        httpClient = httpProvider.apiClient,
+        cacheDir = cacheDir
     )
 
     private val previewLock = PlatformLock()

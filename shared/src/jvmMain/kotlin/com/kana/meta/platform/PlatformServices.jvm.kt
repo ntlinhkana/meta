@@ -49,7 +49,9 @@ actual object PlatformPhotosAndShare {
     actual fun shareText(text: String) {
     }
 
-    actual fun openExternalUrl(url: String): Boolean = true
+    actual fun openExternalUrl(url: String): Boolean = url.isNotBlank()
+
+    actual fun openExternalUrlWithFallback(urls: List<String>): Boolean = urls.any { it.isNotBlank() }
 
     actual fun copyToClipboard(text: String) {
     }

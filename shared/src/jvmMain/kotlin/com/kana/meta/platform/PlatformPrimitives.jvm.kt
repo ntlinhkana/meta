@@ -1,6 +1,10 @@
 package com.kana.meta.platform
 
+import okio.FileSystem
 import okio.IOException
+import okio.Path
+import okio.buffer
+import okio.use
 import java.net.ConnectException
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -17,6 +21,19 @@ actual object PlatformTime {
 actual object PlatformCrypto {
     actual fun sha256(input: ByteArray): ByteArray {
         return MessageDigest.getInstance("SHA-256").digest(input)
+    }
+
+    actual fun sha256File(path: Path): ByteArray {
+        val md = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        FileSystem.SYSTEM.source(path).buffer().use { src ->
+            while (true) {
+                val read = src.read(buf, 0, buf.size)
+                if (read <= 0) break
+                md.update(buf, 0, read)
+            }
+        }
+        return md.digest()
     }
 }
 

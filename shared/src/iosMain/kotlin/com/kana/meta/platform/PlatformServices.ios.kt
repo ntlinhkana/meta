@@ -320,6 +320,31 @@ actual object PlatformPhotosAndShare {
         return true
     }
 
+    actual fun openExternalUrlWithFallback(urls: List<String>): Boolean {
+        val parsed = urls.mapNotNull { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) null else NSURL.URLWithString(trimmed)
+        }
+        if (parsed.isEmpty()) return false
+        fun attempt(index: Int) {
+            if (index >= parsed.size) return
+            UIApplication.sharedApplication.openURL(
+                parsed[index],
+                options = emptyMap<Any?, Any?>()
+            ) { success ->
+                if (!success && index + 1 < parsed.size) {
+                    dispatch_async(dispatch_get_main_queue()) {
+                        attempt(index + 1)
+                    }
+                }
+            }
+        }
+        dispatch_async(dispatch_get_main_queue()) {
+            attempt(0)
+        }
+        return true
+    }
+
     actual fun copyToClipboard(text: String) {
         dispatch_async(dispatch_get_main_queue()) {
             UIPasteboard.generalPasteboard.string = text

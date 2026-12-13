@@ -64,6 +64,7 @@ expect object PlatformPhotosAndShare {
     fun shareFile(path: Path, title: String)
     fun shareText(text: String)
     fun openExternalUrl(url: String): Boolean
+    fun openExternalUrlWithFallback(urls: List<String>): Boolean
     fun copyToClipboard(text: String)
     fun presentBackupExportPicker(sourcePath: Path, onFinished: (Boolean, String) -> Unit)
     fun presentBackupImportPicker(onPickedPath: (Path?) -> Unit)

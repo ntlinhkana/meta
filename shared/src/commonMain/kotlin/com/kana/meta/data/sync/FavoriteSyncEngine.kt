@@ -101,14 +101,18 @@ class FavoriteSyncEngine(
         val deletingRemoteSet = plan.toDeleteRemote.toHashSet()
         var position = 0
         val newestTime = PlatformTime.currentTimeMillis()
+        val batchUpserts = ArrayList<Triple<JsonObject, Long?, Boolean>>(remoteItems.size)
         for ((id, itemJson) in remoteItems) {
             if (id in deletingRemoteSet) continue
             if (id in localSet) {
-                database.upsertFavoriteSummaryItem(itemJson, sortTime = null, preserveSortTime = true)
+                batchUpserts.add(Triple(itemJson, null, true))
             } else {
-                database.upsertFavoriteSummaryItem(itemJson, sortTime = newestTime - position, preserveSortTime = false)
+                batchUpserts.add(Triple(itemJson, newestTime - position, false))
                 position++
             }
+        }
+        if (batchUpserts.isNotEmpty()) {
+            database.upsertFavoriteSummaryBatch(batchUpserts)
         }
 
         val tally = FavoriteSyncPlanner.Tally()

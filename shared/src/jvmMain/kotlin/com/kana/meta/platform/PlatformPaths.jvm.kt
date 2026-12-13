@@ -29,6 +29,8 @@ actual object PlatformPaths : MetaPlatformPaths {
     override val bundleId: String = "com.kana.meta"
     override val osApiLevel: Int = 34
     override val isIos: Boolean = false
+    override val appVersionName: String = "1.0"
+    override val appBuildNumber: Int = 12
 }
 
 actual object PlatformFs {

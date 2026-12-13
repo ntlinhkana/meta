@@ -3,12 +3,21 @@ package com.kana.meta.platform
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.nativeHeap
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.usePinned
+import okio.FileSystem
 import okio.IOException
+import okio.Path
+import okio.buffer
+import okio.use
 import platform.CoreCrypto.CC_SHA256
+import platform.CoreCrypto.CC_SHA256_CTX
 import platform.CoreCrypto.CC_SHA256_DIGEST_LENGTH
+import platform.CoreCrypto.CC_SHA256_Final
+import platform.CoreCrypto.CC_SHA256_Init
+import platform.CoreCrypto.CC_SHA256_Update
 import platform.Foundation.NSDate
 import platform.Foundation.NSLog
 import platform.Foundation.NSProcessInfo
@@ -37,6 +46,29 @@ actual object PlatformCrypto {
                 input.usePinned { inPin ->
                     CC_SHA256(inPin.addressOf(0), input.size.toUInt(), outPin.addressOf(0))
                 }
+            }
+        }
+        return ByteArray(CC_SHA256_DIGEST_LENGTH) { i -> digest[i].toByte() }
+    }
+
+    @OptIn(ExperimentalForeignApi::class)
+    actual fun sha256File(path: Path): ByteArray {
+        val digest = UByteArray(CC_SHA256_DIGEST_LENGTH)
+        val buf = ByteArray(64 * 1024)
+        memScoped {
+            val ctx = alloc<CC_SHA256_CTX>()
+            CC_SHA256_Init(ctx.ptr)
+            FileSystem.SYSTEM.source(path).buffer().use { src ->
+                while (true) {
+                    val read = src.read(buf, 0, buf.size)
+                    if (read <= 0) break
+                    buf.usePinned { inPin ->
+                        CC_SHA256_Update(ctx.ptr, inPin.addressOf(0), read.toUInt())
+                    }
+                }
+            }
+            digest.usePinned { outPin ->
+                CC_SHA256_Final(outPin.addressOf(0), ctx.ptr)
             }
         }
         return ByteArray(CC_SHA256_DIGEST_LENGTH) { i -> digest[i].toByte() }

@@ -7,6 +7,7 @@ import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
 import platform.Foundation.NSApplicationSupportDirectory
+import platform.Foundation.NSBundle
 import platform.Foundation.NSCachesDirectory
 import platform.Foundation.NSData
 import platform.Foundation.NSDate
@@ -54,6 +55,18 @@ actual object PlatformPaths : MetaPlatformPaths {
     override val bundleId: String = "com.kana.meta"
     override val osApiLevel: Int = 34
     override val isIos: Boolean = true
+
+    override val appVersionName: String
+        get() {
+            val raw = NSBundle.mainBundle.infoDictionary?.get("CFBundleShortVersionString") as? String
+            return raw?.trim()?.takeIf { it.isNotEmpty() } ?: "1.0"
+        }
+
+    override val appBuildNumber: Int
+        get() {
+            val raw = NSBundle.mainBundle.infoDictionary?.get("CFBundleVersion") as? String
+            return raw?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: 12
+        }
 }
 
 actual object PlatformFs {

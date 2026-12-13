@@ -105,54 +105,73 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
     suspend fun upsertFavoriteSummaryItem(itemJson: JsonObject, sortTime: Long?, preserveSortTime: Boolean) =
         runWrite { d ->
-            val id = itemJson.optInt("id", -1)
-            if (id <= 0) return@runWrite
-            val mediaId = itemJson.optString("media_id").toIntOrNull() ?: itemJson.optInt("media_id", 0)
-            val titleObj = itemJson.optObject("title")
-            val eng = titleObj?.optString("english").orEmpty().ifBlank { itemJson.optString("english_title") }
-            val jp = titleObj?.optString("japanese").orEmpty().ifBlank { itemJson.optString("japanese_title") }
-            val pretty = titleObj?.optString("pretty").orEmpty().ifBlank { eng.ifBlank { jp } }
-            val favCount = itemJson.optInt("num_favorites", 0)
-            val upload = itemJson.optLong("upload_date", 0L) * 1000L
-
             d.transaction { tx ->
-                val existingPages = tx.querySingleString(
-                    "SELECT pages FROM Gallery WHERE idGallery = ? LIMIT 1",
-                    listOf(id)
-                )
-                val shouldWriteSummary = existingPages == null ||
-                    GalleryPagesCodec.detectFormat(existingPages) != GalleryPagesCodec.Format.V2_RELATIVE
+                upsertFavoriteSummaryInternal(tx, itemJson, sortTime, preserveSortTime)
+            }
+        }
 
-                if (shouldWriteSummary) {
-                    tx.exec(
-                        "INSERT OR REPLACE INTO Gallery(" +
-                            "idGallery, title_eng, title_jp, title_pretty, favorite_count, mediaId, pages, upload, maxW, maxH, minW, minH" +
-                            ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0)",
-                        listOf(
-                            id,
-                            eng,
-                            jp,
-                            pretty,
-                            favCount,
-                            mediaId,
-                            GalleryPagesCodec.FAVORITE_SUMMARY_PREFIX + itemJson.toString(),
-                            upload
-                        )
-                    )
-                }
-
-                tx.exec(
-                    "INSERT OR IGNORE INTO Favorite(id_gallery, time) VALUES(?, ?)",
-                    listOf(id, sortTime ?: PlatformTime.currentTimeMillis())
-                )
-                if (!preserveSortTime && sortTime != null) {
-                    tx.exec(
-                        "UPDATE Favorite SET time = ? WHERE id_gallery = ?",
-                        listOf(sortTime, id)
-                    )
+    suspend fun upsertFavoriteSummaryBatch(items: List<Triple<JsonObject, Long?, Boolean>>) =
+        runWrite { d ->
+            if (items.isEmpty()) return@runWrite
+            d.transaction { tx ->
+                for ((itemJson, sortTime, preserveSortTime) in items) {
+                    upsertFavoriteSummaryInternal(tx, itemJson, sortTime, preserveSortTime)
                 }
             }
         }
+
+    private fun upsertFavoriteSummaryInternal(
+        tx: MetaSqliteDb,
+        itemJson: JsonObject,
+        sortTime: Long?,
+        preserveSortTime: Boolean
+    ) {
+        val id = itemJson.optInt("id", -1)
+        if (id <= 0) return
+        val mediaId = itemJson.optString("media_id").toIntOrNull() ?: itemJson.optInt("media_id", 0)
+        val titleObj = itemJson.optObject("title")
+        val eng = titleObj?.optString("english").orEmpty().ifBlank { itemJson.optString("english_title") }
+        val jp = titleObj?.optString("japanese").orEmpty().ifBlank { itemJson.optString("japanese_title") }
+        val pretty = titleObj?.optString("pretty").orEmpty().ifBlank { eng.ifBlank { jp } }
+        val favCount = itemJson.optInt("num_favorites", 0)
+        val upload = itemJson.optLong("upload_date", 0L) * 1000L
+
+        val existingPages = tx.querySingleString(
+            "SELECT pages FROM Gallery WHERE idGallery = ? LIMIT 1",
+            listOf(id)
+        )
+        val shouldWriteSummary = existingPages == null ||
+            GalleryPagesCodec.detectFormat(existingPages) != GalleryPagesCodec.Format.V2_RELATIVE
+
+        if (shouldWriteSummary) {
+            tx.exec(
+                "INSERT OR REPLACE INTO Gallery(" +
+                    "idGallery, title_eng, title_jp, title_pretty, favorite_count, mediaId, pages, upload, maxW, maxH, minW, minH" +
+                    ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0)",
+                listOf(
+                    id,
+                    eng,
+                    jp,
+                    pretty,
+                    favCount,
+                    mediaId,
+                    GalleryPagesCodec.FAVORITE_SUMMARY_PREFIX + itemJson.toString(),
+                    upload
+                )
+            )
+        }
+
+        tx.exec(
+            "INSERT OR IGNORE INTO Favorite(id_gallery, time) VALUES(?, ?)",
+            listOf(id, sortTime ?: PlatformTime.currentTimeMillis())
+        )
+        if (!preserveSortTime && sortTime != null) {
+            tx.exec(
+                "UPDATE Favorite SET time = ? WHERE id_gallery = ?",
+                listOf(sortTime, id)
+            )
+        }
+    }
 
     suspend fun getGalleryById(id: Int): GalleryDetail? = withContext(Dispatchers.IO) {
         var result: GalleryDetail? = null
@@ -449,15 +468,20 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         d.exec("UPDATE Tags SET online = ? WHERE idTag = ?", listOf(if (blacklisted) 1 else 0, tagId))
     }
 
-    suspend fun bulkUpsertScrapedTags(tags: List<Tag>) {
-        if (tags.isEmpty()) return
-        val existingStatuses = withContext(Dispatchers.IO) {
-            val map = HashMap<Int, Pair<Int, Int>>()
-            db.query("SELECT idTag, status, online FROM Tags WHERE status IN (1, 2) OR online = 1") { row ->
-                map[row.getInt(0)] = row.getInt(1) to row.getInt(2)
-            }
-            map
+    suspend fun getPreservedTagStatusMap(): Map<Int, Pair<Int, Int>> = withContext(Dispatchers.IO) {
+        val map = HashMap<Int, Pair<Int, Int>>()
+        db.query("SELECT idTag, status, online FROM Tags WHERE status IN (1, 2) OR online = 1") { row ->
+            map[row.getInt(0)] = row.getInt(1) to row.getInt(2)
         }
+        map
+    }
+
+    suspend fun bulkUpsertScrapedTags(
+        tags: List<Tag>,
+        preservedStatuses: Map<Int, Pair<Int, Int>>? = null
+    ) {
+        if (tags.isEmpty()) return
+        val existingStatuses = preservedStatuses ?: getPreservedTagStatusMap()
         val chunkSize = 5000
         var idx = 0
         while (idx < tags.size) {

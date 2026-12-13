@@ -1,5 +1,7 @@
 package com.kana.meta.platform
 
+import okio.Path
+
 enum class NetworkErrorKind {
     DNS_FAILURE,
     TIMEOUT,
@@ -15,6 +17,7 @@ expect object PlatformTime {
 
 expect object PlatformCrypto {
     fun sha256(input: ByteArray): ByteArray
+    fun sha256File(path: Path): ByteArray
 }
 
 expect class PlatformLock() {
@@ -70,6 +73,8 @@ expect object PlatformCpu {
 expect fun classifyPlatformNetworkError(error: Throwable): NetworkErrorKind
 
 fun PlatformCrypto.sha256Hex(input: ByteArray): String = sha256(input).toLowerHexString()
+
+fun PlatformCrypto.sha256FileHex(path: Path): String = sha256File(path).toLowerHexString()
 
 fun ByteArray.toLowerHexString(): String {
     val chars = "0123456789abcdef"
