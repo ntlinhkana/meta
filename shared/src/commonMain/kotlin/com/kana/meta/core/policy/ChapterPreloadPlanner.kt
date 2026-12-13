@@ -19,25 +19,28 @@ object ChapterPreloadPlanner {
         totalPages: Int,
         currentPageOneBased: Int,
         completedDiskPages: Set<Int> = emptySet(),
-        isLocal: Boolean = false
+        isLocal: Boolean = false,
+        tier1Ahead: Int = TIER1_AHEAD
     ): ChapterPreloadPlan {
         if (totalPages <= 0) {
             return ChapterPreloadPlan(emptyList(), emptyList())
         }
+        val safeAhead = tier1Ahead.coerceAtLeast(1)
         val current = currentPageOneBased.coerceIn(1, totalPages)
         if (isLocal) {
-            val hot = LinkedHashSet<Int>(LOCAL_WARM_RADIUS * 2 + 1)
+            val localRadius = minOf(LOCAL_WARM_RADIUS, safeAhead)
+            val hot = LinkedHashSet<Int>(localRadius * 2 + 1)
             hot.add(current)
-            for (delta in 1..LOCAL_WARM_RADIUS) {
+            for (delta in 1..localRadius) {
                 if (current + delta <= totalPages) hot.add(current + delta)
                 if (current - delta >= 1) hot.add(current - delta)
             }
             return ChapterPreloadPlan(tier1HotPages = hot.toList(), tier2SweepPages = emptyList())
         }
 
-        val tier1 = LinkedHashSet<Int>(TIER1_AHEAD + TIER1_BEHIND + 1)
+        val tier1 = LinkedHashSet<Int>(safeAhead + TIER1_BEHIND + 1)
         tier1.add(current)
-        for (p in (current + 1)..minOf(totalPages, current + TIER1_AHEAD)) {
+        for (p in (current + 1)..minOf(totalPages, current + safeAhead)) {
             tier1.add(p)
         }
         for (p in (current - 1) downTo maxOf(1, current - TIER1_BEHIND)) {
@@ -45,7 +48,7 @@ object ChapterPreloadPlanner {
         }
 
         val tier2 = ArrayList<Int>(totalPages)
-        for (p in (current + TIER1_AHEAD + 1)..totalPages) {
+        for (p in (current + safeAhead + 1)..totalPages) {
             if (p !in tier1 && p !in completedDiskPages) {
                 tier2.add(p)
             }

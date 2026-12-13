@@ -71,6 +71,8 @@ fun RelatedGalleriesScreen(
     var hasMore by remember(seedGalleryId) { mutableStateOf(true) }
     var errorMessage by remember(seedGalleryId) { mutableStateOf<String?>(null) }
     var retryNonce by remember(seedGalleryId) { mutableIntStateOf(0) }
+    var avoidedIds by remember(seedGalleryId) { mutableStateOf<Set<Int>>(emptySet()) }
+    var revealedIds by remember(seedGalleryId) { mutableStateOf<Set<Int>>(emptySet()) }
     val gridState = rememberLazyGridState()
 
     fun loadMore(initial: Boolean = false) {
@@ -131,6 +133,7 @@ fun RelatedGalleriesScreen(
             seedDetail.related
         }).distinctBy { it.id }
         val avoided = container.database.getAvoidedTags(settings.useAccountTags)
+        avoidedIds = avoided.map { it.id }.toSet()
         val created = RelatedGalleryPager(
             api = container.api,
             sourceGalleryId = seedDetail.id,
@@ -225,9 +228,14 @@ fun RelatedGalleriesScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(items, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                        val hasAvoided = avoidedIds.isNotEmpty() &&
+                            gallery.tags.allTags.any { it.id in avoidedIds }
                         FluentGalleryCard(
                             gallery = gallery,
                             showTitles = settings.showTitles,
+                            isAvoided = hasAvoided,
+                            avoidedRevealed = gallery.id in revealedIds,
+                            onRevealAvoided = { revealedIds = revealedIds + gallery.id },
                             onClick = { onOpenGallery(gallery) }
                         )
                     }

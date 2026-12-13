@@ -65,6 +65,7 @@ import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.policy.OnboardingDefaults
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.platform.PlatformBackHandler
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_check_circle
 import com.kana.meta.resources.ic_person
@@ -115,6 +116,12 @@ fun OnboardingScreen(
     val lastStepIndex = totalSteps - 1
     val pagerState = rememberPagerState(pageCount = { totalSteps })
     val scope = rememberCoroutineScope()
+
+    PlatformBackHandler(enabled = pagerState.currentPage > 0) {
+        scope.launch {
+            pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0))
+        }
+    }
 
     fun completeOnboarding() {
         container.settingsStore.setOnboardingCompleted(true)

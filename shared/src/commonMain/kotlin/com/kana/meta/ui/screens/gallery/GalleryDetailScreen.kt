@@ -14,6 +14,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,10 +66,15 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -81,6 +92,7 @@ import com.kana.meta.core.policy.GalleryDownloadTileState
 import com.kana.meta.core.policy.GalleryTagClassifier
 import com.kana.meta.core.policy.ResumeProgressPolicy
 import com.kana.meta.core.policy.ScrollFabVisibilityController
+import com.kana.meta.core.policy.TagFilterPolicy
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.MetaContainer
@@ -447,8 +459,24 @@ fun GalleryDetailScreen(
                                     GalleryTagsSection(
                                         detail = shownDetail,
                                         onTagClick = { tag ->
-                                            val q = tag.toQueryTag()
-                                            onOpenTagSearch(q, tag.name)
+                                            scope.launch {
+                                                val globalTags = if (settings.ignoreOtherTagsOnClick) {
+                                                    emptyList()
+                                                } else {
+                                                    runCatching {
+                                                        container.database.getFilteredTags(
+                                                            includeAvoided = settings.removeAvoidedGalleries
+                                                        )
+                                                    }.getOrDefault(emptyList())
+                                                }
+                                                val q = TagFilterPolicy.buildClickedTagQuery(
+                                                    clickedTag = tag,
+                                                    ignoreOtherTags = settings.ignoreOtherTagsOnClick,
+                                                    globalFilteredTags = globalTags,
+                                                    feedLanguage = settings.feedLanguage
+                                                )
+                                                onOpenTagSearch(q, tag.name)
+                                            }
                                         }
                                     )
                                 }
@@ -530,6 +558,7 @@ fun GalleryDetailScreen(
                                 PagePreviewThumb(
                                     galleryId = shownDetail.id,
                                     page = pageItem,
+                                    allowZoom = previewCols == 1 && settings.zoomOneColumn,
                                     onClick = {
                                         if (ResumeProgressPolicy.shouldPromptBeforeOpeningPage(resumePage, targetPageOneBased)) {
                                             pendingJumpPage = targetPageOneBased
@@ -1237,6 +1266,7 @@ private fun GalleryTagsSection(
 private fun PagePreviewThumb(
     galleryId: Int,
     page: Page,
+    allowZoom: Boolean = false,
     onClick: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
@@ -1244,6 +1274,9 @@ private fun PagePreviewThumb(
     var loadState by remember(page.index, retryNonce) {
         mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
     }
+    var zoomScale by remember(page.index, allowZoom) { mutableFloatStateOf(1f) }
+    var zoomOffset by remember(page.index, allowZoom) { mutableStateOf(Offset.Zero) }
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
     val rawUrl = remember(page.localPath, page.thumbUrl, page.imageUrl) {
         page.localPath ?: page.thumbUrl?.takeIf { it.isNotBlank() } ?: page.imageUrl
     }
@@ -1262,6 +1295,61 @@ private fun PagePreviewThumb(
             base
         }
     }
+    val interactionModifier = if (allowZoom) {
+        Modifier
+            .onSizeChanged { boxSize = it }
+            .pointerInput(page.index, allowZoom) {
+                detectTapGestures(
+                    onTap = {
+                        if (zoomScale > 1.02f) {
+                            zoomScale = 1f
+                            zoomOffset = Offset.Zero
+                        } else {
+                            onClick()
+                        }
+                    },
+                    onDoubleTap = {
+                        if (zoomScale > 1.05f) {
+                            zoomScale = 1f
+                            zoomOffset = Offset.Zero
+                        } else {
+                            zoomScale = 2.4f
+                            zoomOffset = Offset.Zero
+                        }
+                    }
+                )
+            }
+            .pointerInput(page.index, allowZoom) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        if (pressedCount >= 2 || zoomScale > 1.01f) {
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val nextScale = (zoomScale * zoomChange).coerceIn(1f, 3.5f)
+                            val maxX = ((boxSize.width * (nextScale - 1f)) / 2f).coerceAtLeast(0f)
+                            val maxY = ((boxSize.height * (nextScale - 1f)) / 2f).coerceAtLeast(0f)
+                            zoomScale = nextScale
+                            zoomOffset = if (nextScale <= 1.01f) {
+                                Offset.Zero
+                            } else {
+                                Offset(
+                                    x = (zoomOffset.x + panChange.x).coerceIn(-maxX, maxX),
+                                    y = (zoomOffset.y + panChange.y).coerceIn(-maxY, maxY)
+                                )
+                            }
+                            if (pressedCount >= 2 || nextScale > 1.01f) {
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            }
+    } else {
+        Modifier.clickable(onClick = onClick)
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1269,7 +1357,7 @@ private fun PagePreviewThumb(
             .clip(RoundedCornerShape(10.dp))
             .background(fluent.sunken)
             .border(1.dp, fluent.border, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .then(interactionModifier)
     ) {
         val pageNumOneBased = page.index + 1
         AsyncImage(
@@ -1277,7 +1365,14 @@ private fun PagePreviewThumb(
             contentDescription = "Page $pageNumOneBased",
             contentScale = ContentScale.Fit,
             onState = { loadState = it },
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = zoomScale
+                    scaleY = zoomScale
+                    translationX = zoomOffset.x
+                    translationY = zoomOffset.y
+                }
         )
         if (loadState is AsyncImagePainter.State.Error) {
             Surface(

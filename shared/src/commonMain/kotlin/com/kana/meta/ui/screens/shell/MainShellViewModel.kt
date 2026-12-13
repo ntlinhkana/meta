@@ -9,6 +9,7 @@ import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.LocalSortConfig
 import com.kana.meta.core.model.SortType
+import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.ApiCachePolicy
 import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.LocalSortComparators
@@ -51,7 +52,9 @@ data class HomeTabUiState(
     val loadedLanguage: Language = Language.ALL,
     val loadedSort: SortType = SortType.POPULAR_WEEKLY,
     val loadedPage: Int = 0,
-    val loadedTagRevision: Long = -1L
+    val loadedTagRevision: Long = -1L,
+    val loadedTitleType: TitleType = TitleType.PRETTY,
+    val loadedRemoveAvoided: Boolean = false
 )
 
 @Immutable
@@ -160,22 +163,48 @@ class MainShellViewModel(
         viewModelScope.launch {
             var lastLang = container.settingsStore.current.feedLanguage
             var lastDefaultSort = container.settingsStore.current.defaultSortType
+            var lastTitleType = container.settingsStore.current.titleType
+            var lastRemoveAvoided = container.settingsStore.current.removeAvoidedGalleries
             container.settingsStore.state.collect { snap ->
                 val langChanged = snap.feedLanguage != lastLang
                 val defaultSortChanged = snap.defaultSortType != lastDefaultSort
+                val titleTypeChanged = snap.titleType != lastTitleType
+                val removeAvoidedChanged = snap.removeAvoidedGalleries != lastRemoveAvoided
                 if (langChanged) {
                     lastLang = snap.feedLanguage
                 }
                 if (defaultSortChanged) {
                     lastDefaultSort = snap.defaultSortType
                 }
+                if (titleTypeChanged) {
+                    lastTitleType = snap.titleType
+                }
+                if (removeAvoidedChanged) {
+                    lastRemoveAvoided = snap.removeAvoidedGalleries
+                    refreshAvoidedTagCache()
+                }
                 if (defaultSortChanged && (!userManuallySelectedSort || !_homeState.value.loadedOnce)) {
                     _homeState.update { it.copy(sort = snap.defaultSortType, page = 1) }
                     if (_homeState.value.loadedOnce) {
                         loadHome(page = 1, forceNetwork = false)
                     }
-                } else if (langChanged && _homeState.value.loadedOnce) {
+                } else if ((langChanged || removeAvoidedChanged) && _homeState.value.loadedOnce) {
                     loadHome(page = 1, forceNetwork = false)
+                } else if (titleTypeChanged && _homeState.value.loadedOnce) {
+                    loadHome(page = _homeState.value.page, forceNetwork = false)
+                }
+                if (titleTypeChanged) {
+                    if (_favoriteState.value.loadedOnce) {
+                        loadFavorites(
+                            page = _favoriteState.value.page,
+                            query = _favoriteState.value.query,
+                            append = false,
+                            scrollToTop = false
+                        )
+                    }
+                    if (_downloadedState.value.loadedOnce) {
+                        loadDownloaded(forceRescan = true)
+                    }
                 }
             }
         }
@@ -389,7 +418,9 @@ class MainShellViewModel(
             page == current.loadedPage &&
             current.sort == current.loadedSort &&
             snapNow.feedLanguage == current.loadedLanguage &&
-            revNow == current.loadedTagRevision
+            revNow == current.loadedTagRevision &&
+            snapNow.titleType == current.loadedTitleType &&
+            snapNow.removeAvoidedGalleries == current.loadedRemoveAvoided
         ) {
             return
         }
@@ -543,7 +574,9 @@ class MainShellViewModel(
                 loadedLanguage = feedLanguage,
                 loadedSort = prev.sort,
                 loadedPage = feedPage.page,
-                loadedTagRevision = container.tagFilterRevision.value
+                loadedTagRevision = container.tagFilterRevision.value,
+                loadedTitleType = container.settingsStore.current.titleType,
+                loadedRemoveAvoided = removeAvoided
             )
         }
         if (!append) {

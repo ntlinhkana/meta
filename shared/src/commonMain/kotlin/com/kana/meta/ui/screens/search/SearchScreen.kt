@@ -66,6 +66,7 @@ import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
+import com.kana.meta.core.policy.TagFilterPolicy
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.platform.PlatformIme
@@ -152,7 +153,7 @@ fun SearchScreen(
         cleaned.toIntOrNull()?.takeIf { it in 1..9_999_999 }
     }
 
-    LaunchedEffect(activeCategory, tagFilterQuery, advancedOpen) {
+    LaunchedEffect(activeCategory, tagFilterQuery, advancedOpen, settings.exactTagMatch) {
         if (!advancedOpen) return@LaunchedEffect
         delay(80)
         val trimmed = tagFilterQuery.trim()
@@ -161,9 +162,9 @@ fun SearchScreen(
                 query = trimmed,
                 type = activeCategory,
                 minCount = 0,
-                limit = 36
+                limit = if (settings.exactTagMatch) 120 else 36
             )
-            if (fuzzy.isNotEmpty() || container.tagSearchIndex.indexedCount > 0) {
+            val raw = if (fuzzy.isNotEmpty() || container.tagSearchIndex.indexedCount > 0) {
                 fuzzy
             } else {
                 container.database.queryTags(
@@ -172,8 +173,13 @@ fun SearchScreen(
                     onlineOnly = false,
                     sortByName = false,
                     minCount = 0,
-                    limit = 36
+                    limit = if (settings.exactTagMatch) 120 else 36
                 )
+            }
+            if (settings.exactTagMatch) {
+                TagFilterPolicy.filterExactOrPrefix(raw, trimmed).take(36)
+            } else {
+                raw
             }
         } else {
             container.database.queryTags(
@@ -188,11 +194,18 @@ fun SearchScreen(
         autocompleteTags = hits
     }
 
+    fun dismissSearchIme() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        PlatformIme.dismissKeyboard()
+    }
+
     val activeFilterCount = selectedTags.size +
         (if (minPageText.isNotBlank() || maxPageText.isNotBlank()) 1 else 0) +
         (if (minDateText.isNotBlank() || maxDateText.isNotBlank()) 1 else 0)
 
     fun executeSearch() {
+        dismissSearchIme()
         val parts = mutableListOf<String>()
         val trimmed = FormattingUtils.cleanLegacySearchHistoryEntry(queryText)
         if (trimmed.isNotEmpty()) parts.add(trimmed)
@@ -336,7 +349,10 @@ fun SearchScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable { onOpenGalleryById(numericIdCandidate) },
+                            .clickable {
+                                dismissSearchIme()
+                                onOpenGalleryById(numericIdCandidate)
+                            },
                         shape = RoundedCornerShape(14.dp),
                         color = fluent.accentContainer,
                         border = BorderStroke(1.dp, fluent.accent)
@@ -593,6 +609,7 @@ fun SearchScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
+                                dismissSearchIme()
                                 queryText = item.displayValue
                                 onSubmitSearch(item.displayValue, selectedSort)
                             },

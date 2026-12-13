@@ -311,6 +311,14 @@ fun FeedSubScreen(
     var fabVisible by remember { mutableStateOf(true) }
     var showThemeBadge by remember { mutableStateOf(false) }
     var themeBadgeNonce by remember { mutableIntStateOf(0) }
+    var avoidedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var revealedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+
+    LaunchedEffect(settings.useAccountTags) {
+        avoidedIds = runCatching {
+            container.database.getAvoidedTags(settings.useAccountTags).map { it.id }.toSet()
+        }.getOrDefault(emptySet())
+    }
 
     val gridState = rememberLazyGridState(
         initialFirstVisibleItemIndex = viewModel.savedScrollIndex,
@@ -521,9 +529,14 @@ fun FeedSubScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                                    val hasAvoided = avoidedIds.isNotEmpty() &&
+                                        gallery.tags.allTags.any { it.id in avoidedIds }
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         showTitles = settings.showTitles,
+                                        isAvoided = hasAvoided,
+                                        avoidedRevealed = gallery.id in revealedIds,
+                                        onRevealAvoided = { revealedIds = revealedIds + gallery.id },
                                         onClick = { onOpenGallery(gallery) }
                                     )
                                 }

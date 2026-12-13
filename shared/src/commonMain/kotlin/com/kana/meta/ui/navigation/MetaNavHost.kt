@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleOut
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -17,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavType
@@ -29,6 +31,7 @@ import com.kana.meta.core.model.SortType
 import com.kana.meta.core.policy.DeepLinkTarget
 import com.kana.meta.core.policy.SafeBackPopGuard
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.platform.PlatformBackHandler
 import com.kana.meta.ui.components.LocalAnimatedVisibilityScope
 import com.kana.meta.ui.components.LocalSharedTransitionScope
 import com.kana.meta.ui.components.MainShellTab
@@ -231,6 +234,7 @@ fun MetaNavHost(
                         navArgument("advanced") { type = NavType.BoolType; defaultValue = false }
                     )
                 ) { entry ->
+                    PlatformBackHandler(enabled = true) { safePopBack(entry) }
                     val q = MetaRoutes.decodeArg(entry.argString("query"))
                     val s = SortType.fromPreferenceValue(entry.argString("sort"))
                     val adv = entry.argBoolean("advanced")
@@ -257,6 +261,7 @@ fun MetaNavHost(
                         navArgument("title") { type = NavType.StringType; defaultValue = "" }
                     )
                 ) { entry ->
+                    PlatformBackHandler(enabled = true) { safePopBack(entry) }
                     val q = MetaRoutes.decodeArg(entry.argString("query"))
                     val s = SortType.fromPreferenceValue(entry.argString("sort"))
                     val t = MetaRoutes.decodeArg(entry.argString("title"))
@@ -299,6 +304,23 @@ fun MetaNavHost(
                         }
                     }
                 ) { entry ->
+                    PlatformBackHandler(enabled = true) { safePopBack(entry) }
+                    DisposableEffect(entry) {
+                        val observer = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_DESTROY) {
+                                sharedCoverByEntryId.remove(entry.id)
+                                heroVisibleByEntryId.remove(entry.id)
+                            }
+                        }
+                        entry.lifecycle.addObserver(observer)
+                        onDispose {
+                            entry.lifecycle.removeObserver(observer)
+                            if (entry.lifecycle.currentState == Lifecycle.State.DESTROYED) {
+                                sharedCoverByEntryId.remove(entry.id)
+                                heroVisibleByEntryId.remove(entry.id)
+                            }
+                        }
+                    }
                     val id = entry.argInt("id", 0)
                     val localPath = MetaRoutes.decodeArg(entry.argString("localPath"))
                     val randomMode = entry.argString("randomMode").orEmpty()
@@ -352,6 +374,7 @@ fun MetaNavHost(
                         navArgument("title") { type = NavType.StringType; defaultValue = "Related" }
                     )
                 ) { entry ->
+                    PlatformBackHandler(enabled = true) { safePopBack(entry) }
                     val id = entry.argInt("id", 0)
                     val title = MetaRoutes.decodeArg(entry.argString("title"))
                     CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
@@ -392,6 +415,7 @@ fun MetaNavHost(
                 }
 
                 composable(MetaRoutes.MANAGE_TAGS) { entry ->
+                    PlatformBackHandler(enabled = true) { safePopBack(entry) }
                     ManageTagsScreen(
                         container = container,
                         onBack = { safePopBack(entry) },
@@ -411,6 +435,7 @@ fun MetaNavHost(
                         navArgument("title") { type = NavType.StringType; defaultValue = "Comments" }
                     )
                 ) { entry ->
+                    PlatformBackHandler(enabled = true) { safePopBack(entry) }
                     val id = entry.argInt("id", 0)
                     val title = MetaRoutes.decodeArg(entry.argString("title"))
                     CommentsScreen(
@@ -432,6 +457,7 @@ fun MetaNavHost(
                         navArgument("username") { type = NavType.StringType; defaultValue = "" }
                     )
                 ) { entry ->
+                    PlatformBackHandler(enabled = true) { safePopBack(entry) }
                     val uid = entry.argInt("userId", 0)
                     val slug = MetaRoutes.decodeArg(entry.argString("slug"))
                     val username = MetaRoutes.decodeArg(entry.argString("username"))
@@ -456,6 +482,7 @@ fun MetaNavHost(
                         navArgument("statusName") { type = NavType.StringType; defaultValue = "" }
                     )
                 ) { entry ->
+                    PlatformBackHandler(enabled = true) { safePopBack(entry) }
                     val statusName = MetaRoutes.decodeArg(entry.argString("statusName"))
                     CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
                         StatusViewerScreen(
@@ -472,6 +499,7 @@ fun MetaNavHost(
                 }
 
                 composable(MetaRoutes.STATUS_MANAGER) { entry ->
+                    PlatformBackHandler(enabled = true) { safePopBack(entry) }
                     StatusManagerScreen(
                         container = container,
                         onBack = { safePopBack(entry) },
@@ -482,6 +510,7 @@ fun MetaNavHost(
                 }
 
                 composable(MetaRoutes.HISTORY) { entry ->
+                    PlatformBackHandler(enabled = true) { safePopBack(entry) }
                     CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
                         HistoryScreen(
                             container = container,
@@ -495,6 +524,7 @@ fun MetaNavHost(
                 }
 
                 composable(MetaRoutes.LOGIN) { entry ->
+                    PlatformBackHandler(enabled = true) { safePopBack(entry) }
                     LoginScreen(
                         container = container,
                         onBack = { safePopBack(entry) }
@@ -502,6 +532,7 @@ fun MetaNavHost(
                 }
 
                 composable(MetaRoutes.API_KEY) { entry ->
+                    PlatformBackHandler(enabled = true) { safePopBack(entry) }
                     ApiKeyScreen(
                         container = container,
                         onBack = { safePopBack(entry) }

@@ -100,16 +100,19 @@ class ChapterPreloadManager(
     private val backend: PagePreloadBackend,
     private val usageProvider: () -> DataUsageType,
     private val isWifiProvider: () -> Boolean,
+    private val offscreenLimitProvider: () -> Int = { ChapterPreloadPlanner.TIER1_AHEAD },
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
     constructor(
         imageLoader: ImageLoader,
         networkMonitor: NetworkMonitor,
+        offscreenLimitProvider: () -> Int = { ChapterPreloadPlanner.TIER1_AHEAD },
         platformContext: PlatformContext = PlatformCoilSupport.platformContext()
     ) : this(
         backend = CoilPagePreloadBackend(imageLoader, platformContext),
         usageProvider = { networkMonitor.currentDataUsagePolicy() },
-        isWifiProvider = { networkMonitor.transport.value != TransportKind.CELLULAR }
+        isWifiProvider = { networkMonitor.transport.value != TransportKind.CELLULAR },
+        offscreenLimitProvider = offscreenLimitProvider
     )
 
     private val stateLock = PlatformLock()
@@ -232,12 +235,14 @@ class ChapterPreloadManager(
             }
 
             val lazyJob = scope.launch(start = CoroutineStart.LAZY) {
+                val hotWindowAhead = offscreenLimitProvider().coerceIn(1, MAX_IOS_TIER1_AHEAD)
                 val initialSnapshot = completedLock.withLock { completedSet.toSet() }
                 val initialPlan = ChapterPreloadPlanner.buildPlan(
                     totalPages = totalPages,
                     currentPageOneBased = clampedAnchor,
                     completedDiskPages = initialSnapshot,
-                    isLocal = isLocal
+                    isLocal = isLocal,
+                    tier1Ahead = hotWindowAhead
                 )
 
                 val tier1Concurrency = if (isLocal) 2 else ChapterPreloadPlanner.resolveConcurrency(isWifiProvider())
@@ -290,7 +295,8 @@ class ChapterPreloadManager(
                     totalPages = totalPages,
                     currentPageOneBased = clampedAnchor,
                     completedDiskPages = completedSnapshot,
-                    isLocal = false
+                    isLocal = false,
+                    tier1Ahead = hotWindowAhead
                 )
 
                 val sweepConcurrency = ChapterPreloadPlanner.resolveConcurrency(isWifiProvider())
@@ -384,5 +390,9 @@ class ChapterPreloadManager(
             totalPages = totalPages,
             isActive = isActive
         )
+    }
+
+    companion object {
+        const val MAX_IOS_TIER1_AHEAD: Int = 8
     }
 }

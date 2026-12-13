@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.kana.meta.platform.PlatformBackHandler
 import com.kana.meta.platform.PlatformBiometricAuthenticator
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.MetaLottieFiles
@@ -40,6 +41,8 @@ fun PinLockScreen(
     val fluent = LocalFluentColors.current
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var authenticating by remember { mutableStateOf(false) }
+
+    PlatformBackHandler(enabled = true) {}
 
     fun launchBiometricPrompt() {
         if (authenticating) return

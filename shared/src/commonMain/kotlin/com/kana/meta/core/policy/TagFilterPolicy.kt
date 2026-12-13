@@ -1,5 +1,8 @@
 package com.kana.meta.core.policy
 
+import com.kana.meta.core.model.Language
+import com.kana.meta.core.model.Tag
+import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 
 object TagFilterPolicy {
@@ -19,7 +22,8 @@ object TagFilterPolicy {
         val scopeId: Int,
         val sortByName: Boolean,
         val minCount: Int,
-        val dataRevision: Int
+        val dataRevision: Int,
+        val exactMatch: Boolean = false
     ) {
         companion object {
             fun create(
@@ -27,13 +31,15 @@ object TagFilterPolicy {
                 scopeId: Int,
                 sortByName: Boolean,
                 minCount: Int,
-                dataRevision: Int
+                dataRevision: Int,
+                exactMatch: Boolean = false
             ): QuerySignature = QuerySignature(
                 normalizedQuery = normalizeQuery(rawQuery),
                 scopeId = scopeId,
                 sortByName = sortByName,
                 minCount = minCount,
-                dataRevision = dataRevision
+                dataRevision = dataRevision,
+                exactMatch = exactMatch
             )
         }
     }
@@ -104,5 +110,50 @@ object TagFilterPolicy {
             }
         }
         return PagedSqlQuery(sql = sb.toString().trim(), args = args)
+    }
+
+    fun filterExactOrPrefix(tags: List<Tag>, rawQuery: String): List<Tag> {
+        val q = normalizeQuery(rawQuery).lowercase()
+        if (q.isEmpty()) return tags
+        val exact = ArrayList<Tag>()
+        val prefix = ArrayList<Tag>()
+        for (tag in tags) {
+            val lower = tag.name.trim().lowercase()
+            if (lower == q) {
+                exact.add(tag)
+            } else if (lower.startsWith(q)) {
+                prefix.add(tag)
+            }
+        }
+        return exact + prefix
+    }
+
+    fun buildClickedTagQuery(
+        clickedTag: Tag,
+        ignoreOtherTags: Boolean,
+        globalFilteredTags: List<Tag>,
+        feedLanguage: Language
+    ): String {
+        val parts = LinkedHashSet<String>()
+        parts.add(clickedTag.toQueryTag(TagStatus.ACCEPTED))
+        if (!ignoreOtherTags) {
+            var hasExplicitLanguage = clickedTag.type == TagType.LANGUAGE
+            for (tag in globalFilteredTags) {
+                if (tag.id == clickedTag.id) continue
+                if (tag.status == TagStatus.ACCEPTED || tag.status == TagStatus.AVOIDED) {
+                    if (tag.type == TagType.LANGUAGE && tag.status == TagStatus.ACCEPTED) {
+                        hasExplicitLanguage = true
+                    }
+                    parts.add(tag.toQueryTag(tag.status))
+                }
+            }
+            if (!hasExplicitLanguage && feedLanguage != Language.ALL && feedLanguage != Language.UNKNOWN) {
+                val langQuery = feedLanguage.queryTag?.trim().orEmpty()
+                if (langQuery.isNotEmpty()) {
+                    parts.add(langQuery)
+                }
+            }
+        }
+        return parts.joinToString(" ")
     }
 }

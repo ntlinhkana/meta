@@ -405,7 +405,7 @@ fun ReaderScreen(
                     HorizontalPager(
                         state = pagerState,
                         reverseLayout = settings.useRtl,
-                        beyondViewportPageCount = 1,
+                        beyondViewportPageCount = settings.offscreenLimit.coerceIn(1, 3),
                         modifier = Modifier.fillMaxSize()
                     ) { index ->
                         val pageItem = pages[index]

@@ -720,7 +720,11 @@ fun SettingsTab(
                         SettingsActionRow(
                             iconRes = Res.drawable.ic_sync,
                             title = "Refresh Tag Database",
-                            subtitle = "Sync latest tags index (v${settings.lastTagsVersion})",
+                            subtitle = if (settings.lastTagsVersion <= 0) {
+                                "Not synced yet"
+                            } else {
+                                "Sync latest tags index (v${settings.lastTagsVersion})"
+                            },
                             onClick = {
                                 container.tagsRefreshScheduler.schedule(force = true)
                                 viewModel.showToast("Tag database refresh started")
@@ -780,10 +784,20 @@ fun SettingsTab(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            val normalizedLocale = settings.appLanguageTag.trim().lowercase()
+                            val isSystemDefaultLocale = normalizedLocale.isEmpty() ||
+                                normalizedLocale == "default_value" ||
+                                normalizedLocale == "system" ||
+                                normalizedLocale == "sys"
                             AppLocaleChoices.forEach { (tag, label) ->
+                                val selected = if (tag.isEmpty()) {
+                                    isSystemDefaultLocale
+                                } else {
+                                    settings.appLanguageTag.equals(tag, ignoreCase = true)
+                                }
                                 FluentChip(
                                     label = label,
-                                    selected = settings.appLanguageTag == tag,
+                                    selected = selected,
                                     onClick = {
                                         container.settingsStore.setAppLanguageTag(tag)
                                         PlatformAppLocale.applyLanguageCode(tag)
@@ -931,6 +945,12 @@ fun SettingsTab(
                                 val res = container.backupManager.importFromPath(pickedPath)
                                 viewModel.showToast(res.message)
                                 if (res.success) {
+                                    container.tagSearchIndex.invalidate()
+                                    container.notifyTagFiltersChanged()
+                                    container.notifyFavoritesChanged()
+                                    container.notifyStatusChanged()
+                                    viewModel.refreshAvoidedTagCache()
+                                    viewModel.syncFromSettingsAndReloadHome()
                                     viewModel.loadFavorites(page = 1)
                                     viewModel.loadDownloaded(forceRescan = true)
                                 }

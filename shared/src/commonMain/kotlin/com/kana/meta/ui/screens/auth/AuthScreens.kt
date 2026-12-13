@@ -62,6 +62,7 @@ import com.kana.meta.core.model.PowChallenge
 import com.kana.meta.core.policy.ApiErrorParser
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.auth.PowSolveResult
+import com.kana.meta.platform.PlatformBackHandler
 import com.kana.meta.platform.PlatformCloudflareWebView
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_check
@@ -698,6 +699,10 @@ fun CloudflareChallengeOverlay(
     val challenge by container.cloudflareBridge.activeChallenge.collectAsState()
     val active = challenge ?: return
     val fluent = LocalFluentColors.current
+
+    PlatformBackHandler(enabled = true) {
+        container.cloudflareBridge.complete(false)
+    }
 
     fun completeWithCookieSync() {
         container.httpProvider.importWebViewCookies {

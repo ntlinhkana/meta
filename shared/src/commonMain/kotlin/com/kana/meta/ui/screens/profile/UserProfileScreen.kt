@@ -28,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.kana.meta.core.model.UserProfileData
+import com.kana.meta.core.policy.TagFilterPolicy
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
@@ -65,6 +67,7 @@ fun UserProfileScreen(
     onOpenTagSearch: (String, String) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val settings by container.settingsStore.state.collectAsState()
     val platformContext = remember { PlatformCoilSupport.platformContext() }
     val scope = rememberCoroutineScope()
 
@@ -216,7 +219,26 @@ fun UserProfileScreen(
                                         Surface(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .clickable { onOpenTagSearch(tag.toQueryTag(), tag.name) },
+                                                .clickable {
+                                                    scope.launch {
+                                                        val globalTags = if (settings.ignoreOtherTagsOnClick) {
+                                                            emptyList()
+                                                        } else {
+                                                            runCatching {
+                                                                container.database.getFilteredTags(
+                                                                    includeAvoided = settings.removeAvoidedGalleries
+                                                                )
+                                                            }.getOrDefault(emptyList())
+                                                        }
+                                                        val q = TagFilterPolicy.buildClickedTagQuery(
+                                                            clickedTag = tag,
+                                                            ignoreOtherTags = settings.ignoreOtherTagsOnClick,
+                                                            globalFilteredTags = globalTags,
+                                                            feedLanguage = settings.feedLanguage
+                                                        )
+                                                        onOpenTagSearch(q, tag.name)
+                                                    }
+                                                },
                                             shape = RoundedCornerShape(8.dp),
                                             color = fluent.surfaceElevated,
                                             border = BorderStroke(1.dp, fluent.border)

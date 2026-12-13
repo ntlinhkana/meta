@@ -165,7 +165,8 @@ class MetaContainer internal constructor(
     )
     val chapterPreloadManager: ChapterPreloadManager = ChapterPreloadManager(
         imageLoader = imageLoader,
-        networkMonitor = networkMonitor
+        networkMonitor = networkMonitor,
+        offscreenLimitProvider = { settingsStore.current.offscreenLimit.coerceIn(1, ChapterPreloadManager.MAX_IOS_TIER1_AHEAD) }
     )
     val tagsRefreshScheduler: TagsRefreshScheduler = TagsRefreshScheduler(
         httpProvider = httpProvider,

@@ -144,6 +144,7 @@ class ManageTagsViewModel(
         sortByName: Boolean,
         minCount: Int,
         revision: Int,
+        exactTagMatch: Boolean,
         debounce: Boolean
     ) {
         val signature = TagFilterPolicy.QuerySignature.create(
@@ -151,7 +152,8 @@ class ManageTagsViewModel(
             scopeId = tab.scopeId,
             sortByName = sortByName,
             minCount = minCount,
-            dataRevision = revision
+            dataRevision = revision,
+            exactMatch = exactTagMatch
         )
         val existing = _tabStates.value[tab.scopeId]
         if (!TagFilterPolicy.shouldReload(existing?.signature, signature)) {
@@ -167,7 +169,7 @@ class ManageTagsViewModel(
                 val prev = map[tab.scopeId] ?: TagTabChunkState()
                 map + (tab.scopeId to prev.copy(loading = true, loadingMore = false))
             }
-            val chunk = queryChunk(tab, query, sortByName, minCount, offset = 0)
+            val chunk = queryChunk(tab, query, sortByName, minCount, exactTagMatch, offset = 0)
                 .distinctBy { it.type.id to it.id }
             _tabStates.update { map ->
                 map + (tab.scopeId to TagTabChunkState(
@@ -185,7 +187,8 @@ class ManageTagsViewModel(
         tab: TagScopeTab,
         query: String,
         sortByName: Boolean,
-        minCount: Int
+        minCount: Int,
+        exactTagMatch: Boolean
     ) {
         val cur = _tabStates.value[tab.scopeId] ?: return
         if (cur.loading || cur.loadingMore || !cur.hasMore) return
@@ -194,7 +197,7 @@ class ManageTagsViewModel(
             map + (tab.scopeId to cur.copy(loadingMore = true))
         }
         viewModelScope.launch {
-            val extra = queryChunk(tab, query, sortByName, minCount, offset = offset)
+            val extra = queryChunk(tab, query, sortByName, minCount, exactTagMatch, offset = offset)
             _tabStates.update { map ->
                 val latest = map[tab.scopeId] ?: return@update map
                 val merged = (latest.items + extra).distinctBy { it.type.id to it.id }.toImmutableList()
@@ -213,6 +216,7 @@ class ManageTagsViewModel(
         query: String,
         sortByName: Boolean,
         minCount: Int,
+        exactTagMatch: Boolean,
         nextRevision: Int
     ) {
         viewModelScope.launch {
@@ -227,6 +231,7 @@ class ManageTagsViewModel(
                     query,
                     sortByName,
                     minCount,
+                    exactTagMatch,
                     nextRevision
                 )
             } else {
@@ -254,6 +259,7 @@ class ManageTagsViewModel(
                     query,
                     sortByName,
                     minCount,
+                    exactTagMatch,
                     nextRevision
                 )
             }
@@ -265,6 +271,7 @@ class ManageTagsViewModel(
         query: String,
         sortByName: Boolean,
         minCount: Int,
+        exactTagMatch: Boolean,
         nextRevision: Int,
         onDone: () -> Unit
     ) {
@@ -273,7 +280,7 @@ class ManageTagsViewModel(
             container.notifyTagFiltersChanged()
             refreshCounts()
             _tabStates.value = emptyMap()
-            ensureLoaded(activeTab, query, sortByName, minCount, nextRevision, debounce = false)
+            ensureLoaded(activeTab, query, sortByName, minCount, nextRevision, exactTagMatch, debounce = false)
             onDone()
         }
     }
@@ -283,6 +290,7 @@ class ManageTagsViewModel(
         query: String,
         sortByName: Boolean,
         minCount: Int,
+        exactTagMatch: Boolean,
         nextRevision: Int
     ) {
         _tabStates.update { map ->
@@ -293,7 +301,7 @@ class ManageTagsViewModel(
                 map
             }
         }
-        ensureLoaded(targetTab, query, sortByName, minCount, nextRevision, debounce = false)
+        ensureLoaded(targetTab, query, sortByName, minCount, nextRevision, exactTagMatch, debounce = false)
     }
 
     private suspend fun queryChunk(
@@ -301,6 +309,7 @@ class ManageTagsViewModel(
         query: String,
         sortByName: Boolean,
         minCount: Int,
+        exactTagMatch: Boolean,
         offset: Int
     ): List<Tag> {
         val isFilteredScope = tab.scopeId == TagFilterPolicy.SCOPE_APPLIED ||
@@ -311,7 +320,7 @@ class ManageTagsViewModel(
             if (offset >= maxFuzzyWindow) {
                 return emptyList()
             }
-            val fetchLimit = (offset + TagFilterPolicy.PAGE_SIZE).coerceAtMost(maxFuzzyWindow)
+            val fetchLimit = if (exactTagMatch) maxFuzzyWindow else (offset + TagFilterPolicy.PAGE_SIZE).coerceAtMost(maxFuzzyWindow)
             val fuzzy = container.tagSearchIndex.searchTags(
                 query = trimmed,
                 type = tab.type,
@@ -319,10 +328,11 @@ class ManageTagsViewModel(
                 limit = fetchLimit
             )
             if (fuzzy.isNotEmpty() || container.tagSearchIndex.indexedCount > 0) {
-                return fuzzy.drop(offset).take(TagFilterPolicy.PAGE_SIZE)
+                val filtered = if (exactTagMatch) TagFilterPolicy.filterExactOrPrefix(fuzzy, trimmed) else fuzzy
+                return filtered.drop(offset).take(TagFilterPolicy.PAGE_SIZE)
             }
         }
-        return container.database.queryTagsPaged(
+        val dbRows = container.database.queryTagsPaged(
             query = query,
             type = tab.type,
             onlyApplied = tab.scopeId == TagFilterPolicy.SCOPE_APPLIED,
@@ -332,6 +342,11 @@ class ManageTagsViewModel(
             limit = TagFilterPolicy.PAGE_SIZE,
             offset = offset
         )
+        return if (exactTagMatch && trimmed.isNotEmpty()) {
+            TagFilterPolicy.filterExactOrPrefix(dbRows, trimmed)
+        } else {
+            dbRows
+        }
     }
 }
 
@@ -348,6 +363,8 @@ fun ManageTagsScreen(
     val scope = rememberCoroutineScope()
     val viewModel: ManageTagsViewModel = viewModel { ManageTagsViewModel(container) }
     val account by container.loginManager.accountState.collectAsState()
+    val settings by container.settingsStore.state.collectAsState()
+    val exactTagMatch = settings.exactTagMatch
     val minCount by container.searchHistoryStore.tagMinCount.collectAsState()
     val sortByName by container.searchHistoryStore.tagSortByName.collectAsState()
     val tabStates by viewModel.tabStates.collectAsState()
@@ -402,14 +419,14 @@ fun ManageTagsScreen(
         tabRowState.animateScrollToItem(pagerState.currentPage.coerceIn(0, tabs.lastIndex))
     }
 
-    LaunchedEffect(pagerState.currentPage, searchQuery, sortByName, minCount, effectiveRevision, tabs) {
+    LaunchedEffect(pagerState.currentPage, searchQuery, sortByName, minCount, exactTagMatch, effectiveRevision, tabs) {
         val currentIdx = pagerState.currentPage.coerceIn(0, tabs.lastIndex)
-        viewModel.ensureLoaded(tabs[currentIdx], searchQuery, sortByName, minCount, effectiveRevision, debounce = true)
+        viewModel.ensureLoaded(tabs[currentIdx], searchQuery, sortByName, minCount, effectiveRevision, exactTagMatch, debounce = true)
         if (currentIdx - 1 >= 0) {
-            viewModel.ensureLoaded(tabs[currentIdx - 1], searchQuery, sortByName, minCount, effectiveRevision, debounce = false)
+            viewModel.ensureLoaded(tabs[currentIdx - 1], searchQuery, sortByName, minCount, effectiveRevision, exactTagMatch, debounce = false)
         }
         if (currentIdx + 1 <= tabs.lastIndex) {
-            viewModel.ensureLoaded(tabs[currentIdx + 1], searchQuery, sortByName, minCount, effectiveRevision, debounce = false)
+            viewModel.ensureLoaded(tabs[currentIdx + 1], searchQuery, sortByName, minCount, effectiveRevision, exactTagMatch, debounce = false)
         }
     }
 
@@ -518,7 +535,7 @@ fun ManageTagsScreen(
                     chunkState = chunkState,
                     sortByName = sortByName,
                     onRequestLoadMore = {
-                        viewModel.loadMore(pageTab, searchQuery, sortByName, minCount)
+                        viewModel.loadMore(pageTab, searchQuery, sortByName, minCount, exactTagMatch)
                     },
                     onTagClick = { tag ->
                         localRevision++
@@ -528,6 +545,7 @@ fun ManageTagsScreen(
                             query = searchQuery,
                             sortByName = sortByName,
                             minCount = minCount,
+                            exactTagMatch = exactTagMatch,
                             nextRevision = effectiveRevision + 1
                         )
                     }
@@ -639,6 +657,7 @@ fun ManageTagsScreen(
                     query = searchQuery,
                     sortByName = sortByName,
                     minCount = minCount,
+                    exactTagMatch = exactTagMatch,
                     nextRevision = effectiveRevision + 1,
                     onDone = {
                         container.statusFeedback.show("All local tag filters cleared")
