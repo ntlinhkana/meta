@@ -24,7 +24,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,11 +61,11 @@ fun FloatingBookLoader(
     val fluent = LocalFluentColors.current
     val active = LocalTabActive.current
 
-    val floatPhase: Float
-    val flipPhase: Float
+    val floatPhaseState: State<Float>
+    val flipPhaseState: State<Float>
     if (active) {
         val transition = rememberInfiniteTransition(label = "floatingBook")
-        val f by transition.animateFloat(
+        floatPhaseState = transition.animateFloat(
             initialValue = 0f,
             targetValue = (2.0 * PI).toFloat(),
             animationSpec = infiniteRepeatable(
@@ -72,7 +74,7 @@ fun FloatingBookLoader(
             ),
             label = "bookLevitate"
         )
-        val p by transition.animateFloat(
+        flipPhaseState = transition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -81,15 +83,10 @@ fun FloatingBookLoader(
             ),
             label = "bookPageTurn"
         )
-        floatPhase = f
-        flipPhase = p
     } else {
-        floatPhase = 0f
-        flipPhase = 0.25f
+        floatPhaseState = remember { mutableFloatStateOf(0f) }
+        flipPhaseState = remember { mutableFloatStateOf(0.25f) }
     }
-
-    val floatNorm = sin(floatPhase.toDouble()).toFloat()
-    val labelAlpha = 0.72f + 0.28f * ((floatNorm + 1f) * 0.5f)
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -101,6 +98,8 @@ fun FloatingBookLoader(
             modifier = Modifier.padding(24.dp)
         ) {
             Canvas(modifier = Modifier.size(width = 104.dp, height = 84.dp)) {
+                val floatNorm = sin(floatPhaseState.value.toDouble()).toFloat()
+                val flipPhase = flipPhaseState.value
                 val w = size.width
                 val h = size.height
                 val cx = w * 0.5f
@@ -242,7 +241,11 @@ fun FloatingBookLoader(
                     letterSpacing = 0.6.sp
                 ),
                 fontWeight = FontWeight.Medium,
-                color = fluent.textSecondary.copy(alpha = labelAlpha)
+                color = fluent.textSecondary,
+                modifier = Modifier.graphicsLayer {
+                    val floatNorm = sin(floatPhaseState.value.toDouble()).toFloat()
+                    alpha = 0.72f + 0.28f * ((floatNorm + 1f) * 0.5f)
+                }
             )
         }
     }

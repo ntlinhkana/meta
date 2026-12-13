@@ -80,6 +80,7 @@ import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -109,6 +110,7 @@ fun CommentsScreen(
     var showJumpSheet by remember { mutableStateOf(false) }
     var showComposerSheet by remember { mutableStateOf(false) }
     var scrollToTopNonce by remember(galleryId) { mutableIntStateOf(0) }
+    var loadJob by remember(galleryId) { mutableStateOf<Job?>(null) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(scrollToTopNonce) {
@@ -120,7 +122,8 @@ fun CommentsScreen(
     fun loadPage(targetPage: Int, forceNetwork: Boolean = false) {
         pageDirection = if (targetPage >= page) 1 else -1
         requestedPage = targetPage
-        scope.launch {
+        loadJob?.cancel()
+        loadJob = scope.launch {
             val cached = withContext(Dispatchers.IO) {
                 container.apiCache.getComments(galleryId, targetPage)
             }
@@ -587,7 +590,8 @@ private fun CommentComposerSheet(
                     }
                 }
 
-                val canPost = !submitting && !loadingGates && commentText.trim().length in 10..1000
+                val captchaSatisfied = overrideCaptchaKey.isNullOrBlank() || !turnstileToken.isNullOrBlank()
+                val canPost = !submitting && !loadingGates && captchaSatisfied && commentText.trim().length in 10..1000
                 EditorialScreentoneSurface(
                     shape = RoundedCornerShape(14.dp),
                     onClick = { if (canPost) submitComment() },

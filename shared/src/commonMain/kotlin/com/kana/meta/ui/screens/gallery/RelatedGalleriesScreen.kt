@@ -82,9 +82,7 @@ fun RelatedGalleriesScreen(
             if (initial) loading = true else loadingMore = true
             runCatching { activePager.loadNextPage() }
                 .onSuccess { batch ->
-                    if (batch.isEmpty()) {
-                        hasMore = false
-                    } else {
+                    if (batch.isNotEmpty()) {
                         val merged = (items + batch).distinctBy { it.id }
                         items = merged
                         withContext(Dispatchers.IO) {
@@ -92,6 +90,7 @@ fun RelatedGalleriesScreen(
                         }
                         container.feedThumbnailPrefetcher.prefetchCovers("related", batch)
                     }
+                    hasMore = activePager.hasMore && batch.isNotEmpty()
                     loading = false
                     loadingMore = false
                 }
@@ -149,22 +148,32 @@ fun RelatedGalleriesScreen(
         items = initialRelated
         container.feedThumbnailPrefetcher.prefetchCovers("related", initialRelated)
         if (cachedRelated.freshness == CacheFreshness.FRESH && !cachedRelated.value.isNullOrEmpty()) {
+            hasMore = created.hasMore
             loading = false
             return@LaunchedEffect
         }
-        val firstBatch = runCatching { created.loadNextPage() }.getOrDefault(emptyList())
-        if (firstBatch.isNotEmpty()) {
-            container.feedThumbnailPrefetcher.prefetchCovers("related", firstBatch)
-            val merged = (items + firstBatch).distinctBy { it.id }
-            items = merged
-            withContext(Dispatchers.IO) {
-                container.apiCache.putRelated(seedGalleryId, merged)
+        runCatching { created.loadNextPage() }
+            .onSuccess { firstBatch ->
+                hasMore = created.hasMore
+                if (firstBatch.isNotEmpty()) {
+                    container.feedThumbnailPrefetcher.prefetchCovers("related", firstBatch)
+                    val merged = (items + firstBatch).distinctBy { it.id }
+                    items = merged
+                    withContext(Dispatchers.IO) {
+                        container.apiCache.putRelated(seedGalleryId, merged)
+                    }
+                } else if (initialRelated.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        container.apiCache.putRelated(seedGalleryId, initialRelated)
+                    }
+                }
             }
-        } else if (initialRelated.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                container.apiCache.putRelated(seedGalleryId, initialRelated)
+            .onFailure { err ->
+                if (items.isEmpty()) {
+                    errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to load related galleries")
+                }
+                hasMore = created.hasMore
             }
-        }
         loading = false
     }
 

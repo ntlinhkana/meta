@@ -53,6 +53,7 @@ import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -74,9 +75,11 @@ fun UserProfileScreen(
     var profile by remember(userId, slug) { mutableStateOf<UserProfileData?>(null) }
     var loading by remember(userId, slug) { mutableStateOf(true) }
     var errorMessage by remember(userId, slug) { mutableStateOf<String?>(null) }
+    var loadJob by remember(userId, slug) { mutableStateOf<Job?>(null) }
 
     fun load() {
-        scope.launch {
+        loadJob?.cancel()
+        loadJob = scope.launch {
             loading = true
             errorMessage = null
             runCatching { container.api.fetchUserProfile(userId, slug) }

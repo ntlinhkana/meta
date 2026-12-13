@@ -127,6 +127,7 @@ class ManageTagsViewModel(
     val counts: StateFlow<Pair<Int, Int>> = _counts.asStateFlow()
 
     private val loadJobs = HashMap<Int, Job>()
+    private var scopeInvalidateCounter: Int = 0
 
     init {
         refreshCounts()
@@ -216,8 +217,7 @@ class ManageTagsViewModel(
         query: String,
         sortByName: Boolean,
         minCount: Int,
-        exactTagMatch: Boolean,
-        nextRevision: Int
+        exactTagMatch: Boolean
     ) {
         viewModelScope.launch {
             if (tab.scopeId == TagFilterPolicy.SCOPE_ONLINE) {
@@ -226,13 +226,14 @@ class ManageTagsViewModel(
                 container.database.setOnlineTagBlacklisted(tag.id, false)
                 container.notifyTagFiltersChanged()
                 refreshCounts()
+                scopeInvalidateCounter++
                 invalidateAndReloadScope(
                     TagScopeTab(TagFilterPolicy.SCOPE_ONLINE, "Online", null),
                     query,
                     sortByName,
                     minCount,
                     exactTagMatch,
-                    nextRevision
+                    scopeInvalidateCounter
                 )
             } else {
                 val nextStatus = tag.status.nextCycle()
@@ -254,13 +255,14 @@ class ManageTagsViewModel(
                     }
                     updatedMap
                 }
+                scopeInvalidateCounter++
                 invalidateAndReloadScope(
                     TagScopeTab(TagFilterPolicy.SCOPE_APPLIED, "Applied", null),
                     query,
                     sortByName,
                     minCount,
                     exactTagMatch,
-                    nextRevision
+                    scopeInvalidateCounter
                 )
             }
         }
@@ -369,7 +371,6 @@ fun ManageTagsScreen(
     val sortByName by container.searchHistoryStore.tagSortByName.collectAsState()
     val tabStates by viewModel.tabStates.collectAsState()
     val counts by viewModel.counts.collectAsState()
-    val tagFilterRevision by container.tagFilterRevision.collectAsState()
 
     val tabs = remember(account.isSignedIn) {
         buildList {
@@ -396,7 +397,7 @@ fun ManageTagsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var showMinCountSheet by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
-    var localRevision by remember { mutableIntStateOf(0) }
+    var resetRevision by remember { mutableIntStateOf(0) }
 
     fun dismissTagSearchKeyboard() {
         searchOpen = false
@@ -413,20 +414,18 @@ fun ManageTagsScreen(
         }
     }
 
-    val effectiveRevision = (tagFilterRevision.toInt() + localRevision)
-
     LaunchedEffect(pagerState.currentPage) {
         tabRowState.animateScrollToItem(pagerState.currentPage.coerceIn(0, tabs.lastIndex))
     }
 
-    LaunchedEffect(pagerState.currentPage, searchQuery, sortByName, minCount, exactTagMatch, effectiveRevision, tabs) {
+    LaunchedEffect(pagerState.currentPage, searchQuery, sortByName, minCount, exactTagMatch, resetRevision, tabs) {
         val currentIdx = pagerState.currentPage.coerceIn(0, tabs.lastIndex)
-        viewModel.ensureLoaded(tabs[currentIdx], searchQuery, sortByName, minCount, effectiveRevision, exactTagMatch, debounce = true)
+        viewModel.ensureLoaded(tabs[currentIdx], searchQuery, sortByName, minCount, resetRevision, exactTagMatch, debounce = true)
         if (currentIdx - 1 >= 0) {
-            viewModel.ensureLoaded(tabs[currentIdx - 1], searchQuery, sortByName, minCount, effectiveRevision, exactTagMatch, debounce = false)
+            viewModel.ensureLoaded(tabs[currentIdx - 1], searchQuery, sortByName, minCount, resetRevision, exactTagMatch, debounce = false)
         }
         if (currentIdx + 1 <= tabs.lastIndex) {
-            viewModel.ensureLoaded(tabs[currentIdx + 1], searchQuery, sortByName, minCount, effectiveRevision, exactTagMatch, debounce = false)
+            viewModel.ensureLoaded(tabs[currentIdx + 1], searchQuery, sortByName, minCount, resetRevision, exactTagMatch, debounce = false)
         }
     }
 
@@ -538,15 +537,13 @@ fun ManageTagsScreen(
                         viewModel.loadMore(pageTab, searchQuery, sortByName, minCount, exactTagMatch)
                     },
                     onTagClick = { tag ->
-                        localRevision++
                         viewModel.toggleTagStatus(
                             tab = pageTab,
                             tag = tag,
                             query = searchQuery,
                             sortByName = sortByName,
                             minCount = minCount,
-                            exactTagMatch = exactTagMatch,
-                            nextRevision = effectiveRevision + 1
+                            exactTagMatch = exactTagMatch
                         )
                     }
                 )
@@ -651,14 +648,15 @@ fun ManageTagsScreen(
             destructive = true,
             onDismiss = { showResetConfirm = false },
             onConfirm = {
-                localRevision++
+                val nextResetRev = resetRevision + 1
+                resetRevision = nextResetRev
                 viewModel.resetAllLocalTags(
                     activeTab = activeTab,
                     query = searchQuery,
                     sortByName = sortByName,
                     minCount = minCount,
                     exactTagMatch = exactTagMatch,
-                    nextRevision = effectiveRevision + 1,
+                    nextRevision = nextResetRev,
                     onDone = {
                         container.statusFeedback.show("All local tag filters cleared")
                     }

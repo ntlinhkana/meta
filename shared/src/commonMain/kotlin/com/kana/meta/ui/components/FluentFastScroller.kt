@@ -56,7 +56,7 @@ fun FluentListFastScroller(
 ) {
     if (itemCount < 12) return
     val scope = rememberCoroutineScope()
-    val scrollProgress by remember(listState, itemCount) {
+    val scrollProgressState = remember(listState, itemCount) {
         derivedStateOf {
             val info = listState.layoutInfo
             val visible = info.visibleItemsInfo.size
@@ -67,13 +67,10 @@ fun FluentListFastScroller(
     val scrolling by remember(listState) {
         derivedStateOf { listState.isScrollInProgress }
     }
-    val firstIndex by remember(listState) {
-        derivedStateOf { listState.firstVisibleItemIndex }
-    }
     FluentFastScrollerCore(
-        progress = scrollProgress,
+        progressProvider = { scrollProgressState.value },
         isScrolling = scrolling,
-        currentIndex = firstIndex,
+        currentIndexProvider = { listState.firstVisibleItemIndex },
         itemCount = itemCount,
         bottomPadding = bottomPadding,
         bubbleLabelForIndex = bubbleLabelForIndex,
@@ -96,7 +93,7 @@ fun FluentGridFastScroller(
 ) {
     if (itemCount < 10) return
     val scope = rememberCoroutineScope()
-    val scrollProgress by remember(gridState, itemCount) {
+    val scrollProgressState = remember(gridState, itemCount) {
         derivedStateOf {
             val info = gridState.layoutInfo
             val visible = info.visibleItemsInfo.size
@@ -107,13 +104,10 @@ fun FluentGridFastScroller(
     val scrolling by remember(gridState) {
         derivedStateOf { gridState.isScrollInProgress }
     }
-    val firstIndex by remember(gridState) {
-        derivedStateOf { gridState.firstVisibleItemIndex }
-    }
     FluentFastScrollerCore(
-        progress = scrollProgress,
+        progressProvider = { scrollProgressState.value },
         isScrolling = scrolling,
-        currentIndex = firstIndex,
+        currentIndexProvider = { gridState.firstVisibleItemIndex },
         itemCount = itemCount,
         bottomPadding = bottomPadding,
         bubbleLabelForIndex = bubbleLabelForIndex,
@@ -128,9 +122,9 @@ fun FluentGridFastScroller(
 
 @Composable
 private fun FluentFastScrollerCore(
-    progress: Float,
+    progressProvider: () -> Float,
     isScrolling: Boolean,
-    currentIndex: Int,
+    currentIndexProvider: () -> Int,
     itemCount: Int,
     bottomPadding: Dp,
     bubbleLabelForIndex: ((Int) -> String)?,
@@ -141,7 +135,7 @@ private fun FluentFastScrollerCore(
     val density = LocalDensity.current
     var trackHeightPx by remember { mutableIntStateOf(0) }
     var isDragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(0f) }
+    val dragFractionState = remember { mutableFloatStateOf(0f) }
     var visible by remember { mutableStateOf(false) }
 
     LaunchedEffect(isScrolling, isDragging) {
@@ -153,17 +147,52 @@ private fun FluentFastScrollerCore(
         }
     }
 
-    val activeFraction = if (isDragging) dragFraction else progress
     val thumbHeightDp = 44.dp
     val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
     val travelPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
-    val thumbOffsetPx = (activeFraction.coerceIn(0f, 1f) * travelPx)
 
     val trackAlphaState = animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = tween(durationMillis = if (visible) 120 else 260),
         label = "fastScrollAlpha"
     )
+
+    val trackModifier = Modifier
+        .fillMaxHeight()
+        .width(28.dp)
+        .onSizeChanged { size ->
+            if (size.height != trackHeightPx) trackHeightPx = size.height
+        }
+        .let { base ->
+            if (visible || isDragging) {
+                base.pointerInput(itemCount, trackHeightPx) {
+                    if (itemCount <= 1 || trackHeightPx <= 0) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        isDragging = true
+                        fun updateFromY(y: Float) {
+                            val frac = ((y - thumbHeightPx / 2f) / travelPx).coerceIn(0f, 1f)
+                            dragFractionState.floatValue = frac
+                            val targetIndex = (frac * (itemCount - 1)).roundToInt()
+                            onScrubToIndex(targetIndex)
+                        }
+                        updateFromY(down.position.y)
+                        down.consume()
+                        do {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull() ?: break
+                            if (change.pressed) {
+                                updateFromY(change.position.y)
+                                change.consume()
+                            }
+                        } while (event.changes.any { it.pressed })
+                        isDragging = false
+                    }
+                }
+            } else {
+                base
+            }
+        }
 
     Box(
         modifier = modifier
@@ -178,12 +207,15 @@ private fun FluentFastScrollerCore(
             exit = fadeOut(tween(120)),
             modifier = Modifier
                 .padding(end = 36.dp)
-                .graphicsLayer { translationY = thumbOffsetPx }
+                .graphicsLayer {
+                    val activeFraction = if (isDragging) dragFractionState.floatValue else progressProvider()
+                    translationY = activeFraction.coerceIn(0f, 1f) * travelPx
+                }
         ) {
             val idx = if (isDragging) {
-                (dragFraction * (itemCount - 1)).roundToInt().coerceIn(0, (itemCount - 1).coerceAtLeast(0))
+                (dragFractionState.floatValue * (itemCount - 1)).roundToInt().coerceIn(0, (itemCount - 1).coerceAtLeast(0))
             } else {
-                currentIndex
+                currentIndexProvider()
             }
             val label = bubbleLabelForIndex?.invoke(idx).orEmpty()
             if (label.isNotBlank()) {
@@ -205,42 +237,16 @@ private fun FluentFastScrollerCore(
         }
 
         Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .width(28.dp)
-                .onSizeChanged { size ->
-                    if (size.height != trackHeightPx) trackHeightPx = size.height
-                }
-                .pointerInput(itemCount, trackHeightPx) {
-                    if (itemCount <= 1 || trackHeightPx <= 0) return@pointerInput
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        isDragging = true
-                        fun updateFromY(y: Float) {
-                            val frac = ((y - thumbHeightPx / 2f) / travelPx).coerceIn(0f, 1f)
-                            dragFraction = frac
-                            val targetIndex = (frac * (itemCount - 1)).roundToInt()
-                            onScrubToIndex(targetIndex)
-                        }
-                        updateFromY(down.position.y)
-                        down.consume()
-                        do {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull() ?: break
-                            if (change.pressed) {
-                                updateFromY(change.position.y)
-                                change.consume()
-                            }
-                        } while (event.changes.any { it.pressed })
-                        isDragging = false
-                    }
-                },
+            modifier = trackModifier,
             contentAlignment = Alignment.TopEnd
         ) {
             Box(
                 modifier = Modifier
                     .padding(end = 3.dp)
-                    .graphicsLayer { translationY = thumbOffsetPx }
+                    .graphicsLayer {
+                        val activeFraction = if (isDragging) dragFractionState.floatValue else progressProvider()
+                        translationY = activeFraction.coerceIn(0f, 1f) * travelPx
+                    }
                     .size(width = if (isDragging) 8.dp else 6.dp, height = thumbHeightDp)
                     .clip(RoundedCornerShape(4.dp))
                     .background(if (isDragging) fluent.accent else fluent.textTertiary.copy(alpha = 0.65f))

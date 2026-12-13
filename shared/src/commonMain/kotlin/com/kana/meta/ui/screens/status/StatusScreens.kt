@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -38,6 +39,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.data.MetaContainer
@@ -76,6 +79,11 @@ fun StatusViewerScreen(
     var loading by remember { mutableStateOf(true) }
     var loadedOnce by remember { mutableStateOf(false) }
     var showColdLoader by remember { mutableStateOf(false) }
+    var resumeNonce by remember { mutableIntStateOf(0) }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        resumeNonce++
+    }
 
     LaunchedEffect(loading, loadedOnce) {
         if (!loadedOnce && loading) {
@@ -86,15 +94,17 @@ fun StatusViewerScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(resumeNonce) {
         val loaded = container.database.getAllStatuses().distinctBy { it.name }
         statuses = loaded
-        if (activeStatus.isBlank() && loaded.isNotEmpty()) {
+        if (loaded.isEmpty()) {
+            activeStatus = ""
+        } else if (activeStatus.isBlank() || loaded.none { it.name.equals(activeStatus, ignoreCase = true) }) {
             activeStatus = loaded.first().name
         }
     }
 
-    LaunchedEffect(activeStatus, settings.titleType) {
+    LaunchedEffect(activeStatus, settings.titleType, resumeNonce) {
         if (activeStatus.isBlank()) {
             galleries = emptyList()
             loading = false
@@ -198,6 +208,7 @@ fun StatusManagerScreen(
     var statuses by remember { mutableStateOf<List<ReadingStatus>>(emptyList()) }
     var counts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var showCreateSheet by remember { mutableStateOf(false) }
+    var editingStatus by remember { mutableStateOf<ReadingStatus?>(null) }
     var pendingDelete by remember { mutableStateOf<ReadingStatus?>(null) }
 
     suspend fun reload() {
@@ -272,6 +283,12 @@ fun StatusManagerScreen(
                                 )
                             }
                             FluentIconButton(
+                                iconRes = Res.drawable.ic_mode_edit,
+                                contentDescription = "Edit status",
+                                tint = fluent.accent,
+                                onClick = { editingStatus = status }
+                            )
+                            FluentIconButton(
                                 iconRes = Res.drawable.ic_delete,
                                 contentDescription = "Delete status",
                                 tint = fluent.danger,
@@ -288,6 +305,7 @@ fun StatusManagerScreen(
         ReadingStatusSheet(
             statuses = statuses,
             currentStatusName = null,
+            initialCreateMode = true,
             onDismiss = { showCreateSheet = false },
             onSelectStatus = { picked ->
                 if (picked != null) onOpenStatusViewer(picked.name)
@@ -295,6 +313,24 @@ fun StatusManagerScreen(
             onCreateStatus = { name, colorArgb ->
                 scope.launch {
                     container.database.upsertStatus(ReadingStatus(name, colorArgb))
+                    container.notifyStatusChanged()
+                    reload()
+                }
+            }
+        )
+    }
+
+    editingStatus?.let { original ->
+        ReadingStatusSheet(
+            statuses = statuses,
+            currentStatusName = original.name,
+            initialCreateMode = true,
+            editingStatus = original,
+            onDismiss = { editingStatus = null },
+            onSelectStatus = {},
+            onCreateStatus = { name, colorArgb ->
+                scope.launch {
+                    container.database.upsertStatus(ReadingStatus(name, colorArgb), oldName = original.name)
                     container.notifyStatusChanged()
                     reload()
                 }

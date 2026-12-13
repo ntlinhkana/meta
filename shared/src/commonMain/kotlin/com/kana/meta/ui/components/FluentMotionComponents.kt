@@ -43,8 +43,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -570,7 +572,7 @@ fun BespokeEmptyEmblem(
 ) {
     val fluent = LocalFluentColors.current
     val active = LocalTabActive.current
-    val pulse = if (active) {
+    val pulseState: State<Float> = if (active) {
         val inf = rememberInfiniteTransition(label = "emptyEmblem_${kind.name}")
         inf.animateFloat(
             initialValue = 0f,
@@ -580,9 +582,9 @@ fun BespokeEmptyEmblem(
                 repeatMode = RepeatMode.Reverse
             ),
             label = "emptyPulse"
-        ).value
+        )
     } else {
-        0.5f
+        remember { mutableFloatStateOf(0.5f) }
     }
 
     val icon = when (kind) {
@@ -602,6 +604,7 @@ fun BespokeEmptyEmblem(
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val pulse = pulseState.value
             val cx = size.width / 2f
             val cy = size.height / 2f
             val outerR = size.minDimension * (0.42f + 0.04f * pulse)

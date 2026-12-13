@@ -613,14 +613,20 @@ fun ReadingStatusSheet(
     currentStatusName: String?,
     onDismiss: () -> Unit,
     onSelectStatus: (ReadingStatus?) -> Unit,
-    onCreateStatus: (String, Int) -> Unit
+    onCreateStatus: (String, Int) -> Unit,
+    initialCreateMode: Boolean = false,
+    editingStatus: ReadingStatus? = null
 ) {
     val fluent = LocalFluentColors.current
-    var showCreate by remember { mutableStateOf(false) }
-    var newName by remember { mutableStateOf("") }
-    var hue by remember { mutableFloatStateOf(215f) }
-    var sat by remember { mutableFloatStateOf(0.78f) }
-    var value by remember { mutableFloatStateOf(0.88f) }
+    val initialHsv = remember(editingStatus) {
+        if (editingStatus != null) colorToHsv(Color(editingStatus.colorArgb)) else Triple(215f, 0.78f, 0.88f)
+    }
+    val lockedEditorMode = initialCreateMode || editingStatus != null
+    var showCreate by remember(initialCreateMode, editingStatus) { mutableStateOf(lockedEditorMode) }
+    var newName by remember(editingStatus) { mutableStateOf(editingStatus?.name.orEmpty()) }
+    var hue by remember(editingStatus) { mutableFloatStateOf(initialHsv.first) }
+    var sat by remember(editingStatus) { mutableFloatStateOf(initialHsv.second) }
+    var value by remember(editingStatus) { mutableFloatStateOf(initialHsv.third) }
     val pickedColor = remember(hue, sat, value) { Color.hsv(hue, sat, value) }
 
     ModalBottomSheet(
@@ -645,12 +651,18 @@ fun ReadingStatusSheet(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Reading Status",
+                        text = when {
+                            editingStatus != null -> "Edit Status"
+                            showCreate -> "New Status"
+                            else -> "Reading Status"
+                        },
                         style = MaterialTheme.typography.titleLarge,
                         color = fluent.textPrimary
                     )
-                    TextButton(onClick = { showCreate = !showCreate }) {
-                        Text(if (showCreate) "Back to list" else "+ New status")
+                    if (!lockedEditorMode) {
+                        TextButton(onClick = { showCreate = !showCreate }) {
+                            Text(if (showCreate) "Back to list" else "+ New status")
+                        }
                     }
                 }
 
@@ -768,8 +780,12 @@ fun ReadingStatusSheet(
                             val trimmed = newName.trim()
                             if (trimmed.isNotEmpty()) {
                                 onCreateStatus(trimmed, pickedColor.toArgb())
-                                showCreate = false
-                                newName = ""
+                                if (lockedEditorMode) {
+                                    onDismiss()
+                                } else {
+                                    showCreate = false
+                                    newName = ""
+                                }
                             }
                         },
                         enabled = newName.trim().isNotEmpty(),
@@ -780,7 +796,7 @@ fun ReadingStatusSheet(
                             contentColor = fluent.onAccent
                         )
                     ) {
-                        Text("Create Status")
+                        Text(if (editingStatus != null) "Save Changes" else "Create Status")
                     }
                 }
                 Spacer(Modifier.height(6.dp))

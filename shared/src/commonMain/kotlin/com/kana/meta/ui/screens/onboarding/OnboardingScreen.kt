@@ -471,7 +471,8 @@ private fun StepFavoriteAvoidedTags(
         }
     }
 
-    val displayedTags = if (query.trim().isNotEmpty() && searchResults.isNotEmpty()) {
+    val trimmedQuery = query.trim()
+    val displayedTags = if (trimmedQuery.isNotEmpty()) {
         searchResults
     } else {
         StarterOnboardingTags
@@ -491,48 +492,57 @@ private fun StepFavoriteAvoidedTags(
                 .registerFocusedTextFieldBounds(),
             shape = RoundedCornerShape(14.dp)
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            displayedTags.forEach { tag ->
-                val status = statusOverrides[tag.id] ?: tag.status
-                val chipBg = when (status) {
-                    TagStatus.ACCEPTED -> fluent.accentContainer
-                    TagStatus.AVOIDED -> fluent.danger.copy(alpha = 0.16f)
-                    TagStatus.DEFAULT -> fluent.surface
-                }
-                val chipBorder = when (status) {
-                    TagStatus.ACCEPTED -> fluent.accent
-                    TagStatus.AVOIDED -> fluent.danger
-                    TagStatus.DEFAULT -> fluent.border
-                }
-                val prefix = when (status) {
-                    TagStatus.ACCEPTED -> "+ "
-                    TagStatus.AVOIDED -> "- "
-                    TagStatus.DEFAULT -> ""
-                }
-                Surface(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            val next = status.nextCycle()
-                            statusOverrides[tag.id] = next
-                            scope.launch {
-                                container.database.updateTagStatus(tag, next)
-                                container.notifyTagFiltersChanged()
-                            }
-                        },
-                    shape = RoundedCornerShape(10.dp),
-                    color = chipBg,
-                    border = BorderStroke(1.dp, chipBorder)
-                ) {
-                    Text(
-                        text = "$prefix${tag.name}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = fluent.textPrimary,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                    )
+        if (trimmedQuery.isNotEmpty() && displayedTags.isEmpty()) {
+            Text(
+                text = "No matching tags",
+                style = MaterialTheme.typography.bodyMedium,
+                color = fluent.textSecondary,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+        } else {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                displayedTags.forEach { tag ->
+                    val status = statusOverrides[tag.id] ?: tag.status
+                    val chipBg = when (status) {
+                        TagStatus.ACCEPTED -> fluent.accentContainer
+                        TagStatus.AVOIDED -> fluent.danger.copy(alpha = 0.16f)
+                        TagStatus.DEFAULT -> fluent.surface
+                    }
+                    val chipBorder = when (status) {
+                        TagStatus.ACCEPTED -> fluent.accent
+                        TagStatus.AVOIDED -> fluent.danger
+                        TagStatus.DEFAULT -> fluent.border
+                    }
+                    val prefix = when (status) {
+                        TagStatus.ACCEPTED -> "+ "
+                        TagStatus.AVOIDED -> "- "
+                        TagStatus.DEFAULT -> ""
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                val next = status.nextCycle()
+                                statusOverrides[tag.id] = next
+                                scope.launch {
+                                    container.database.updateTagStatus(tag, next)
+                                    container.notifyTagFiltersChanged()
+                                }
+                            },
+                        shape = RoundedCornerShape(10.dp),
+                        color = chipBg,
+                        border = BorderStroke(1.dp, chipBorder)
+                    ) {
+                        Text(
+                            text = "$prefix${tag.name}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = fluent.textPrimary,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                        )
+                    }
                 }
             }
         }
