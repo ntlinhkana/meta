@@ -11,13 +11,19 @@ import com.kana.meta.data.network.HttpClientProvider
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.prefs.MetaAuthStore
 import com.kana.meta.platform.InMemoryKeyValueStore
+import com.kana.meta.platform.PlatformCookie
 import com.kana.meta.platform.PlatformCrypto
+import com.kana.meta.platform.PlatformUserAgent
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.request.get
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -156,5 +162,141 @@ class NhentaiApiAndAuthKtorMockTest {
         assertNull(jar.getCookie("tracker"))
         assertTrue(jar.buildCookieHeader("i.nhentai.net")?.contains("cf_clearance=abc123") == true)
         assertNull(jar.buildCookieHeader("evil.example.com"))
+    }
+
+    @Test
+    fun imageClientAttachesSafariUaAndSiteCookiesOnlyToSiteHosts() = runTest {
+        val jar = HostFilteredCookieJar(InMemoryKeyValueStore())
+        jar.saveFromResponseHeaders(
+            "nhentai.net",
+            listOf("cf_clearance=img_tok_99; Domain=.nhentai.net; Path=/; Max-Age=3600; Secure")
+        )
+        var siteUa: String? = null
+        var siteCookie: String? = null
+        var thirdPartyUa: String? = null
+        var thirdPartyCookie: String? = null
+
+        val imageEngine = MockEngine { req ->
+            if (req.url.host == "i.nhentai.net") {
+                siteUa = req.headers[HttpHeaders.UserAgent]
+                siteCookie = req.headers[HttpHeaders.Cookie]
+            } else {
+                thirdPartyUa = req.headers[HttpHeaders.UserAgent]
+                thirdPartyCookie = req.headers[HttpHeaders.Cookie]
+            }
+            respond(content = "OK", status = HttpStatusCode.OK)
+        }
+
+        val provider = HttpClientProvider(
+            authStore = MetaAuthStore(InMemoryKeyValueStore(), InMemoryKeyValueStore()),
+            cloudflareBridge = CloudflareChallengeBridge(),
+            cookieJar = jar,
+            apiEngine = imageEngine,
+            authEngine = imageEngine,
+            imageEngine = imageEngine
+        )
+        provider.imageClient.get("https://i.nhentai.net/galleries/123/1.webp")
+        provider.imageClient.get("https://cdn.thirdparty.example/banner.png")
+
+        assertEquals(PlatformUserAgent.current(), siteUa)
+        assertTrue(siteCookie?.contains("cf_clearance=img_tok_99") == true)
+        assertEquals(PlatformUserAgent.current(), thirdPartyUa)
+        assertNull(thirdPartyCookie)
+        provider.close()
+    }
+
+    @Test
+    fun setOnlineFavoriteOmitsJsonContentTypeOnEmptyBody() = runTest {
+        var capturedMethod: HttpMethod? = null
+        var capturedContentType: String? = null
+
+        val mockEngine = MockEngine { req ->
+            capturedMethod = req.method
+            capturedContentType = req.body.contentType?.toString() ?: req.headers[HttpHeaders.ContentType]
+            respond(
+                content = """{"favorited":true}""",
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+            )
+        }
+
+        val provider = HttpClientProvider(
+            authStore = MetaAuthStore(InMemoryKeyValueStore(), InMemoryKeyValueStore()),
+            cloudflareBridge = CloudflareChallengeBridge(),
+            cookieJar = HostFilteredCookieJar(InMemoryKeyValueStore()),
+            apiEngine = mockEngine,
+            authEngine = mockEngine,
+            imageEngine = mockEngine
+        )
+        val api = NhentaiApi(provider)
+        val (code, ok) = api.setOnlineFavorite(177013, favorite = true)
+        assertEquals(200, code)
+        assertTrue(ok)
+        assertEquals(HttpMethod.Post, capturedMethod)
+        assertNull(capturedContentType)
+        provider.close()
+    }
+
+    @Test
+    fun cloudflareHtml403AwaitsCookieImportAndRetriesOnceWithFreshClearance() = runTest {
+        val cfBridge = CloudflareChallengeBridge()
+        var attempts = 0
+        var retryCookieHeader: String? = null
+
+        val apiEngine = MockEngine { req ->
+            attempts++
+            if (attempts == 1) {
+                respond(
+                    content = "<!DOCTYPE html><html><head><title>Just a moment...</title></head><body>cf-turnstile</body></html>",
+                    status = HttpStatusCode.Forbidden,
+                    headers = headersOf(
+                        HttpHeaders.ContentType to listOf("text/html; charset=utf-8"),
+                        "cf-mitigated" to listOf("challenge")
+                    )
+                )
+            } else {
+                retryCookieHeader = req.headers[HttpHeaders.Cookie]
+                respond(
+                    content = """{"id":42,"username":"kana","slug":"kana"}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                )
+            }
+        }
+
+        val provider = HttpClientProvider(
+            authStore = MetaAuthStore(InMemoryKeyValueStore(), InMemoryKeyValueStore()),
+            cloudflareBridge = cfBridge,
+            cookieJar = HostFilteredCookieJar(InMemoryKeyValueStore()),
+            apiEngine = apiEngine,
+            authEngine = apiEngine,
+            imageEngine = apiEngine,
+            cookieImporter = {
+                listOf(
+                    PlatformCookie(
+                        name = "cf_clearance",
+                        value = "fresh_cf_val_777",
+                        domain = "nhentai.net",
+                        path = "/",
+                        expiresAtMillis = 0L,
+                        secure = true,
+                        httpOnly = true
+                    )
+                )
+            }
+        )
+        val api = NhentaiApi(provider)
+
+        val deferred = async { api.fetchCurrentUser() }
+        while (cfBridge.activeChallenge.value == null) {
+            delay(5L)
+        }
+        cfBridge.complete(true)
+
+        val user = deferred.await()
+        assertEquals("kana", user.username)
+        assertEquals(2, attempts)
+        assertTrue(retryCookieHeader?.contains("cf_clearance=fresh_cf_val_777") == true)
+        provider.close()
     }
 }

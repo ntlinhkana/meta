@@ -37,6 +37,8 @@ import platform.WebKit.WKNavigationResponsePolicy
 import platform.WebKit.WKScriptMessage
 import platform.WebKit.WKScriptMessageHandlerProtocol
 import platform.WebKit.WKUserContentController
+import platform.WebKit.WKUserScript
+import platform.WebKit.WKUserScriptInjectionTime
 import platform.WebKit.WKWebView
 import platform.WebKit.WKWebViewConfiguration
 import platform.WebKit.WKWebsiteDataStore
@@ -270,23 +272,37 @@ actual fun PlatformTurnstileWebView(
 
     val holder = remember { TurnstileWebViewHolder() }
 
-    val iosHtml = remember(htmlContent) {
-        htmlContent
-            .replace("window.MetaTurnstile.onWidgetRendered()", "window.webkit.messageHandlers.MetaTurnstile.postMessage({type:'rendered'})")
-            .replace("window.MetaTurnstile.onToken(token)", "window.webkit.messageHandlers.MetaTurnstile.postMessage({type:'token',value:token})")
-            .replace("window.MetaTurnstile.onExpired()", "window.webkit.messageHandlers.MetaTurnstile.postMessage({type:'expired'})")
-            .replace("window.MetaTurnstile.onError(", "window.webkit.messageHandlers.MetaTurnstile.postMessage({type:'error',value:")
-            .replace("if (window.MetaTurnstile && token)", "if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.MetaTurnstile && token)")
-            .replace("if (window.MetaTurnstile)", "if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.MetaTurnstile)")
-            .replace("if(window.MetaTurnstile){window.webkit.messageHandlers.MetaTurnstile.postMessage({type:'error',value:'script_load_failed');}", "if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.MetaTurnstile){window.webkit.messageHandlers.MetaTurnstile.postMessage({type:'error',value:'script_load_failed'});}")
-            .replace("postMessage({type:'error',value:'turnstile_global_missing');", "postMessage({type:'error',value:'turnstile_global_missing'});")
-            .replace("postMessage({type:'error',value:String(code || 'widget_error'));", "postMessage({type:'error',value:String(code || 'widget_error')});")
-            .replace("postMessage({type:'error',value:'render_exception:' + String(e && e.message ? e.message : e));", "postMessage({type:'error',value:'render_exception:' + String(e && e.message ? e.message : e)});")
+    val turnstileBridgeScript = remember {
+        """
+        window.MetaTurnstile = {
+          onWidgetRendered: function() {
+            if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.MetaTurnstile) {
+              window.webkit.messageHandlers.MetaTurnstile.postMessage({type: 'rendered'});
+            }
+          },
+          onToken: function(t) {
+            if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.MetaTurnstile) {
+              window.webkit.messageHandlers.MetaTurnstile.postMessage({type: 'token', value: String(t || '')});
+            }
+          },
+          onExpired: function() {
+            if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.MetaTurnstile) {
+              window.webkit.messageHandlers.MetaTurnstile.postMessage({type: 'expired'});
+            }
+          },
+          onError: function(c) {
+            if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.MetaTurnstile) {
+              window.webkit.messageHandlers.MetaTurnstile.postMessage({type: 'error', value: String(c || 'widget_error')});
+            }
+          }
+        };
+        """.trimIndent()
     }
 
     DisposableEffect(Unit) {
         onDispose {
             holder.controller?.removeScriptMessageHandlerForName("MetaTurnstile")
+            holder.controller?.removeAllUserScripts()
             holder.webView?.stopLoading()
             holder.webView?.navigationDelegate = null
             holder.webView = null
@@ -300,6 +316,12 @@ actual fun PlatformTurnstileWebView(
         modifier = modifier,
         factory = {
             val contentController = WKUserContentController()
+            val bridgeUserScript = WKUserScript(
+                source = turnstileBridgeScript,
+                injectionTime = WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart,
+                forMainFrameOnly = true
+            )
+            contentController.addUserScript(bridgeUserScript)
             val msgHandler = WeakTurnstileMessageHandler { payload ->
                 when (payload["type"] as? String) {
                     "rendered" -> latestRendered()
@@ -347,7 +369,7 @@ actual fun PlatformTurnstileWebView(
             holder.lastLoadKey = loadKey
             holder.tokenObtained = false
             val baseNsUrl = NSURL.URLWithString(originUrl)
-            webView.loadHTMLString(iosHtml, baseURL = baseNsUrl)
+            webView.loadHTMLString(htmlContent, baseURL = baseNsUrl)
             webView
         },
         update = { webView ->
@@ -356,7 +378,7 @@ actual fun PlatformTurnstileWebView(
                 holder.lastLoadKey = loadKey
                 holder.tokenObtained = false
                 val baseNsUrl = NSURL.URLWithString(originUrl)
-                webView.loadHTMLString(iosHtml, baseURL = baseNsUrl)
+                webView.loadHTMLString(htmlContent, baseURL = baseNsUrl)
             }
         }
     )
@@ -372,9 +394,11 @@ private class TurnstileWebViewHolder {
 }
 
 private class CloudflareNavigationDelegate(
+    private val initialClearanceProvider: () -> String?,
     private val onUrl: (String) -> Unit,
     private val onPossibleClearance: () -> Unit
 ) : NSObject(), WKNavigationDelegateProtocol {
+    private var clearanceDispatched: Boolean = false
 
     override fun webView(
         webView: WKWebView,
@@ -396,22 +420,35 @@ private class CloudflareNavigationDelegate(
     }
 
     override fun webView(webView: WKWebView, didFinishNavigation: WKNavigation?) {
+        if (clearanceDispatched) return
         val currentUrl = webView.URL?.absoluteString.orEmpty()
         if (currentUrl.isNotEmpty()) onUrl(currentUrl)
         WKWebsiteDataStore.defaultDataStore().httpCookieStore.getAllCookies { list ->
-            var hasClearance = false
+            var latestClearance: String? = null
             if (list != null) {
                 for (item in list) {
                     val cookie = item as? platform.Foundation.NSHTTPCookie ?: continue
                     if (cookie.name == "cf_clearance" && cookie.value.isNotEmpty()) {
-                        hasClearance = true
+                        latestClearance = cookie.value
                         break
                     }
                 }
             }
-            if (hasClearance) {
-                dispatch_async(dispatch_get_main_queue()) {
-                    onPossibleClearance()
+            val initial = initialClearanceProvider()
+            val hasFreshClearance = !latestClearance.isNullOrEmpty() &&
+                (initial.isNullOrEmpty() || latestClearance != initial)
+            if (hasFreshClearance && !clearanceDispatched) {
+                webView.evaluateJavaScript("document.title") { titleResult, _ ->
+                    val title = (titleResult as? String)?.trim().orEmpty().lowercase()
+                    val isInterstitial = title.contains("just a moment") ||
+                        title.contains("attention required") ||
+                        title.contains("checking your browser")
+                    if (!isInterstitial && !clearanceDispatched) {
+                        clearanceDispatched = true
+                        dispatch_async(dispatch_get_main_queue()) {
+                            onPossibleClearance()
+                        }
+                    }
                 }
             }
         }
@@ -443,10 +480,23 @@ actual fun PlatformCloudflareWebView(
     UIKitView(
         modifier = modifier,
         factory = {
+            val dataStore = WKWebsiteDataStore.defaultDataStore()
+            dataStore.httpCookieStore.getAllCookies { existing ->
+                if (existing != null) {
+                    for (item in existing) {
+                        val c = item as? platform.Foundation.NSHTTPCookie ?: continue
+                        if (c.name == "cf_clearance" && c.value.isNotEmpty()) {
+                            holder.initialClearance = c.value
+                            break
+                        }
+                    }
+                }
+            }
             val config = WKWebViewConfiguration().apply {
-                websiteDataStore = WKWebsiteDataStore.defaultDataStore()
+                websiteDataStore = dataStore
             }
             val delegate = CloudflareNavigationDelegate(
+                initialClearanceProvider = { holder.initialClearance },
                 onUrl = { u -> latestUrlChanged(u) },
                 onPossibleClearance = { latestClearance() }
             )
@@ -477,4 +527,5 @@ private class CloudflareWebViewHolder {
     var webView: WKWebView? = null
     var delegate: CloudflareNavigationDelegate? = null
     var lastUrl: String = ""
+    var initialClearance: String? = null
 }

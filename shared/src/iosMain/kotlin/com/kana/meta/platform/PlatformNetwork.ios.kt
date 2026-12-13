@@ -6,7 +6,9 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import platform.Foundation.NSDate
+import kotlin.coroutines.resume
 import platform.Foundation.NSHTTPCookie
 import platform.Foundation.NSHTTPCookieDomain
 import platform.Foundation.NSHTTPCookieExpires
@@ -71,6 +73,8 @@ actual object PlatformUserAgent {
     @Volatile
     private var warmed: Boolean = false
 
+    private var uaProbeWebView: WKWebView? = null
+
     actual fun current(): String = cachedUa
 
     actual fun warmUpAsync() {
@@ -78,11 +82,13 @@ actual object PlatformUserAgent {
         warmed = true
         dispatch_async(dispatch_get_main_queue()) {
             val probe = WKWebView()
+            uaProbeWebView = probe
             probe.evaluateJavaScript("navigator.userAgent") { result, _ ->
                 val resolved = (result as? String)?.trim()
                 if (!resolved.isNullOrBlank()) {
                     cachedUa = resolved
                 }
+                uaProbeWebView = null
             }
         }
     }
@@ -114,6 +120,14 @@ actual object PlatformWebViewCookies {
                     }
                 }
                 onCookies(out)
+            }
+        }
+    }
+
+    actual suspend fun importCookiesSuspend(): List<PlatformCookie> = suspendCancellableCoroutine { cont ->
+        importCookies { cookies ->
+            if (cont.isActive) {
+                cont.resume(cookies)
             }
         }
     }

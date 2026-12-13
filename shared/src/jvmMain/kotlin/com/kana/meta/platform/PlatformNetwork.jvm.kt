@@ -45,6 +45,8 @@ actual object PlatformWebViewCookies {
         onCookies(emptyList())
     }
 
+    actual suspend fun importCookiesSuspend(): List<PlatformCookie> = emptyList()
+
     actual fun syncCookieToSystem(cookie: PlatformCookie) {
     }
 

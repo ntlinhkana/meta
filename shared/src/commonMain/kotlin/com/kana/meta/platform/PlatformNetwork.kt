@@ -37,6 +37,7 @@ expect object PlatformUserAgent {
 
 expect object PlatformWebViewCookies {
     fun importCookies(onCookies: (List<PlatformCookie>) -> Unit)
+    suspend fun importCookiesSuspend(): List<PlatformCookie>
     fun syncCookieToSystem(cookie: PlatformCookie)
     fun clearAllWebViewCookies()
 }

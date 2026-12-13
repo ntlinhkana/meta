@@ -35,8 +35,6 @@ import com.kana.meta.core.util.optInt
 import com.kana.meta.core.util.optLong
 import com.kana.meta.core.util.optObject
 import com.kana.meta.core.util.optString
-import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.URLBuilder
@@ -145,11 +143,11 @@ class NhentaiApi(
         val resp = httpProvider.executeApiRequest(
             method = if (favorite) HttpMethod.Post else HttpMethod.Delete,
             url = url,
-            jsonBody = if (favorite) "" else null,
+            jsonBody = null,
             allowRetry = false
         )
-        val code = resp.status.value
-        val body = resp.bodyAsText()
+        val code = resp.statusCode
+        val body = resp.bodyText
         val ok = if (code in 200..299 && body.isNotBlank()) {
             MetaJson.parseObjectOrNull(body)?.optBoolean("favorited", favorite) == favorite
         } else {
@@ -163,8 +161,8 @@ class NhentaiApi(
             parameters.append("page", page.coerceAtLeast(1).toString())
         }
         val resp = httpProvider.executeApiRequest(method = HttpMethod.Get, url = url)
-        val body = resp.bodyAsText()
-        if (resp.status.value !in 200..299) {
+        val body = resp.bodyText
+        if (resp.statusCode !in 200..299) {
             throw buildApiException(resp, body)
         }
         val root = MetaJson.parseObjectOrNull(body) ?: JsonObject(emptyMap())
@@ -179,7 +177,7 @@ class NhentaiApi(
             perPage = root.optInt("per_page", 25),
             currentPage = page
         )
-        return Triple(resp.status.value, numPages, items)
+        return Triple(resp.statusCode, numPages, items)
     }
 
     suspend fun validateApiKey(candidateKey: String): Boolean {
@@ -190,7 +188,7 @@ class NhentaiApi(
             url = url,
             allowRetry = false
         )
-        return resp.status.value in 200..299
+        return resp.statusCode in 200..299
     }
 
     suspend fun fetchCaptchaInfo(): CaptchaInfo {
@@ -273,7 +271,7 @@ class NhentaiApi(
             jsonBody = payload.toString(),
             allowRetry = false
         )
-        return resp.status.value in 200..299
+        return resp.statusCode in 200..299
     }
 
     suspend fun fetchCurrentUser(): AuthUserInfo {
@@ -310,8 +308,8 @@ class NhentaiApi(
             url = "${UrlUtils.apiBaseUrl()}auth/sessions/${sessionId.trim()}",
             allowRetry = false
         )
-        val body = resp.bodyAsText()
-        if (resp.status.value !in 200..299) {
+        val body = resp.bodyText
+        if (resp.statusCode !in 200..299) {
             throw buildApiException(resp, body)
         }
         return true
@@ -505,7 +503,7 @@ class NhentaiApi(
             jsonBody = payload.toString(),
             allowRetry = false
         )
-        return resp.status.value in 200..299
+        return resp.statusCode in 200..299
     }
 
     suspend fun fetchSignedInIdentity(): AccountIdentity? = withContext(Dispatchers.IO) {
@@ -762,8 +760,8 @@ class NhentaiApi(
 
     private suspend fun executeStringGet(url: String): String {
         val resp = httpProvider.executeApiRequest(method = HttpMethod.Get, url = url)
-        val body = resp.bodyAsText()
-        if (resp.status.value !in 200..299) {
+        val body = resp.bodyText
+        if (resp.statusCode !in 200..299) {
             throw buildApiException(resp, body)
         }
         return body
@@ -781,22 +779,22 @@ class NhentaiApi(
             jsonBody = payload.toString(),
             allowRetry = false
         )
-        val body = resp.bodyAsText()
-        if (resp.status.value !in 200..299) {
+        val body = resp.bodyText
+        if (resp.statusCode !in 200..299) {
             throw buildApiException(resp, body)
         }
         return body
     }
 
-    private fun buildApiException(resp: HttpResponse, body: String): MetaApiException {
+    private fun buildApiException(resp: ApiHttpResult, body: String): MetaApiException {
         val parsed = ApiErrorParser.parseHttpError(
-            statusCode = resp.status.value,
+            statusCode = resp.statusCode,
             contentType = resp.headers[HttpHeaders.ContentType],
             cfMitigatedHeader = resp.headers["cf-mitigated"],
             retryAfterHeader = resp.headers[HttpHeaders.RetryAfter],
             body = body
         )
-        return MetaApiException(apiError = parsed, statusCode = resp.status.value)
+        return MetaApiException(apiError = parsed, statusCode = resp.statusCode)
     }
 
     private fun buildUrl(base: String, configure: URLBuilder.() -> Unit): String {

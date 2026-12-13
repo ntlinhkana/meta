@@ -18,7 +18,6 @@ import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.tags.PascalTagSearchIndex
 import com.kana.meta.platform.PlatformTime
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpMethod
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -243,16 +242,16 @@ class TagsRefreshScheduler(
         }
         try {
             val verResp = httpProvider.executeApiRequest(method = HttpMethod.Get, url = VERSION_URL)
-            if (verResp.status.value !in 200..299) return@withLock false
-            val remoteVersion = verResp.bodyAsText().trim().toIntOrNull() ?: -1
+            if (verResp.statusCode !in 200..299) return@withLock false
+            val remoteVersion = verResp.bodyText.trim().toIntOrNull() ?: -1
             if (!force && settings.lastTagsVersion >= remoteVersion && remoteVersion > 0) {
                 settingsStore.updateTagsSyncState(now, remoteVersion)
                 return@withLock true
             }
 
             val tagsResp = httpProvider.executeApiRequest(method = HttpMethod.Get, url = TAGS_URL)
-            if (tagsResp.status.value !in 200..299) return@withLock false
-            val jsonText = tagsResp.bodyAsText()
+            if (tagsResp.statusCode !in 200..299) return@withLock false
+            val jsonText = tagsResp.bodyText
             val arr = MetaJson.parseArrayOrNull(jsonText) ?: return@withLock false
             val parsed = ArrayList<Tag>(arr.size)
             for (elem in arr) {

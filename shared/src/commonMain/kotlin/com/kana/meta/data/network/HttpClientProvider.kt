@@ -26,12 +26,14 @@ import com.kana.meta.platform.PlatformWebViewCookies
 import com.kana.meta.platform.withLock
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.request.header
-import io.ktor.client.request.post
+import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.contentType
@@ -199,13 +201,20 @@ class HostFilteredCookieJar(
     }
 }
 
+data class ApiHttpResult(
+    val statusCode: Int,
+    val headers: Headers,
+    val bodyText: String
+)
+
 class HttpClientProvider(
     val authStore: MetaAuthStore,
     val cloudflareBridge: CloudflareChallengeBridge,
     val cookieJar: HostFilteredCookieJar = HostFilteredCookieJar(),
     apiEngine: HttpClientEngine? = null,
     authEngine: HttpClientEngine? = null,
-    imageEngine: HttpClientEngine? = null
+    imageEngine: HttpClientEngine? = null,
+    private val cookieImporter: suspend () -> List<PlatformCookie> = { PlatformWebViewCookies.importCookiesSuspend() }
 ) {
     private val refreshCoordinator = AuthRefreshCoordinator()
     private val refreshMutex = Mutex()
@@ -224,8 +233,23 @@ class HttpClientProvider(
         expectSuccess = false
     }
 
+    private val imageHeadersPlugin = createClientPlugin("MetaImageHeaders") {
+        onRequest { request, _ ->
+            request.headers.remove(HttpHeaders.UserAgent)
+            request.headers.append(HttpHeaders.UserAgent, PlatformUserAgent.current())
+            val host = request.url.host
+            if (host.isNotBlank() && HostSecurityPolicy.isSiteHost(host)) {
+                cookieJar.buildCookieHeader(host)?.let { cookieHeader ->
+                    request.headers.remove(HttpHeaders.Cookie)
+                    request.headers.append(HttpHeaders.Cookie, cookieHeader)
+                }
+            }
+        }
+    }
+
     val imageClient: HttpClient = HttpClient(imageEngine ?: PlatformHttpEngineFactory.create(HttpClientRole.IMAGE)) {
         expectSuccess = false
+        install(imageHeadersPlugin)
     }
 
     init {
@@ -241,6 +265,13 @@ class HttpClientProvider(
         }
     }
 
+    suspend fun importWebViewCookiesSuspend() {
+        val cookies = runCatching { cookieImporter() }.getOrDefault(emptyList())
+        if (cookies.isNotEmpty()) {
+            cookieJar.putAll(cookies)
+        }
+    }
+
     fun clearWebViewCookies() {
         PlatformWebViewCookies.clearAllWebViewCookies()
     }
@@ -252,7 +283,7 @@ class HttpClientProvider(
         url: String,
         jsonBody: String? = null,
         allowRetry: Boolean = (method == HttpMethod.Get)
-    ): HttpResponse {
+    ): ApiHttpResult {
         val target = if (useAuthClient) authRefreshClient else apiClient
         var attempt = 0
         val maxTransportAttempts = if (allowRetry) 2 else 1
@@ -262,9 +293,9 @@ class HttpClientProvider(
             attempt++
             try {
                 val sentAuth = overrideAuthHeader ?: if (!useAuthClient) authStore.getAuthorizationHeader() else null
-                var resp = performRawRequest(target, method, url, jsonBody, sentAuth)
+                var result = performRawRequest(target, method, url, jsonBody, sentAuth)
 
-                if (resp.status.value == 401 && !useAuthClient && overrideAuthHeader == null && sentAuth?.startsWith("User ") == true) {
+                if (result.statusCode == 401 && !useAuthClient && overrideAuthHeader == null && sentAuth?.startsWith("User ") == true) {
                     val failedAccess = sentAuth.removePrefix("User ").trim()
                     val outcome = performSingleFlightRefresh(failedAccess)
                     val refreshedToken = when (outcome) {
@@ -273,27 +304,25 @@ class HttpClientProvider(
                         is AuthRefreshOutcome.SessionExpired, is AuthRefreshOutcome.TransientFailure -> null
                     }
                     if (!refreshedToken.isNullOrBlank()) {
-                        resp = performRawRequest(target, method, url, jsonBody, "User $refreshedToken")
+                        result = performRawRequest(target, method, url, jsonBody, "User $refreshedToken")
                     }
                 }
 
-                val statusCode = resp.status.value
+                val statusCode = result.statusCode
                 if (statusCode == 403 || statusCode == 503) {
-                    val ct = resp.headers[HttpHeaders.ContentType]
-                    val cfMit = resp.headers["cf-mitigated"]
-                    val preview = runCatching { resp.bodyAsText() }.getOrDefault("")
-                    if (ApiErrorParser.isCloudflareManagedChallenge(statusCode, ct, cfMit, preview)) {
+                    val ct = result.headers[HttpHeaders.ContentType]
+                    val cfMit = result.headers["cf-mitigated"]
+                    if (ApiErrorParser.isCloudflareManagedChallenge(statusCode, ct, cfMit, result.bodyText)) {
                         val solved = cloudflareBridge.awaitChallengeResolution(url)
                         if (solved) {
-                            importWebViewCookies()
-                            delay(150L)
+                            importWebViewCookiesSuspend()
                             val retryAuth = overrideAuthHeader ?: if (!useAuthClient) authStore.getAuthorizationHeader() else null
                             return performRawRequest(target, method, url, jsonBody, retryAuth)
                         }
                     }
                 }
 
-                return resp
+                return result
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -311,34 +340,26 @@ class HttpClientProvider(
         url: String,
         jsonBody: String?,
         authHeader: String?
-    ): HttpResponse {
+    ): ApiHttpResult {
         val host = com.kana.meta.core.util.UriParser.parse(url)?.host.orEmpty()
-        val resp = when (method) {
-            HttpMethod.Post -> client.post(url) {
-                applyCommonHeaders(host, authHeader)
-                if (jsonBody != null) {
-                    contentType(ContentType.Application.Json)
-                    setBody(jsonBody)
-                }
-            }
-            HttpMethod.Delete -> client.post(url) {
-                this.method = HttpMethod.Delete
-                applyCommonHeaders(host, authHeader)
-                if (jsonBody != null) {
-                    contentType(ContentType.Application.Json)
-                    setBody(jsonBody)
-                }
-            }
-            else -> client.post(url) {
-                this.method = method
-                applyCommonHeaders(host, authHeader)
+        val resp: HttpResponse = client.request(url) {
+            this.method = method
+            applyCommonHeaders(host, authHeader)
+            if (!jsonBody.isNullOrEmpty()) {
+                contentType(ContentType.Application.Json)
+                setBody(jsonBody)
             }
         }
         val setCookies = resp.headers.getAll(HttpHeaders.SetCookie).orEmpty()
         if (setCookies.isNotEmpty() && host.isNotBlank()) {
             cookieJar.saveFromResponseHeaders(host, setCookies)
         }
-        return resp
+        val bodyText = runCatching { resp.bodyAsText() }.getOrDefault("")
+        return ApiHttpResult(
+            statusCode = resp.status.value,
+            headers = resp.headers,
+            bodyText = bodyText
+        )
     }
 
     private fun io.ktor.client.request.HttpRequestBuilder.applyCommonHeaders(host: String, authHeader: String?) {
@@ -373,8 +394,8 @@ class HttpClientProvider(
                     jsonBody = payload,
                     authHeader = null
                 )
-                val code = resp.status.value
-                val body = resp.bodyAsText()
+                val code = resp.statusCode
+                val body = resp.bodyText
                 when {
                     code in 200..299 -> {
                         val obj = MetaJson.parseObjectOrNull(body)
