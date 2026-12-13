@@ -1,0 +1,91 @@
+package com.kana.meta.platform
+
+import okio.IOException
+import java.net.ConnectException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.security.MessageDigest
+import java.util.concurrent.locks.ReentrantLock
+import javax.net.ssl.SSLException
+
+actual object PlatformTime {
+    actual fun currentTimeMillis(): Long = System.currentTimeMillis()
+}
+
+actual object PlatformCrypto {
+    actual fun sha256(input: ByteArray): ByteArray {
+        return MessageDigest.getInstance("SHA-256").digest(input)
+    }
+}
+
+actual class PlatformLock actual constructor() {
+    private val delegate = ReentrantLock()
+
+    actual fun lock() {
+        delegate.lock()
+    }
+
+    actual fun unlock() {
+        delegate.unlock()
+    }
+}
+
+actual object PlatformLog {
+    actual fun d(tag: String, message: String) {
+        runCatching { println("D/$tag: $message") }
+    }
+
+    actual fun i(tag: String, message: String) {
+        runCatching { println("I/$tag: $message") }
+    }
+
+    actual fun w(tag: String, message: String, throwable: Throwable?) {
+        runCatching {
+            println("W/$tag: $message")
+            throwable?.let { println(it.stackTraceToString()) }
+        }
+    }
+
+    actual fun e(tag: String, message: String, throwable: Throwable?) {
+        runCatching {
+            println("E/$tag: $message")
+            throwable?.let { println(it.stackTraceToString()) }
+        }
+    }
+}
+
+actual object PlatformCpu {
+    actual val coreCount: Int
+        get() = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+}
+
+actual fun classifyPlatformNetworkError(error: Throwable): NetworkErrorKind {
+    var cur: Throwable? = error
+    var depth = 0
+    while (cur != null && depth < 8) {
+        when (cur) {
+            is UnknownHostException -> return NetworkErrorKind.DNS_FAILURE
+            is SocketTimeoutException -> return NetworkErrorKind.TIMEOUT
+            is SSLException -> return NetworkErrorKind.TLS_ERROR
+            is ConnectException, is SocketException -> return NetworkErrorKind.CONNECTION_RESET
+        }
+        val next = cur.cause
+        if (next === cur) break
+        cur = next
+        depth++
+    }
+    return when {
+        error is IOException || error is java.io.IOException -> NetworkErrorKind.IO_GENERIC
+        else -> {
+            val msg = error.message?.lowercase().orEmpty()
+            when {
+                msg.contains("timed out") || msg.contains("timeout") -> NetworkErrorKind.TIMEOUT
+                msg.contains("unknown host") || msg.contains("unable to resolve host") -> NetworkErrorKind.DNS_FAILURE
+                msg.contains("ssl") || msg.contains("tls") || msg.contains("certificate") -> NetworkErrorKind.TLS_ERROR
+                msg.contains("connection reset") || msg.contains("connection refused") -> NetworkErrorKind.CONNECTION_RESET
+                else -> NetworkErrorKind.OTHER
+            }
+        }
+    }
+}

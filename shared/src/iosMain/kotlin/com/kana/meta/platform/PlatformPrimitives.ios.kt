@@ -1,0 +1,103 @@
+package com.kana.meta.platform
+
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.usePinned
+import okio.IOException
+import platform.CoreCrypto.CC_SHA256
+import platform.CoreCrypto.CC_SHA256_DIGEST_LENGTH
+import platform.Foundation.NSDate
+import platform.Foundation.NSLog
+import platform.Foundation.NSProcessInfo
+import platform.Foundation.NSRecursiveLock
+import platform.Foundation.timeIntervalSince1970
+
+actual object PlatformTime {
+    actual fun currentTimeMillis(): Long {
+        return (NSDate().timeIntervalSince1970 * 1000.0).toLong()
+    }
+}
+
+actual object PlatformCrypto {
+    @OptIn(ExperimentalForeignApi::class)
+    actual fun sha256(input: ByteArray): ByteArray {
+        val digest = UByteArray(CC_SHA256_DIGEST_LENGTH)
+        digest.usePinned { outPin ->
+            if (input.isEmpty()) {
+                CC_SHA256(null, 0u, outPin.addressOf(0))
+            } else {
+                input.usePinned { inPin ->
+                    CC_SHA256(inPin.addressOf(0), input.size.toUInt(), outPin.addressOf(0))
+                }
+            }
+        }
+        return ByteArray(CC_SHA256_DIGEST_LENGTH) { i -> digest[i].toByte() }
+    }
+}
+
+actual class PlatformLock actual constructor() {
+    private val delegate = NSRecursiveLock()
+
+    actual fun lock() {
+        delegate.lock()
+    }
+
+    actual fun unlock() {
+        delegate.unlock()
+    }
+}
+
+actual object PlatformLog {
+    actual fun d(tag: String, message: String) {
+        NSLog("D/%s: %s", tag, message)
+    }
+
+    actual fun i(tag: String, message: String) {
+        NSLog("I/%s: %s", tag, message)
+    }
+
+    actual fun w(tag: String, message: String, throwable: Throwable?) {
+        val suffix = throwable?.message?.let { " ($it)" }.orEmpty()
+        NSLog("W/%s: %s%s", tag, message, suffix)
+    }
+
+    actual fun e(tag: String, message: String, throwable: Throwable?) {
+        val suffix = throwable?.message?.let { " ($it)" }.orEmpty()
+        NSLog("E/%s: %s%s", tag, message, suffix)
+    }
+}
+
+actual object PlatformCpu {
+    actual val coreCount: Int
+        get() = NSProcessInfo.processInfo.processorCount.toInt().coerceAtLeast(1)
+}
+
+actual fun classifyPlatformNetworkError(error: Throwable): NetworkErrorKind {
+    var cur: Throwable? = error
+    var depth = 0
+    while (cur != null && depth < 8) {
+        val msg = cur.message?.lowercase().orEmpty()
+        val cls = cur::class.simpleName?.lowercase().orEmpty()
+        when {
+            msg.contains("nsurlerrordomain") && (msg.contains("-1003") || msg.contains("-1006")) ->
+                return NetworkErrorKind.DNS_FAILURE
+            msg.contains("cannot find host") || msg.contains("hostname could not be found") || msg.contains("dns") ->
+                return NetworkErrorKind.DNS_FAILURE
+            msg.contains("-1001") || msg.contains("timed out") || msg.contains("timeout") || cls.contains("timeout") ->
+                return NetworkErrorKind.TIMEOUT
+            msg.contains("-1200") || msg.contains("-1201") || msg.contains("-1202") || msg.contains("-1206") ||
+                msg.contains("ssl") || msg.contains("tls") || msg.contains("certificate") ->
+                return NetworkErrorKind.TLS_ERROR
+            msg.contains("-1004") || msg.contains("-1005") || msg.contains("-1009") ||
+                msg.contains("connection was lost") || msg.contains("could not connect") ||
+                msg.contains("connection reset") || msg.contains("connection refused") ||
+                msg.contains("offline") ->
+                return NetworkErrorKind.CONNECTION_RESET
+        }
+        val next = cur.cause
+        if (next === cur) break
+        cur = next
+        depth++
+    }
+    return if (error is IOException) NetworkErrorKind.IO_GENERIC else NetworkErrorKind.OTHER
+}

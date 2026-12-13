@@ -1,0 +1,56 @@
+package com.kana.meta.platform
+
+enum class NetworkErrorKind {
+    DNS_FAILURE,
+    TIMEOUT,
+    TLS_ERROR,
+    CONNECTION_RESET,
+    IO_GENERIC,
+    OTHER
+}
+
+expect object PlatformTime {
+    fun currentTimeMillis(): Long
+}
+
+expect object PlatformCrypto {
+    fun sha256(input: ByteArray): ByteArray
+}
+
+expect class PlatformLock() {
+    fun lock()
+    fun unlock()
+}
+
+inline fun <T> PlatformLock.withLock(block: () -> T): T {
+    lock()
+    return try {
+        block()
+    } finally {
+        unlock()
+    }
+}
+
+expect object PlatformLog {
+    fun d(tag: String, message: String)
+    fun i(tag: String, message: String)
+    fun w(tag: String, message: String, throwable: Throwable? = null)
+    fun e(tag: String, message: String, throwable: Throwable? = null)
+}
+
+expect object PlatformCpu {
+    val coreCount: Int
+}
+
+expect fun classifyPlatformNetworkError(error: Throwable): NetworkErrorKind
+
+fun ByteArray.toLowerHexString(): String {
+    val chars = "0123456789abcdef"
+    val sb = StringBuilder(size * 2)
+    for (b in this) {
+        val v = b.toInt() and 0xFF
+        sb.append(chars[v ushr 4])
+        sb.append(chars[v and 0x0F])
+    }
+    return sb.toString()
+}
