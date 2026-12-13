@@ -462,5 +462,13 @@
     <string name="no_recent_favorites">No recent favorites</string>
     <string name="no_recent_comments">No recent comments</string>
     <string name="unable_to_load_profile">Unable to load profile</string>
+    <string name="onboarding_theme_title">Appearance &amp; Theme</string>
+    <string name="onboarding_theme_subtitle">Pick Light, Dark, or True OLED Black. Changes preview immediately and can be switched anytime.</string>
+    <string name="onboarding_theme_light">Light</string>
+    <string name="onboarding_theme_light_desc">Crisp daylight canvas with soft Fluent surfaces</string>
+    <string name="onboarding_theme_dark">Dark</string>
+    <string name="onboarding_theme_dark_desc">Balanced charcoal surfaces for low-glare reading</string>
+    <string name="onboarding_theme_amoled">AMOLED</string>
+    <string name="onboarding_theme_amoled_desc">True #000000 black canvas tailored for OLED displays</string>
 
 </resources>

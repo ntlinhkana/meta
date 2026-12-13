@@ -47,7 +47,7 @@ function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSha256(
 var
   Ctx: TSha256Context;
   Digest: TSha256Digest;
-  Chunk: array[0..4095] of Byte;
+  Chunk: array[0..16383] of Byte;
   TotalLen, Offset, ChunkLen: jsize;
   OutArr: jbyteArray;
 begin

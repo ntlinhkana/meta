@@ -28,6 +28,7 @@ object OtaUpdatePolicy {
     const val DEFAULT_MANIFEST_URL: String =
         "https://raw.githubusercontent.com/ntlinhkana/meta/main/update.json"
     const val VERSION_CODE_BASE: Int = 100_000
+    private val APK_BUILD_REGEX = Regex("_(\\d+)\\.apk$")
 
     fun extractBuildNumber(versionCode: Int): Int {
         return if (versionCode >= VERSION_CODE_BASE) {
@@ -58,7 +59,7 @@ object OtaUpdatePolicy {
     }
 
     fun isStaleCachedApk(fileName: String, currentVersionCode: Int): Boolean {
-        val parsed = Regex("_(\\d+)\\.apk$").find(fileName)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val parsed = APK_BUILD_REGEX.find(fileName)?.groupValues?.getOrNull(1)?.toIntOrNull()
             ?: return false
         val fileVersionCode = versionCodeForBuild(parsed)
         return fileVersionCode <= currentVersionCode
@@ -103,8 +104,8 @@ object OtaUpdatePolicy {
     }
 
     fun isSha256Valid(expectedHex: String, actualHex: String): Boolean {
-        val expected = expectedHex.trim().lowercase()
+        val expected = expectedHex.trim()
         if (expected.isEmpty()) return true
-        return expected == actualHex.trim().lowercase()
+        return expected.equals(actualHex.trim(), ignoreCase = true)
     }
 }

@@ -117,6 +117,12 @@ fun UserProfileScreen(
             }
             profile != null -> {
                 val p = profile!!
+                val distinctRecentFavorites = remember(p.recentFavorites) {
+                    p.recentFavorites.distinctBy { it.id }
+                }
+                val distinctRecentComments = remember(p.recentComments) {
+                    p.recentComments.distinctBy { it.commentId }
+                }
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(14.dp),
@@ -234,7 +240,7 @@ fun UserProfileScreen(
                         }
                     }
 
-                    if (p.recentFavorites.isNotEmpty()) {
+                    if (distinctRecentFavorites.isNotEmpty()) {
                         item(key = "recent_favs") {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
@@ -243,7 +249,7 @@ fun UserProfileScreen(
                                     color = fluent.textPrimary
                                 )
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    items(p.recentFavorites.distinctBy { it.id }, key = { it.id }, contentType = { "recent_fav" }) { fav ->
+                                    items(distinctRecentFavorites, key = { it.id }, contentType = { "recent_fav" }) { fav ->
                                         val favReq = remember(context, fav.thumbnailUrl) {
                                             ImageRequest.Builder(context)
                                                 .data(fav.thumbnailUrl)
@@ -289,7 +295,7 @@ fun UserProfileScreen(
                         }
                     }
 
-                    if (p.recentComments.isNotEmpty()) {
+                    if (distinctRecentComments.isNotEmpty()) {
                         item(key = "recent_comments_title") {
                             Text(
                                 text = "Recent Comments",
@@ -297,7 +303,7 @@ fun UserProfileScreen(
                                 color = fluent.textPrimary
                             )
                         }
-                        items(p.recentComments.distinctBy { it.commentId }, key = { it.commentId }, contentType = { "recent_comment" }) { rc ->
+                        items(distinctRecentComments, key = { it.commentId }, contentType = { "recent_comment" }) { rc ->
                             FluentCard(onClick = { onOpenGalleryById(rc.galleryId) }) {
                                 Text(
                                     text = rc.galleryTitle,

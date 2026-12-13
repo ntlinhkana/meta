@@ -56,6 +56,7 @@ function MetaFormatUnsignedInt64(Value: QWord; Buf: PByte): LongInt;
 var
   Temp: array[0..23] of Byte;
   Count, I: LongInt;
+  Q: QWord;
 begin
   if Value = 0 then
   begin
@@ -65,8 +66,9 @@ begin
   Count := 0;
   while Value > 0 do
   begin
-    Temp[Count] := Byte(Ord('0') + (Value mod 10));
-    Value := Value div 10;
+    Q := Value div 10;
+    Temp[Count] := Byte(Ord('0') + (Value - Q * 10));
+    Value := Q;
     Inc(Count);
   end;
   for I := 0 to Count - 1 do

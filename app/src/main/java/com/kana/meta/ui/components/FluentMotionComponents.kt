@@ -50,8 +50,10 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,10 +61,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -80,7 +84,7 @@ val LocalSharedTransitionScope = compositionLocalOf<SharedTransitionScope?> { nu
 
 val LocalAnimatedVisibilityScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
 
-val LocalSharedCoverGalleryId = compositionLocalOf<Int> { -1 }
+val LocalSharedCoverGalleryId = compositionLocalOf<Int> { 0 }
 
 enum class FluentEmptyKind {
     HOME_OFFLINE,
@@ -100,6 +104,10 @@ fun Modifier.metaSharedGalleryCover(
     enabled: Boolean = true
 ): Modifier = composed {
     if (!enabled || galleryId <= 0 || !LocalTabActive.current) {
+        return@composed this
+    }
+    val activeSharedId = LocalSharedCoverGalleryId.current
+    if (activeSharedId != 0 && activeSharedId != galleryId) {
         return@composed this
     }
     val sharedScope = LocalSharedTransitionScope.current ?: return@composed this
@@ -314,16 +322,13 @@ fun RandomWaveOverlay(
 }
 
 @Composable
-private fun rememberFluentShimmerBrush(): Brush {
-    val fluent = LocalFluentColors.current
+private fun rememberFluentShimmerShiftState(): State<Float> {
     val active = LocalTabActive.current
-    val base = fluent.sunken
-    val highlight = fluent.accent.copy(alpha = if (fluent.isDark) 0.14f else 0.10f)
     if (!active) {
-        return Brush.linearGradient(colors = listOf(base, base))
+        return remember { mutableFloatStateOf(Float.NaN) }
     }
     val transition = rememberInfiniteTransition(label = "fluentShimmer")
-    val shift by transition.animateFloat(
+    return transition.animateFloat(
         initialValue = -320f,
         targetValue = 980f,
         animationSpec = infiniteRepeatable(
@@ -332,11 +337,33 @@ private fun rememberFluentShimmerBrush(): Brush {
         ),
         label = "shimmerShift"
     )
-    return Brush.linearGradient(
-        colors = listOf(base, highlight, base),
-        start = Offset(shift, shift * 0.45f),
-        end = Offset(shift + 340f, shift * 0.45f + 260f)
+}
+
+private fun Modifier.fluentShimmerBackground(
+    shiftState: State<Float>,
+    baseColor: Color,
+    highlightColor: Color
+): Modifier = drawWithCache {
+    val brush = Brush.linearGradient(
+        colors = listOf(baseColor, highlightColor, baseColor),
+        start = Offset.Zero,
+        end = Offset(340f, 260f)
     )
+    onDrawBehind {
+        val shift = shiftState.value
+        if (shift.isNaN()) {
+            drawRect(color = baseColor)
+        } else {
+            drawRect(color = baseColor)
+            translate(left = shift, top = shift * 0.45f) {
+                drawRect(
+                    brush = brush,
+                    topLeft = Offset(-shift, -shift * 0.45f),
+                    size = size
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -347,7 +374,9 @@ fun FluentGalleryGridShimmer(
     contentPadding: PaddingValues = PaddingValues(12.dp)
 ) {
     val fluent = LocalFluentColors.current
-    val shimmerBrush = rememberFluentShimmerBrush()
+    val shimmerShift = rememberFluentShimmerShiftState()
+    val shimmerBase = fluent.sunken
+    val shimmerHighlight = fluent.accent.copy(alpha = if (fluent.isDark) 0.14f else 0.10f)
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns.coerceIn(1, 6)),
         userScrollEnabled = false,
@@ -368,7 +397,7 @@ fun FluentGalleryGridShimmer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(100f / 140f)
-                        .background(shimmerBrush)
+                        .fluentShimmerBackground(shimmerShift, shimmerBase, shimmerHighlight)
                 )
                 Column(
                     modifier = Modifier
@@ -381,21 +410,21 @@ fun FluentGalleryGridShimmer(
                             .fillMaxWidth(0.55f)
                             .height(10.dp)
                             .clip(SkeletonBarShape)
-                            .background(shimmerBrush)
+                            .fluentShimmerBackground(shimmerShift, shimmerBase, shimmerHighlight)
                     )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.92f)
                             .height(13.dp)
                             .clip(SkeletonBarShape)
-                            .background(shimmerBrush)
+                            .fluentShimmerBackground(shimmerShift, shimmerBase, shimmerHighlight)
                     )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.68f)
                             .height(12.dp)
                             .clip(SkeletonBarShape)
-                            .background(shimmerBrush)
+                            .fluentShimmerBackground(shimmerShift, shimmerBase, shimmerHighlight)
                     )
                 }
             }
@@ -406,7 +435,9 @@ fun FluentGalleryGridShimmer(
 @Composable
 fun FluentDetailSkeleton(modifier: Modifier = Modifier) {
     val fluent = LocalFluentColors.current
-    val shimmerBrush = rememberFluentShimmerBrush()
+    val shimmerShift = rememberFluentShimmerShiftState()
+    val shimmerBase = fluent.sunken
+    val shimmerHighlight = fluent.accent.copy(alpha = if (fluent.isDark) 0.14f else 0.10f)
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -427,7 +458,7 @@ fun FluentDetailSkeleton(modifier: Modifier = Modifier) {
                     .width(122.dp)
                     .aspectRatio(100f / 140f)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(shimmerBrush)
+                    .fluentShimmerBackground(shimmerShift, shimmerBase, shimmerHighlight)
             )
             Column(
                 modifier = Modifier.weight(1f),
@@ -438,28 +469,28 @@ fun FluentDetailSkeleton(modifier: Modifier = Modifier) {
                         .fillMaxWidth()
                         .height(18.dp)
                         .clip(SkeletonBarShape)
-                        .background(shimmerBrush)
+                        .fluentShimmerBackground(shimmerShift, shimmerBase, shimmerHighlight)
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(0.75f)
                         .height(16.dp)
                         .clip(SkeletonBarShape)
-                        .background(shimmerBrush)
+                        .fluentShimmerBackground(shimmerShift, shimmerBase, shimmerHighlight)
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(0.45f)
                         .height(14.dp)
                         .clip(SkeletonBarShape)
-                        .background(shimmerBrush)
+                        .fluentShimmerBackground(shimmerShift, shimmerBase, shimmerHighlight)
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(0.60f)
                         .height(22.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(shimmerBrush)
+                        .fluentShimmerBackground(shimmerShift, shimmerBase, shimmerHighlight)
                 )
             }
         }
@@ -469,7 +500,7 @@ fun FluentDetailSkeleton(modifier: Modifier = Modifier) {
                 .fillMaxWidth()
                 .height(50.dp)
                 .clip(SkeletonCardShape)
-                .background(shimmerBrush)
+                .fluentShimmerBackground(shimmerShift, shimmerBase, shimmerHighlight)
         )
 
         Row(
@@ -503,7 +534,7 @@ fun FluentDetailSkeleton(modifier: Modifier = Modifier) {
                         .fillMaxWidth(0.30f)
                         .height(12.dp)
                         .clip(SkeletonBarShape)
-                        .background(shimmerBrush)
+                        .fluentShimmerBackground(shimmerShift, shimmerBase, shimmerHighlight)
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     repeat(3) {
@@ -512,7 +543,7 @@ fun FluentDetailSkeleton(modifier: Modifier = Modifier) {
                                 .width(78.dp)
                                 .height(26.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(shimmerBrush)
+                                .fluentShimmerBackground(shimmerShift, shimmerBase, shimmerHighlight)
                         )
                     }
                 }
@@ -527,7 +558,9 @@ fun FluentListRowShimmer(
     rowCount: Int = 6
 ) {
     val fluent = LocalFluentColors.current
-    val shimmerBrush = rememberFluentShimmerBrush()
+    val shimmerShift = rememberFluentShimmerShiftState()
+    val shimmerBase = fluent.sunken
+    val shimmerHighlight = fluent.accent.copy(alpha = if (fluent.isDark) 0.14f else 0.10f)
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -549,7 +582,7 @@ fun FluentListRowShimmer(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(CircleShape)
-                        .background(shimmerBrush)
+                        .fluentShimmerBackground(shimmerShift, shimmerBase, shimmerHighlight)
                 )
                 Column(
                     modifier = Modifier.weight(1f),
@@ -560,14 +593,14 @@ fun FluentListRowShimmer(
                             .fillMaxWidth(0.45f)
                             .height(13.dp)
                             .clip(SkeletonBarShape)
-                            .background(shimmerBrush)
+                            .fluentShimmerBackground(shimmerShift, shimmerBase, shimmerHighlight)
                     )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.90f)
                             .height(11.dp)
                             .clip(SkeletonBarShape)
-                            .background(shimmerBrush)
+                            .fluentShimmerBackground(shimmerShift, shimmerBase, shimmerHighlight)
                     )
                 }
             }
@@ -582,7 +615,7 @@ fun BespokeEmptyEmblem(
 ) {
     val fluent = LocalFluentColors.current
     val active = LocalTabActive.current
-    val pulse = if (active) {
+    val pulseState: State<Float> = if (active) {
         val inf = rememberInfiniteTransition(label = "emptyEmblem_${kind.name}")
         inf.animateFloat(
             initialValue = 0f,
@@ -592,9 +625,9 @@ fun BespokeEmptyEmblem(
                 repeatMode = RepeatMode.Reverse
             ),
             label = "emptyPulse"
-        ).value
+        )
     } else {
-        0.5f
+        remember { mutableFloatStateOf(0.5f) }
     }
 
     val icon = when (kind) {
@@ -613,34 +646,44 @@ fun BespokeEmptyEmblem(
         modifier = modifier.size(116.dp),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val cx = size.width / 2f
-            val cy = size.height / 2f
-            val outerR = size.minDimension * (0.42f + 0.04f * pulse)
-            val midR = size.minDimension * 0.31f
-            drawCircle(
-                color = tint.copy(alpha = 0.08f + 0.05f * pulse),
-                radius = outerR,
-                center = Offset(cx, cy)
-            )
-            drawCircle(
-                color = tint.copy(alpha = 0.22f),
-                radius = outerR,
-                center = Offset(cx, cy),
-                style = Stroke(width = 1.25.dp.toPx())
-            )
-            drawCircle(
-                color = fluent.surfaceElevated,
-                radius = midR,
-                center = Offset(cx, cy)
-            )
-            drawCircle(
-                color = fluent.borderStrong,
-                radius = midR,
-                center = Offset(cx, cy),
-                style = Stroke(width = 1.dp.toPx())
-            )
-        }
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val minDim = size.minDimension
+                    val midR = minDim * 0.31f
+                    val outerStroke = Stroke(width = 1.25.dp.toPx())
+                    val midStroke = Stroke(width = 1.dp.toPx())
+                    val outerBorderColor = tint.copy(alpha = 0.22f)
+                    onDrawBehind {
+                        val pulse = pulseState.value
+                        val outerR = minDim * (0.42f + 0.04f * pulse)
+                        drawCircle(
+                            color = tint.copy(alpha = 0.08f + 0.05f * pulse),
+                            radius = outerR,
+                            center = center
+                        )
+                        drawCircle(
+                            color = outerBorderColor,
+                            radius = outerR,
+                            center = center,
+                            style = outerStroke
+                        )
+                        drawCircle(
+                            color = fluent.surfaceElevated,
+                            radius = midR,
+                            center = center
+                        )
+                        drawCircle(
+                            color = fluent.borderStrong,
+                            radius = midR,
+                            center = center,
+                            style = midStroke
+                        )
+                    }
+                }
+        )
         Icon(
             imageVector = icon,
             contentDescription = null,

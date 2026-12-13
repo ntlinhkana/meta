@@ -17,6 +17,7 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -186,27 +187,14 @@ class GalleryDetailViewModel(
             }
 
             resolved.onSuccess { loaded ->
-                val isFav = container.database.isFavorite(loaded.id) || loaded.onlineFavorite
-                val resume = container.database.getResumePage(loaded.id)
-                val status = container.database.getStatusForGallery(loaded.id)
-                val statuses = container.database.getAllStatuses()
-                val pendingDl = container.database.isPendingDownload(loaded.id)
+                val badges = container.database.loadGalleryBadges(loaded.id)
+                val isFav = badges.isFavorite || loaded.onlineFavorite
+                val resume = badges.resumePage
+                val status = badges.currentStatus
+                val statuses = badges.allStatuses
+                val pendingDl = badges.isPendingDownload
                 val diskCount = resolveDiskPageCount(loaded)
 
-                if (!loaded.isLocal) {
-                    withContext(Dispatchers.IO) {
-                        container.apiCache.putDetail(loaded)
-                        if (loaded.related.isNotEmpty()) {
-                            container.apiCache.putRelated(loaded.id, loaded.related)
-                        }
-                    }
-                }
-                container.database.upsertGallery(loaded)
-                if (isRandomSession) {
-                    container.randomHistoryStore.record(loaded, titleType)
-                } else {
-                    recordReadingHistoryIfEligible(loaded, alreadyUpserted = true)
-                }
                 container.galleryDetailCache.put(
                     CachedGallerySnapshot(
                         detail = loaded,
@@ -239,6 +227,7 @@ class GalleryDetailViewModel(
 
                 container.chapterPreloadManager.startFromDetail(loaded, resume.coerceAtLeast(1))
                 fetchBackgroundMeta(loaded)
+                persistLoadedGalleryAsync(loaded, titleType)
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
@@ -257,11 +246,12 @@ class GalleryDetailViewModel(
 
     private fun refreshBadgesSilently(loaded: GalleryDetail) {
         viewModelScope.launch {
-            val isFav = container.database.isFavorite(loaded.id) || loaded.onlineFavorite
-            val resume = container.database.getResumePage(loaded.id)
-            val status = container.database.getStatusForGallery(loaded.id)
-            val statuses = container.database.getAllStatuses()
-            val pendingDl = container.database.isPendingDownload(loaded.id)
+            val badges = container.database.loadGalleryBadges(loaded.id)
+            val isFav = badges.isFavorite || loaded.onlineFavorite
+            val resume = badges.resumePage
+            val status = badges.currentStatus
+            val statuses = badges.allStatuses
+            val pendingDl = badges.isPendingDownload
             val diskCount = resolveDiskPageCount(loaded)
 
             container.galleryDetailCache.updateBadges(
@@ -378,18 +368,11 @@ class GalleryDetailViewModel(
                 } else {
                     val next = container.randomGalleryPool.nextRandomGallery()
                     val titleType = container.settingsStore.current.titleType
-                    withContext(Dispatchers.IO) {
-                        container.apiCache.putDetail(next)
-                        if (next.related.isNotEmpty()) {
-                            container.apiCache.putRelated(next.id, next.related)
-                        }
-                    }
-                    container.database.upsertGallery(next)
-                    container.randomHistoryStore.record(next, titleType)
-                    val isFav = container.database.isFavorite(next.id) || next.onlineFavorite
-                    val resume = container.database.getResumePage(next.id)
-                    val status = container.database.getStatusForGallery(next.id)
-                    val pendingDl = container.database.isPendingDownload(next.id)
+                    val badges = container.database.loadGalleryBadges(next.id)
+                    val isFav = badges.isFavorite || next.onlineFavorite
+                    val resume = badges.resumePage
+                    val status = badges.currentStatus
+                    val pendingDl = badges.isPendingDownload
                     val diskCount = resolveDiskPageCount(next)
 
                     container.galleryDetailCache.put(
@@ -416,6 +399,7 @@ class GalleryDetailViewModel(
                             resumePage = resume,
                             commentCount = -1,
                             currentStatus = status,
+                            allStatuses = badges.allStatuses.toImmutableList(),
                             hasPendingDbDownload = pendingDl,
                             onDiskPageCount = diskCount
                         )
@@ -423,6 +407,7 @@ class GalleryDetailViewModel(
                     container.chapterPreloadManager.startFromDetail(next, resume.coerceAtLeast(1))
                     fetchBackgroundMeta(next)
                     onScrolledTop()
+                    persistLoadedGalleryAsync(next, titleType)
                 }
             } catch (e: Exception) {
                 onToast(e.message ?: "Unable to fetch random gallery")
@@ -432,9 +417,45 @@ class GalleryDetailViewModel(
         }
     }
 
-    private fun recordReadingHistoryIfEligible(
+    private fun persistLoadedGalleryAsync(
         loaded: GalleryDetail,
-        alreadyUpserted: Boolean = false
+        titleType: com.kana.meta.core.model.TitleType
+    ) {
+        val recordReadingHistory = !isRandomSession && HistoryPruningPolicy.shouldRecordDetailOpen(
+            galleryId = loaded.id,
+            isRandomSession = false,
+            lastRecordedGalleryId = lastRecordedHistoryId
+        )
+        if (recordReadingHistory) {
+            lastRecordedHistoryId = loaded.id
+        }
+        val settings = container.settingsStore.current
+        viewModelScope.launch(Dispatchers.IO + NonCancellable) {
+            runCatching {
+                if (!loaded.isLocal) {
+                    container.apiCache.putDetail(loaded)
+                    if (loaded.related.isNotEmpty()) {
+                        container.apiCache.putRelated(loaded.id, loaded.related)
+                    }
+                }
+                if (isRandomSession) {
+                    container.randomHistoryStore.record(loaded, titleType)
+                    container.database.upsertGallery(loaded)
+                } else if (recordReadingHistory) {
+                    container.database.upsertGalleryAndAddHistory(
+                        detail = loaded,
+                        summary = loaded.toSummary(settings.titleType),
+                        configuredCap = settings.effectiveHistoryCap
+                    )
+                } else {
+                    container.database.upsertGallery(loaded)
+                }
+            }
+        }
+    }
+
+    private fun recordReadingHistoryIfEligible(
+        loaded: GalleryDetail
     ) {
         if (!HistoryPruningPolicy.shouldRecordDetailOpen(
                 galleryId = loaded.id,
@@ -446,12 +467,10 @@ class GalleryDetailViewModel(
         }
         lastRecordedHistoryId = loaded.id
         val settings = container.settingsStore.current
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO + NonCancellable) {
             runCatching {
-                if (!alreadyUpserted) {
-                    container.database.upsertGallery(loaded)
-                }
-                container.database.addHistory(
+                container.database.upsertGalleryAndAddHistory(
+                    detail = loaded,
                     summary = loaded.toSummary(settings.titleType),
                     configuredCap = settings.effectiveHistoryCap
                 )

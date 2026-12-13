@@ -59,6 +59,12 @@ data class AccountIdentity(
     val avatarUrl: String?
 )
 
+data class FavoriteWriteResult(
+    val statusCode: Int,
+    val ok: Boolean,
+    val retryAfterSeconds: Int? = null
+)
+
 class NhentaiApi(
     private val client: OkHttpClient,
     private val tagResolver: (suspend (Collection<Int>) -> Map<Int, Tag>)? = null,
@@ -107,100 +113,110 @@ class NhentaiApi(
         return fetchGalleryList(urlBuilder.build().toString(), page, titleType)
     }
 
-    suspend fun fetchGalleryDetail(id: Int, includeRelatedAndFav: Boolean = true): GalleryDetail {
-        val urlBuilder = "${UrlUtils.apiBaseUrl()}galleries/$id".toHttpUrl().newBuilder()
-        if (includeRelatedAndFav) {
-            urlBuilder.addQueryParameter("include", "related,favorite")
+    suspend fun fetchGalleryDetail(id: Int, includeRelatedAndFav: Boolean = true): GalleryDetail =
+        withContext(Dispatchers.IO) {
+            val urlBuilder = "${UrlUtils.apiBaseUrl()}galleries/$id".toHttpUrl().newBuilder()
+            if (includeRelatedAndFav) {
+                urlBuilder.addQueryParameter("include", "related,favorite")
+            }
+            val body = executeStringGet(urlBuilder.build().toString())
+            val obj = JSONObject(body)
+            if (obj.has("error")) throw IOException(obj.optString("error", "Gallery not found"))
+            val relatedArr = obj.optJSONArray("related")
+            val shouldHydrateRelated = relatedArr != null && relatedArr.length() > 0 && tagResolver != null
+            val detail = parseGalleryDetail(obj, parseRelated = !shouldHydrateRelated)
+            if (!shouldHydrateRelated) {
+                return@withContext detail
+            }
+            val hydratedRelated = hydrateSummaryArray(relatedArr!!, TitleType.PRETTY)
+            detail.copy(related = hydratedRelated)
         }
-        val body = executeStringGet(urlBuilder.build().toString())
-        val obj = JSONObject(body)
-        if (obj.has("error")) throw IOException(obj.optString("error", "Gallery not found"))
-        val detail = parseGalleryDetail(obj)
-        val relatedArr = obj.optJSONArray("related")
-        if (relatedArr == null || relatedArr.length() == 0 || tagResolver == null) {
-            return detail
-        }
-        val hydratedRelated = hydrateSummaryArray(relatedArr, TitleType.PRETTY)
-        return detail.copy(related = hydratedRelated)
-    }
 
-    suspend fun fetchRandomGallery(): GalleryDetail {
+    suspend fun fetchRandomGallery(): GalleryDetail = withContext(Dispatchers.IO) {
         val randomBody = executeStringGet("${UrlUtils.apiBaseUrl()}galleries/random")
         val id = JSONObject(randomBody).optInt("id", -1)
         if (id <= 0) throw IOException("Random endpoint returned invalid ID")
-        return fetchGalleryDetail(id, includeRelatedAndFav = true)
+        fetchGalleryDetail(id, includeRelatedAndFav = true)
     }
+
+    suspend fun setOnlineFavoriteDetailed(galleryId: Int, favorite: Boolean): FavoriteWriteResult =
+        withContext(Dispatchers.IO) {
+            val url = "${UrlUtils.apiBaseUrl()}galleries/$galleryId/favorite"
+            val req = Request.Builder().url(url).apply {
+                if (favorite) post("".toRequestBody(null)) else delete()
+            }.build()
+            executeCall(req).use { resp ->
+                val code = resp.code
+                val retryAfter = parseRetryAfterSeconds(resp.header("Retry-After"))
+                val body = resp.body.string()
+                val ok = if (resp.isSuccessful && body.isNotBlank()) {
+                    runCatching { JSONObject(body).optBoolean("favorited", favorite) == favorite }.getOrDefault(true)
+                } else {
+                    false
+                }
+                FavoriteWriteResult(statusCode = code, ok = ok, retryAfterSeconds = retryAfter)
+            }
+        }
 
     suspend fun setOnlineFavorite(galleryId: Int, favorite: Boolean): Pair<Int, Boolean> {
-        val url = "${UrlUtils.apiBaseUrl()}galleries/$galleryId/favorite"
-        val req = Request.Builder().url(url).apply {
-            if (favorite) post("".toRequestBody(null)) else delete()
-        }.build()
-        return executeCall(req).use { resp ->
-            val code = resp.code
-            val body = resp.body?.string().orEmpty()
-            val ok = if (resp.isSuccessful && body.isNotBlank()) {
-                runCatching { JSONObject(body).optBoolean("favorited", favorite) == favorite }.getOrDefault(true)
-            } else {
-                false
-            }
-            code to ok
-        }
+        val res = setOnlineFavoriteDetailed(galleryId, favorite)
+        return res.statusCode to res.ok
     }
 
-    suspend fun fetchRemoteFavoritesPage(page: Int): Triple<Int, Int, List<JSONObject>> {
-        val url = "${UrlUtils.apiBaseUrl()}favorites".toHttpUrl().newBuilder()
-            .addQueryParameter("page", page.coerceAtLeast(1).toString())
-            .build()
-        val req = Request.Builder().url(url).get().build()
-        return executeCall(req).use { resp ->
-            val body = resp.body.string()
-            if (!resp.isSuccessful) {
-                throw buildApiException(resp, body)
+    suspend fun fetchRemoteFavoritesPage(page: Int): Triple<Int, Int, List<JSONObject>> =
+        withContext(Dispatchers.IO) {
+            val url = "${UrlUtils.apiBaseUrl()}favorites".toHttpUrl().newBuilder()
+                .addQueryParameter("page", page.coerceAtLeast(1).toString())
+                .build()
+            val req = Request.Builder().url(url).get().build()
+            executeCall(req).use { resp ->
+                val body = resp.body.string()
+                if (!resp.isSuccessful) {
+                    throw buildApiException(resp, body)
+                }
+                val root = JSONObject(body)
+                val resultArr = root.optJSONArray("result") ?: JSONArray()
+                val items = ArrayList<JSONObject>(resultArr.length())
+                for (i in 0 until resultArr.length()) {
+                    resultArr.optJSONObject(i)?.let(items::add)
+                }
+                val numPages = UrlUtils.computePageCount(
+                    numPages = root.optInt("num_pages", 0),
+                    total = root.optInt("total", 0),
+                    perPage = root.optInt("per_page", 25),
+                    currentPage = page
+                )
+                Triple(resp.code, numPages, items)
             }
-            val root = JSONObject(body)
-            val resultArr = root.optJSONArray("result") ?: JSONArray()
-            val items = ArrayList<JSONObject>(resultArr.length())
-            for (i in 0 until resultArr.length()) {
-                resultArr.optJSONObject(i)?.let(items::add)
-            }
-            val numPages = UrlUtils.computePageCount(
-                numPages = root.optInt("num_pages", 0),
-                total = root.optInt("total", 0),
-                perPage = root.optInt("per_page", 25),
-                currentPage = page
-            )
-            Triple(resp.code, numPages, items)
         }
-    }
 
-    suspend fun validateApiKey(candidateKey: String): Boolean {
+    suspend fun validateApiKey(candidateKey: String): Boolean = withContext(Dispatchers.IO) {
         val url = "${UrlUtils.apiBaseUrl()}user"
         val req = Request.Builder()
             .url(url)
             .header("Authorization", "Key ${candidateKey.trim()}")
             .get()
             .build()
-        return executeCall(req).use { it.isSuccessful }
+        executeCall(req).use { it.isSuccessful }
     }
 
-    suspend fun fetchCaptchaInfo(): CaptchaInfo {
+    suspend fun fetchCaptchaInfo(): CaptchaInfo = withContext(Dispatchers.IO) {
         val body = executeStringGet("${UrlUtils.apiBaseUrl()}captcha")
         val obj = JSONObject(body)
-        return CaptchaInfo(
+        CaptchaInfo(
             provider = obj.optString("provider").trim(),
             siteKey = obj.optString("site_key").trim()
         )
     }
 
-    suspend fun fetchPowChallenge(action: String? = null): PowChallenge {
+    suspend fun fetchPowChallenge(action: String? = null): PowChallenge = withContext(Dispatchers.IO) {
         val urlBuilder = "${UrlUtils.apiBaseUrl()}pow".toHttpUrl().newBuilder()
         if (!action.isNullOrBlank()) {
             urlBuilder.addQueryParameter("action", action)
         }
         val body = executeStringGet(urlBuilder.build().toString())
         val obj = JSONObject(body)
-        return PowChallenge(
+        PowChallenge(
             challenge = obj.optString("challenge").trim(),
             difficulty = obj.optInt("difficulty", 0)
         )
@@ -212,7 +228,7 @@ class NhentaiApi(
         powChallenge: String,
         powNonce: String,
         captchaResponse: String
-    ): AuthSessionPayload {
+    ): AuthSessionPayload = withContext(Dispatchers.IO) {
         val payload = JSONObject().apply {
             put("username", username.trim())
             put("password", password)
@@ -221,7 +237,7 @@ class NhentaiApi(
             put("captcha_response", captchaResponse)
         }
         val body = executeJsonPost("${UrlUtils.apiBaseUrl()}auth/login", payload, useAuthClient = true)
-        return parseAuthSessionPayload(JSONObject(body))
+        parseAuthSessionPayload(JSONObject(body))
             ?: throw MetaApiException(MetaApiError.ServerError(200, "Invalid login response from server"))
     }
 
@@ -232,7 +248,7 @@ class NhentaiApi(
         powChallenge: String,
         powNonce: String,
         captchaResponse: String
-    ): AuthSessionPayload {
+    ): AuthSessionPayload = withContext(Dispatchers.IO) {
         val payload = JSONObject().apply {
             put("username", username.trim())
             put("email", email.trim())
@@ -242,33 +258,33 @@ class NhentaiApi(
             put("captcha_response", captchaResponse)
         }
         val body = executeJsonPost("${UrlUtils.apiBaseUrl()}auth/register", payload, useAuthClient = true)
-        return parseAuthSessionPayload(JSONObject(body))
+        parseAuthSessionPayload(JSONObject(body))
             ?: throw MetaApiException(MetaApiError.ServerError(200, "Invalid registration response from server"))
     }
 
-    suspend fun refreshSession(refreshToken: String): AuthSessionPayload {
+    suspend fun refreshSession(refreshToken: String): AuthSessionPayload = withContext(Dispatchers.IO) {
         val payload = JSONObject().put("refresh_token", refreshToken.trim())
         val body = executeJsonPost("${UrlUtils.apiBaseUrl()}auth/refresh", payload, useAuthClient = true)
-        return parseAuthSessionPayload(JSONObject(body))
+        parseAuthSessionPayload(JSONObject(body))
             ?: throw MetaApiException(MetaApiError.ServerError(200, "Invalid refresh response from server"))
     }
 
-    suspend fun logoutSession(accessToken: String, refreshToken: String): Boolean {
+    suspend fun logoutSession(accessToken: String, refreshToken: String): Boolean = withContext(Dispatchers.IO) {
         val payload = JSONObject().put("refresh_token", refreshToken.trim())
         val req = Request.Builder()
             .url("${UrlUtils.apiBaseUrl()}auth/logout")
             .header("Authorization", "User ${accessToken.trim()}")
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
-        return executeCall(req, targetClient = authClient).use { it.isSuccessful }
+        executeCall(req, targetClient = authClient).use { it.isSuccessful }
     }
 
-    suspend fun fetchCurrentUser(): AuthUserInfo {
+    suspend fun fetchCurrentUser(): AuthUserInfo = withContext(Dispatchers.IO) {
         val body = executeStringGet("${UrlUtils.apiBaseUrl()}user")
-        return parseAuthUserInfo(JSONObject(body))
+        parseAuthUserInfo(JSONObject(body))
     }
 
-    suspend fun fetchActiveSessions(): List<ActiveSessionItem> {
+    suspend fun fetchActiveSessions(): List<ActiveSessionItem> = withContext(Dispatchers.IO) {
         val body = executeStringGet("${UrlUtils.apiBaseUrl()}auth/sessions")
         val arr = JSONArray(body)
         val out = ArrayList<ActiveSessionItem>(arr.length())
@@ -287,15 +303,15 @@ class NhentaiApi(
                 )
             )
         }
-        return out
+        out
     }
 
-    suspend fun revokeSession(sessionId: String): Boolean {
+    suspend fun revokeSession(sessionId: String): Boolean = withContext(Dispatchers.IO) {
         val req = Request.Builder()
             .url("${UrlUtils.apiBaseUrl()}auth/sessions/${sessionId.trim()}")
             .delete()
             .build()
-        return executeCall(req).use { resp ->
+        executeCall(req).use { resp ->
             val body = resp.body.string()
             if (!resp.isSuccessful) {
                 throw buildApiException(resp, body)
@@ -310,7 +326,7 @@ class NhentaiApi(
         powChallenge: String,
         powNonce: String,
         captchaResponse: String?
-    ): CommentItem {
+    ): CommentItem = withContext(Dispatchers.IO) {
         val payload = JSONObject().apply {
             put("body", commentBody.trim())
             put("pow_challenge", powChallenge)
@@ -326,7 +342,7 @@ class NhentaiApi(
         val poster = obj.optJSONObject("poster")
         val rawPostDate = obj.optLong("post_date", 0L)
         val postMillis = if (rawPostDate in 1L..9_999_999_999L) rawPostDate * 1000L else rawPostDate
-        return CommentItem(
+        CommentItem(
             id = obj.optInt("id", 0),
             galleryId = obj.optInt("gallery_id", galleryId),
             posterId = poster?.optInt("id", -1) ?: -1,
@@ -340,7 +356,7 @@ class NhentaiApi(
         )
     }
 
-    suspend fun fetchComments(galleryId: Int, page: Int = 1): CommentsPage {
+    suspend fun fetchComments(galleryId: Int, page: Int = 1): CommentsPage = withContext(Dispatchers.IO) {
         val url = "${UrlUtils.apiBaseUrl()}galleries/$galleryId/comments".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.coerceAtLeast(1).toString())
             .addQueryParameter("per_page", "50")
@@ -381,15 +397,15 @@ class NhentaiApi(
                 )
             )
         }
-        return CommentsPage(items, page, totalPages, total)
+        CommentsPage(items, page, totalPages, total)
     }
 
-    suspend fun fetchCommentCount(galleryId: Int): Int {
+    suspend fun fetchCommentCount(galleryId: Int): Int = withContext(Dispatchers.IO) {
         val body = executeStringGet("${UrlUtils.apiBaseUrl()}galleries/$galleryId/comments/count")
-        return ApiErrorParser.parseCommentCount(body)
+        ApiErrorParser.parseCommentCount(body)
     }
 
-    suspend fun fetchUserProfile(userId: Int, slug: String): UserProfileData {
+    suspend fun fetchUserProfile(userId: Int, slug: String): UserProfileData = withContext(Dispatchers.IO) {
         val safeSlug = slug.ifBlank { "user" }
         val body = executeStringGet("${UrlUtils.apiBaseUrl()}users/$userId/$safeSlug")
         val root = JSONObject(body)
@@ -414,7 +430,7 @@ class NhentaiApi(
         val recentFavs = ArrayList<RecentFavoriteItem>(favsArr.length())
         for (i in 0 until favsArr.length()) {
             val f = favsArr.optJSONObject(i) ?: continue
-            val thumb = f.optString("thumbnail").ifBlank { f.optJSONObject("thumbnail")?.optString("path").orEmpty() }
+            val thumb = extractMediaPath(f, "thumbnail")
             recentFavs.add(
                 RecentFavoriteItem(
                     id = f.optInt("id", -1),
@@ -431,7 +447,7 @@ class NhentaiApi(
         for (i in 0 until commArr.length()) {
             val c = commArr.optJSONObject(i) ?: continue
             val g = c.optJSONObject("gallery")
-            val gThumb = g?.optString("thumbnail").orEmpty()
+            val gThumb = g?.let { extractMediaPath(it, "thumbnail") }.orEmpty()
             val rawDate = c.optLong("post_date", 0L)
             val dateMillis = if (rawDate in 1L..9_999_999_999L) rawDate * 1000L else rawDate
             recentComms.add(
@@ -446,7 +462,7 @@ class NhentaiApi(
             )
         }
 
-        return UserProfileData(
+        UserProfileData(
             id = root.optInt("id", userId),
             username = root.optString("username").ifBlank { slug },
             slug = root.optString("slug").ifBlank { slug },
@@ -461,7 +477,7 @@ class NhentaiApi(
         )
     }
 
-    suspend fun fetchOnlineBlacklistIds(): Set<Int> {
+    suspend fun fetchOnlineBlacklistIds(): Set<Int> = withContext(Dispatchers.IO) {
         val body = executeStringGet("${UrlUtils.apiBaseUrl()}blacklist")
         val trimmed = body.trim()
         val ids = HashSet<Int>()
@@ -485,20 +501,20 @@ class NhentaiApi(
                 }
             }
         }
-        return ids
+        ids
     }
 
-    suspend fun updateOnlineBlacklist(tagId: Int, add: Boolean): Boolean {
+    suspend fun updateOnlineBlacklist(tagId: Int, add: Boolean): Boolean = withContext(Dispatchers.IO) {
         val payload = JSONObject().apply {
             put("added", JSONArray().apply { if (add) put(tagId) })
             put("removed", JSONArray().apply { if (!add) put(tagId) })
         }
         val req = Request.Builder()
             .url("${UrlUtils.apiBaseUrl()}blacklist")
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
-        return executeCall(req).use { resp ->
-            resp.isSuccessful && (resp.body?.string()?.contains("true") == true || resp.code in 200..299)
+        executeCall(req).use { resp ->
+            resp.isSuccessful && (resp.body.string().contains("true") || resp.code in 200..299)
         }
     }
 
@@ -512,19 +528,20 @@ class NhentaiApi(
         )
     }
 
-    private suspend fun fetchGalleryList(url: String, page: Int, titleType: TitleType): FeedPage {
-        val body = executeStringGet(url)
-        val root = JSONObject(body)
-        val arr = root.optJSONArray("result") ?: JSONArray()
-        val list = hydrateSummaryArray(arr, titleType)
-        val totalPages = UrlUtils.computePageCount(
-            numPages = root.optInt("num_pages", 0),
-            total = root.optInt("total", 0),
-            perPage = root.optInt("per_page", 25),
-            currentPage = page
-        )
-        return FeedPage(list, page, totalPages)
-    }
+    private suspend fun fetchGalleryList(url: String, page: Int, titleType: TitleType): FeedPage =
+        withContext(Dispatchers.IO) {
+            val body = executeStringGet(url)
+            val root = JSONObject(body)
+            val arr = root.optJSONArray("result") ?: JSONArray()
+            val list = hydrateSummaryArray(arr, titleType)
+            val totalPages = UrlUtils.computePageCount(
+                numPages = root.optInt("num_pages", 0),
+                total = root.optInt("total", 0),
+                perPage = root.optInt("per_page", 25),
+                currentPage = page
+            )
+            FeedPage(list, page, totalPages)
+        }
 
     private suspend fun hydrateSummaryArray(arr: JSONArray, titleType: TitleType): List<GallerySummary> {
         val rawItems = ArrayList<JSONObject>(arr.length())
@@ -563,7 +580,7 @@ class NhentaiApi(
     ): GallerySummary {
         val id = obj.optInt("id", -1)
         val mediaId = obj.optString("media_id").toIntOrNull() ?: obj.optInt("media_id", 0)
-        val thumbPath = obj.optString("thumbnail").ifBlank { obj.optJSONObject("thumbnail")?.optString("path").orEmpty() }
+        val thumbPath = extractMediaPath(obj, "thumbnail")
         val thumbUrl = if (thumbPath.isNotBlank()) {
             UrlUtils.resolveV2MediaUrl(thumbPath, isFullPage = false)
         } else if (mediaId > 0) {
@@ -571,23 +588,32 @@ class NhentaiApi(
         } else {
             ""
         }
-        var tagList = parseTagsArray(obj.optJSONArray("tags"))
+        val flatTags = parseTagsToList(obj.optJSONArray("tags"))
         val rawTagIds = extractTagIds(obj.optJSONArray("tag_ids"))
-        if (tagList.isEmpty() && rawTagIds.isNotEmpty() && resolvedTagMap.isNotEmpty()) {
-            val matched = rawTagIds.mapNotNull { resolvedTagMap[it] }
-            if (matched.isNotEmpty()) {
-                tagList = TagList.fromFlatList(matched)
+        if (flatTags.isEmpty() && rawTagIds.isNotEmpty() && resolvedTagMap.isNotEmpty()) {
+            for (tid in rawTagIds) {
+                resolvedTagMap[tid]?.let(flatTags::add)
             }
         }
         val titleObj = obj.optJSONObject("title")
         val rawEng = UrlUtils.unescapeUnicode(titleObj?.optString("english").orEmpty().ifBlank { obj.optString("english_title") })
         val rawJp = UrlUtils.unescapeUnicode(titleObj?.optString("japanese").orEmpty().ifBlank { obj.optString("japanese_title") })
-        if (tagList.forType(TagType.ARTIST).isEmpty() && tagList.forType(TagType.GROUP).isEmpty()) {
-            val bracketTags = parseCreatorBracketFallback(rawEng.ifBlank { rawJp })
-            if (bracketTags.isNotEmpty()) {
-                tagList = TagList.fromFlatList(tagList.allTags + bracketTags)
+        val rawPretty = UrlUtils.unescapeUnicode(titleObj?.optString("pretty").orEmpty().ifBlank { rawEng.ifBlank { rawJp } })
+
+        var hasCreator = false
+        for (t in flatTags) {
+            if (t.type == TagType.ARTIST || t.type == TagType.GROUP) {
+                hasCreator = true
+                break
             }
         }
+        if (!hasCreator) {
+            val bracketTags = parseCreatorBracketFallback(rawEng.ifBlank { rawJp })
+            if (bracketTags.isNotEmpty()) {
+                flatTags.addAll(bracketTags)
+            }
+        }
+        val tagList = if (flatTags.isEmpty()) TagList() else TagList.fromFlatList(flatTags)
         val lang = tagList.language()
             .takeIf { it != Language.UNKNOWN }
             ?: resolveLanguageFromTagIds(rawTagIds)
@@ -595,12 +621,19 @@ class NhentaiApi(
         return GallerySummary(
             id = id,
             mediaId = mediaId,
-            title = extractSummaryTitle(obj, titleType),
+            title = pickDisplayTitle(id, rawPretty, rawEng, rawJp, titleType),
             thumbnailUrl = thumbUrl,
             pageCount = obj.optInt("num_pages", 0),
             language = lang,
             tags = tagList
         )
+    }
+
+    private fun extractMediaPath(obj: JSONObject, key: String): String {
+        val nested = obj.optJSONObject(key)?.optString("path").orEmpty()
+        if (nested.isNotBlank()) return nested
+        val raw = obj.opt(key)
+        return if (raw is String) raw else ""
     }
 
     private fun extractTagIds(arr: JSONArray?): List<Int> {
@@ -642,7 +675,7 @@ class NhentaiApi(
         return listOf(Tag(id = -1002, name = inner, type = TagType.ARTIST))
     }
 
-    fun parseGalleryDetail(obj: JSONObject): GalleryDetail {
+    fun parseGalleryDetail(obj: JSONObject, parseRelated: Boolean = true): GalleryDetail {
         val id = obj.optInt("id", -1)
         val mediaId = obj.optString("media_id").toIntOrNull() ?: obj.optInt("media_id", 0)
         val titleObj = obj.optJSONObject("title")
@@ -652,10 +685,8 @@ class NhentaiApi(
         val favCount = obj.optInt("num_favorites", 0)
         val rawUpload = obj.optLong("upload_date", 0L)
         val uploadMillis = if (rawUpload in 1L..9_999_999_999L) rawUpload * 1000L else rawUpload
-        val coverPath = obj.optJSONObject("cover")?.optString("path").orEmpty()
-            .ifBlank { obj.optString("cover") }
-        val thumbPath = obj.optJSONObject("thumbnail")?.optString("path").orEmpty()
-            .ifBlank { obj.optString("thumbnail") }
+        val coverPath = extractMediaPath(obj, "cover")
+        val thumbPath = extractMediaPath(obj, "thumbnail")
         val coverUrl = UrlUtils.resolveV2MediaUrl(coverPath, isFullPage = false)
         val thumbUrl = UrlUtils.resolveV2MediaUrl(thumbPath.ifBlank { coverPath }, isFullPage = false)
 
@@ -686,10 +717,19 @@ class NhentaiApi(
             )
         }
         val tagList = parseTagsArray(obj.optJSONArray("tags"))
-        val relatedArr = obj.optJSONArray("related") ?: JSONArray()
-        val related = ArrayList<GallerySummary>(relatedArr.length())
-        for (i in 0 until relatedArr.length()) {
-            relatedArr.optJSONObject(i)?.let { related.add(parseSummaryItem(it, TitleType.PRETTY)) }
+        val related = if (parseRelated) {
+            val relatedArr = obj.optJSONArray("related")
+            if (relatedArr == null || relatedArr.length() == 0) {
+                emptyList()
+            } else {
+                ArrayList<GallerySummary>(relatedArr.length()).apply {
+                    for (i in 0 until relatedArr.length()) {
+                        relatedArr.optJSONObject(i)?.let { add(parseSummaryItem(it, TitleType.PRETTY)) }
+                    }
+                }
+            }
+        } else {
+            emptyList()
         }
         val numPages = obj.optInt("num_pages", pages.size).coerceAtLeast(pages.size)
         return GalleryDetail(
@@ -713,8 +753,8 @@ class NhentaiApi(
         )
     }
 
-    private fun parseTagsArray(arr: JSONArray?): TagList {
-        if (arr == null || arr.length() == 0) return TagList()
+    private fun parseTagsToList(arr: JSONArray?): ArrayList<Tag> {
+        if (arr == null || arr.length() == 0) return ArrayList(0)
         val list = ArrayList<Tag>(arr.length())
         for (i in 0 until arr.length()) {
             val t = arr.optJSONObject(i) ?: continue
@@ -729,7 +769,51 @@ class NhentaiApi(
                 )
             )
         }
-        return TagList.fromFlatList(list)
+        return list
+    }
+
+    private fun parseTagsArray(arr: JSONArray?): TagList {
+        val list = parseTagsToList(arr)
+        return if (list.isEmpty()) TagList() else TagList.fromFlatList(list)
+    }
+
+    private fun pickDisplayTitle(
+        id: Int,
+        pretty: String,
+        eng: String,
+        jp: String,
+        titleType: TitleType
+    ): String {
+        val t0: String
+        val t1: String
+        val t2: String
+        when (titleType) {
+            TitleType.PRETTY -> {
+                t0 = pretty
+                t1 = eng
+                t2 = jp
+            }
+            TitleType.ENGLISH -> {
+                t0 = eng
+                t1 = pretty
+                t2 = jp
+            }
+            TitleType.JAPANESE -> {
+                t0 = jp
+                t1 = pretty
+                t2 = eng
+            }
+        }
+        val s0 = t0.trim()
+        if (s0.length > 2) return s0
+        val s1 = t1.trim()
+        if (s1.length > 2) return s1
+        val s2 = t2.trim()
+        if (s2.length > 2) return s2
+        if (s0.isNotEmpty()) return s0
+        if (s1.isNotEmpty()) return s1
+        if (s2.isNotEmpty()) return s2
+        return "Gallery #$id"
     }
 
     private fun extractSummaryTitle(obj: JSONObject, titleType: TitleType): String {
@@ -737,14 +821,7 @@ class NhentaiApi(
         val eng = UrlUtils.unescapeUnicode(titleObj?.optString("english").orEmpty().ifBlank { obj.optString("english_title") })
         val jp = UrlUtils.unescapeUnicode(titleObj?.optString("japanese").orEmpty().ifBlank { obj.optString("japanese_title") })
         val pretty = UrlUtils.unescapeUnicode(titleObj?.optString("pretty").orEmpty().ifBlank { eng.ifBlank { jp } })
-        val order = when (titleType) {
-            TitleType.PRETTY -> listOf(pretty, eng, jp)
-            TitleType.ENGLISH -> listOf(eng, pretty, jp)
-            TitleType.JAPANESE -> listOf(jp, pretty, eng)
-        }
-        return order.firstOrNull { it.trim().length > 2 }?.trim()
-            ?: order.firstOrNull { it.isNotBlank() }?.trim()
-            ?: "Gallery #${obj.optInt("id", 0)}"
+        return pickDisplayTitle(obj.optInt("id", 0), pretty, eng, jp, titleType)
     }
 
     private fun parseLanguageFallback(raw: String?): Language = when (raw?.trim()?.lowercase()) {
@@ -754,9 +831,9 @@ class NhentaiApi(
         else -> Language.UNKNOWN
     }
 
-    private suspend fun executeStringGet(url: String): String {
+    private suspend fun executeStringGet(url: String): String = withContext(Dispatchers.IO) {
         val req = Request.Builder().url(url).get().build()
-        return executeCall(req).use { resp ->
+        executeCall(req).use { resp ->
             val body = resp.body.string()
             if (!resp.isSuccessful) {
                 throw buildApiException(resp, body)
@@ -769,12 +846,12 @@ class NhentaiApi(
         url: String,
         payload: JSONObject,
         useAuthClient: Boolean = false
-    ): String {
+    ): String = withContext(Dispatchers.IO) {
         val req = Request.Builder()
             .url(url)
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
-        return executeCall(req, targetClient = if (useAuthClient) authClient else client).use { resp ->
+        executeCall(req, targetClient = if (useAuthClient) authClient else client).use { resp ->
             val body = resp.body.string()
             if (!resp.isSuccessful) {
                 throw buildApiException(resp, body)
@@ -809,7 +886,7 @@ class NhentaiApi(
                 if (cont.isCancelled) {
                     response.close()
                 } else {
-                    cont.resume(response)
+                    cont.resume(response) { _, value, _ -> value.close() }
                 }
             }
         })

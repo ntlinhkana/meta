@@ -27,9 +27,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -56,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
@@ -66,6 +69,8 @@ import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
+import com.kana.meta.core.model.ThemeMode
+import com.kana.meta.core.policy.OnboardingDefaults
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.FluentCard
@@ -73,6 +78,7 @@ import com.kana.meta.ui.components.MonetLottieAnimation
 import com.kana.meta.ui.components.VectorLanguageFlag
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.resolveRawFluentTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -103,9 +109,10 @@ fun OnboardingScreen(
     val fluent = LocalFluentColors.current
     val settings by container.settingsStore.state.collectAsState()
     val account by container.loginManager.accountState.collectAsState()
-    val pagerState = rememberPagerState(pageCount = { 7 })
+    val pagerState = rememberPagerState(pageCount = { OnboardingDefaults.ONBOARDING_STEP_COUNT })
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val lastStepIndex = OnboardingDefaults.ONBOARDING_STEP_COUNT - 1
 
     val folderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -142,7 +149,7 @@ fun OnboardingScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Step ${pagerState.currentPage + 1} of 7",
+                text = "Step ${pagerState.currentPage + 1} of ${OnboardingDefaults.ONBOARDING_STEP_COUNT}",
                 style = MaterialTheme.typography.labelLarge,
                 color = fluent.textSecondary
             )
@@ -152,7 +159,7 @@ fun OnboardingScreen(
         }
 
         LinearProgressIndicator(
-            progress = { (pagerState.currentPage + 1) / 7f },
+            progress = { (pagerState.currentPage + 1) / OnboardingDefaults.ONBOARDING_STEP_COUNT.toFloat() },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
@@ -189,7 +196,11 @@ fun OnboardingScreen(
                     selectedColumns = settings.detailPreviewColumns,
                     onSelect = { container.settingsStore.setDetailPreviewColumns(it) }
                 )
-                5 -> StepReadingStyle(
+                5 -> StepThemeMode(
+                    selected = settings.themeMode,
+                    onSelect = { container.settingsStore.setThemeMode(it) }
+                )
+                6 -> StepReadingStyle(
                     mode = settings.readingMode,
                     useRtl = settings.useRtl,
                     onSelectMode = { container.settingsStore.setReadingMode(it) },
@@ -228,7 +239,7 @@ fun OnboardingScreen(
             }
             TextButton(
                 onClick = {
-                    if (pagerState.currentPage < 6) {
+                    if (pagerState.currentPage < lastStepIndex) {
                         scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
                     } else {
                         completeOnboarding()
@@ -240,7 +251,7 @@ fun OnboardingScreen(
             Spacer(Modifier.weight(1f))
             Button(
                 onClick = {
-                    if (pagerState.currentPage < 6) {
+                    if (pagerState.currentPage < lastStepIndex) {
                         scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
                     } else {
                         completeOnboarding()
@@ -252,7 +263,7 @@ fun OnboardingScreen(
                     contentColor = fluent.onAccent
                 )
             ) {
-                Text(if (pagerState.currentPage < 6) "Next" else "Finish")
+                Text(if (pagerState.currentPage < lastStepIndex) "Next" else "Finish")
             }
         }
     }
@@ -452,8 +463,18 @@ private fun StepFavoriteAvoidedTags(
         if (trimmed.isEmpty()) {
             searchResults = emptyList()
         } else {
-            delay(130)
-            val hits = container.database.searchTagsAutocomplete(trimmed, 18)
+            delay(90)
+            val fuzzy = container.tagSearchIndex.searchTags(
+                query = trimmed,
+                type = null,
+                minCount = 0,
+                limit = 18
+            )
+            val hits = if (fuzzy.isNotEmpty() || container.tagSearchIndex.indexedCount > 0) {
+                fuzzy
+            } else {
+                container.database.searchTagsAutocomplete(trimmed, 18)
+            }
             hits.forEach { if (!statusOverrides.containsKey(it.id)) statusOverrides[it.id] = it.status }
             searchResults = hits
         }
@@ -574,6 +595,119 @@ private fun StepPreviewDensity(
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = fluent.textPrimary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepThemeMode(
+    selected: ThemeMode,
+    onSelect: (ThemeMode) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val context = LocalContext.current
+    val cardShape = remember { RoundedCornerShape(14.dp) }
+    val swatchShape = remember { RoundedCornerShape(9.dp) }
+    StepContainer(
+        title = stringResource(R.string.onboarding_theme_title),
+        subtitle = stringResource(R.string.onboarding_theme_subtitle)
+    ) {
+        OnboardingDefaults.onboardingThemeModes.forEach { mode ->
+            val isSelected = selected == mode
+            val previewTokens = remember(context, mode) {
+                resolveRawFluentTokens(context, mode)
+            }
+            val title = when (mode) {
+                ThemeMode.LIGHT -> stringResource(R.string.onboarding_theme_light)
+                ThemeMode.DARK -> stringResource(R.string.onboarding_theme_dark)
+                ThemeMode.AMOLED -> stringResource(R.string.onboarding_theme_amoled)
+            }
+            val description = when (mode) {
+                ThemeMode.LIGHT -> stringResource(R.string.onboarding_theme_light_desc)
+                ThemeMode.DARK -> stringResource(R.string.onboarding_theme_dark_desc)
+                ThemeMode.AMOLED -> stringResource(R.string.onboarding_theme_amoled_desc)
+            }
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .clickable { onSelect(mode) },
+                shape = cardShape,
+                color = if (isSelected) fluent.accentContainer else fluent.surface,
+                border = BorderStroke(1.2.dp, if (isSelected) fluent.accent else fluent.border)
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 46.dp, height = 34.dp)
+                            .clip(swatchShape)
+                            .background(previewTokens.canvas)
+                            .border(1.dp, previewTokens.borderStrong, swatchShape)
+                            .padding(5.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(previewTokens.surface)
+                                .border(0.75.dp, previewTokens.border, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 4.dp, vertical = 3.dp),
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(14.dp)
+                                        .height(3.dp)
+                                        .clip(CircleShape)
+                                        .background(previewTokens.textPrimary.copy(alpha = 0.75f))
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(previewTokens.accent)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .width(20.dp)
+                                    .height(2.5.dp)
+                                    .clip(CircleShape)
+                                    .background(previewTokens.textSecondary.copy(alpha = 0.65f))
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = fluent.textPrimary
+                        )
+                        Text(
+                            text = description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = fluent.textSecondary
+                        )
+                    }
+                    if (isSelected) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_check_circle),
+                            contentDescription = null,
+                            tint = fluent.accent,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }

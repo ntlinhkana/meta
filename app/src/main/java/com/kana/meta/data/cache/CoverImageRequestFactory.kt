@@ -2,6 +2,7 @@ package com.kana.meta.data.cache
 
 import android.content.Context
 import coil3.ImageLoader
+import coil3.memory.MemoryCache
 import coil3.request.CachePolicy
 import coil3.request.Disposable
 import coil3.request.ImageRequest
@@ -46,18 +47,29 @@ object CoverImageRequestFactory {
             .build()
     }
 
-    fun buildPreviewThumb(context: Context, galleryId: Int, pageIndex: Int, rawUrl: String): ImageRequest? {
+    fun buildPreviewThumb(
+        context: Context,
+        galleryId: Int,
+        pageIndex: Int,
+        rawUrl: String,
+        diskOnlyPreload: Boolean = false
+    ): ImageRequest? {
         val model = resolveDataModel(rawUrl) ?: return null
         val key = previewCacheKeyFor(galleryId, pageIndex, rawUrl)
         return ImageRequest.Builder(context)
             .data(model)
             .memoryCacheKey(key)
             .diskCacheKey(key)
-            .memoryCachePolicy(CachePolicy.ENABLED)
+            .memoryCachePolicy(if (diskOnlyPreload) CachePolicy.DISABLED else CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .size(COVER_WIDTH_PX, COVER_HEIGHT_PX)
             .precision(Precision.INEXACT)
             .crossfade(false)
+            .apply {
+                if (diskOnlyPreload) {
+                    extras[DISK_ONLY_PRELOAD_EXTRA] = true
+                }
+            }
             .build()
     }
 }
@@ -67,36 +79,69 @@ class FeedThumbnailPrefetcher(
     private val imageLoader: ImageLoader,
     private val networkMonitor: NetworkMonitor
 ) {
-    private val scopeBatches = ConcurrentHashMap<String, List<Pair<String, Disposable>>>()
+    private val batchLock = Any()
+    private val scopeBatches = ConcurrentHashMap<String, HashMap<String, Disposable>>()
 
     fun prefetchCovers(scopeKey: String, summaries: List<GallerySummary>) {
         if (networkMonitor.currentDataUsagePolicy() == DataUsageType.NONE) return
-        val remoteUrls = summaries.mapNotNull { summary ->
-            if (summary.isLocal) return@mapNotNull null
+        val remoteUrls = ArrayList<String>(summaries.size)
+        val activeSet = HashSet<String>(summaries.size * 2)
+        for (summary in summaries) {
+            if (summary.isLocal) continue
             val raw = summary.thumbnailUrl
-            if (raw.startsWith("http://") || raw.startsWith("https://")) raw else null
-        }.distinct()
-
-        val activeSet = remoteUrls.toHashSet()
-        scopeBatches[scopeKey]?.forEach { (url, disposable) ->
-            if (url !in activeSet) {
-                disposable.dispose()
+            if ((raw.startsWith("http://") || raw.startsWith("https://")) && activeSet.add(raw)) {
+                remoteUrls.add(raw)
             }
         }
-        if (remoteUrls.isEmpty()) {
-            scopeBatches.remove(scopeKey)
-            return
+
+        val previous: HashMap<String, Disposable>?
+        synchronized(batchLock) {
+            previous = scopeBatches[scopeKey]
+            if (remoteUrls.isEmpty()) {
+                scopeBatches.remove(scopeKey)?.values?.forEach { it.dispose() }
+                return
+            }
         }
 
-        val nextBatch = ArrayList<Pair<String, Disposable>>(remoteUrls.size)
-        for (url in remoteUrls) {
-            val req = CoverImageRequestFactory.build(appContext, url) ?: continue
-            nextBatch.add(url to imageLoader.enqueue(req))
+        val reusable = HashMap<String, Disposable>(remoteUrls.size)
+        if (previous != null) {
+            for ((url, disposable) in previous) {
+                if (url in activeSet && !disposable.isDisposed) {
+                    reusable[url] = disposable
+                } else {
+                    disposable.dispose()
+                }
+            }
         }
-        scopeBatches[scopeKey] = nextBatch
+
+        val memCache = imageLoader.memoryCache
+        val nextBatch = HashMap<String, Disposable>(remoteUrls.size)
+        for (url in remoteUrls) {
+            val existing = reusable[url]
+            if (existing != null) {
+                nextBatch[url] = existing
+                continue
+            }
+            if (memCache != null && memCache[MemoryCache.Key(CoverImageRequestFactory.cacheKeyFor(url))] != null) {
+                continue
+            }
+            val req = CoverImageRequestFactory.build(appContext, url) ?: continue
+            nextBatch[url] = imageLoader.enqueue(req)
+        }
+        synchronized(batchLock) {
+            val replaced = scopeBatches.put(scopeKey, nextBatch)
+            if (replaced != null && replaced !== previous) {
+                for ((url, disposable) in replaced) {
+                    if (nextBatch[url] !== disposable) {
+                        disposable.dispose()
+                    }
+                }
+            }
+        }
     }
 
     fun cancelScope(scopeKey: String) {
-        scopeBatches.remove(scopeKey)?.forEach { (_, d) -> d.dispose() }
+        val removed = synchronized(batchLock) { scopeBatches.remove(scopeKey) }
+        removed?.values?.forEach { it.dispose() }
     }
 }

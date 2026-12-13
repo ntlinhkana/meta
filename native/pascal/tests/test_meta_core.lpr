@@ -143,7 +143,7 @@ end;
 procedure TestFuzzyRankingAndBenchmark;
 const
   BENCH_COUNT = 86411;
-  SAMPLE_NAMES: array[0..7] of AnsiString = (
+  SAMPLE_NAMES: array[0..9] of AnsiString = (
     'sole female',
     'sole male',
     'big breasts',
@@ -151,13 +151,19 @@ const
     'schoolgirl uniform',
     'shibari',
     'touhou project',
-    'glasses'
+    'glasses',
+    'lolita',
+    'female male'
   );
-  SAMPLE_TYPES: array[0..7] of Byte = (
-    4, 4, 4, 4, 4, 4, 3, 4
+  SAMPLE_TYPES: array[0..9] of Byte = (
+    4, 4, 4, 4, 4, 4, 3, 4, 4, 4
   );
-  SAMPLE_COUNTS: array[0..7] of LongInt = (
-    125000, 110000, 140000, 82000, 68000, 12000, 54000, 49000
+  SAMPLE_COUNTS: array[0..9] of LongInt = (
+    125000, 110000, 140000, 82000, 68000, 12000, 54000, 49000, 31000, 15000
+  );
+  REALISTIC_WORDS: array[0..15] of AnsiString = (
+    'sole', 'female', 'male', 'big', 'breasts', 'stockings', 'schoolgirl', 'uniform',
+    'glasses', 'maid', 'dark', 'skin', 'anal', 'lingerie', 'catgirl', 'ears'
   );
 var
   Ids, Counts, Offsets: array of LongInt;
@@ -221,11 +227,23 @@ begin
   Found := MetaFuzzySearch(@Q[1], Length(Q), -1, 50000, 5, @OutIds[0]);
   AssertTrue('MinCount=50000 excludes shibari (12000)', Found = 0);
 
+  Q := 'olita';
+  Found := MetaFuzzySearch(@Q[1], Length(Q), -1, 0, 5, @OutIds[0]);
+  AssertTrue('Deletion with leading char swap finds lolita', (Found >= 1) and (OutIds[0] = 108));
+
+  Q := 'male';
+  Found := MetaFuzzySearch(@Q[1], Length(Q), -1, 0, 5, @OutIds[0]);
+  AssertTrue('Word-boundary match finds female male (not just mid-word)', (Found >= 2) and ((OutIds[0] = 101) or (OutIds[1] = 109)));
+
+  Q := 'schoolgg';
+  Found := MetaFuzzySearch(@Q[1], Length(Q), -1, 0, 5, @OutIds[0]);
+  AssertTrue('Extra-keystroke prefix typo finds schoolgirl uniform', (Found >= 1) and (OutIds[0] = 104));
+
   SetLength(Ids, BENCH_COUNT);
   SetLength(Types, BENCH_COUNT);
   SetLength(Counts, BENCH_COUNT);
   SetLength(Offsets, BENCH_COUNT + 1);
-  SetLength(NameBytes, BENCH_COUNT * 24);
+  SetLength(NameBytes, BENCH_COUNT * 28);
   Offset := 0;
   for I := 0 to BENCH_COUNT - 1 do
   begin
@@ -239,8 +257,10 @@ begin
       Types[I] := SAMPLE_TYPES[I];
       Counts[I] := SAMPLE_COUNTS[I];
     end
+    else if I = 80000 then
+      S := 'tag_80000_meta'
     else
-      S := 'tag_' + IntToStr(I) + '_meta';
+      S := REALISTIC_WORDS[I and 15] + ' ' + REALISTIC_WORDS[(I shr 4) and 15] + ' ' + IntToStr(I mod 97);
     if Offset + Length(S) > Length(NameBytes) then
       SetLength(NameBytes, Length(NameBytes) * 2);
     Move(S[1], NameBytes[Offset], Length(S));

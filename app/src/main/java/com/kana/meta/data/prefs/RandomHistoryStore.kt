@@ -12,12 +12,17 @@ import com.kana.meta.core.model.TitleType
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 @Immutable
 data class RandomHistoryItem(
@@ -84,18 +89,23 @@ object RandomHistoryCodec {
         for (i in items.indices) {
             if (i > 0) sb.append(',')
             val item = items[i]
-            sb.append('{')
-            sb.append("\"id\":").append(item.id)
+            sb.append("{\"id\":").append(item.id)
             sb.append(",\"mediaId\":").append(item.mediaId)
-            sb.append(",\"title\":\"").append(escapeJson(item.title)).append('"')
-            sb.append(",\"coverUrl\":\"").append(escapeJson(item.coverUrl)).append('"')
-            sb.append(",\"pageCount\":").append(item.pageCount)
-            sb.append(",\"language\":\"").append(escapeJson(item.language.name)).append('"')
+            sb.append(",\"title\":\"")
+            appendEscapedJson(sb, item.title)
+            sb.append("\",\"coverUrl\":\"")
+            appendEscapedJson(sb, item.coverUrl)
+            sb.append("\",\"pageCount\":").append(item.pageCount)
+            sb.append(",\"language\":\"").append(item.language.name).append('"')
             if (item.author != null) {
-                sb.append(",\"author\":\"").append(escapeJson(item.author)).append('"')
+                sb.append(",\"author\":\"")
+                appendEscapedJson(sb, item.author)
+                sb.append('"')
             }
             if (item.parody != null) {
-                sb.append(",\"parody\":\"").append(escapeJson(item.parody)).append('"')
+                sb.append(",\"parody\":\"")
+                appendEscapedJson(sb, item.parody)
+                sb.append('"')
             }
             sb.append(",\"rolledAtMs\":").append(item.rolledAtMs)
             sb.append('}')
@@ -135,9 +145,9 @@ object RandomHistoryCodec {
         }.getOrDefault(emptyList())
     }
 
-    private fun escapeJson(value: String): String {
-        val sb = StringBuilder(value.length + 8)
-        for (c in value) {
+    private fun appendEscapedJson(sb: StringBuilder, value: String) {
+        for (i in value.indices) {
+            val c = value[i]
             when (c) {
                 '\\' -> sb.append("\\\\")
                 '"' -> sb.append("\\\"")
@@ -145,22 +155,64 @@ object RandomHistoryCodec {
                 '\r' -> sb.append("\\r")
                 '\t' -> sb.append("\\t")
                 else -> if (c.code < 0x20) {
-                    sb.append(String.format("\\u%04x", c.code))
+                    val code = c.code
+                    sb.append("\\u00")
+                    sb.append(HEX[(code ushr 4) and 0xF])
+                    sb.append(HEX[code and 0xF])
                 } else {
                     sb.append(c)
                 }
             }
         }
-        return sb.toString()
     }
+
+    private const val HEX = "0123456789abcdef"
 }
 
-class RandomHistoryStore(private val storageFile: File) {
-    constructor(appContext: Context) : this(File(appContext.filesDir, FILE_NAME))
+class RandomHistoryStore(
+    private val storageFile: File,
+    private val asyncScope: CoroutineScope? = null
+) {
+    constructor(appContext: Context, asyncScope: CoroutineScope? = null) :
+        this(File(appContext.filesDir, FILE_NAME), asyncScope)
 
     private val lock = Any()
-    private val _items = MutableStateFlow<ImmutableList<RandomHistoryItem>>(loadFromDisk().toImmutableList())
+    private val diskLock = Any()
+    private val pendingWrite = AtomicReference<List<RandomHistoryItem>?>(null)
+    private val writerRunning = AtomicBoolean(false)
+    private var mutatedBeforeInitialLoad: Boolean = false
+
+    private val _items = MutableStateFlow<ImmutableList<RandomHistoryItem>>(
+        if (asyncScope == null) loadFromDisk().toImmutableList() else persistentListOf()
+    )
     val items: StateFlow<ImmutableList<RandomHistoryItem>> = _items.asStateFlow()
+
+    init {
+        if (asyncScope != null) {
+            asyncScope.launch(Dispatchers.IO) {
+                val loaded = loadFromDisk()
+                if (loaded.isEmpty()) return@launch
+                synchronized(lock) {
+                    if (!mutatedBeforeInitialLoad) {
+                        _items.value = loaded.toImmutableList()
+                    } else {
+                        val merged = ArrayList<RandomHistoryItem>(RandomHistoryCodec.MAX_ITEMS)
+                        val seen = HashSet<Int>()
+                        for (item in _items.value) {
+                            if (seen.add(item.id)) merged.add(item)
+                        }
+                        for (item in loaded) {
+                            if (merged.size >= RandomHistoryCodec.MAX_ITEMS) break
+                            if (seen.add(item.id)) merged.add(item)
+                        }
+                        val next = merged.toImmutableList()
+                        _items.value = next
+                        schedulePersist(next)
+                    }
+                }
+            }
+        }
+    }
 
     fun record(detail: GalleryDetail, titleType: TitleType, rolledAtMs: Long = System.currentTimeMillis()) {
         if (detail.id <= 0) return
@@ -182,42 +234,85 @@ class RandomHistoryStore(private val storageFile: File) {
 
     fun recordItem(item: RandomHistoryItem) {
         synchronized(lock) {
+            mutatedBeforeInitialLoad = true
             val next = RandomHistoryCodec.record(_items.value, item).toImmutableList()
             _items.value = next
-            persistToDisk(next)
+            schedulePersist(next)
         }
     }
 
     fun remove(id: Int) {
         synchronized(lock) {
+            mutatedBeforeInitialLoad = true
             val next = RandomHistoryCodec.removeById(_items.value, id).toImmutableList()
             _items.value = next
-            persistToDisk(next)
+            schedulePersist(next)
         }
     }
 
     fun clearAll() {
         synchronized(lock) {
+            mutatedBeforeInitialLoad = true
             _items.value = persistentListOf()
-            persistToDisk(emptyList())
+            schedulePersist(emptyList())
+        }
+    }
+
+    private fun schedulePersist(list: List<RandomHistoryItem>) {
+        val scope = asyncScope
+        if (scope == null) {
+            persistToDisk(list)
+            return
+        }
+        pendingWrite.set(list)
+        if (writerRunning.compareAndSet(false, true)) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    while (true) {
+                        val batch = pendingWrite.getAndSet(null) ?: break
+                        persistToDisk(batch)
+                    }
+                } finally {
+                    writerRunning.set(false)
+                    if (pendingWrite.get() != null && writerRunning.compareAndSet(false, true)) {
+                        scope.launch(Dispatchers.IO) {
+                            try {
+                                while (true) {
+                                    val batch = pendingWrite.getAndSet(null) ?: break
+                                    persistToDisk(batch)
+                                }
+                            } finally {
+                                writerRunning.set(false)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
     private fun loadFromDisk(): List<RandomHistoryItem> {
-        if (!storageFile.isFile) return emptyList()
-        val raw = runCatching { storageFile.readText(Charsets.UTF_8) }.getOrDefault("")
-        return RandomHistoryCodec.decodeJson(raw)
+        synchronized(diskLock) {
+            if (!storageFile.isFile) return emptyList()
+            val raw = runCatching { storageFile.readText(Charsets.UTF_8) }.getOrDefault("")
+            return RandomHistoryCodec.decodeJson(raw)
+        }
     }
 
     private fun persistToDisk(list: List<RandomHistoryItem>) {
-        runCatching {
-            storageFile.parentFile?.mkdirs()
-            val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
-            tmp.writeText(RandomHistoryCodec.encodeJson(list), Charsets.UTF_8)
-            if (storageFile.exists()) storageFile.delete()
-            if (!tmp.renameTo(storageFile)) {
-                storageFile.writeText(RandomHistoryCodec.encodeJson(list), Charsets.UTF_8)
-                tmp.delete()
+        val encoded = RandomHistoryCodec.encodeJson(list)
+        synchronized(diskLock) {
+            runCatching {
+                storageFile.parentFile?.mkdirs()
+                val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
+                tmp.writeText(encoded, Charsets.UTF_8)
+                if (!tmp.renameTo(storageFile)) {
+                    if (storageFile.exists()) storageFile.delete()
+                    if (!tmp.renameTo(storageFile)) {
+                        storageFile.writeText(encoded, Charsets.UTF_8)
+                        tmp.delete()
+                    }
+                }
             }
         }
     }

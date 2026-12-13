@@ -78,7 +78,7 @@ object TagFilterPolicy {
         if (onlyOnline) {
             sb.append("AND online=1 ")
         } else if (onlyApplied) {
-            sb.append("AND status!=0 ")
+            sb.append("AND status IN (1, 2) ")
         } else if (type != null) {
             sb.append("AND type=? ")
             args.add(type.id.toString())

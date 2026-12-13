@@ -14,7 +14,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -45,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -119,54 +119,58 @@ fun FluentBottomNavBar(
                     onClick = {}
                 )
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height + 4.dp.toPx()
-                val centerX = w / 2f
-                val cradleHalf = 46.dp.toPx()
-                val cradleDepth = 22.dp.toPx()
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val w = size.width
+                        val h = size.height + 4.dp.toPx()
+                        val centerX = w / 2f
+                        val cradleHalf = 46.dp.toPx()
+                        val cradleDepth = 22.dp.toPx()
 
-                val fillPath = Path().apply {
-                    moveTo(0f, 0f)
-                    lineTo(centerX - cradleHalf, 0f)
-                    cubicTo(
-                        centerX - cradleHalf * 0.62f, 0f,
-                        centerX - cradleHalf * 0.45f, cradleDepth,
-                        centerX, cradleDepth
-                    )
-                    cubicTo(
-                        centerX + cradleHalf * 0.45f, cradleDepth,
-                        centerX + cradleHalf * 0.62f, 0f,
-                        centerX + cradleHalf, 0f
-                    )
-                    lineTo(w, 0f)
-                    lineTo(w, h)
-                    lineTo(0f, h)
-                    close()
-                }
-                drawPath(path = fillPath, color = fluent.navBarBg)
+                        val fillPath = Path().apply {
+                            moveTo(0f, 0f)
+                            lineTo(centerX - cradleHalf, 0f)
+                            cubicTo(
+                                centerX - cradleHalf * 0.62f, 0f,
+                                centerX - cradleHalf * 0.45f, cradleDepth,
+                                centerX, cradleDepth
+                            )
+                            cubicTo(
+                                centerX + cradleHalf * 0.45f, cradleDepth,
+                                centerX + cradleHalf * 0.62f, 0f,
+                                centerX + cradleHalf, 0f
+                            )
+                            lineTo(w, 0f)
+                            lineTo(w, h)
+                            lineTo(0f, h)
+                            close()
+                        }
 
-                val strokePath = Path().apply {
-                    moveTo(0f, 0.5f)
-                    lineTo(centerX - cradleHalf, 0.5f)
-                    cubicTo(
-                        centerX - cradleHalf * 0.62f, 0.5f,
-                        centerX - cradleHalf * 0.45f, cradleDepth + 0.5f,
-                        centerX, cradleDepth + 0.5f
-                    )
-                    cubicTo(
-                        centerX + cradleHalf * 0.45f, cradleDepth + 0.5f,
-                        centerX + cradleHalf * 0.62f, 0.5f,
-                        centerX + cradleHalf, 0.5f
-                    )
-                    lineTo(w, 0.5f)
-                }
-                drawPath(
-                    path = strokePath,
-                    color = fluent.navBarStroke,
-                    style = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round)
-                )
-            }
+                        val strokePath = Path().apply {
+                            moveTo(0f, 0.5f)
+                            lineTo(centerX - cradleHalf, 0.5f)
+                            cubicTo(
+                                centerX - cradleHalf * 0.62f, 0.5f,
+                                centerX - cradleHalf * 0.45f, cradleDepth + 0.5f,
+                                centerX, cradleDepth + 0.5f
+                            )
+                            cubicTo(
+                                centerX + cradleHalf * 0.45f, cradleDepth + 0.5f,
+                                centerX + cradleHalf * 0.62f, 0.5f,
+                                centerX + cradleHalf, 0.5f
+                            )
+                            lineTo(w, 0.5f)
+                        }
+                        val strokeStyle = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round)
+
+                        onDrawBehind {
+                            drawPath(path = fillPath, color = fluent.navBarBg)
+                            drawPath(path = strokePath, color = fluent.navBarStroke, style = strokeStyle)
+                        }
+                    }
+            )
 
             if (navBarInset > 0.dp) {
                 Box(

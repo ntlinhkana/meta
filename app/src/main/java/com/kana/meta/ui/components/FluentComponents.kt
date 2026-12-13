@@ -65,7 +65,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -93,6 +95,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.airbnb.lottie.LottieProperty
 import com.airbnb.lottie.compose.LottieAnimation
@@ -193,7 +196,7 @@ fun FluentSwitch(
         animationSpec = tween(170),
         label = "switchThumb"
     )
-    val thumbOffset by animateDpAsState(
+    val thumbOffsetState = animateDpAsState(
         targetValue = if (checked) 24.dp else 4.dp,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -224,7 +227,7 @@ fun FluentSwitch(
     ) {
         Box(
             modifier = Modifier
-                .offset(x = thumbOffset)
+                .offset { IntOffset(thumbOffsetState.value.roundToPx(), 0) }
                 .size(thumbSize)
                 .clip(CircleShape)
                 .background(thumbColor)
@@ -442,6 +445,8 @@ fun FluentTopBar(
     }
 }
 
+private val LottieWildcardKeyPath = arrayOf("**")
+
 @Composable
 fun MonetLottieAnimation(
     @RawRes rawRes: Int,
@@ -455,12 +460,12 @@ fun MonetLottieAnimation(
         rememberLottieDynamicProperty(
             property = LottieProperty.STROKE_COLOR,
             value = fluent.accent.toArgb(),
-            keyPath = arrayOf("**")
+            keyPath = LottieWildcardKeyPath
         ),
         rememberLottieDynamicProperty(
             property = LottieProperty.COLOR,
             value = fluent.accentSecondary.toArgb(),
-            keyPath = arrayOf("**")
+            keyPath = LottieWildcardKeyPath
         )
     )
     LottieAnimation(
@@ -811,9 +816,9 @@ fun SpinningRefreshIconButton(
     val fluent = LocalFluentColors.current
     val interactionSource = remember { MutableInteractionSource() }
     val active = LocalTabActive.current
-    val rotationDeg: Float = if (refreshing && active) {
+    val rotationState: State<Float> = if (refreshing && active) {
         val transition = rememberInfiniteTransition(label = "refreshSpin")
-        val deg by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(
@@ -822,9 +827,8 @@ fun SpinningRefreshIconButton(
             ),
             label = "refreshDeg"
         )
-        deg
     } else {
-        0f
+        remember { mutableFloatStateOf(0f) }
     }
 
     Box(
@@ -845,7 +849,7 @@ fun SpinningRefreshIconButton(
             tint = if (refreshing) fluent.accent else fluent.textPrimary,
             modifier = Modifier
                 .size(iconSize)
-                .graphicsLayer { rotationZ = rotationDeg }
+                .graphicsLayer { rotationZ = rotationState.value }
         )
     }
 }

@@ -68,8 +68,7 @@ class EntriesDatabaseHelper(private val appContext: Context) :
             db.rawQuery("PRAGMA busy_timeout = 5000", null).use { it.moveToFirst() }
         }
         if (!db.isReadOnly) {
-            ensureTagIndices(db)
-            clearOrphanedGalleries(db)
+            ensureTagIndicesIfMissing(db)
         }
     }
 
@@ -87,6 +86,19 @@ class EntriesDatabaseHelper(private val appContext: Context) :
         db.execSQL(CREATE_FAVORITE_SYNC_BASELINE)
     }
 
+    private fun ensureTagIndicesIfMissing(db: SQLiteDatabase) {
+        val existingCount = runCatching {
+            db.rawQuery(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN (" +
+                    "'idx_tags_type_count_name', 'idx_tags_type_name', 'idx_tags_status', 'idx_tags_online')",
+                null
+            ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        }.getOrDefault(0)
+        if (existingCount < 4) {
+            ensureTagIndices(db)
+        }
+    }
+
     private fun ensureTagIndices(db: SQLiteDatabase) {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_type_count_name ON Tags(type, count DESC, name ASC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_type_name ON Tags(type, name ASC)")
@@ -94,17 +106,35 @@ class EntriesDatabaseHelper(private val appContext: Context) :
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_online ON Tags(online)")
     }
 
-    private fun clearOrphanedGalleries(db: SQLiteDatabase) {
-        db.delete(
-            "Gallery",
-            "idGallery NOT IN (SELECT id_gallery FROM Downloads) AND " +
-                "idGallery NOT IN (SELECT id_gallery FROM Favorite) AND " +
-                "idGallery NOT IN (SELECT gallery FROM StatusManga)",
-            null
-        )
-        db.delete("GalleryTags", "id_gallery NOT IN (SELECT idGallery FROM Gallery)", null)
-        db.delete("Favorite", "id_gallery NOT IN (SELECT idGallery FROM Gallery)", null)
-        db.delete("Downloads", "id_gallery NOT IN (SELECT idGallery FROM Gallery)", null)
+    internal fun clearOrphanedGalleries(db: SQLiteDatabase) {
+        db.beginTransaction()
+        try {
+            db.delete(
+                "Gallery",
+                "NOT EXISTS (SELECT 1 FROM Downloads WHERE Downloads.id_gallery = Gallery.idGallery) AND " +
+                    "NOT EXISTS (SELECT 1 FROM Favorite WHERE Favorite.id_gallery = Gallery.idGallery) AND " +
+                    "NOT EXISTS (SELECT 1 FROM StatusManga WHERE StatusManga.gallery = Gallery.idGallery)",
+                null
+            )
+            db.delete(
+                "GalleryTags",
+                "NOT EXISTS (SELECT 1 FROM Gallery WHERE Gallery.idGallery = GalleryTags.id_gallery)",
+                null
+            )
+            db.delete(
+                "Favorite",
+                "NOT EXISTS (SELECT 1 FROM Gallery WHERE Gallery.idGallery = Favorite.id_gallery)",
+                null
+            )
+            db.delete(
+                "Downloads",
+                "NOT EXISTS (SELECT 1 FROM Gallery WHERE Gallery.idGallery = Downloads.id_gallery)",
+                null
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     private fun seedDefaultTags(db: SQLiteDatabase) {

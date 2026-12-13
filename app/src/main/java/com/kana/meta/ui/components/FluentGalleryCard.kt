@@ -69,6 +69,7 @@ fun FluentGalleryCard(
     isAvoided: Boolean = false,
     avoidedRevealed: Boolean = false,
     onRevealAvoided: (() -> Unit)? = null,
+    enableSelection: Boolean = false,
     selectionMode: Boolean = false,
     selected: Boolean = false
 ) {
@@ -178,33 +179,35 @@ fun FluentGalleryCard(
                 }
             }
 
-            androidx.compose.animation.AnimatedVisibility(
-                visible = selectionMode,
-                enter = SelectionEnter,
-                exit = SelectionExit,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(6.dp)
-            ) {
-                Box(
+            if (enableSelection) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = selectionMode,
+                    enter = SelectionEnter,
+                    exit = SelectionExit,
                     modifier = Modifier
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(if (selected) fluent.accent else UnselectedCheckBg)
-                        .border(
-                            width = 1.5.dp,
-                            color = if (selected) fluent.onAccent else Color.White.copy(alpha = 0.85f),
-                            shape = CircleShape
-                        ),
-                    contentAlignment = Alignment.Center
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
                 ) {
-                    if (selected) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_check),
-                            contentDescription = "Selected",
-                            tint = fluent.onAccent,
-                            modifier = Modifier.size(15.dp)
-                        )
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) fluent.accent else UnselectedCheckBg)
+                            .border(
+                                width = 1.5.dp,
+                                color = if (selected) fluent.onAccent else Color.White.copy(alpha = 0.85f),
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (selected) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_check),
+                                contentDescription = "Selected",
+                                tint = fluent.onAccent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                     }
                 }
             }

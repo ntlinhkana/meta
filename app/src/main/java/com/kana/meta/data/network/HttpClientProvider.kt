@@ -14,6 +14,8 @@ import com.franmontiel.persistentcookiejar.PersistentCookieJar
 import com.franmontiel.persistentcookiejar.cache.SetCookieCache
 import com.franmontiel.persistentcookiejar.persistence.SharedPrefsCookiePersistor
 import com.kana.meta.core.model.AuthSessionPayload
+import com.kana.meta.core.model.MetaApiError
+import com.kana.meta.core.model.MetaApiException
 import com.kana.meta.core.policy.ApiErrorParser
 import com.kana.meta.core.policy.AuthRefreshCoordinator
 import com.kana.meta.core.policy.AuthRefreshOutcome
@@ -40,57 +42,102 @@ import okio.Path.Companion.toOkioPath
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 
 class HostFilteredCookieJar(
     private val delegate: PersistentCookieJar
 ) : CookieJar {
-    private val inMemoryCache = LinkedHashMap<String, Cookie>()
+    private val writeLock = Any()
+
+    @Volatile
+    private var snapshot: List<Cookie>? = null
+
+    private fun refreshSnapshotLocked() {
+        val baseUrl = UrlUtils.baseUrl().toHttpUrlOrNull()
+        snapshot = if (baseUrl != null) {
+            ArrayList(delegate.loadForRequest(baseUrl))
+        } else {
+            emptyList()
+        }
+    }
+
+    private fun currentSnapshot(): List<Cookie> {
+        snapshot?.let { return it }
+        return synchronized(writeLock) {
+            snapshot ?: run {
+                refreshSnapshotLocked()
+                snapshot ?: emptyList()
+            }
+        }
+    }
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         if (!HostSecurityPolicy.isSiteHost(url.host)) return
-        synchronized(this) {
-            for (c in cookies) {
-                inMemoryCache["${c.domain}|${c.name}"] = c
-            }
+        synchronized(writeLock) {
             delegate.saveFromResponse(url, cookies)
+            refreshSnapshotLocked()
         }
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         if (!HostSecurityPolicy.isSiteHost(url.host)) return emptyList()
-        return synchronized(this) {
-            delegate.loadForRequest(url)
+        val snap = currentSnapshot()
+        if (snap.isEmpty()) return emptyList()
+        val now = System.currentTimeMillis()
+        var result: ArrayList<Cookie>? = null
+        for (c in snap) {
+            if (c.expiresAt >= now && c.matches(url)) {
+                if (result == null) result = ArrayList(snap.size)
+                result.add(c)
+            }
         }
+        return result ?: emptyList()
     }
 
     fun getCookie(name: String): Cookie? {
         val baseUrl = UrlUtils.baseUrl().toHttpUrlOrNull() ?: return null
-        return loadForRequest(baseUrl).firstOrNull { it.name == name }
+        val snap = currentSnapshot()
+        val now = System.currentTimeMillis()
+        for (c in snap) {
+            if (c.name == name && c.expiresAt >= now && c.matches(baseUrl)) {
+                return c
+            }
+        }
+        return null
     }
 
     fun removeCookie(name: String) {
+        removeCookies(setOf(name))
+    }
+
+    fun removeCookies(names: Set<String>) {
+        if (names.isEmpty()) return
         val baseUrl = UrlUtils.baseUrl().toHttpUrlOrNull() ?: return
-        synchronized(this) {
-            val remaining = delegate.loadForRequest(baseUrl).filterNot { it.name == name }
+        synchronized(writeLock) {
+            val remaining = delegate.loadForRequest(baseUrl).filterNot { it.name in names }
             delegate.clear()
             if (remaining.isNotEmpty()) {
                 delegate.saveFromResponse(baseUrl, remaining)
             }
+            snapshot = remaining
         }
     }
 
     fun clearSession() {
-        synchronized(this) {
+        synchronized(writeLock) {
             delegate.clearSession()
-            inMemoryCache.clear()
+            refreshSnapshotLocked()
         }
     }
 
     fun clearAll() {
-        synchronized(this) {
+        synchronized(writeLock) {
             delegate.clear()
-            inMemoryCache.clear()
+            snapshot = emptyList()
         }
     }
 }
@@ -102,26 +149,30 @@ class HttpClientProvider(
     private val onSessionRejected: () -> Unit,
     private val onSessionRefreshed: (AuthSessionPayload) -> Unit = {}
 ) {
-    val userAgent: String = runCatching {
-        WebSettings.getDefaultUserAgent(appContext)
-    }.getOrDefault(
-        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-    )
-
-    val cookieJar: HostFilteredCookieJar = HostFilteredCookieJar(
-        PersistentCookieJar(
-            SetCookieCache(),
-            SharedPrefsCookiePersistor(appContext.getSharedPreferences("Login", Context.MODE_PRIVATE))
+    val userAgent: String by lazy {
+        runCatching {
+            WebSettings.getDefaultUserAgent(appContext)
+        }.getOrDefault(
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         )
-    )
+    }
 
-    private val sharedApiConnectionPool: ConnectionPool = ConnectionPool(12, 5, TimeUnit.MINUTES)
+    val cookieJar: HostFilteredCookieJar by lazy {
+        HostFilteredCookieJar(
+            PersistentCookieJar(
+                SetCookieCache(),
+                SharedPrefsCookiePersistor(appContext.getSharedPreferences("Login", Context.MODE_PRIVATE))
+            )
+        )
+    }
+
+    private val sharedApiConnectionPool: ConnectionPool by lazy { ConnectionPool(12, 5, TimeUnit.MINUTES) }
     private val refreshCoordinator: AuthRefreshCoordinator = AuthRefreshCoordinator()
 
-    val authRefreshClient: OkHttpClient = buildAuthRefreshClient()
-    val apiClient: OkHttpClient = buildApiClient()
-    val imageClient: OkHttpClient = buildImageClient()
-    val imageLoader: ImageLoader = buildCoilImageLoader()
+    val authRefreshClient: OkHttpClient by lazy { buildAuthRefreshClient() }
+    val apiClient: OkHttpClient by lazy { buildApiClient() }
+    val imageClient: OkHttpClient by lazy { buildImageClient() }
+    val imageLoader: ImageLoader by lazy { buildCoilImageLoader() }
 
     private fun buildAuthRefreshClient(): OkHttpClient {
         return OkHttpClient.Builder()
@@ -275,9 +326,21 @@ class HttpClientProvider(
             return try {
                 chain.proceed(req)
             } catch (first: IOException) {
-                if (chain.call().isCanceled()) throw first
+                if (chain.call().isCanceled() || !isRetryableTransientIo(first)) throw first
                 chain.proceed(req)
             }
+        }
+
+        private fun isRetryableTransientIo(e: IOException): Boolean {
+            if (e is UnknownHostException ||
+                e is SSLException ||
+                e is SocketTimeoutException ||
+                e is ConnectException ||
+                e is MetaApiException
+            ) {
+                return false
+            }
+            return true
         }
     }
 
@@ -288,15 +351,21 @@ class HttpClientProvider(
                 .build()
             val response = chain.proceed(req)
             if (!HostSecurityPolicy.isSiteHost(req.url.host)) return response
-            val preview = if (response.code == 403 || response.code == 503) {
+            val code = response.code
+            val contentType = response.header("Content-Type")
+            val cfMitigated = response.header("cf-mitigated")
+            val shouldPeek = (code == 403 || code == 503) &&
+                !cfMitigated.equals("challenge", ignoreCase = true) &&
+                (contentType == null || !contentType.contains("application/json", ignoreCase = true))
+            val preview = if (shouldPeek) {
                 runCatching { response.peekBody(4096).string() }.getOrDefault("")
             } else {
                 ""
             }
             val needsCfChallenge = ApiErrorParser.isCloudflareManagedChallenge(
-                statusCode = response.code,
-                contentType = response.header("Content-Type"),
-                cfMitigatedHeader = response.header("cf-mitigated"),
+                statusCode = code,
+                contentType = contentType,
+                cfMitigatedHeader = cfMitigated,
                 bodyPreview = preview
             )
             if (!needsCfChallenge) return response
@@ -307,7 +376,10 @@ class HttpClientProvider(
                 challengeBridge.awaitChallengeResolution(targetUrl)
             }
             if (!solved) {
-                return chain.proceed(req)
+                throw MetaApiException(
+                    apiError = MetaApiError.CloudflareChallenge("Cloudflare verification was cancelled or timed out."),
+                    statusCode = code
+                )
             }
             importWebViewCookies()
             return chain.proceed(req)

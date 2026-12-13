@@ -84,12 +84,10 @@ fun BoxScope.InstantStatusPillHost(
     val fluent = LocalFluentColors.current
     val current by controller.current.collectAsState()
     var lastText by remember { mutableStateOf("") }
-    if (current != null) {
-        lastText = current!!.text
-    }
 
     LaunchedEffect(current?.id) {
         val msg = current ?: return@LaunchedEffect
+        lastText = msg.text
         delay(msg.durationMs)
         controller.dismiss(msg.id)
     }

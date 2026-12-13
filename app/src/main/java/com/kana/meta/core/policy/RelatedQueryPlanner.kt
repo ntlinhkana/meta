@@ -4,6 +4,7 @@ import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
+import java.util.EnumMap
 import java.util.Locale
 import kotlin.math.ln
 import kotlin.math.sqrt
@@ -12,6 +13,11 @@ object RelatedQueryPlanner {
     private const val UNKNOWN_TAG_COUNT_FALLBACK = 500
     private const val MAX_AVOIDED_QUERY_TAGS = 12
     private const val LANGUAGE_MATCH_BONUS = 0.35
+
+    private val WEIGHTED_TAG_COMPARATOR = Comparator<WeightedTag> { a, b ->
+        val cmp = b.weight.compareTo(a.weight)
+        if (cmp != 0) cmp else a.tag.count.compareTo(b.tag.count)
+    }
 
     private val BOILERPLATE_STOP_LIST: Set<String> = hashSetOf(
         "translated",
@@ -58,26 +64,59 @@ object RelatedQueryPlanner {
         val tiers: List<QueryTier>,
         val tagWeights: Map<String, Double>,
         val avoidedTagKeys: Set<String>
-    )
+    ) {
+        internal val weightsByType: EnumMap<TagType, HashMap<String, Double>> by lazy(LazyThreadSafetyMode.NONE) {
+            val map = EnumMap<TagType, HashMap<String, Double>>(TagType::class.java)
+            for ((key, weight) in tagWeights) {
+                val colon = key.indexOf(':')
+                if (colon <= 0) continue
+                val type = TagType.fromSingleName(key.substring(0, colon))
+                val name = key.substring(colon + 1)
+                map.getOrPut(type) { HashMap() }[name] = weight
+            }
+            map
+        }
+
+        internal val avoidedByType: EnumMap<TagType, HashSet<String>> by lazy(LazyThreadSafetyMode.NONE) {
+            val map = EnumMap<TagType, HashSet<String>>(TagType::class.java)
+            for (key in avoidedTagKeys) {
+                val colon = key.indexOf(':')
+                if (colon < 0) continue
+                val type = TagType.fromSingleName(key.substring(0, colon))
+                val name = key.substring(colon + 1)
+                map.getOrPut(type) { HashSet() }.add(name)
+            }
+            map
+        }
+    }
 
     fun isBoilerplate(tag: Tag?): Boolean {
         if (tag == null) return true
-        val lower = tag.name.trim().lowercase(Locale.ROOT)
-        if (lower.isEmpty()) return true
         if (tag.type == TagType.LANGUAGE || tag.type == TagType.CATEGORY || tag.type == TagType.UNKNOWN) {
             return true
         }
+        val lower = normalizeTagName(tag.name)
+        if (lower.isEmpty()) return true
         return lower in BOILERPLATE_STOP_LIST
     }
 
     fun tagKey(tag: Tag): String {
-        return "${tag.type.single}:${tag.name.trim().lowercase(Locale.ROOT)}"
+        return "${tag.type.single}:${normalizeTagName(tag.name)}"
     }
 
     fun computeTagWeight(tag: Tag?): Double {
-        if (tag == null || isBoilerplate(tag)) return 0.0
-        val lowerName = tag.name.trim().lowercase(Locale.ROOT)
-        val typeMultiplier = when (tag.type) {
+        if (tag == null) return 0.0
+        val type = tag.type
+        if (type == TagType.LANGUAGE || type == TagType.CATEGORY || type == TagType.UNKNOWN) {
+            return 0.0
+        }
+        val lowerName = normalizeTagName(tag.name)
+        return computeTagWeightNormalized(type, lowerName, tag.count)
+    }
+
+    private fun computeTagWeightNormalized(type: TagType, lowerName: String, count: Int): Double {
+        if (lowerName.isEmpty() || lowerName in BOILERPLATE_STOP_LIST) return 0.0
+        val typeMultiplier = when (type) {
             TagType.PARODY -> if (lowerName == "original") return 0.0 else 4.2
             TagType.CHARACTER -> 4.0
             TagType.ARTIST -> 3.8
@@ -85,9 +124,14 @@ object RelatedQueryPlanner {
             TagType.TAG -> 2.2
             else -> return 0.0
         }
-        val effectiveCount = if (tag.count > 0) tag.count else UNKNOWN_TAG_COUNT_FALLBACK
+        val effectiveCount = if (count > 0) count else UNKNOWN_TAG_COUNT_FALLBACK
         val idf = 1.0 / ln(effectiveCount + 2.0)
         return typeMultiplier * idf
+    }
+
+    private fun isBetterWeighted(candidate: WeightedTag, currentBest: WeightedTag?): Boolean {
+        if (currentBest == null) return true
+        return WEIGHTED_TAG_COMPARATOR.compare(candidate, currentBest) < 0
     }
 
     fun buildPlan(
@@ -97,37 +141,42 @@ object RelatedQueryPlanner {
         userOnlyLanguage: Language?,
         globalAvoidedTags: Collection<Tag>?
     ): Plan {
-        val parodies = mutableListOf<WeightedTag>()
-        val characters = mutableListOf<WeightedTag>()
-        val artists = mutableListOf<WeightedTag>()
-        val groups = mutableListOf<WeightedTag>()
-        val contentTags = mutableListOf<WeightedTag>()
+        var bestParody: WeightedTag? = null
+        var bestCharacter: WeightedTag? = null
+        var bestArtist: WeightedTag? = null
+        var bestGroup: WeightedTag? = null
+        val contentTags = ArrayList<WeightedTag>(16)
         val weightMap = HashMap<String, Double>()
 
         if (sourceTags != null) {
             for (tag in sourceTags) {
-                val weight = computeTagWeight(tag)
+                val type = tag.type
+                if (type == TagType.LANGUAGE || type == TagType.CATEGORY || type == TagType.UNKNOWN) {
+                    continue
+                }
+                val lowerName = normalizeTagName(tag.name)
+                val weight = computeTagWeightNormalized(type, lowerName, tag.count)
                 if (weight <= 0.0) continue
-                val key = tagKey(tag)
-                weightMap[key] = maxOf(weight, weightMap[key] ?: 0.0)
+                val key = "${type.single}:$lowerName"
+                val prev = weightMap[key]
+                if (prev == null || weight > prev) {
+                    weightMap[key] = weight
+                }
                 val wt = WeightedTag(tag, weight)
-                when (tag.type) {
-                    TagType.PARODY -> parodies.add(wt)
-                    TagType.CHARACTER -> characters.add(wt)
-                    TagType.ARTIST -> artists.add(wt)
-                    TagType.GROUP -> groups.add(wt)
+                when (type) {
+                    TagType.PARODY -> if (isBetterWeighted(wt, bestParody)) bestParody = wt
+                    TagType.CHARACTER -> if (isBetterWeighted(wt, bestCharacter)) bestCharacter = wt
+                    TagType.ARTIST -> if (isBetterWeighted(wt, bestArtist)) bestArtist = wt
+                    TagType.GROUP -> if (isBetterWeighted(wt, bestGroup)) bestGroup = wt
                     TagType.TAG -> contentTags.add(wt)
                     else -> Unit
                 }
             }
         }
 
-        val comparator = compareByDescending<WeightedTag> { it.weight }.thenBy { it.tag.count }
-        parodies.sortWith(comparator)
-        characters.sortWith(comparator)
-        artists.sortWith(comparator)
-        groups.sortWith(comparator)
-        contentTags.sortWith(comparator)
+        if (contentTags.size > 1) {
+            contentTags.sortWith(WEIGHTED_TAG_COMPARATOR)
+        }
 
         val effectiveUserLang = normalizeLanguage(userOnlyLanguage)
         val effectiveSourceLang = normalizeLanguage(sourceLanguage)
@@ -135,28 +184,33 @@ object RelatedQueryPlanner {
         val strictUserLang = effectiveUserLang != Language.ALL
 
         val avoidedKeys = HashSet<String>()
-        val avoidedClauses = mutableListOf<String>()
+        val avoidedClauses = ArrayList<String>(MAX_AVOIDED_QUERY_TAGS)
         if (globalAvoidedTags != null) {
             for (t in globalAvoidedTags) {
-                if (t.name.isBlank()) continue
-                avoidedKeys.add(tagKey(t))
+                val lower = normalizeTagName(t.name)
+                if (lower.isEmpty()) continue
+                avoidedKeys.add("${t.type.single}:$lower")
                 if (avoidedClauses.size < MAX_AVOIDED_QUERY_TAGS) {
                     avoidedClauses.add(t.toQueryTag(TagStatus.AVOIDED))
                 }
             }
         }
 
-        val identityAnchors = mutableListOf<WeightedTag>()
-        parodies.firstOrNull()?.let(identityAnchors::add)
-        characters.firstOrNull()?.let(identityAnchors::add)
-        artists.firstOrNull()?.let(identityAnchors::add)
-        groups.firstOrNull()?.let(identityAnchors::add)
-        identityAnchors.sortWith(comparator)
+        var primaryAnchorWeighted: WeightedTag? = bestParody
+        if (bestCharacter != null && isBetterWeighted(bestCharacter, primaryAnchorWeighted)) {
+            primaryAnchorWeighted = bestCharacter
+        }
+        if (bestArtist != null && isBetterWeighted(bestArtist, primaryAnchorWeighted)) {
+            primaryAnchorWeighted = bestArtist
+        }
+        if (bestGroup != null && isBetterWeighted(bestGroup, primaryAnchorWeighted)) {
+            primaryAnchorWeighted = bestGroup
+        }
 
-        val tiers = mutableListOf<QueryTier>()
+        val tiers = ArrayList<QueryTier>(10)
         val seenQueries = LinkedHashSet<String>()
 
-        val primaryAnchor = identityAnchors.firstOrNull()?.tag
+        val primaryAnchor = primaryAnchorWeighted?.tag
         val topTag1 = contentTags.getOrNull(0)?.tag
         val topTag2 = contentTags.getOrNull(1)?.tag
         val topTag3 = contentTags.getOrNull(2)?.tag
@@ -171,30 +225,30 @@ object RelatedQueryPlanner {
                 4
             )
         }
-        if (parodies.isNotEmpty()) {
+        if (bestParody != null) {
             addTierIfNew(
                 tiers, seenQueries, 2, "Same parody",
-                assembleQuery(listOf(parodies[0].tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
+                assembleQuery(listOf(bestParody.tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
                 5
             )
         }
-        if (characters.isNotEmpty()) {
+        if (bestCharacter != null) {
             addTierIfNew(
                 tiers, seenQueries, 2, "Same character",
-                assembleQuery(listOf(characters[0].tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
+                assembleQuery(listOf(bestCharacter.tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
                 4
             )
         }
-        if (artists.isNotEmpty()) {
+        if (bestArtist != null) {
             addTierIfNew(
                 tiers, seenQueries, 2, "Same artist",
-                assembleQuery(listOf(artists[0].tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
+                assembleQuery(listOf(bestArtist.tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
                 5
             )
-        } else if (groups.isNotEmpty()) {
+        } else if (bestGroup != null) {
             addTierIfNew(
                 tiers, seenQueries, 2, "Same group",
-                assembleQuery(listOf(groups[0].tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
+                assembleQuery(listOf(bestGroup.tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
                 4
             )
         }
@@ -233,10 +287,10 @@ object RelatedQueryPlanner {
             )
         }
         if (!strictUserLang && preferredLang != Language.ALL) {
-            if (parodies.isNotEmpty()) {
+            if (bestParody != null) {
                 addTierIfNew(
                     tiers, seenQueries, 4, "All languages",
-                    assembleQuery(listOf(parodies[0].tag.toQueryTag(TagStatus.ACCEPTED)), Language.ALL, avoidedClauses),
+                    assembleQuery(listOf(bestParody.tag.toQueryTag(TagStatus.ACCEPTED)), Language.ALL, avoidedClauses),
                     4
                 )
             } else if (topTag1 != null) {
@@ -256,16 +310,43 @@ object RelatedQueryPlanner {
         candidateLanguage: Language?,
         candidateTags: Collection<Tag>?
     ): Double {
+        return evaluateCandidate(
+            plan = plan,
+            candidateLanguage = candidateLanguage,
+            candidateTags = candidateTags,
+            rejectAvoided = false
+        )
+    }
+
+    private fun evaluateCandidate(
+        plan: Plan,
+        candidateLanguage: Language?,
+        candidateTags: Collection<Tag>?,
+        rejectAvoided: Boolean
+    ): Double {
         var score = 0.0
         var overlapCount = 0
         var tagCount = 0
+        val checkAvoided = rejectAvoided && plan.avoidedTagKeys.isNotEmpty()
+        val avoidedMap = if (checkAvoided) plan.avoidedByType else null
+        val weightsMap = if (plan.tagWeights.isNotEmpty()) plan.weightsByType else null
+
         if (candidateTags != null) {
             for (tag in candidateTags) {
                 tagCount++
-                val w = plan.tagWeights[tagKey(tag)]
-                if (w != null && w > 0.0) {
-                    score += w
-                    overlapCount++
+                val avoidedBucket = avoidedMap?.get(tag.type)
+                val weightBucket = weightsMap?.get(tag.type)
+                if (avoidedBucket == null && weightBucket == null) continue
+                val normName = normalizeTagName(tag.name)
+                if (avoidedBucket != null && normName in avoidedBucket) {
+                    return Double.NEGATIVE_INFINITY
+                }
+                if (weightBucket != null) {
+                    val w = weightBucket[normName]
+                    if (w != null && w > 0.0) {
+                        score += w
+                        overlapCount++
+                    }
                 }
             }
         }
@@ -287,25 +368,42 @@ object RelatedQueryPlanner {
         languageOf: (T) -> Language?,
         tagsOf: (T) -> Collection<Tag>?
     ): List<T> {
-        data class Scored(val item: T, val score: Double, val order: Int)
+        class Scored(val item: T, val score: Double, val order: Int)
         val scored = ArrayList<Scored>(candidates.size)
         for (i in candidates.indices) {
             val item = candidates[i]
             val id = idOf(item)
             if (id <= 0 || id == plan.sourceGalleryId || id in seenIds) continue
             val tags = tagsOf(item)
-            if (removeAvoided && hasAvoidedTag(plan, tags)) continue
+            val score = evaluateCandidate(plan, languageOf(item), tags, rejectAvoided = removeAvoided)
+            if (score == Double.NEGATIVE_INFINITY) continue
             seenIds.add(id)
-            val score = scoreCandidate(plan, languageOf(item), tags)
             scored.add(Scored(item, score, i))
         }
-        scored.sortWith(compareByDescending<Scored> { it.score }.thenBy { it.order })
-        return scored.map { it.item }
+        if (scored.size > 1) {
+            scored.sortWith { a, b ->
+                val cmp = b.score.compareTo(a.score)
+                if (cmp != 0) cmp else a.order.compareTo(b.order)
+            }
+        }
+        val out = ArrayList<T>(scored.size)
+        for (i in scored.indices) {
+            out.add(scored[i].item)
+        }
+        return out
     }
 
-    private fun hasAvoidedTag(plan: Plan, tags: Collection<Tag>?): Boolean {
-        if (tags.isNullOrEmpty() || plan.avoidedTagKeys.isEmpty()) return false
-        return tags.any { tagKey(it) in plan.avoidedTagKeys }
+    private fun normalizeTagName(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        var hasUpper = false
+        for (i in trimmed.indices) {
+            if (trimmed[i] in 'A'..'Z' || trimmed[i].code >= 128) {
+                hasUpper = true
+                break
+            }
+        }
+        return if (hasUpper) trimmed.lowercase(Locale.ROOT) else trimmed
     }
 
     private fun addTierIfNew(
@@ -326,11 +424,21 @@ object RelatedQueryPlanner {
         lang: Language,
         avoidedClauses: List<String>
     ): String {
-        val parts = mutableListOf<String>()
-        parts.addAll(positiveClauses)
-        lang.queryTag?.let(parts::add)
-        parts.addAll(avoidedClauses)
-        return parts.joinToString(" ")
+        val sb = StringBuilder(64)
+        for (c in positiveClauses) {
+            if (sb.isNotEmpty()) sb.append(' ')
+            sb.append(c)
+        }
+        val langTag = lang.queryTag
+        if (langTag != null) {
+            if (sb.isNotEmpty()) sb.append(' ')
+            sb.append(langTag)
+        }
+        for (c in avoidedClauses) {
+            if (sb.isNotEmpty()) sb.append(' ')
+            sb.append(c)
+        }
+        return sb.toString()
     }
 
     private fun normalizeLanguage(language: Language?): Language {

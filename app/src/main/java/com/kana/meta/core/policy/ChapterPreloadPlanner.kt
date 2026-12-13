@@ -26,37 +26,40 @@ object ChapterPreloadPlanner {
         }
         val current = currentPageOneBased.coerceIn(1, totalPages)
         if (isLocal) {
-            val hot = LinkedHashSet<Int>(LOCAL_WARM_RADIUS * 2 + 1)
+            val hot = ArrayList<Int>(LOCAL_WARM_RADIUS * 2 + 1)
             hot.add(current)
             for (delta in 1..LOCAL_WARM_RADIUS) {
                 if (current + delta <= totalPages) hot.add(current + delta)
                 if (current - delta >= 1) hot.add(current - delta)
             }
-            return ChapterPreloadPlan(tier1HotPages = hot.toList(), tier2SweepPages = emptyList())
+            return ChapterPreloadPlan(tier1HotPages = hot, tier2SweepPages = emptyList())
         }
 
-        val tier1 = LinkedHashSet<Int>(TIER1_AHEAD + TIER1_BEHIND + 1)
+        val aheadEnd = minOf(totalPages, current + TIER1_AHEAD)
+        val behindStart = maxOf(1, current - TIER1_BEHIND)
+        val tier1 = ArrayList<Int>(TIER1_AHEAD + TIER1_BEHIND + 1)
         tier1.add(current)
-        for (p in (current + 1)..minOf(totalPages, current + TIER1_AHEAD)) {
+        for (p in (current + 1)..aheadEnd) {
             tier1.add(p)
         }
-        for (p in (current - 1) downTo maxOf(1, current - TIER1_BEHIND)) {
+        for (p in (current - 1) downTo behindStart) {
             tier1.add(p)
         }
 
-        val tier2 = ArrayList<Int>(totalPages)
-        for (p in (current + TIER1_AHEAD + 1)..totalPages) {
-            if (p !in tier1 && p !in completedDiskPages) {
+        val tier2 = ArrayList<Int>((totalPages - tier1.size).coerceAtLeast(0))
+        val hasCompleted = completedDiskPages.isNotEmpty()
+        for (p in (aheadEnd + 1)..totalPages) {
+            if (!hasCompleted || p !in completedDiskPages) {
                 tier2.add(p)
             }
         }
-        for (p in (current - TIER1_BEHIND - 1) downTo 1) {
-            if (p !in tier1 && p !in completedDiskPages) {
+        for (p in (behindStart - 1) downTo 1) {
+            if (!hasCompleted || p !in completedDiskPages) {
                 tier2.add(p)
             }
         }
         return ChapterPreloadPlan(
-            tier1HotPages = tier1.toList(),
+            tier1HotPages = tier1,
             tier2SweepPages = tier2
         )
     }

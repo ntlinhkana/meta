@@ -96,8 +96,17 @@ import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+
+private val AppearanceOptions = listOf(
+    ThemeMode.LIGHT to "Light",
+    ThemeMode.DARK to "Dark",
+    ThemeMode.AMOLED to "True OLED Black"
+)
+private val PreviewColChoices = listOf(1, 2, 3, 4)
 
 private val AppLocaleChoices = listOf(
     "" to "System Default",
@@ -134,9 +143,11 @@ fun SettingsTab(
     val container = viewModel.container
     val settings by container.settingsStore.state.collectAsState()
     val account by container.loginManager.accountState.collectAsState()
-    val updateState by container.appUpdateManager.state.collectAsState()
     val currentDisplayVersion = remember {
         OtaUpdatePolicy.formatDisplayVersion(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+    }
+    val nativeDiagnosticSummary = remember {
+        com.kana.meta.data.nativebridge.PascalEngine.diagnosticSummary()
     }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -579,11 +590,7 @@ fun SettingsTab(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf(
-                                ThemeMode.LIGHT to "Light",
-                                ThemeMode.DARK to "Dark",
-                                ThemeMode.AMOLED to "True OLED Black"
-                            ).forEach { (mode, label) ->
+                            AppearanceOptions.forEach { (mode, label) ->
                                 FluentChip(
                                     label = label,
                                     selected = settings.themeMode == mode,
@@ -615,7 +622,7 @@ fun SettingsTab(
                         SettingsDivider()
                         SettingsSubheading("Gallery Detail Preview Columns")
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(1, 2, 3, 4).forEach { cols ->
+                            PreviewColChoices.forEach { cols ->
                                 FluentChip(
                                     label = "$cols col",
                                     selected = settings.detailPreviewColumns == cols,
@@ -918,32 +925,10 @@ fun SettingsTab(
                             }
                         }
                         SettingsDivider()
-                        val updateSubtitle = when (updateState.phase) {
-                            OtaPhase.CHECKING -> "Checking for updates..."
-                            OtaPhase.AVAILABLE -> "Update ready: ${updateState.candidate?.displayVersion.orEmpty()} — tap to install"
-                            OtaPhase.DOWNLOADING -> "Downloading ${(updateState.progressFraction * 100f).toInt()}%..."
-                            OtaPhase.READY_TO_INSTALL -> "Downloaded ${updateState.candidate?.displayVersion.orEmpty()} — tap to install"
-                            OtaPhase.UP_TO_DATE -> "Up to date ($currentDisplayVersion)"
-                            OtaPhase.ERROR -> updateState.errorMessage ?: "Check failed — tap to retry"
-                            OtaPhase.IDLE -> "Current version: $currentDisplayVersion"
-                        }
-                        SettingsActionRow(
-                            iconRes = R.drawable.ic_refresh,
-                            title = "Check for Updates (OTA)",
-                            subtitle = updateSubtitle,
-                            onClick = {
-                                if (updateState.phase == OtaPhase.AVAILABLE ||
-                                    updateState.phase == OtaPhase.DOWNLOADING ||
-                                    updateState.phase == OtaPhase.READY_TO_INSTALL
-                                ) {
-                                    container.appUpdateManager.openUpdateSheetIfAvailable()
-                                } else {
-                                    container.appUpdateManager.checkForUpdates(
-                                        userInitiated = true,
-                                        onStatusMessage = { msg -> viewModel.showToast(msg) }
-                                    )
-                                }
-                            }
+                        OtaUpdateSettingsRow(
+                            container = container,
+                            currentDisplayVersion = currentDisplayVersion,
+                            onToast = { msg -> viewModel.showToast(msg) }
                         )
                         SettingsToggleRow(
                             title = "Check for Updates on Startup",
@@ -978,7 +963,7 @@ fun SettingsTab(
                                     appendLine("StorageRoot: ${settings.savePath}")
                                     appendLine("CacheSize: ${FormattingUtils.formatByteSize(cacheSizeBytes)}")
                                     appendLine("Auth: signedIn=${account.isSignedIn}, apiKeyValid=${account.hasValidApiKey}")
-                                    appendLine("NativeEngine: ${com.kana.meta.data.nativebridge.PascalEngine.diagnosticSummary()}")
+                                    appendLine("NativeEngine: $nativeDiagnosticSummary")
                                 }
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 cm.setPrimaryClip(ClipData.newPlainText("Meta Diagnostics", report))
@@ -999,7 +984,7 @@ fun SettingsTab(
                                 color = fluent.textSecondary
                             )
                             Text(
-                                text = com.kana.meta.data.nativebridge.PascalEngine.diagnosticSummary(),
+                                text = nativeDiagnosticSummary,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Medium,
                                 color = fluent.textPrimary,
@@ -1050,7 +1035,9 @@ fun SettingsTab(
             onDismiss = { showClearCacheConfirm = false },
             onConfirm = {
                 scope.launch {
-                    container.apiCache.clearAll()
+                    withContext(Dispatchers.IO) {
+                        container.apiCache.clearAll()
+                    }
                     container.storageTree.clearImageCache()
                     cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
                     viewModel.showToast("Image cache cleared")
@@ -1074,6 +1061,42 @@ fun SettingsTab(
             }
         )
     }
+}
+
+@Composable
+private fun OtaUpdateSettingsRow(
+    container: com.kana.meta.data.MetaContainer,
+    currentDisplayVersion: String,
+    onToast: (String) -> Unit
+) {
+    val updateState by container.appUpdateManager.state.collectAsState()
+    val updateSubtitle = when (updateState.phase) {
+        OtaPhase.CHECKING -> "Checking for updates..."
+        OtaPhase.AVAILABLE -> "Update ready: ${updateState.candidate?.displayVersion.orEmpty()} — tap to install"
+        OtaPhase.DOWNLOADING -> "Downloading ${(updateState.progressFraction * 100f).toInt()}%..."
+        OtaPhase.READY_TO_INSTALL -> "Downloaded ${updateState.candidate?.displayVersion.orEmpty()} — tap to install"
+        OtaPhase.UP_TO_DATE -> "Up to date ($currentDisplayVersion)"
+        OtaPhase.ERROR -> updateState.errorMessage ?: "Check failed — tap to retry"
+        OtaPhase.IDLE -> "Current version: $currentDisplayVersion"
+    }
+    SettingsActionRow(
+        iconRes = R.drawable.ic_refresh,
+        title = "Check for Updates (OTA)",
+        subtitle = updateSubtitle,
+        onClick = {
+            if (updateState.phase == OtaPhase.AVAILABLE ||
+                updateState.phase == OtaPhase.DOWNLOADING ||
+                updateState.phase == OtaPhase.READY_TO_INSTALL
+            ) {
+                container.appUpdateManager.openUpdateSheetIfAvailable()
+            } else {
+                container.appUpdateManager.checkForUpdates(
+                    userInitiated = true,
+                    onStatusMessage = onToast
+                )
+            }
+        }
+    )
 }
 
 @Composable

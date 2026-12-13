@@ -3,11 +3,20 @@ package com.kana.meta.core.policy
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
+import com.kana.meta.core.model.ThemeMode
 
 object OnboardingDefaults {
+    const val ONBOARDING_STEP_COUNT: Int = 8
+    const val THEME_STEP_INDEX: Int = 5
     const val SCROLL_MODE_PAGED: Int = 0
     const val SCROLL_MODE_VERTICAL: Int = 1
     const val SCROLL_MODE_WEBTOON: Int = 2
+
+    val onboardingThemeModes: List<ThemeMode> = listOf(
+        ThemeMode.LIGHT,
+        ThemeMode.DARK,
+        ThemeMode.AMOLED
+    )
 
     private val FOREIGN_APP_DATA_REGEX = Regex("^/storage/emulated/\\d+/Android/data/([^/]+)(?:/.*)?$")
     val ID_FILE_REGEX: Regex = Regex("^\\.(\\d+)$")

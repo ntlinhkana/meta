@@ -4,15 +4,15 @@
   "minSdk": 28,
   "beta": {
     "versionName": "1.0",
-    "buildNumber": 12,
-    "versionCode": 100012,
-    "displayVersion": "1.0(12)",
+    "buildNumber": 13,
+    "versionCode": 100013,
+    "displayVersion": "1.0(13)",
     "channel": "beta",
-    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/beta-1.0-12/Meta_1.0_12.apk",
+    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/beta-1.0-13/Meta_1.0_13.apk",
     "sha256": "",
     "sizeBytes": 0,
     "publishedAt": "",
-    "changelog": "Meta 1.0(12) beta — 100% native Compose Login/Register with Turnstile + PoW, CommentComposerSheet, single-flight opaque token rotation, typed API error taxonomy, and bare-int comment count fix."
+    "changelog": "Meta 1.0(13) beta — 6-pillar cross-layer optimization (Free Pascal SHA-256 & 3.22x fuzzy tag search, 55x header-only page codec, SQLite batching, streaming backup, async API cache, parallel PoW, 120Hz Compose frame-pacing) and 8-step Onboarding with Light/Dark/AMOLED theme picker."
   },
   "stable": {
     "versionName": "1.0",

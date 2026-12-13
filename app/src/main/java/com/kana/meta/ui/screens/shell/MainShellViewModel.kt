@@ -137,6 +137,7 @@ class MainShellViewModel(
     private var localLoadJob: Job? = null
     private var lastAppliedTagRevision: Long = container.tagFilterRevision.value
     private var userManuallySelectedSort: Boolean = false
+    private var allScannedLocalItems: List<LocalGalleryItem> = emptyList()
 
     init {
         refreshAvoidedTagCache()
@@ -414,10 +415,9 @@ class MainShellViewModel(
         removeAvoided: Boolean,
         feedLanguage: Language
     ) {
-        val filtered = if (removeAvoided && _avoidedTagIds.value.isNotEmpty()) {
-            feedPage.galleries.filterNot { g ->
-                g.tags.allTags.any { it.id in _avoidedTagIds.value }
-            }
+        val avoidedIds = _avoidedTagIds.value
+        val filtered = if (removeAvoided && avoidedIds.isNotEmpty()) {
+            feedPage.galleries.filterNot { g -> g.tags.hasAnyId(avoidedIds) }
         } else {
             feedPage.galleries
         }
@@ -550,6 +550,7 @@ class MainShellViewModel(
                 scanned.addAll(container.localScanner.scanFolder(downloadDir, titleType))
             }
             val uniqueScanned = scanned.distinctBy { it.folderPath }
+            allScannedLocalItems = uniqueScanned
             val sorted = applyLocalFilterAndSort(
                 items = uniqueScanned,
                 query = _downloadedState.value.query,
@@ -576,16 +577,33 @@ class MainShellViewModel(
     }
 
     fun updateDownloadedQuery(query: String) {
-        _downloadedState.update { it.copy(query = query) }
-        loadDownloaded(forceRescan = true)
+        if (!_downloadedState.value.loadedOnce) {
+            _downloadedState.update { it.copy(query = query) }
+            loadDownloaded(forceRescan = true)
+            return
+        }
+        val source = allScannedLocalItems
+        _downloadedState.update { prev ->
+            val filtered = applyLocalFilterAndSort(source, query, prev.sortConfig)
+            prev.copy(
+                query = query,
+                items = filtered.toImmutableList(),
+                selectedPaths = if (prev.selectedPaths.isEmpty()) {
+                    prev.selectedPaths
+                } else {
+                    prev.selectedPaths.intersect(filtered.map { it.folderPath }.toSet()).toImmutableSet()
+                }
+            )
+        }
     }
 
     fun updateDownloadedSort(sort: LocalSortConfig) {
         container.settingsStore.setLocalSortConfig(sort)
+        val source = if (allScannedLocalItems.isNotEmpty()) allScannedLocalItems else _downloadedState.value.items
         _downloadedState.update { prev ->
             prev.copy(
                 sortConfig = sort,
-                items = applyLocalFilterAndSort(prev.items, prev.query, sort).toImmutableList()
+                items = applyLocalFilterAndSort(source, prev.query, sort).toImmutableList()
             )
         }
     }
@@ -634,10 +652,12 @@ class MainShellViewModel(
             withContext(Dispatchers.IO) {
                 targets.forEach { item ->
                     runCatching { File(item.folderPath).deleteRecursively() }
+                    container.localScanner.invalidateCache(item.folderPath)
                     if (item.id > 0) {
                         container.database.removePendingDownload(item.id)
                     }
                 }
+                container.storageTree.invalidateDirectoryCache()
             }
             clearDownloadedSelection()
             loadDownloaded(forceRescan = true)
@@ -671,9 +691,16 @@ class MainShellViewModel(
 
     private suspend fun enrichStatusColors(items: List<GallerySummary>): List<GallerySummary> {
         if (items.isEmpty()) return items
+        val ids = ArrayList<Int>(items.size)
+        for (item in items) {
+            if (item.id > 0 && item.statusColorArgb == null) ids.add(item.id)
+        }
+        if (ids.isEmpty()) return items
+        val statusMap = runCatching { container.database.getStatusesForGalleries(ids) }.getOrDefault(emptyMap())
+        if (statusMap.isEmpty()) return items
         return items.map { summary ->
-            val st = runCatching { container.database.getStatusForGallery(summary.id) }.getOrNull()
-            if (st != null) {
+            val st = statusMap[summary.id]
+            if (st != null && summary.statusColorArgb == null) {
                 summary.copy(statusName = st.name, statusColorArgb = st.colorArgb)
             } else {
                 summary

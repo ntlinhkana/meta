@@ -76,11 +76,39 @@ enum class TagType(val id: Int, val single: String, val plural: String?) {
     CATEGORY(7, "category", null);
 
     companion object {
-        fun fromId(id: Int): TagType = entries.firstOrNull { it.id == id } ?: UNKNOWN
+        fun fromId(id: Int): TagType = when (id) {
+            0 -> UNKNOWN
+            1 -> PARODY
+            2 -> CHARACTER
+            3 -> TAG
+            4 -> ARTIST
+            5 -> GROUP
+            6 -> LANGUAGE
+            7 -> CATEGORY
+            else -> UNKNOWN
+        }
 
         fun fromSingleName(name: String?): TagType {
-            val key = name?.trim()?.lowercase(Locale.ROOT).orEmpty()
-            return entries.firstOrNull { it.single == key } ?: UNKNOWN
+            if (name.isNullOrEmpty()) return UNKNOWN
+            return when (name) {
+                "tag" -> TAG
+                "parody" -> PARODY
+                "character" -> CHARACTER
+                "artist" -> ARTIST
+                "group" -> GROUP
+                "language" -> LANGUAGE
+                "category" -> CATEGORY
+                else -> when (name.trim().lowercase(Locale.ROOT)) {
+                    "tag" -> TAG
+                    "parody" -> PARODY
+                    "character" -> CHARACTER
+                    "artist" -> ARTIST
+                    "group" -> GROUP
+                    "language" -> LANGUAGE
+                    "category" -> CATEGORY
+                    else -> UNKNOWN
+                }
+            }
         }
     }
 }

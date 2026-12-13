@@ -14,6 +14,7 @@ import com.kana.meta.data.network.TransportKind
 import com.kana.meta.ui.screens.reader.ReaderImageRequestFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -22,9 +23,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 @Immutable
@@ -83,7 +83,8 @@ class CoilPagePreloadBackend(
             context = appContext,
             galleryId = galleryId,
             pageIndex = page.index,
-            rawUrl = thumbUrl
+            rawUrl = thumbUrl,
+            diskOnlyPreload = true
         ) ?: return false
         return imageLoader.execute(req) is SuccessResult
     }
@@ -95,6 +96,11 @@ class ChapterPreloadManager(
     private val isWifiProvider: () -> Boolean,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
+    private data class CompletedKey(
+        val galleryId: Int,
+        val usage: DataUsageType
+    )
+
     constructor(
         appContext: Context,
         imageLoader: ImageLoader,
@@ -116,8 +122,8 @@ class ChapterPreloadManager(
     private val _status = MutableStateFlow(ChapterPreloadStatus())
     val status: StateFlow<ChapterPreloadStatus> = _status.asStateFlow()
 
-    private val completedDiskByGallery = object : LinkedHashMap<Int, MutableSet<Int>>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, MutableSet<Int>>?): Boolean {
+    private val completedDiskByGallery = object : LinkedHashMap<CompletedKey, MutableSet<Int>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CompletedKey, MutableSet<Int>>?): Boolean {
             return size > 32
         }
     }
@@ -160,11 +166,12 @@ class ChapterPreloadManager(
     }
 
     fun onPageChanged(galleryId: Int, newPageOneBased: Int) {
+        val liveUsage = usageProvider()
         val decision = synchronized(stateLock) {
             val detail = activeGallery?.takeIf { it.id == galleryId } ?: return
             val clamped = newPageOneBased.coerceIn(1, detail.pages.size.coerceAtLeast(1))
             val running = activeSweepJob?.isActive == true
-            val completed = completedDiskByGallery[galleryId]
+            val completed = completedDiskByGallery[CompletedKey(galleryId, liveUsage)]
             val upcomingReady = completed != null && (clamped..minOf(detail.pages.size, clamped + 4)).all { it in completed }
             when {
                 running && clamped == activeAnchorPage -> null
@@ -212,32 +219,18 @@ class ChapterPreloadManager(
         if (!isLocal && usage == DataUsageType.NONE) return
 
         val clampedAnchor = currentPageOneBased.coerceIn(1, detail.pages.size)
-        val completedSet = synchronized(stateLock) {
-            activeGallery = detail
-            activeAnchorPage = clampedAnchor
-            activeSweepJob?.cancel()
-            completedDiskByGallery.getOrPut(detail.id) {
-                Collections.synchronizedSet(HashSet())
-            }
-        }
-
+        val completedKey = CompletedKey(detail.id, usage)
         val totalPages = detail.pages.size
-        val job = scope.launch {
-            if (!isLocal) {
-                for (i in detail.pages.indices) {
-                    val pageNum = i + 1
-                    if (pageNum in completedSet) continue
-                    val targetUrl = ChapterPreloadPlanner.resolveTargetUrl(detail.pages[i], usage) ?: continue
-                    if (backend.isOnDisk(targetUrl)) {
-                        completedSet.add(pageNum)
-                    }
-                }
-                publishStatus(detail.id, completedSet.size, totalPages, isActive = completedSet.size < totalPages)
-            } else {
+        lateinit var completedSet: MutableSet<Int>
+
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val completedSnapshot = synchronized(completedSet) { completedSet.toSet() }
+            if (isLocal) {
                 publishStatus(detail.id, totalPages, totalPages, isActive = false)
+            } else {
+                publishStatus(detail.id, completedSnapshot.size, totalPages, isActive = completedSnapshot.size < totalPages)
             }
 
-            val completedSnapshot = synchronized(completedSet) { completedSet.toSet() }
             val plan = ChapterPreloadPlanner.buildPlan(
                 totalPages = totalPages,
                 currentPageOneBased = clampedAnchor,
@@ -245,94 +238,142 @@ class ChapterPreloadManager(
                 isLocal = isLocal
             )
 
-            val tier1Concurrency = if (isLocal) 2 else ChapterPreloadPlanner.resolveConcurrency(isWifiProvider())
-            val tier1Semaphore = Semaphore(tier1Concurrency)
-            val tier1Jobs = plan.tier1HotPages.mapNotNull { pageNum ->
-                val page = detail.pages.getOrNull(pageNum - 1) ?: return@mapNotNull null
-                launch {
-                    tier1Semaphore.withPermit {
-                        val liveUsage = usageProvider()
-                        if (!isLocal && liveUsage == DataUsageType.NONE) return@withPermit
-                        val targetUrl = if (isLocal) null else ChapterPreloadPlanner.resolveTargetUrl(page, liveUsage)
-                        if (!isLocal && targetUrl == null) return@withPermit
-                        val ok = runCatching {
-                            backend.loadTier1Page(detail.id, page, targetUrl)
-                        }.getOrElse { e ->
-                            if (e is CancellationException) throw e
-                            false
+            val tier1Pages = plan.tier1HotPages
+            if (tier1Pages.isNotEmpty()) {
+                val tier1Concurrency = if (isLocal) 2 else ChapterPreloadPlanner.resolveConcurrency(isWifiProvider())
+                val workerCount = minOf(tier1Concurrency, tier1Pages.size)
+                val cursor = AtomicInteger(0)
+                val tier1Workers = ArrayList<Job>(workerCount)
+                repeat(workerCount) {
+                    tier1Workers.add(
+                        launch {
+                            while (true) {
+                                val idx = cursor.getAndIncrement()
+                                if (idx >= tier1Pages.size) break
+                                val pageNum = tier1Pages[idx]
+                                val page = detail.pages.getOrNull(pageNum - 1) ?: continue
+                                val liveUsage = usageProvider()
+                                if (!isLocal && liveUsage == DataUsageType.NONE) continue
+                                val targetUrl = if (isLocal) null else ChapterPreloadPlanner.resolveTargetUrl(page, liveUsage)
+                                if (!isLocal && targetUrl == null) continue
+                                val ok = runCatching {
+                                    backend.loadTier1Page(detail.id, page, targetUrl)
+                                }.getOrElse { e ->
+                                    if (e is CancellationException) throw e
+                                    false
+                                }
+                                if (ok && !isLocal) {
+                                    completedSet.add(pageNum)
+                                    publishStatus(detail.id, completedSet.size, totalPages, isActive = completedSet.size < totalPages)
+                                }
+                            }
                         }
-                        if (ok && !isLocal) {
-                            completedSet.add(pageNum)
-                            publishStatus(detail.id, completedSet.size, totalPages, isActive = completedSet.size < totalPages)
-                        }
-                    }
+                    )
                 }
+                tier1Workers.joinAll()
             }
-            tier1Jobs.joinAll()
 
             if (isLocal) {
                 publishStatus(detail.id, totalPages, totalPages, isActive = false)
                 return@launch
             }
 
-            val sweepConcurrency = ChapterPreloadPlanner.resolveConcurrency(isWifiProvider())
-            val tier2Semaphore = Semaphore(sweepConcurrency)
-            val tier2Jobs = plan.tier2SweepPages.mapNotNull { pageNum ->
-                val page = detail.pages.getOrNull(pageNum - 1) ?: return@mapNotNull null
-                launch {
-                    tier2Semaphore.withPermit {
-                        if (pageNum in completedSet) return@withPermit
-                        val liveUsage = usageProvider()
-                        if (liveUsage == DataUsageType.NONE) return@withPermit
-                        val targetUrl = ChapterPreloadPlanner.resolveTargetUrl(page, liveUsage) ?: return@withPermit
-                        if (backend.isOnDisk(targetUrl)) {
-                            completedSet.add(pageNum)
-                            publishStatus(detail.id, completedSet.size, totalPages, isActive = completedSet.size < totalPages)
-                            return@withPermit
-                        }
-                        val ok = runCatching {
-                            backend.loadTier2DiskOnlyPage(detail.id, page, targetUrl)
-                        }.getOrElse { e ->
-                            if (e is CancellationException) throw e
-                            false
-                        }
-                        if (ok) {
-                            completedSet.add(pageNum)
-                            publishStatus(detail.id, completedSet.size, totalPages, isActive = completedSet.size < totalPages)
-                        }
-                    }
-                }
-            }
-
-            val thumbJobs = if (includePreviewThumbs) {
-                val thumbSemaphore = Semaphore(if (isWifiProvider()) 4 else 2)
-                detail.pages.mapNotNull { page ->
-                    if (!page.localPath.isNullOrBlank()) return@mapNotNull null
-                    val thumbUrl = page.thumbUrl?.takeIf { it.isNotBlank() } ?: page.imageUrl
-                    if (thumbUrl.isBlank()) return@mapNotNull null
-                    launch {
-                        thumbSemaphore.withPermit {
-                            if (usageProvider() == DataUsageType.NONE) return@withPermit
-                            runCatching {
-                                backend.loadPreviewThumb(detail.id, page, thumbUrl)
-                            }.onFailure { e ->
-                                if (e is CancellationException) throw e
+            val tier2Pages = plan.tier2SweepPages
+            val tier2Workers = if (tier2Pages.isNotEmpty()) {
+                val sweepConcurrency = ChapterPreloadPlanner.resolveConcurrency(isWifiProvider())
+                val workerCount = minOf(sweepConcurrency, tier2Pages.size)
+                val cursor = AtomicInteger(0)
+                val workers = ArrayList<Job>(workerCount)
+                repeat(workerCount) {
+                    workers.add(
+                        launch {
+                            while (true) {
+                                val idx = cursor.getAndIncrement()
+                                if (idx >= tier2Pages.size) break
+                                val pageNum = tier2Pages[idx]
+                                if (pageNum in completedSet) continue
+                                val page = detail.pages.getOrNull(pageNum - 1) ?: continue
+                                val liveUsage = usageProvider()
+                                if (liveUsage == DataUsageType.NONE) continue
+                                val targetUrl = ChapterPreloadPlanner.resolveTargetUrl(page, liveUsage) ?: continue
+                                if (backend.isOnDisk(targetUrl)) {
+                                    completedSet.add(pageNum)
+                                    publishStatus(detail.id, completedSet.size, totalPages, isActive = completedSet.size < totalPages)
+                                    continue
+                                }
+                                val ok = runCatching {
+                                    backend.loadTier2DiskOnlyPage(detail.id, page, targetUrl)
+                                }.getOrElse { e ->
+                                    if (e is CancellationException) throw e
+                                    false
+                                }
+                                if (ok) {
+                                    completedSet.add(pageNum)
+                                    publishStatus(detail.id, completedSet.size, totalPages, isActive = completedSet.size < totalPages)
+                                }
                             }
                         }
+                    )
+                }
+                workers
+            } else {
+                emptyList()
+            }
+
+            val thumbWorkers = if (includePreviewThumbs) {
+                val thumbTargets = ArrayList<Pair<Page, String>>(detail.pages.size)
+                for (page in detail.pages) {
+                    if (!page.localPath.isNullOrBlank()) continue
+                    val thumbUrl = page.thumbUrl?.takeIf { it.isNotBlank() } ?: page.imageUrl
+                    if (thumbUrl.isNotBlank()) {
+                        thumbTargets.add(page to thumbUrl)
                     }
+                }
+                if (thumbTargets.isEmpty()) {
+                    emptyList()
+                } else {
+                    val thumbConcurrency = if (isWifiProvider()) 4 else 2
+                    val workerCount = minOf(thumbConcurrency, thumbTargets.size)
+                    val cursor = AtomicInteger(0)
+                    val workers = ArrayList<Job>(workerCount)
+                    repeat(workerCount) {
+                        workers.add(
+                            launch {
+                                while (true) {
+                                    val idx = cursor.getAndIncrement()
+                                    if (idx >= thumbTargets.size) break
+                                    if (usageProvider() == DataUsageType.NONE) continue
+                                    val (page, thumbUrl) = thumbTargets[idx]
+                                    runCatching {
+                                        backend.loadPreviewThumb(detail.id, page, thumbUrl)
+                                    }.onFailure { e ->
+                                        if (e is CancellationException) throw e
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    workers
                 }
             } else {
                 emptyList()
             }
 
-            tier2Jobs.joinAll()
+            tier2Workers.joinAll()
             publishStatus(detail.id, completedSet.size.coerceAtMost(totalPages), totalPages, isActive = false)
-            thumbJobs.joinAll()
+            thumbWorkers.joinAll()
         }
 
         synchronized(stateLock) {
+            activeGallery = detail
+            activeAnchorPage = clampedAnchor
+            activeSweepJob?.cancel()
+            completedSet = completedDiskByGallery.getOrPut(completedKey) {
+                Collections.synchronizedSet(HashSet())
+            }
             activeSweepJob = job
         }
+        job.start()
     }
 
     internal suspend fun awaitActiveSweepForTest() {
@@ -350,13 +391,21 @@ class ChapterPreloadManager(
     }
 
     private fun publishStatus(galleryId: Int, cachedCount: Int, totalPages: Int, isActive: Boolean) {
-        val currentActiveId = synchronized(stateLock) { activeGallery?.id }
-        if (currentActiveId != galleryId) return
-        _status.value = ChapterPreloadStatus(
-            galleryId = galleryId,
-            cachedPagesCount = cachedCount.coerceIn(0, totalPages),
-            totalPages = totalPages,
-            isActive = isActive
-        )
+        synchronized(stateLock) {
+            if (activeGallery?.id != galleryId) return
+            val clamped = cachedCount.coerceIn(0, totalPages)
+            val prev = _status.value
+            val monotonicCount = if (prev.galleryId == galleryId && prev.totalPages == totalPages) {
+                maxOf(prev.cachedPagesCount, clamped)
+            } else {
+                clamped
+            }
+            _status.value = ChapterPreloadStatus(
+                galleryId = galleryId,
+                cachedPagesCount = monotonicCount,
+                totalPages = totalPages,
+                isActive = isActive
+            )
+        }
     }
 }

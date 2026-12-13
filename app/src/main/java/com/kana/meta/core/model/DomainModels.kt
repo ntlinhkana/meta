@@ -1,6 +1,7 @@
 package com.kana.meta.core.model
 
 import androidx.compose.runtime.Immutable
+import java.util.EnumMap
 import java.util.Locale
 
 @Immutable
@@ -35,7 +36,23 @@ data class TagList(
 
     fun forType(type: TagType): List<Tag> = tagsByType[type].orEmpty()
 
-    fun isEmpty(): Boolean = allTags.isEmpty()
+    fun isEmpty(): Boolean {
+        if (tagsByType.isEmpty()) return true
+        for (bucket in tagsByType.values) {
+            if (bucket.isNotEmpty()) return false
+        }
+        return true
+    }
+
+    fun hasAnyId(ids: Set<Int>): Boolean {
+        if (ids.isEmpty() || tagsByType.isEmpty()) return false
+        for (bucket in tagsByType.values) {
+            for (i in bucket.indices) {
+                if (ids.contains(bucket[i].id)) return true
+            }
+        }
+        return false
+    }
 
     fun language(): Language {
         val langTags = forType(TagType.LANGUAGE)
@@ -83,12 +100,32 @@ data class TagList(
     }
 
     companion object {
+        private val TAG_COUNT_DESC_COMPARATOR = Comparator<Tag> { a, b ->
+            b.count.compareTo(a.count)
+        }
+
         fun fromFlatList(tags: Collection<Tag>): TagList {
             if (tags.isEmpty()) return TagList()
-            val grouped = tags
-                .distinctBy { it.id to it.name.lowercase(Locale.ROOT) }
-                .groupBy { it.type }
-                .mapValues { (_, list) -> list.sortedByDescending { it.count } }
+            val grouped = EnumMap<TagType, ArrayList<Tag>>(TagType::class.java)
+            for (tag in tags) {
+                val bucket = grouped[tag.type] ?: ArrayList<Tag>(4).also { grouped[tag.type] = it }
+                var duplicate = false
+                for (i in 0 until bucket.size) {
+                    val existing = bucket[i]
+                    if (existing.id == tag.id && existing.name.equals(tag.name, ignoreCase = true)) {
+                        duplicate = true
+                        break
+                    }
+                }
+                if (!duplicate) {
+                    bucket.add(tag)
+                }
+            }
+            for (bucket in grouped.values) {
+                if (bucket.size > 1) {
+                    bucket.sortWith(TAG_COUNT_DESC_COMPARATOR)
+                }
+            }
             return TagList(grouped)
         }
 

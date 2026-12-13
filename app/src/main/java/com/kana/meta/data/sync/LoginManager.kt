@@ -15,6 +15,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -58,10 +59,14 @@ class LoginManager(
     }
 
     fun refreshLocalFlags() {
-        _accountState.value = _accountState.value.copy(
-            isSignedIn = hasLoginSession(),
-            hasValidApiKey = authStore.hasValidApiKey()
-        )
+        val signedIn = hasLoginSession()
+        val hasApiKey = authStore.hasValidApiKey()
+        _accountState.update { current ->
+            current.copy(
+                isSignedIn = signedIn,
+                hasValidApiKey = hasApiKey
+            )
+        }
     }
 
     fun ensureIdentityLoaded(force: Boolean = false) {
@@ -80,13 +85,17 @@ class LoginManager(
             try {
                 val id = runCatching { api.fetchSignedInIdentity() }.getOrNull()
                 if (id != null) {
-                    _accountState.value = _accountState.value.copy(
-                        isSignedIn = hasLoginSession(),
-                        hasValidApiKey = authStore.hasValidApiKey(),
-                        identity = id
-                    )
+                    val liveSignedIn = hasLoginSession()
+                    val liveHasApiKey = authStore.hasValidApiKey()
+                    _accountState.update { current ->
+                        current.copy(
+                            isSignedIn = liveSignedIn,
+                            hasValidApiKey = liveHasApiKey,
+                            identity = id
+                        )
+                    }
                     syncOnlineBlacklist()
-                    if (hasLoginSession()) {
+                    if (liveSignedIn) {
                         syncSessionExpiryHint()
                     }
                 }
@@ -103,16 +112,19 @@ class LoginManager(
             expiresAtMillis = System.currentTimeMillis() + MetaAuthStore.DEFAULT_SESSION_TTL_MS
         )
         val user = session.user
-        _accountState.value = _accountState.value.copy(
-            isSignedIn = true,
-            hasValidApiKey = authStore.hasValidApiKey(),
-            identity = AccountIdentity(
-                username = user.username,
-                id = user.id,
-                slug = user.slug.ifBlank { user.username },
-                avatarUrl = user.avatarUrl
+        val hasApiKey = authStore.hasValidApiKey()
+        _accountState.update { current ->
+            current.copy(
+                isSignedIn = true,
+                hasValidApiKey = hasApiKey,
+                identity = AccountIdentity(
+                    username = user.username,
+                    id = user.id,
+                    slug = user.slug.ifBlank { user.username },
+                    avatarUrl = user.avatarUrl
+                )
             )
-        )
+        }
         scope.launch {
             syncOnlineBlacklist()
             syncSessionExpiryHint()
@@ -150,8 +162,7 @@ class LoginManager(
             runCatching { api.logoutSession(currentAccess, currentRefresh) }
                 .onFailure { MetaLog.w("Best-effort server logout failed", it) }
         }
-        httpProvider.cookieJar.removeCookie(LOGIN_COOKIE)
-        httpProvider.cookieJar.removeCookie(REFRESH_COOKIE)
+        httpProvider.cookieJar.removeCookies(AUTH_COOKIES)
         httpProvider.cookieJar.clearSession()
         httpProvider.clearWebViewCookies()
         authStore.clearUserToken()
@@ -159,38 +170,43 @@ class LoginManager(
         database.clearSyncBaseline()
         settingsStore.setFavoriteSyncBaselineReady(false)
         lastFetchAttemptMs = 0L
-        _accountState.value = AccountState(
-            isSignedIn = false,
-            hasValidApiKey = authStore.hasValidApiKey(),
-            identity = null
-        )
+        val hasApiKey = authStore.hasValidApiKey()
+        _accountState.update {
+            AccountState(
+                isSignedIn = false,
+                hasValidApiKey = hasApiKey,
+                identity = null
+            )
+        }
     }
 
     fun onSessionRefreshedFromInterceptor(session: AuthSessionPayload) {
         val user = session.user
-        _accountState.value = _accountState.value.copy(
-            isSignedIn = true,
-            hasValidApiKey = authStore.hasValidApiKey(),
-            identity = AccountIdentity(
-                username = user.username,
-                id = user.id,
-                slug = user.slug.ifBlank { user.username },
-                avatarUrl = user.avatarUrl
+        val hasApiKey = authStore.hasValidApiKey()
+        _accountState.update { current ->
+            current.copy(
+                isSignedIn = true,
+                hasValidApiKey = hasApiKey,
+                identity = AccountIdentity(
+                    username = user.username,
+                    id = user.id,
+                    slug = user.slug.ifBlank { user.username },
+                    avatarUrl = user.avatarUrl
+                )
             )
-        )
+        }
     }
 
     fun onSessionExpiredFromInterceptor() {
         if (!hasLoginSession()) return
-        httpProvider.cookieJar.removeCookie(LOGIN_COOKIE)
-        httpProvider.cookieJar.removeCookie(REFRESH_COOKIE)
+        httpProvider.cookieJar.removeCookies(AUTH_COOKIES)
         httpProvider.cookieJar.clearSession()
         authStore.clearUserToken()
         scope.launch {
             database.clearSyncBaseline()
             settingsStore.setFavoriteSyncBaselineReady(false)
         }
-        _accountState.value = _accountState.value.copy(isSignedIn = false, identity = null)
+        _accountState.update { it.copy(isSignedIn = false, identity = null) }
     }
 
     fun clearAllCookies() {
@@ -215,6 +231,7 @@ class LoginManager(
     companion object {
         const val LOGIN_COOKIE: String = "access_token"
         const val REFRESH_COOKIE: String = "refresh_token"
+        private val AUTH_COOKIES: Set<String> = setOf(LOGIN_COOKIE, REFRESH_COOKIE)
         private const val USER_FETCH_COOLDOWN_MS: Long = 30_000L
     }
 }

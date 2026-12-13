@@ -20,25 +20,68 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 class MetaApiCache(
     private val diskDir: File,
     private val ttlMs: Long = ApiCachePolicy.DEFAULT_TTL_MS,
     private val maxDiskBytes: Long = ApiCachePolicy.MAX_DISK_BYTES,
-    private val clockMs: () -> Long = System::currentTimeMillis
+    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val asyncDiskWrites: Boolean = false
 ) {
     private data class TimedEntry<T>(
         val value: T,
         val storedAtMs: Long
     )
 
+    private class DiskMeta(
+        var sizeBytes: Long,
+        var lastAccessedMs: Long
+    )
+
+    private class PendingDiskWrite(
+        val fileName: String,
+        val prefix: String,
+        val rawKey: String,
+        val storedAtMs: Long,
+        val payload: JSONObject,
+        val seq: Long
+    )
+
     private val feedLock = Any()
     private val detailLock = Any()
     private val commentsLock = Any()
     private val relatedLock = Any()
-    private val diskLock = Any()
+    private val diskRwLock = ReentrantReadWriteLock()
+    private val indexLock = Any()
     private val writeCounter = AtomicInteger(0)
+    private val seqGenerator = AtomicLong(0L)
+
+    private val diskIndex = HashMap<String, DiskMeta>(64)
+    private var totalDiskBytes: Long = 0L
+    private var diskIndexLoaded: Boolean = false
+
+    private val pendingWrites = ConcurrentHashMap<String, PendingDiskWrite>()
+    private val entryInvalidatedSeq = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var feedInvalidatedSeq: Long = 0L
+    @Volatile
+    private var allInvalidatedSeq: Long = 0L
+
+    private val diskWriterExecutor: ExecutorService? = if (asyncDiskWrites) {
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "meta-api-cache-io").apply { isDaemon = true }
+        }
+    } else {
+        null
+    }
 
     private val feedL1 = lruMap<String, TimedEntry<FeedPage>>(ApiCachePolicy.L1_FEED_CAPACITY)
     private val detailL1 = lruMap<String, TimedEntry<GalleryDetail>>(ApiCachePolicy.L1_DETAIL_CAPACITY)
@@ -171,10 +214,26 @@ class MetaApiCache(
 
     fun invalidateAllFeeds() {
         synchronized(feedLock) { feedL1.clear() }
-        synchronized(diskLock) {
-            diskDir.listFiles()?.forEach { file ->
-                if (file.isFile && file.name.startsWith("${PREFIX_FEED}_")) {
-                    runCatching { file.delete() }
+        val seq = seqGenerator.incrementAndGet()
+        feedInvalidatedSeq = seq
+        val iter = pendingWrites.entries.iterator()
+        while (iter.hasNext()) {
+            if (iter.next().value.prefix == PREFIX_FEED) {
+                iter.remove()
+            }
+        }
+        diskRwLock.write {
+            synchronized(indexLock) {
+                ensureDiskIndexLoadedLocked()
+                val feedPrefix = "${PREFIX_FEED}_"
+                val indexIter = diskIndex.entries.iterator()
+                while (indexIter.hasNext()) {
+                    val entry = indexIter.next()
+                    if (entry.key.startsWith(feedPrefix)) {
+                        runCatching { File(diskDir, entry.key).delete() }
+                        totalDiskBytes = (totalDiskBytes - entry.value.sizeBytes).coerceAtLeast(0L)
+                        indexIter.remove()
+                    }
                 }
             }
         }
@@ -192,6 +251,10 @@ class MetaApiCache(
         deleteDiskEntry(key, PREFIX_COMMENTS)
     }
 
+    fun clearFeedMemoryOnly() {
+        synchronized(feedLock) { feedL1.clear() }
+    }
+
     fun clearMemoryOnly() {
         synchronized(feedLock) { feedL1.clear() }
         synchronized(detailLock) { detailL1.clear() }
@@ -201,39 +264,150 @@ class MetaApiCache(
 
     fun clearAll() {
         clearMemoryOnly()
-        synchronized(diskLock) {
+        val seq = seqGenerator.incrementAndGet()
+        allInvalidatedSeq = seq
+        pendingWrites.clear()
+        entryInvalidatedSeq.clear()
+        diskRwLock.write {
             diskDir.listFiles()?.forEach { file ->
                 if (file.isFile) runCatching { file.delete() }
+            }
+            synchronized(indexLock) {
+                diskIndex.clear()
+                totalDiskBytes = 0L
+                diskIndexLoaded = true
             }
         }
     }
 
+    fun flushPendingWrites() {
+        val executor = diskWriterExecutor ?: return
+        runCatching { executor.submit {}.get() }
+    }
+
     fun diskUsageBytes(): Long {
-        return synchronized(diskLock) {
-            diskDir.listFiles()?.sumOf { if (it.isFile && it.name.endsWith(".json")) it.length() else 0L } ?: 0L
+        if (asyncDiskWrites) {
+            flushPendingWrites()
+        }
+        return diskRwLock.read {
+            synchronized(indexLock) {
+                ensureDiskIndexLoadedLocked()
+                totalDiskBytes
+            }
         }
     }
 
     fun pruneDiskIfNeeded(force: Boolean = true) {
         if (!force && writeCounter.get() % 8 != 0) return
-        synchronized(diskLock) {
-            val files = diskDir.listFiles()?.filter { it.isFile && it.name.endsWith(".json") } ?: return
-            val metas = files.map { DiskEntryMeta(it.name, it.length(), it.lastModified()) }
-            val toDelete = ApiCachePolicy.selectDiskEvictions(metas, maxDiskBytes)
-            for (name in toDelete) {
-                runCatching { File(diskDir, name).delete() }
+        if (asyncDiskWrites && force) {
+            flushPendingWrites()
+        }
+        diskRwLock.write {
+            synchronized(indexLock) {
+                ensureDiskIndexLoadedLocked()
+                pruneDiskIndexLocked()
             }
         }
     }
 
+    private fun ensureDiskIndexLoadedLocked() {
+        if (diskIndexLoaded) return
+        diskIndex.clear()
+        totalDiskBytes = 0L
+        val files = diskDir.listFiles()
+        if (files != null) {
+            for (file in files) {
+                if (!file.isFile) continue
+                val name = file.name
+                if (name.endsWith(".tmp")) {
+                    runCatching { file.delete() }
+                    continue
+                }
+                if (name.endsWith(".json")) {
+                    val len = file.length().coerceAtLeast(0L)
+                    diskIndex[name] = DiskMeta(len, file.lastModified())
+                    totalDiskBytes += len
+                }
+            }
+        }
+        diskIndexLoaded = true
+    }
+
+    private fun pruneDiskIndexLocked() {
+        if (totalDiskBytes <= maxDiskBytes || diskIndex.isEmpty()) return
+        val metas = ArrayList<DiskEntryMeta>(diskIndex.size)
+        for ((name, meta) in diskIndex) {
+            metas.add(DiskEntryMeta(name, meta.sizeBytes, meta.lastAccessedMs))
+        }
+        val toDelete = ApiCachePolicy.selectDiskEvictions(metas, maxDiskBytes)
+        for (name in toDelete) {
+            runCatching { File(diskDir, name).delete() }
+            val removed = diskIndex.remove(name)
+            if (removed != null) {
+                totalDiskBytes = (totalDiskBytes - removed.sizeBytes).coerceAtLeast(0L)
+            }
+        }
+    }
+
+    private fun isWriteSupersededOrInvalidated(fileName: String, prefix: String, seq: Long): Boolean {
+        if (seq <= allInvalidatedSeq) return true
+        if (prefix == PREFIX_FEED && seq <= feedInvalidatedSeq) return true
+        val entrySeq = entryInvalidatedSeq[fileName]
+        return entrySeq != null && seq <= entrySeq
+    }
+
     private fun deleteDiskEntry(rawKey: String, prefix: String) {
         val fileName = ApiCachePolicy.diskFileNameForKey(rawKey, prefix)
-        synchronized(diskLock) {
+        val seq = seqGenerator.incrementAndGet()
+        entryInvalidatedSeq[fileName] = seq
+        pendingWrites.remove(fileName)
+        diskRwLock.write {
             runCatching { File(diskDir, fileName).delete() }
+            synchronized(indexLock) {
+                if (diskIndexLoaded) {
+                    val removed = diskIndex.remove(fileName)
+                    if (removed != null) {
+                        totalDiskBytes = (totalDiskBytes - removed.sizeBytes).coerceAtLeast(0L)
+                    }
+                }
+            }
         }
     }
 
     private fun writeEnvelope(rawKey: String, prefix: String, storedAtMs: Long, payload: JSONObject) {
+        val fileName = ApiCachePolicy.diskFileNameForKey(rawKey, prefix)
+        val seq = seqGenerator.incrementAndGet()
+        val executor = diskWriterExecutor
+        if (executor == null) {
+            persistEnvelopeToDisk(fileName, prefix, rawKey, storedAtMs, payload, seq)
+            return
+        }
+        val pending = PendingDiskWrite(fileName, prefix, rawKey, storedAtMs, payload, seq)
+        pendingWrites[fileName] = pending
+        runCatching {
+            executor.execute {
+                try {
+                    if (pendingWrites[fileName] !== pending) return@execute
+                    if (isWriteSupersededOrInvalidated(fileName, prefix, seq)) return@execute
+                    persistEnvelopeToDisk(fileName, prefix, rawKey, storedAtMs, payload, seq)
+                } finally {
+                    pendingWrites.remove(fileName, pending)
+                }
+            }
+        }.onFailure {
+            pendingWrites.remove(fileName, pending)
+        }
+    }
+
+    private fun persistEnvelopeToDisk(
+        fileName: String,
+        prefix: String,
+        rawKey: String,
+        storedAtMs: Long,
+        payload: JSONObject,
+        seq: Long
+    ) {
+        if (isWriteSupersededOrInvalidated(fileName, prefix, seq)) return
         val envelope = JSONObject().apply {
             put("v", ENVELOPE_VERSION)
             put("k", rawKey)
@@ -241,10 +415,10 @@ class MetaApiCache(
             put("p", payload)
         }
         val bytes = envelope.toString().toByteArray(StandardCharsets.UTF_8)
-        val fileName = ApiCachePolicy.diskFileNameForKey(rawKey, prefix)
         val count = writeCounter.incrementAndGet()
-        synchronized(diskLock) {
-            runCatching {
+        diskRwLock.write {
+            if (isWriteSupersededOrInvalidated(fileName, prefix, seq)) return
+            val written = runCatching {
                 if (!diskDir.exists()) diskDir.mkdirs()
                 val target = File(diskDir, fileName)
                 val tmp = File(diskDir, "$fileName.$count.tmp")
@@ -257,13 +431,24 @@ class MetaApiCache(
                     }
                 }
                 target.setLastModified(storedAtMs)
-            }
-            if (count % 8 == 0) {
-                val files = diskDir.listFiles()?.filter { it.isFile && it.name.endsWith(".json") } ?: return
-                val metas = files.map { DiskEntryMeta(it.name, it.length(), it.lastModified()) }
-                val toDelete = ApiCachePolicy.selectDiskEvictions(metas, maxDiskBytes)
-                for (name in toDelete) {
-                    runCatching { File(diskDir, name).delete() }
+                true
+            }.getOrDefault(false)
+            if (written) {
+                synchronized(indexLock) {
+                    ensureDiskIndexLoadedLocked()
+                    val prev = diskIndex[fileName]
+                    val newLen = bytes.size.toLong()
+                    if (prev != null) {
+                        totalDiskBytes = (totalDiskBytes - prev.sizeBytes + newLen).coerceAtLeast(0L)
+                        prev.sizeBytes = newLen
+                        prev.lastAccessedMs = storedAtMs
+                    } else {
+                        diskIndex[fileName] = DiskMeta(newLen, storedAtMs)
+                        totalDiskBytes += newLen
+                    }
+                    if (totalDiskBytes > maxDiskBytes) {
+                        pruneDiskIndexLocked()
+                    }
                 }
             }
         }
@@ -275,11 +460,23 @@ class MetaApiCache(
         decoder: (JSONObject) -> T
     ): TimedEntry<T>? {
         val fileName = ApiCachePolicy.diskFileNameForKey(rawKey, prefix)
-        val rawText = synchronized(diskLock) {
+        val pending = pendingWrites[fileName]
+        if (pending != null &&
+            pending.rawKey == rawKey &&
+            !isWriteSupersededOrInvalidated(fileName, prefix, pending.seq)
+        ) {
+            return runCatching {
+                TimedEntry(decoder(pending.payload), pending.storedAtMs)
+            }.getOrNull()
+        }
+        val rawText = diskRwLock.read {
             val file = File(diskDir, fileName)
             if (!file.isFile) return null
             val text = runCatching { file.readText(StandardCharsets.UTF_8) }.getOrNull() ?: return null
-            runCatching { file.setLastModified(clockMs()) }
+            val now = clockMs()
+            synchronized(indexLock) {
+                diskIndex[fileName]?.lastAccessedMs = now
+            }
             text
         }
         return runCatching {

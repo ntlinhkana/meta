@@ -39,6 +39,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -89,6 +91,9 @@ import com.kana.meta.ui.components.animateEndFabSlide
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -100,9 +105,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@Immutable
 data class FeedSubUiState(
     val sort: SortType = SortType.RECENT_ALL_TIME,
-    val galleries: List<GallerySummary> = emptyList(),
+    val galleries: ImmutableList<GallerySummary> = persistentListOf(),
     val page: Int = 1,
     val loadedPage: Int = 1,
     val requestedPage: Int = 1,
@@ -186,7 +192,7 @@ class FeedSubViewModel(
                 container.apiCache.getFeed(cacheKey)
             }
             if (!forceNetwork && cached.freshness == CacheFreshness.FRESH && cached.value != null) {
-                val list = cached.value.galleries.distinctBy { it.id }
+                val list = cached.value.galleries.distinctBy { it.id }.toImmutableList()
                 container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", list)
                 _state.update {
                     it.copy(
@@ -232,7 +238,7 @@ class FeedSubViewModel(
                 withContext(Dispatchers.IO) {
                     container.apiCache.putFeed(cacheKey, feed)
                 }
-                val list = feed.galleries.distinctBy { it.id }
+                val list = feed.galleries.distinctBy { it.id }.toImmutableList()
                 container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", list)
                 _state.update {
                     it.copy(
@@ -253,7 +259,7 @@ class FeedSubViewModel(
             }.onFailure { err ->
                 val stale = cached.value
                 if (stale != null) {
-                    val list = stale.galleries.distinctBy { it.id }
+                    val list = stale.galleries.distinctBy { it.id }.toImmutableList()
                     _state.update {
                         it.copy(
                             sort = targetSort,
@@ -332,12 +338,27 @@ fun FeedSubScreen(
         viewModel.ensureInitialized()
     }
 
-    LaunchedEffect(gridState) {
-        snapshotFlow {
-            gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
-        }.distinctUntilChanged().collect { (idx, off) ->
-            viewModel.saveScrollPosition(idx, off)
+    DisposableEffect(gridState) {
+        onDispose {
+            viewModel.saveScrollPosition(
+                gridState.firstVisibleItemIndex,
+                gridState.firstVisibleItemScrollOffset
+            )
+            container.feedThumbnailPrefetcher.cancelScope("feed_sub")
         }
+    }
+
+    LaunchedEffect(gridState) {
+        snapshotFlow { gridState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                if (!scrolling) {
+                    viewModel.saveScrollPosition(
+                        gridState.firstVisibleItemIndex,
+                        gridState.firstVisibleItemScrollOffset
+                    )
+                }
+            }
     }
 
     LaunchedEffect(themeBadgeNonce) {
@@ -358,9 +379,14 @@ fun FeedSubScreen(
         val controller = ScrollFabVisibilityController(thresholdPx = 28)
         var prevIndex = viewModel.savedScrollIndex
         var prevOffset = viewModel.savedScrollOffset
-        snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
+        snapshotFlow {
+            (gridState.firstVisibleItemIndex.toLong() shl 32) or
+                (gridState.firstVisibleItemScrollOffset.toLong() and 0xFFFF_FFFFL)
+        }
             .distinctUntilChanged()
-            .collect { (idx, off) ->
+            .collect { packed ->
+                val idx = (packed ushr 32).toInt()
+                val off = (packed and 0xFFFF_FFFFL).toInt()
                 if (idx == 0 && off == 0) {
                     controller.forceVisible()
                 } else {

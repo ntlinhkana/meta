@@ -15,7 +15,7 @@ class MetaAuthStore(appContext: Context) {
         tokenPrefs.edit()
             .putString("token", token.trim())
             .putLong("expires_at", expiresAtMillis)
-            .commit()
+            .apply()
     }
 
     fun saveUserSession(
@@ -32,11 +32,11 @@ class MetaAuthStore(appContext: Context) {
         } else {
             editor.remove("refresh_token")
         }
-        editor.commit()
+        editor.apply()
     }
 
     fun clearUserToken() {
-        tokenPrefs.edit().clear().commit()
+        tokenPrefs.edit().clear().apply()
     }
 
     fun getUserToken(): String? {

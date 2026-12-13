@@ -6,6 +6,9 @@ import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import android.os.Build
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import coil3.ImageLoader
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
@@ -13,6 +16,8 @@ import coil3.request.crossfade
 import coil3.size.Precision
 import com.kana.meta.core.model.Page
 import com.kana.meta.data.cache.DISK_ONLY_PRELOAD_EXTRA
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -63,17 +68,12 @@ object TallStripTilingPolicy {
     }
 }
 
+@Immutable
 data class DecodedTallStrip(
     val sourceWidth: Int,
     val sourceHeight: Int,
-    val tiles: List<Bitmap>
-) {
-    fun recycleAll() {
-        for (bmp in tiles) {
-            if (!bmp.isRecycled) bmp.recycle()
-        }
-    }
-}
+    val tiles: ImmutableList<ImageBitmap>
+)
 
 object WebtoonTileDecoder {
 
@@ -138,7 +138,11 @@ object WebtoonTileDecoder {
             runCatching { decoder.recycle() }
         }
         if (decoded.isEmpty()) return null
-        return DecodedTallStrip(sourceWidth = w, sourceHeight = h, tiles = decoded)
+        val wrapped = ArrayList<ImageBitmap>(decoded.size)
+        for (bmp in decoded) {
+            wrapped.add(bmp.asImageBitmap())
+        }
+        return DecodedTallStrip(sourceWidth = w, sourceHeight = h, tiles = wrapped.toImmutableList())
     }
 }
 

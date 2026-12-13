@@ -28,6 +28,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -91,12 +92,26 @@ fun FavoriteTab(
         initialFirstVisibleItemScrollOffset = viewModel.savedFavoriteScrollOffset
     )
 
-    LaunchedEffect(gridState) {
-        snapshotFlow {
-            gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
-        }.distinctUntilChanged().collect { (idx, off) ->
-            viewModel.saveFavoriteScrollPosition(idx, off)
+    DisposableEffect(gridState) {
+        onDispose {
+            viewModel.saveFavoriteScrollPosition(
+                gridState.firstVisibleItemIndex,
+                gridState.firstVisibleItemScrollOffset
+            )
         }
+    }
+
+    LaunchedEffect(gridState) {
+        snapshotFlow { gridState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                if (!scrolling) {
+                    viewModel.saveFavoriteScrollPosition(
+                        gridState.firstVisibleItemIndex,
+                        gridState.firstVisibleItemScrollOffset
+                    )
+                }
+            }
     }
 
     LaunchedEffect(state.loading, state.loadedOnce) {
@@ -144,11 +159,16 @@ fun FavoriteTab(
 
     LaunchedEffect(gridState) {
         val controller = ScrollFabVisibilityController(thresholdPx = 28)
-        var prevIndex = 0
-        var prevOffset = 0
-        snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
+        var prevIndex = viewModel.savedFavoriteScrollIndex
+        var prevOffset = viewModel.savedFavoriteScrollOffset
+        snapshotFlow {
+            (gridState.firstVisibleItemIndex.toLong() shl 32) or
+                (gridState.firstVisibleItemScrollOffset.toLong() and 0xFFFF_FFFFL)
+        }
             .distinctUntilChanged()
-            .collect { (idx, off) ->
+            .collect { packed ->
+                val idx = (packed ushr 32).toInt()
+                val off = (packed and 0xFFFF_FFFFL).toInt()
                 if (idx == 0 && off == 0) {
                     controller.forceVisible()
                 } else {

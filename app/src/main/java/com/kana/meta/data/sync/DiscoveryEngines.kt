@@ -1,6 +1,8 @@
 package com.kana.meta.data.sync
 
 import android.content.Context
+import android.util.JsonReader
+import android.util.JsonToken
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -25,10 +27,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.Request
-import org.json.JSONArray
+import java.io.BufferedReader
 import java.util.ArrayDeque
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class RandomGalleryPool(
     private val api: NhentaiApi
@@ -36,15 +40,13 @@ class RandomGalleryPool(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val buffer = ArrayDeque<GalleryDetail>()
     private val mutex = Mutex()
+    private val refilling = AtomicBoolean(false)
 
     @Volatile
     private var circuitOpen: Boolean = false
 
-    @Volatile
-    private var refilling: Boolean = false
-
     fun warmUp() {
-        if (circuitOpen || refilling) return
+        if (circuitOpen || refilling.get()) return
         scope.launch { refillIfNeeded() }
     }
 
@@ -63,13 +65,18 @@ class RandomGalleryPool(
     }
 
     private suspend fun refillIfNeeded() {
-        if (refilling) return
-        refilling = true
+        if (!refilling.compareAndSet(false, true)) return
         try {
             while (!circuitOpen) {
                 val size = mutex.withLock { buffer.size }
                 if (size >= TARGET_BUFFER_SIZE) break
-                val item = runCatching { fetchWithBoundedRetry() }.getOrNull()
+                val item = try {
+                    fetchWithBoundedRetry()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
                 if (item == null) {
                     circuitOpen = true
                     break
@@ -81,7 +88,7 @@ class RandomGalleryPool(
                 }
             }
         } finally {
-            refilling = false
+            refilling.set(false)
         }
     }
 
@@ -137,15 +144,22 @@ class RelatedGalleryPager(
 
         if (!hydratedOnline && sourceGalleryId > 0) {
             hydratedOnline = true
-            runCatching { api.fetchGalleryDetail(sourceGalleryId, includeRelatedAndFav = true) }.getOrNull()?.let { online ->
-                if (online.related.isNotEmpty()) {
-                    for (r in online.related) seedQueue.addLast(r)
+            val online = try {
+                api.fetchGalleryDetail(sourceGalleryId, includeRelatedAndFav = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            online?.let {
+                if (it.related.isNotEmpty()) {
+                    for (r in it.related) seedQueue.addLast(r)
                 }
-                if (plan.tiers.isEmpty() && !online.tags.isEmpty()) {
+                if (plan.tiers.isEmpty() && !it.tags.isEmpty()) {
                     plan = RelatedQueryPlanner.buildPlan(
                         sourceGalleryId,
-                        online.tags.allTags,
-                        online.language,
+                        it.tags.allTags,
+                        it.language,
                         userOnlyLanguage,
                         globalAvoidedTags
                     )
@@ -214,47 +228,77 @@ class MetaScrapeTagsWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val container = MetaContainer.get(applicationContext)
         val settings = container.settingsStore.current
         val now = System.currentTimeMillis()
         val sevenDaysMs = TimeUnit.DAYS.toMillis(7)
         val force = inputData.getBoolean(KEY_FORCE, false)
         if (!force && settings.lastSyncMillis > 0L && (now - settings.lastSyncMillis) < sevenDaysMs) {
-            return Result.success()
+            return@withContext Result.success()
         }
 
-        return try {
+        try {
             val verReq = Request.Builder().url(VERSION_URL).get().build()
             val remoteVersion = container.httpProvider.apiClient.newCall(verReq).execute().use { resp ->
-                if (!resp.isSuccessful) return Result.failure()
-                resp.body?.string()?.trim()?.toIntOrNull() ?: -1
+                if (!resp.isSuccessful) return@withContext Result.failure()
+                resp.body.string().trim().toIntOrNull() ?: -1
             }
             if (!force && settings.lastTagsVersion >= remoteVersion && remoteVersion > 0) {
                 container.settingsStore.updateTagsSyncState(now, remoteVersion)
-                return Result.success()
+                return@withContext Result.success()
             }
 
+            val preserved = container.database.loadPreservedTagFlags()
+            var totalInserted = 0
+            val batch = ArrayList<Tag>(STREAM_BATCH_SIZE)
+
             val tagsReq = Request.Builder().url(TAGS_URL).get().build()
-            val jsonText = container.httpProvider.apiClient.newCall(tagsReq).execute().use { resp ->
-                if (!resp.isSuccessful) return Result.failure()
-                resp.body?.string().orEmpty()
-            }
-            val arr = JSONArray(jsonText)
-            val parsed = ArrayList<Tag>(arr.length())
-            for (i in 0 until arr.length()) {
-                val entry = arr.optJSONArray(i) ?: continue
-                if (entry.length() < 4) continue
-                val id = entry.optInt(0, -1)
-                val name = entry.optString(1).trim()
-                val count = entry.optInt(2, 0)
-                val typeId = entry.optInt(3, 0)
-                if (id > 0 && name.isNotEmpty()) {
-                    parsed.add(Tag(id = id, name = name, count = count, type = TagType.fromId(typeId)))
+            container.httpProvider.apiClient.newCall(tagsReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext Result.failure()
+                val reader = JsonReader(BufferedReader(resp.body.charStream(), STREAM_BUFFER_BYTES))
+                reader.use { jr ->
+                    jr.beginArray()
+                    while (jr.hasNext()) {
+                        if (jr.peek() != JsonToken.BEGIN_ARRAY) {
+                            jr.skipValue()
+                            continue
+                        }
+                        jr.beginArray()
+                        var id = -1
+                        var name = ""
+                        var count = 0
+                        var typeId = 0
+                        var fieldIdx = 0
+                        while (jr.hasNext()) {
+                            when (fieldIdx) {
+                                0 -> id = readIntOrSkip(jr, -1)
+                                1 -> name = readStringOrSkip(jr).trim()
+                                2 -> count = readIntOrSkip(jr, 0)
+                                3 -> typeId = readIntOrSkip(jr, 0)
+                                else -> jr.skipValue()
+                            }
+                            fieldIdx++
+                        }
+                        jr.endArray()
+                        if (fieldIdx >= 4 && id > 0 && name.isNotEmpty()) {
+                            batch.add(Tag(id = id, name = name, count = count, type = TagType.fromId(typeId)))
+                            if (batch.size >= STREAM_BATCH_SIZE) {
+                                container.database.bulkUpsertScrapedTagsChunk(batch, preserved)
+                                totalInserted += batch.size
+                                batch.clear()
+                            }
+                        }
+                    }
+                    jr.endArray()
                 }
             }
-            if (parsed.isNotEmpty()) {
-                container.database.bulkUpsertScrapedTags(parsed)
+            if (batch.isNotEmpty()) {
+                container.database.bulkUpsertScrapedTagsChunk(batch, preserved)
+                totalInserted += batch.size
+                batch.clear()
+            }
+            if (totalInserted > 0) {
                 container.tagSearchIndex.invalidate()
                 container.settingsStore.updateTagsSyncState(now, remoteVersion.coerceAtLeast(1))
             }
@@ -267,8 +311,32 @@ class MetaScrapeTagsWorker(
         }
     }
 
+    private fun readIntOrSkip(reader: JsonReader, fallback: Int): Int {
+        return when (reader.peek()) {
+            JsonToken.NUMBER -> runCatching { reader.nextInt() }.getOrDefault(fallback)
+            JsonToken.STRING -> reader.nextString().trim().toIntOrNull() ?: fallback
+            else -> {
+                reader.skipValue()
+                fallback
+            }
+        }
+    }
+
+    private fun readStringOrSkip(reader: JsonReader): String {
+        return when (reader.peek()) {
+            JsonToken.STRING -> reader.nextString()
+            JsonToken.NUMBER -> reader.nextString()
+            else -> {
+                reader.skipValue()
+                ""
+            }
+        }
+    }
+
     companion object {
         const val KEY_FORCE: String = "force"
+        private const val STREAM_BATCH_SIZE: Int = 5000
+        private const val STREAM_BUFFER_BYTES: Int = 32 * 1024
         private const val DATA_BASE: String = "https://raw.githubusercontent.com/maxwai/NClientV3/main/data/"
         private const val VERSION_URL: String = "${DATA_BASE}tagsVersion"
         private const val TAGS_URL: String = "${DATA_BASE}tags.json"

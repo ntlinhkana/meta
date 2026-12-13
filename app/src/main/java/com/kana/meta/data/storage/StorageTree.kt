@@ -7,11 +7,28 @@ import com.kana.meta.data.prefs.SettingsStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 class StorageTree(
     private val appContext: Context,
     private val settingsStore: SettingsStore
 ) {
+    private class DirIndex(
+        val lastModified: Long,
+        val byId: HashMap<Int, File>,
+        val byLowerName: HashMap<String, File>
+    )
+
+    private val dirIndexCache = ConcurrentHashMap<String, DirIndex>()
+
+    fun invalidateDirectoryCache(dir: File? = null) {
+        if (dir == null) {
+            dirIndexCache.clear()
+        } else {
+            dirIndexCache.remove(dir.absolutePath.trimEnd('/', '\\'))
+        }
+    }
     val rootParent: File
         get() = File(settingsStore.current.savePath)
 
@@ -94,40 +111,88 @@ class StorageTree(
 
     private fun findInDownloadDir(dir: File, galleryId: Int, fallbackTitle: String?): File? {
         if (!dir.isDirectory) return null
-        val children = dir.listFiles() ?: return null
+        val index = getOrBuildDirIndex(dir) ?: return null
         if (galleryId > 0) {
-            val idMarker = ".$galleryId"
-            for (sub in children) {
-                if (sub.isDirectory && File(sub, idMarker).exists()) {
-                    return sub
-                }
+            val hit = index.byId[galleryId]
+            if (hit != null && hit.isDirectory) {
+                return hit
+            }
+            if (hit != null) {
+                invalidateDirectoryCache(dir)
             }
         }
         if (!fallbackTitle.isNullOrBlank()) {
-            for (sub in children) {
-                if (sub.isDirectory && sub.name.equals(fallbackTitle, ignoreCase = true)) {
-                    return sub
-                }
+            val hit = index.byLowerName[fallbackTitle.lowercase(Locale.ROOT)]
+            if (hit != null && hit.isDirectory) {
+                return hit
+            }
+            if (hit != null) {
+                invalidateDirectoryCache(dir)
             }
         }
         return null
     }
 
+    private fun getOrBuildDirIndex(dir: File): DirIndex? {
+        val key = dir.absolutePath.trimEnd('/', '\\')
+        val mtime = dir.lastModified()
+        val cached = dirIndexCache[key]
+        if (cached != null && mtime > 0L && cached.lastModified == mtime) {
+            return cached
+        }
+        val children = dir.listFiles() ?: return null
+        val byId = HashMap<Int, File>(children.size)
+        val byLowerName = HashMap<String, File>(children.size)
+        for (sub in children) {
+            if (!sub.isDirectory) continue
+            byLowerName[sub.name.lowercase(Locale.ROOT)] = sub
+            val entryNames = sub.list() ?: continue
+            for (entryName in entryNames) {
+                val parsedId = parseMarkerId(entryName)
+                if (parsedId > 0) {
+                    byId[parsedId] = sub
+                    break
+                }
+            }
+        }
+        val built = DirIndex(mtime, byId, byLowerName)
+        dirIndexCache[key] = built
+        return built
+    }
+
+    private fun parseMarkerId(name: String): Int {
+        val len = name.length
+        if (len < 2 || len > 10 || name[0] != '.') return -1
+        var value = 0
+        for (i in 1 until len) {
+            val digit = name[i].code - '0'.code
+            if (digit !in 0..9) return -1
+            if (value > (Int.MAX_VALUE - digit) / 10) return -1
+            value = value * 10 + digit
+        }
+        return if (value > 0) value else -1
+    }
+
     fun allocateDownloadFolder(sanitizedTitle: String, galleryId: Int): File {
         ensureDirectories()
-        findInDownloadDir(downloadFolder, galleryId, null)?.let { return it }
-        var candidate = File(downloadFolder, sanitizedTitle)
+        val targetDownloadDir = downloadFolder
+        findInDownloadDir(targetDownloadDir, galleryId, null)?.let { return it }
+        var candidate = File(targetDownloadDir, sanitizedTitle)
         var dup = 1
         while (candidate.exists()) {
             val existingMarker = File(candidate, ".$galleryId")
-            if (existingMarker.exists()) return candidate
-            candidate = File(downloadFolder, "$sanitizedTitle.DUP$dup")
+            if (existingMarker.exists()) {
+                invalidateDirectoryCache(targetDownloadDir)
+                return candidate
+            }
+            candidate = File(targetDownloadDir, "$sanitizedTitle.DUP$dup")
             dup++
         }
         candidate.mkdirs()
         if (galleryId > 0) {
             runCatching { File(candidate, ".$galleryId").createNewFile() }
         }
+        invalidateDirectoryCache(targetDownloadDir)
         return candidate
     }
 
@@ -166,7 +231,8 @@ class StorageTree(
         val CLEARABLE_CACHE_DIRS: Set<String> = setOf(
             "coil_image_cache",
             "image_manager_disk_cache",
-            "meta_api_cache"
+            "meta_api_cache",
+            "shared_pages"
         )
 
         fun mainFolderForRoot(root: File): File {

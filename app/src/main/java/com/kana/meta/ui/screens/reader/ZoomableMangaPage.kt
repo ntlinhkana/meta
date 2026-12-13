@@ -1,7 +1,7 @@
 package com.kana.meta.ui.screens.reader
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -24,7 +24,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -32,11 +31,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -52,6 +51,7 @@ import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.Page
 import com.kana.meta.core.policy.ChapterPreloadPlanner
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -74,6 +74,12 @@ fun ZoomableMangaPage(
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val currentOnTapLeft by rememberUpdatedState(onTapLeftEdge)
+    val currentOnTapRight by rememberUpdatedState(onTapRightEdge)
+    val currentOnTapCenter by rememberUpdatedState(onTapCenter)
+
+    val minAspectRatio = if (webtoonMode) 0.05f else 0.25f
+    val hasLocalPath = !page.localPath.isNullOrBlank()
 
     var retryNonce by remember(galleryId, page.index) { mutableIntStateOf(0) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
@@ -83,44 +89,53 @@ fun ZoomableMangaPage(
     var decodedTallStrip by remember(galleryId, page.index, retryNonce) {
         mutableStateOf<DecodedTallStrip?>(null)
     }
-    var resolvedRatio by remember(galleryId, page.index, page.width, page.height) {
+    var localTallCheckDone by remember(galleryId, page.index, webtoonMode, hasLocalPath, retryNonce) {
+        mutableStateOf(!(webtoonMode && hasLocalPath))
+    }
+    var resolvedRatio by remember(galleryId, page.index, page.width, page.height, minAspectRatio) {
         val initial = if (page.width > 0 && page.height > 0) {
-            (page.width.toFloat() / page.height.toFloat()).coerceIn(0.25f, 3.0f)
+            (page.width.toFloat() / page.height.toFloat()).coerceIn(minAspectRatio, 3.0f)
         } else {
             FALLBACK_PAGE_ASPECT_RATIO
         }
         mutableFloatStateOf(initial)
     }
 
-    val scaleAnim = remember(galleryId, page.index) { Animatable(initialScale.coerceIn(1f, 4f)) }
+    var currentScale by remember(galleryId, page.index) { mutableFloatStateOf(initialScale.coerceIn(1f, 4f)) }
     var offsetX by remember(galleryId, page.index) { mutableFloatStateOf(0f) }
     var offsetY by remember(galleryId, page.index) { mutableFloatStateOf(0f) }
+    val zoomAnimJobHolder = remember(galleryId, page.index) { arrayOfNulls<Job>(1) }
 
     LaunchedEffect(initialScale) {
         val target = initialScale.coerceIn(1f, 4f)
-        if (abs(scaleAnim.value - target) > 0.05f && scaleAnim.value <= 1.05f) {
-            scaleAnim.snapTo(target)
+        if (abs(currentScale - target) > 0.05f && currentScale <= 1.05f) {
+            zoomAnimJobHolder[0]?.cancel()
+            currentScale = target
         }
     }
 
-    fun clampOffsets(rawX: Float, rawY: Float, s: Float): Pair<Float, Float> {
+    fun clampX(rawX: Float, s: Float): Float {
         val maxX = ((viewportSize.width * (s - 1f)) / 2f).coerceAtLeast(0f)
+        return rawX.coerceIn(-maxX, maxX)
+    }
+
+    fun clampY(rawY: Float, s: Float): Float {
         val maxY = ((viewportSize.height * (s - 1f)) / 2f).coerceAtLeast(0f)
-        return rawX.coerceIn(-maxX, maxX) to rawY.coerceIn(-maxY, maxY)
+        return rawY.coerceIn(-maxY, maxY)
     }
 
     val overrideUrl = remember(page.localPath, page.thumbUrl, page.imageUrl, dataUsageType) {
-        if (!page.localPath.isNullOrBlank()) null else ChapterPreloadPlanner.resolveTargetUrl(page, dataUsageType)
+        if (hasLocalPath) null else ChapterPreloadPlanner.resolveTargetUrl(page, dataUsageType)
     }
 
     val cacheKey = remember(galleryId, page.index, page.imageUrl, page.localPath, overrideUrl) {
         ReaderImageRequestFactory.cacheKeyFor(galleryId, page, overrideUrl)
     }
 
-    LaunchedEffect(webtoonMode, galleryId, page.index, page.localPath, cacheKey, imageState) {
+    LaunchedEffect(webtoonMode, galleryId, page.index, page.localPath, cacheKey, imageState, retryNonce) {
         if (!webtoonMode) return@LaunchedEffect
         if (decodedTallStrip != null) return@LaunchedEffect
-        val readyToInspect = !page.localPath.isNullOrBlank() || imageState is AsyncImagePainter.State.Success
+        val readyToInspect = hasLocalPath || imageState is AsyncImagePainter.State.Success
         if (!readyToInspect) return@LaunchedEffect
         val maybeTall = WebtoonTileDecoder.decodeTilesIfTall(
             localPath = page.localPath,
@@ -134,12 +149,8 @@ fun ZoomableMangaPage(
                     .coerceIn(0.05f, 3.0f)
             }
         }
-    }
-
-    DisposableEffect(decodedTallStrip) {
-        val currentStrip = decodedTallStrip
-        onDispose {
-            currentStrip?.recycleAll()
+        if (hasLocalPath) {
+            localTallCheckDone = true
         }
     }
 
@@ -170,42 +181,48 @@ fun ZoomableMangaPage(
             .pointerInput(galleryId, page.index, edgeTapZonesEnabled, inVerticalList) {
                 detectTapGestures(
                     onDoubleTap = { tapOffset ->
-                        scope.launch {
-                            val current = scaleAnim.value
-                            if (current > 1.25f) {
+                        zoomAnimJobHolder[0]?.cancel()
+                        zoomAnimJobHolder[0] = scope.launch {
+                            val start = currentScale
+                            if (start > 1.25f) {
                                 offsetX = 0f
                                 offsetY = 0f
-                                scaleAnim.animateTo(
+                                animate(
+                                    initialValue = start,
                                     targetValue = 1f,
                                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                                )
+                                ) { value, _ ->
+                                    currentScale = value
+                                }
                             } else {
                                 val target = 2.4f
                                 val cx = viewportSize.width / 2f
                                 val cy = viewportSize.height / 2f
                                 val nx = (cx - tapOffset.x) * (target - 1f)
                                 val ny = (cy - tapOffset.y) * (target - 1f)
-                                val (clampedX, clampedY) = clampOffsets(nx, ny, target)
-                                offsetX = clampedX
-                                offsetY = clampedY
-                                scaleAnim.animateTo(
+                                offsetX = clampX(nx, target)
+                                offsetY = clampY(ny, target)
+                                animate(
+                                    initialValue = start,
                                     targetValue = target,
                                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                                )
+                                ) { value, _ ->
+                                    currentScale = value
+                                }
                             }
                         }
                     },
                     onTap = { tapOffset ->
                         val w = viewportSize.width.toFloat().coerceAtLeast(1f)
                         val relX = tapOffset.x / w
-                        if (edgeTapZonesEnabled && scaleAnim.value <= 1.05f && !inVerticalList) {
+                        if (edgeTapZonesEnabled && currentScale <= 1.05f && !inVerticalList) {
                             when {
-                                relX < 0.20f -> onTapLeftEdge()
-                                relX > 0.80f -> onTapRightEdge()
-                                else -> onTapCenter()
+                                relX < 0.20f -> currentOnTapLeft()
+                                relX > 0.80f -> currentOnTapRight()
+                                else -> currentOnTapCenter()
                             }
                         } else {
-                            onTapCenter()
+                            currentOnTapCenter()
                         }
                     }
                 )
@@ -215,12 +232,16 @@ fun ZoomableMangaPage(
                     awaitFirstDown(requireUnconsumed = false)
                     do {
                         val event = awaitPointerEvent()
-                        val pointerCount = event.changes.count { it.pressed }
+                        var pointerCount = 0
+                        for (i in event.changes.indices) {
+                            if (event.changes[i].pressed) pointerCount++
+                        }
                         val zoomChange = event.calculateZoom()
                         val panChange = event.calculatePan()
 
                         if (pointerCount >= 2 || zoomChange != 1f) {
-                            val prevScale = scaleAnim.value
+                            zoomAnimJobHolder[0]?.cancel()
+                            val prevScale = currentScale
                             val nextScale = (prevScale * zoomChange).coerceIn(1f, 8f)
                             val centroid = event.calculateCentroid(useCurrent = true)
                             val cx = viewportSize.width / 2f
@@ -228,13 +249,15 @@ fun ZoomableMangaPage(
                             val scaleRatio = nextScale / prevScale.coerceAtLeast(0.01f)
                             val targetX = (offsetX + panChange.x) * scaleRatio + (cx - centroid.x) * (scaleRatio - 1f)
                             val targetY = (offsetY + panChange.y) * scaleRatio + (cy - centroid.y) * (scaleRatio - 1f)
-                            val (clampedX, clampedY) = clampOffsets(targetX, targetY, nextScale)
-                            offsetX = if (nextScale <= 1.02f) 0f else clampedX
-                            offsetY = if (nextScale <= 1.02f) 0f else clampedY
-                            scope.launch { scaleAnim.snapTo(nextScale) }
-                            event.changes.forEach { if (it.positionChanged()) it.consume() }
-                        } else if (scaleAnim.value > 1.02f && panChange != Offset.Zero) {
-                            val s = scaleAnim.value
+                            offsetX = if (nextScale <= 1.02f) 0f else clampX(targetX, nextScale)
+                            offsetY = if (nextScale <= 1.02f) 0f else clampY(targetY, nextScale)
+                            currentScale = nextScale
+                            for (i in event.changes.indices) {
+                                val c = event.changes[i]
+                                if (c.positionChanged()) c.consume()
+                            }
+                        } else if (currentScale > 1.02f && panChange != Offset.Zero) {
+                            val s = currentScale
                             val maxX = ((viewportSize.width * (s - 1f)) / 2f).coerceAtLeast(0f)
                             val maxY = ((viewportSize.height * (s - 1f)) / 2f).coerceAtLeast(0f)
                             val atLeftEdge = offsetX >= maxX - 1f && panChange.x > 0f
@@ -247,10 +270,12 @@ fun ZoomableMangaPage(
                                 abs(panChange.x) > abs(panChange.y) && (atLeftEdge || atRightEdge)
                             }
                             if (!shouldReleaseToParent) {
-                                val (clampedX, clampedY) = clampOffsets(offsetX + panChange.x, offsetY + panChange.y, s)
-                                offsetX = clampedX
-                                offsetY = clampedY
-                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                offsetX = clampX(offsetX + panChange.x, s)
+                                offsetY = clampY(offsetY + panChange.y, s)
+                                for (i in event.changes.indices) {
+                                    val c = event.changes[i]
+                                    if (c.positionChanged()) c.consume()
+                                }
                             }
                         }
                     } while (event.changes.any { it.pressed })
@@ -264,28 +289,27 @@ fun ZoomableMangaPage(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = scaleAnim.value
-                        scaleY = scaleAnim.value
+                        val s = currentScale
+                        scaleX = s
+                        scaleY = s
                         translationX = offsetX
                         translationY = offsetY
                     }
             ) {
                 activeStrip.tiles.forEachIndexed { idx, tileBitmap ->
-                    if (!tileBitmap.isRecycled) {
-                        val tileRatio = (tileBitmap.width.toFloat() / tileBitmap.height.toFloat())
-                            .coerceIn(0.1f, 6.0f)
-                        Image(
-                            bitmap = tileBitmap.asImageBitmap(),
-                            contentDescription = "Page ${page.index + 1} slice ${idx + 1}",
-                            contentScale = ContentScale.FillWidth,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(tileRatio)
-                        )
-                    }
+                    val tileRatio = (tileBitmap.width.toFloat() / tileBitmap.height.toFloat())
+                        .coerceIn(0.1f, 6.0f)
+                    Image(
+                        bitmap = tileBitmap,
+                        contentDescription = "Page ${page.index + 1} slice ${idx + 1}",
+                        contentScale = ContentScale.FillWidth,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(tileRatio)
+                    )
                 }
             }
-        } else {
+        } else if (localTallCheckDone) {
             AsyncImage(
                 model = request,
                 contentDescription = "Page ${page.index + 1}",
@@ -295,7 +319,7 @@ fun ZoomableMangaPage(
                     if (inVerticalList && state is AsyncImagePainter.State.Success) {
                         val intrinsic = state.painter.intrinsicSize
                         if (intrinsic.width > 0f && intrinsic.height > 0f && page.width <= 0) {
-                            val measured = (intrinsic.width / intrinsic.height).coerceIn(0.25f, 3.0f)
+                            val measured = (intrinsic.width / intrinsic.height).coerceIn(minAspectRatio, 3.0f)
                             if (abs(measured - resolvedRatio) > 0.03f) {
                                 resolvedRatio = measured
                             }
@@ -305,15 +329,16 @@ fun ZoomableMangaPage(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = scaleAnim.value
-                        scaleY = scaleAnim.value
+                        val s = currentScale
+                        scaleX = s
+                        scaleY = s
                         translationX = offsetX
                         translationY = offsetY
                     }
             )
         }
 
-        if (activeStrip == null && (imageState is AsyncImagePainter.State.Loading || imageState is AsyncImagePainter.State.Empty)) {
+        if (activeStrip == null && (!localTallCheckDone || imageState is AsyncImagePainter.State.Loading || imageState is AsyncImagePainter.State.Empty)) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)

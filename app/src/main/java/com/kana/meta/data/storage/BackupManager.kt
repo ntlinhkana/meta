@@ -1,11 +1,14 @@
 package com.kana.meta.data.storage
 
-import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteStatement
 import android.net.Uri
+import android.util.JsonReader
+import android.util.JsonToken
+import android.util.JsonWriter
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.data.db.MetaDatabase
 import com.kana.meta.data.prefs.SearchHistoryStore
@@ -16,6 +19,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -45,13 +53,14 @@ class BackupManager(
         "Status",
         "StatusManga"
     )
+    private val exportedTableSet = exportedTables.toHashSet()
 
     suspend fun exportToUri(targetUri: Uri): BackupOperationResult = withContext(Dispatchers.IO) {
         runCatching {
             val out = appContext.contentResolver.openOutputStream(targetUri)
                 ?: return@withContext BackupOperationResult(false, "Unable to open output file")
-            ZipOutputStream(BufferedOutputStream(out)).use { zos ->
-                writeZipJsonEntry(zos, "Database.json", exportDatabaseJson())
+            ZipOutputStream(BufferedOutputStream(out, STREAM_BUFFER_BYTES)).use { zos ->
+                streamDatabaseJsonToZip(zos)
                 writeZipJsonEntry(zos, "Settings.json", exportPrefsJson(settingsStore.prefs))
                 writeZipJsonEntry(zos, "ScrapedTags.json", exportPrefsJson(searchHistoryStore.scrapedTagsPrefs()))
             }
@@ -66,28 +75,31 @@ class BackupManager(
         runCatching {
             val input = appContext.contentResolver.openInputStream(sourceUri)
                 ?: return@withContext BackupOperationResult(false, "Unable to open backup file")
-            var dbJson: JSONObject? = null
+            var tableCount = 0
             var settingsJson: JSONObject? = null
             var scrapedJson: JSONObject? = null
 
-            ZipInputStream(BufferedInputStream(input)).use { zis ->
+            ZipInputStream(BufferedInputStream(input, STREAM_BUFFER_BYTES)).use { zis ->
                 var entry: ZipEntry? = zis.nextEntry
                 while (entry != null) {
-                    val content = zis.readBytes().toString(StandardCharsets.UTF_8)
                     when (entry.name) {
-                        "Database.json" -> dbJson = JSONObject(content)
-                        "Settings.json" -> settingsJson = JSONObject(content)
-                        "ScrapedTags.json" -> scrapedJson = JSONObject(content)
+                        "Database.json" -> {
+                            tableCount = database.runWrite { d ->
+                                importDatabaseJsonStream(d, zis)
+                            }
+                        }
+                        "Settings.json" -> {
+                            settingsJson = JSONObject(zis.readBytes().toString(StandardCharsets.UTF_8))
+                        }
+                        "ScrapedTags.json" -> {
+                            scrapedJson = JSONObject(zis.readBytes().toString(StandardCharsets.UTF_8))
+                        }
                     }
                     zis.closeEntry()
                     entry = zis.nextEntry
                 }
             }
 
-            var tableCount = 0
-            dbJson?.let { json ->
-                tableCount = database.runWrite { d -> importDatabaseJson(d, json) }
-            }
             settingsJson?.let {
                 importPrefsJson(settingsStore.prefs, it)
                 settingsStore.refresh()
@@ -102,64 +114,155 @@ class BackupManager(
         }
     }
 
-    private fun exportDatabaseJson(): JSONObject {
-        val root = JSONObject()
+    private fun streamDatabaseJsonToZip(zos: ZipOutputStream) {
+        zos.putNextEntry(ZipEntry("Database.json"))
+        val writer = BufferedWriter(OutputStreamWriter(zos, StandardCharsets.UTF_8), STREAM_BUFFER_BYTES)
+        val jsonWriter = JsonWriter(writer)
         val db = database.db
+        jsonWriter.beginObject()
         for (table in exportedTables) {
-            val rows = JSONArray()
+            jsonWriter.name(table)
+            jsonWriter.beginArray()
             db.rawQuery("SELECT * FROM `$table`", null).use { c ->
                 val cols = c.columnNames
+                val colCount = cols.size
                 while (c.moveToNext()) {
-                    val row = JSONObject()
-                    for (i in cols.indices) {
+                    jsonWriter.beginObject()
+                    for (i in 0 until colCount) {
+                        jsonWriter.name(cols[i])
                         when (c.getType(i)) {
-                            Cursor.FIELD_TYPE_NULL -> row.put(cols[i], JSONObject.NULL)
-                            Cursor.FIELD_TYPE_INTEGER -> row.put(cols[i], c.getLong(i))
-                            Cursor.FIELD_TYPE_FLOAT -> row.put(cols[i], c.getDouble(i))
-                            Cursor.FIELD_TYPE_STRING -> row.put(cols[i], c.getString(i))
-                            Cursor.FIELD_TYPE_BLOB -> row.put(cols[i], "")
+                            Cursor.FIELD_TYPE_NULL -> jsonWriter.nullValue()
+                            Cursor.FIELD_TYPE_INTEGER -> jsonWriter.value(c.getLong(i))
+                            Cursor.FIELD_TYPE_FLOAT -> jsonWriter.value(c.getDouble(i))
+                            Cursor.FIELD_TYPE_STRING -> jsonWriter.value(c.getString(i))
+                            Cursor.FIELD_TYPE_BLOB -> jsonWriter.value("")
+                            else -> jsonWriter.nullValue()
                         }
                     }
-                    rows.put(row)
+                    jsonWriter.endObject()
                 }
             }
-            root.put(table, rows)
+            jsonWriter.endArray()
         }
-        return root
+        jsonWriter.endObject()
+        jsonWriter.flush()
+        writer.flush()
+        zos.closeEntry()
     }
 
-    private fun importDatabaseJson(db: SQLiteDatabase, root: JSONObject): Int {
+    private fun importDatabaseJsonStream(db: SQLiteDatabase, input: InputStream): Int {
         var count = 0
+        val reader = JsonReader(BufferedReader(InputStreamReader(input, StandardCharsets.UTF_8), STREAM_BUFFER_BYTES))
         db.beginTransaction()
         try {
-            for (table in exportedTables) {
-                val arr = root.optJSONArray(table) ?: continue
-                db.delete(table, null, null)
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val cv = ContentValues()
-                    val keys = obj.keys()
-                    while (keys.hasNext()) {
-                        val k = keys.next()
-                        val v = obj.opt(k)
-                        when (v) {
-                            null, JSONObject.NULL -> cv.putNull(k)
-                            is Boolean -> cv.put(k, if (v) 1 else 0)
-                            is Int -> cv.put(k, v)
-                            is Long -> cv.put(k, v)
-                            is Double -> cv.put(k, v)
-                            else -> cv.put(k, v.toString())
-                        }
-                    }
-                    db.insertWithOnConflict(table, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            reader.beginObject()
+            while (reader.hasNext()) {
+                val table = reader.nextName()
+                if (table !in exportedTableSet || reader.peek() != JsonToken.BEGIN_ARRAY) {
+                    reader.skipValue()
+                    continue
                 }
+                db.delete(table, null, null)
+                importTableRowsStream(db, table, reader)
                 count++
             }
+            reader.endObject()
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
         return count
+    }
+
+    private fun importTableRowsStream(db: SQLiteDatabase, table: String, reader: JsonReader) {
+        val stmtCache = HashMap<String, SQLiteStatement>(2)
+        val cols = ArrayList<String>(16)
+        val vals = ArrayList<Any?>(16)
+        val sigBuilder = StringBuilder(128)
+        try {
+            reader.beginArray()
+            while (reader.hasNext()) {
+                if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                    reader.skipValue()
+                    continue
+                }
+                cols.clear()
+                vals.clear()
+                sigBuilder.setLength(0)
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    val col = reader.nextName()
+                    if (!isSafeIdentifier(col)) {
+                        reader.skipValue()
+                        continue
+                    }
+                    val value: Any? = when (reader.peek()) {
+                        JsonToken.NULL -> {
+                            reader.nextNull()
+                            null
+                        }
+                        JsonToken.BOOLEAN -> if (reader.nextBoolean()) 1L else 0L
+                        JsonToken.NUMBER -> {
+                            val raw = reader.nextString()
+                            raw.toLongOrNull() ?: raw.toDoubleOrNull() ?: raw
+                        }
+                        JsonToken.STRING -> reader.nextString()
+                        else -> {
+                            reader.skipValue()
+                            null
+                        }
+                    }
+                    cols.add(col)
+                    vals.add(value)
+                    if (sigBuilder.isNotEmpty()) sigBuilder.append(',')
+                    sigBuilder.append(col)
+                }
+                reader.endObject()
+                if (cols.isEmpty()) continue
+                val sig = sigBuilder.toString()
+                val stmt = stmtCache.getOrPut(sig) {
+                    val placeholders = buildString(cols.size * 2) {
+                        for (i in cols.indices) {
+                            if (i > 0) append(',')
+                            append('?')
+                        }
+                    }
+                    val quotedCols = buildString(sig.length + cols.size * 2) {
+                        for (i in cols.indices) {
+                            if (i > 0) append(',')
+                            append('`').append(cols[i]).append('`')
+                        }
+                    }
+                    db.compileStatement("INSERT OR REPLACE INTO `$table` ($quotedCols) VALUES ($placeholders)")
+                }
+                stmt.clearBindings()
+                for (i in vals.indices) {
+                    val idx = i + 1
+                    when (val v = vals[i]) {
+                        null -> stmt.bindNull(idx)
+                        is Long -> stmt.bindLong(idx, v)
+                        is Double -> stmt.bindDouble(idx, v)
+                        else -> stmt.bindString(idx, v.toString())
+                    }
+                }
+                stmt.executeInsert()
+            }
+            reader.endArray()
+        } finally {
+            for (stmt in stmtCache.values) {
+                runCatching { stmt.close() }
+            }
+        }
+    }
+
+    private fun isSafeIdentifier(name: String): Boolean {
+        if (name.isEmpty()) return false
+        for (i in name.indices) {
+            val c = name[i]
+            val valid = (c in 'a'..'z') || (c in 'A'..'Z') || (c in '0'..'9') || c == '_'
+            if (!valid) return false
+        }
+        return true
     }
 
     private fun exportPrefsJson(prefs: SharedPreferences): JSONObject {
@@ -237,5 +340,9 @@ class BackupManager(
         zos.putNextEntry(ZipEntry(name))
         zos.write(json.toString().toByteArray(StandardCharsets.UTF_8))
         zos.closeEntry()
+    }
+
+    companion object {
+        private const val STREAM_BUFFER_BYTES = 32 * 1024
     }
 }

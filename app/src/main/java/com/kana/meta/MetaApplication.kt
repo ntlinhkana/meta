@@ -16,6 +16,13 @@ class MetaApplication : Application(), SingletonImageLoader.Factory {
         container = MetaContainer.get(this)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::container.isInitialized) {
+            container.onTrimMemory(level)
+        }
+    }
+
     override fun newImageLoader(context: Context): ImageLoader {
         return MetaContainer.get(context).httpProvider.imageLoader
     }

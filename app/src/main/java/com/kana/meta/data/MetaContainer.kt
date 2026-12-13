@@ -1,5 +1,6 @@
 package com.kana.meta.data
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import com.kana.meta.BuildConfig
 import com.kana.meta.core.model.GallerySummary
@@ -12,7 +13,6 @@ import com.kana.meta.data.cache.ChapterPreloadManager
 import com.kana.meta.data.cache.FeedThumbnailPrefetcher
 import com.kana.meta.data.cache.GalleryDetailCache
 import com.kana.meta.data.cache.MetaApiCache
-import java.io.File
 import com.kana.meta.data.db.EntriesDatabaseHelper
 import com.kana.meta.data.db.MetaDatabase
 import com.kana.meta.data.download.DownloadRepository
@@ -44,23 +44,28 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 
 class MetaContainer private constructor(val appContext: Context) {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val settingsStore: SettingsStore = SettingsStore(appContext)
-    val authStore: MetaAuthStore = MetaAuthStore(appContext)
-    val searchHistoryStore: SearchHistoryStore = SearchHistoryStore(appContext)
-    val randomHistoryStore: RandomHistoryStore = RandomHistoryStore(appContext)
+    val authStore: MetaAuthStore by lazy { MetaAuthStore(appContext) }
+    val searchHistoryStore: SearchHistoryStore by lazy { SearchHistoryStore(appContext) }
+    val randomHistoryStore: RandomHistoryStore = RandomHistoryStore(appContext, asyncScope = appScope)
     val storageTree: StorageTree = StorageTree(appContext, settingsStore)
 
     private val _tagFilterRevision = MutableStateFlow(0L)
     val tagFilterRevision: StateFlow<Long> = _tagFilterRevision.asStateFlow()
 
     fun notifyTagFiltersChanged() {
-        apiCache.invalidateAllFeeds()
+        apiCache.clearFeedMemoryOnly()
+        appScope.launch {
+            runCatching { apiCache.invalidateAllFeeds() }
+        }
         _tagFilterRevision.update { it + 1L }
     }
+
     val databaseHelper: EntriesDatabaseHelper = EntriesDatabaseHelper(appContext)
     val database: MetaDatabase = MetaDatabase(databaseHelper)
     val tagSearchIndex: PascalTagSearchIndex = PascalTagSearchIndex(
@@ -73,67 +78,89 @@ class MetaContainer private constructor(val appContext: Context) {
     val powSolver: PoWSolver = PascalPoWSolver(fallback = DefaultPoWSolver())
     val notifications: MetaNotificationHelper = MetaNotificationHelper(appContext)
 
-    lateinit var loginManager: LoginManager
-        private set
+    private val loginManagerLazy = lazy {
+        LoginManager(authStore, settingsStore, httpProvider, api, database)
+    }
+    val loginManager: LoginManager by loginManagerLazy
 
-    val httpProvider: HttpClientProvider = HttpClientProvider(
-        appContext = appContext,
-        authStore = authStore,
-        challengeBridge = cloudflareBridge,
-        onSessionRejected = {
-            if (::loginManager.isInitialized) {
-                loginManager.onSessionExpiredFromInterceptor()
+    val httpProvider: HttpClientProvider by lazy {
+        HttpClientProvider(
+            appContext = appContext,
+            authStore = authStore,
+            challengeBridge = cloudflareBridge,
+            onSessionRejected = {
+                if (loginManagerLazy.isInitialized()) {
+                    loginManager.onSessionExpiredFromInterceptor()
+                }
+            },
+            onSessionRefreshed = { session ->
+                if (loginManagerLazy.isInitialized()) {
+                    loginManager.onSessionRefreshedFromInterceptor(session)
+                }
             }
-        },
-        onSessionRefreshed = { session ->
-            if (::loginManager.isInitialized) {
-                loginManager.onSessionRefreshedFromInterceptor(session)
-            }
-        }
-    )
+        )
+    }
 
-    val api: NhentaiApi = NhentaiApi(
-        client = httpProvider.apiClient,
-        tagResolver = { ids -> database.getTagsByIds(ids) },
-        authClient = httpProvider.authRefreshClient
-    )
+    val api: NhentaiApi by lazy {
+        NhentaiApi(
+            client = httpProvider.apiClient,
+            tagResolver = { ids -> database.getTagsByIds(ids) },
+            authClient = httpProvider.authRefreshClient
+        )
+    }
     val localScanner: LocalLibraryScanner = LocalLibraryScanner(storageTree)
-    val pageImageSaver: PageImageSaver = PageImageSaver(
-        appContext = appContext,
-        settingsStore = settingsStore,
-        storageTree = storageTree,
-        imageLoader = httpProvider.imageLoader,
-        imageHttpClient = httpProvider.imageClient
-    )
-    val backupManager: BackupManager = BackupManager(appContext, database, settingsStore, searchHistoryStore)
-    val downloadRepository: DownloadRepository = DownloadRepository(
-        appContext = appContext,
-        database = database,
-        api = api,
-        imageClient = httpProvider.imageClient,
-        storageTree = storageTree,
-        scanner = localScanner,
-        settingsStore = settingsStore,
-        notifications = notifications
-    )
-    val favoriteSyncEngine: FavoriteSyncEngine = FavoriteSyncEngine(database, api, settingsStore)
-    val randomGalleryPool: RandomGalleryPool = RandomGalleryPool(api)
+    val pageImageSaver: PageImageSaver by lazy {
+        PageImageSaver(
+            appContext = appContext,
+            settingsStore = settingsStore,
+            storageTree = storageTree,
+            imageLoader = httpProvider.imageLoader,
+            imageHttpClient = httpProvider.imageClient
+        )
+    }
+    val backupManager: BackupManager by lazy {
+        BackupManager(appContext, database, settingsStore, searchHistoryStore)
+    }
+    val downloadRepository: DownloadRepository by lazy {
+        DownloadRepository(
+            appContext = appContext,
+            database = database,
+            api = api,
+            imageClient = httpProvider.imageClient,
+            storageTree = storageTree,
+            scanner = localScanner,
+            settingsStore = settingsStore,
+            notifications = notifications
+        )
+    }
+    val favoriteSyncEngine: FavoriteSyncEngine by lazy { FavoriteSyncEngine(database, api, settingsStore) }
+    val randomGalleryPool: RandomGalleryPool by lazy { RandomGalleryPool(api) }
     val galleryDetailCache: GalleryDetailCache = GalleryDetailCache()
-    val apiCache: MetaApiCache = MetaApiCache(File(appContext.cacheDir, "meta_api_cache"))
-    val feedThumbnailPrefetcher: FeedThumbnailPrefetcher = FeedThumbnailPrefetcher(
-        appContext = appContext,
-        imageLoader = httpProvider.imageLoader,
-        networkMonitor = networkMonitor
+    val apiCache: MetaApiCache = MetaApiCache(
+        diskDir = File(appContext.cacheDir, "meta_api_cache"),
+        asyncDiskWrites = true
     )
-    val chapterPreloadManager: ChapterPreloadManager = ChapterPreloadManager(
-        appContext = appContext,
-        imageLoader = httpProvider.imageLoader,
-        networkMonitor = networkMonitor
-    )
-    val appUpdateManager: AppUpdateManager = AppUpdateManager(
-        appContext = appContext,
-        settingsStore = settingsStore
-    )
+    val feedThumbnailPrefetcher: FeedThumbnailPrefetcher by lazy {
+        FeedThumbnailPrefetcher(
+            appContext = appContext,
+            imageLoader = httpProvider.imageLoader,
+            networkMonitor = networkMonitor
+        )
+    }
+    val chapterPreloadManager: ChapterPreloadManager by lazy {
+        ChapterPreloadManager(
+            appContext = appContext,
+            imageLoader = httpProvider.imageLoader,
+            networkMonitor = networkMonitor
+        )
+    }
+    val appUpdateManager: AppUpdateManager by lazy {
+        AppUpdateManager(
+            appContext = appContext,
+            settingsStore = settingsStore,
+            baseHttpClientProvider = { httpProvider.authRefreshClient }
+        )
+    }
 
     private val previewLock = Any()
     private val gallerySummaryPreviews = object : LinkedHashMap<Int, GallerySummary>(128, 0.75f, true) {
@@ -163,37 +190,79 @@ class MetaContainer private constructor(val appContext: Context) {
         }
     }
 
+    fun clearApiCacheAsync(onDone: (() -> Unit)? = null) {
+        apiCache.clearMemoryOnly()
+        appScope.launch {
+            runCatching { apiCache.clearAll() }
+            onDone?.invoke()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun onTrimMemory(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        ) {
+            apiCache.clearMemoryOnly()
+            galleryDetailCache.clear()
+            synchronized(previewLock) {
+                gallerySummaryPreviews.clear()
+            }
+        }
+    }
+
     init {
-        loginManager = LoginManager(authStore, settingsStore, httpProvider, api, database)
-        storageTree.ensureDirectories()
-        notifications.ensureChannels()
         networkMonitor.start()
         runStartupChecks()
     }
 
     private fun runStartupChecks() {
         appScope.launch {
-            val favCount = runCatching { database.getFavoriteCount() }.getOrDefault(0)
-            val histCount = runCatching { database.getHistoryCount() }.getOrDefault(0)
-            val (acc, av) = runCatching { database.getFilteredTagCounts() }.getOrDefault(0 to 0)
-            if (OnboardingDefaults.shouldAutoSkipOnboarding(
-                    hasExplicitOnboardingKey = settingsStore.hasExplicitOnboardingKey(),
-                    hasLastVersion = settingsStore.hasLastVersion(),
-                    favoriteCount = favCount,
-                    historyCount = histCount,
-                    filteredTagCount = acc + av
-                )
-            ) {
-                settingsStore.setOnboardingCompleted(true)
+            runCatching { storageTree.ensureDirectories() }
+            runCatching { notifications.ensureChannels() }
+
+            val hasOnboardingKey = settingsStore.hasExplicitOnboardingKey()
+            val hasLastVersion = settingsStore.hasLastVersion()
+            var histCount = -1
+
+            if (!hasOnboardingKey) {
+                val skipImmediately = hasLastVersion
+                val shouldSkip = if (skipImmediately) {
+                    true
+                } else {
+                    val favCount = runCatching { database.getFavoriteCount() }.getOrDefault(0)
+                    histCount = runCatching { database.getHistoryCount() }.getOrDefault(0)
+                    val (acc, av) = runCatching { database.getFilteredTagCounts() }.getOrDefault(0 to 0)
+                    OnboardingDefaults.shouldAutoSkipOnboarding(
+                        hasExplicitOnboardingKey = false,
+                        hasLastVersion = false,
+                        favoriteCount = favCount,
+                        historyCount = histCount,
+                        filteredTagCount = acc + av
+                    )
+                }
+                if (shouldSkip) {
+                    settingsStore.setOnboardingCompleted(true)
+                }
             }
+
             val configuredHistoryCap = settingsStore.current.effectiveHistoryCap
-            if (HistoryPruningPolicy.shouldAutoRaiseStoredCap(configuredHistoryCap, histCount)) {
-                settingsStore.setMaxHistorySize(histCount.coerceAtMost(HistoryPruningPolicy.MAX_SLIDER_CAP))
+            if (configuredHistoryCap > 0) {
+                if (histCount < 0) {
+                    histCount = runCatching { database.getHistoryCount() }.getOrDefault(0)
+                }
+                if (HistoryPruningPolicy.shouldAutoRaiseStoredCap(configuredHistoryCap, histCount)) {
+                    settingsStore.setMaxHistorySize(histCount.coerceAtMost(HistoryPruningPolicy.MAX_SLIDER_CAP))
+                }
             }
+
             if (settingsStore.current.lastVersion != BuildConfig.VERSION_NAME) {
                 runCatching { storageTree.updateFolder.deleteRecursively(); storageTree.updateFolder.mkdirs() }
                 settingsStore.setLastVersion(BuildConfig.VERSION_NAME)
             }
+
+            runCatching { database.clearOrphanedGalleries() }
             downloadRepository.restorePendingFromDatabase()
             appUpdateManager.cleanupStaleApks()
             MetaScrapeTagsWorker.schedule(appContext, force = false)

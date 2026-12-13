@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
@@ -17,20 +18,25 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 enum class OtaPhase {
     IDLE,
@@ -66,15 +72,20 @@ data class AppUpdateUiState(
 class AppUpdateManager(
     private val appContext: Context,
     private val settingsStore: SettingsStore,
-    private val manifestUrl: String = OtaUpdatePolicy.DEFAULT_MANIFEST_URL
+    private val manifestUrl: String = OtaUpdatePolicy.DEFAULT_MANIFEST_URL,
+    private val baseHttpClientProvider: (() -> OkHttpClient)? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .build()
+    private val httpClient: OkHttpClient by lazy {
+        val builder = baseHttpClientProvider?.invoke()?.newBuilder() ?: OkHttpClient.Builder()
+        builder
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+    private val activeDownloadCall = AtomicReference<Call?>(null)
 
     private val _state = MutableStateFlow(AppUpdateUiState())
     val state: StateFlow<AppUpdateUiState> = _state.asStateFlow()
@@ -212,6 +223,7 @@ class AppUpdateManager(
     }
 
     fun cancelDownload() {
+        activeDownloadCall.getAndSet(null)?.cancel()
         downloadJob?.cancel()
         downloadJob = null
         _state.update {
@@ -264,71 +276,78 @@ class AppUpdateManager(
                     .get()
                     .build()
 
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IOException("Download failed (HTTP ${resp.code})")
-                    }
-                    val body = resp.body
-                    val contentLength = body.contentLength().takeIf { it > 0L } ?: candidate.sizeBytes
-                    _state.update { it.copy(totalBytes = contentLength) }
+                val call = httpClient.newCall(req)
+                activeDownloadCall.set(call)
+                try {
+                    call.execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw IOException("Download failed (HTTP ${resp.code})")
+                        }
+                        val body = resp.body
+                        val contentLength = body.contentLength().takeIf { it > 0L } ?: candidate.sizeBytes
+                        _state.update { it.copy(totalBytes = contentLength) }
 
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    val buffer = ByteArray(16 * 1024)
-                    var written = 0L
-                    var lastEmit = 0L
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        val buffer = ByteArray(IO_BUFFER_BYTES)
+                        var written = 0L
+                        var lastEmit = 0L
 
-                    body.byteStream().use { input ->
-                        FileOutputStream(partFile).use { output ->
-                            while (true) {
-                                val read = input.read(buffer)
-                                if (read < 0) break
-                                output.write(buffer, 0, read)
-                                digest.update(buffer, 0, read)
-                                written += read
-                                val now = System.currentTimeMillis()
-                                if (now - lastEmit >= 120L || written == contentLength) {
-                                    lastEmit = now
-                                    _state.update {
-                                        it.copy(
-                                            downloadedBytes = written,
-                                            totalBytes = maxOf(contentLength, written)
-                                        )
+                        body.byteStream().use { input ->
+                            BufferedOutputStream(FileOutputStream(partFile), IO_BUFFER_BYTES).use { output ->
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val read = input.read(buffer)
+                                    if (read < 0) break
+                                    output.write(buffer, 0, read)
+                                    digest.update(buffer, 0, read)
+                                    written += read
+                                    val now = SystemClock.elapsedRealtime()
+                                    if (now - lastEmit >= 120L || written == contentLength) {
+                                        lastEmit = now
+                                        _state.update {
+                                            it.copy(
+                                                downloadedBytes = written,
+                                                totalBytes = maxOf(contentLength, written)
+                                            )
+                                        }
                                     }
                                 }
+                                output.flush()
                             }
-                            output.flush()
+                        }
+
+                        if (written < 100_000L) {
+                            partFile.delete()
+                            throw IOException("Downloaded APK file is incomplete")
+                        }
+
+                        val actualSha = bytesToHex(digest.digest())
+                        if (!OtaUpdatePolicy.isSha256Valid(candidate.sha256, actualSha)) {
+                            partFile.delete()
+                            throw IOException("APK checksum verification failed")
+                        }
+
+                        if (targetFile.exists()) targetFile.delete()
+                        if (!partFile.renameTo(targetFile)) {
+                            partFile.copyTo(targetFile, overwrite = true)
+                            partFile.delete()
+                        }
+
+                        _state.update {
+                            it.copy(
+                                phase = OtaPhase.READY_TO_INSTALL,
+                                downloadedApkPath = targetFile.absolutePath,
+                                downloadedBytes = targetFile.length(),
+                                totalBytes = targetFile.length(),
+                                errorMessage = null
+                            )
+                        }
+                        withContext(Dispatchers.Main) {
+                            onReadyToInstall?.invoke(targetFile)
                         }
                     }
-
-                    if (written < 100_000L) {
-                        partFile.delete()
-                        throw IOException("Downloaded APK file is incomplete")
-                    }
-
-                    val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                    if (!OtaUpdatePolicy.isSha256Valid(candidate.sha256, actualSha)) {
-                        partFile.delete()
-                        throw IOException("APK checksum verification failed")
-                    }
-
-                    if (targetFile.exists()) targetFile.delete()
-                    if (!partFile.renameTo(targetFile)) {
-                        partFile.copyTo(targetFile, overwrite = true)
-                        partFile.delete()
-                    }
-
-                    _state.update {
-                        it.copy(
-                            phase = OtaPhase.READY_TO_INSTALL,
-                            downloadedApkPath = targetFile.absolutePath,
-                            downloadedBytes = targetFile.length(),
-                            totalBytes = targetFile.length(),
-                            errorMessage = null
-                        )
-                    }
-                    withContext(Dispatchers.Main) {
-                        onReadyToInstall?.invoke(targetFile)
-                    }
+                } finally {
+                    activeDownloadCall.compareAndSet(call, null)
                 }
             } catch (e: CancellationException) {
                 runCatching { partFile.delete() }
@@ -395,7 +414,7 @@ class AppUpdateManager(
     private fun computeSha256(file: File): String? {
         return runCatching {
             val digest = MessageDigest.getInstance("SHA-256")
-            val buf = ByteArray(16 * 1024)
+            val buf = ByteArray(IO_BUFFER_BYTES)
             file.inputStream().use { input ->
                 while (true) {
                     val read = input.read(buf)
@@ -403,8 +422,23 @@ class AppUpdateManager(
                     digest.update(buf, 0, read)
                 }
             }
-            digest.digest().joinToString("") { "%02x".format(it) }
+            bytesToHex(digest.digest())
         }.getOrNull()
+    }
+
+    private fun bytesToHex(bytes: ByteArray): String {
+        val hex = CharArray(bytes.size * 2)
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            hex[i * 2] = HEX_CHARS[v ushr 4]
+            hex[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+        }
+        return String(hex)
+    }
+
+    companion object {
+        private const val IO_BUFFER_BYTES = 64 * 1024
+        private val HEX_CHARS = "0123456789abcdef".toCharArray()
     }
 
     private fun fetchManifest(): OtaManifest {

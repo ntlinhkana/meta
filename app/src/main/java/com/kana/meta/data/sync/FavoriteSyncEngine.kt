@@ -2,7 +2,9 @@ package com.kana.meta.data.sync
 
 import com.kana.meta.core.policy.FavoriteSyncPlanner
 import com.kana.meta.core.util.MetaLog
+import com.kana.meta.data.db.FavoriteSummaryUpsert
 import com.kana.meta.data.db.MetaDatabase
+import com.kana.meta.data.network.FavoriteWriteResult
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.prefs.SettingsStore
 import kotlinx.coroutines.CancellationException
@@ -87,15 +89,19 @@ class FavoriteSyncEngine(
         val deletingRemoteSet = plan.toDeleteRemote.toHashSet()
         var position = 0
         val newestTime = System.currentTimeMillis()
+        val upsertBatch = ArrayList<FavoriteSummaryUpsert>(remoteItems.size)
         for ((id, itemJson) in remoteItems) {
             if (id in deletingRemoteSet) continue
             if (id in localSet) {
-                database.upsertFavoriteSummaryItem(itemJson, sortTime = null, preserveSortTime = true)
+                upsertBatch.add(FavoriteSummaryUpsert(id = id, itemJson = itemJson, sortTime = null, preserveSortTime = true))
             } else {
-                database.upsertFavoriteSummaryItem(itemJson, sortTime = newestTime - position, preserveSortTime = false)
+                upsertBatch.add(FavoriteSummaryUpsert(id = id, itemJson = itemJson, sortTime = newestTime - position, preserveSortTime = false))
                 position++
             }
         }
+        database.bulkUpsertFavoriteSummaryItems(upsertBatch)
+        upsertBatch.clear()
+        remoteItems.clear()
 
         val tally = FavoriteSyncPlanner.Tally()
         val totalWrites = plan.toUpload.size + plan.toDeleteRemote.size
@@ -115,7 +121,9 @@ class FavoriteSyncEngine(
                 localSet.remove(id)
             }
             _state.value = FavoriteSyncUiState(running = true, writing = true, completed = ++completed, total = totalWrites)
-            delay(WRITE_SPACING_MS)
+            if (completed < totalWrites) {
+                delay(WRITE_SPACING_MS)
+            }
         }
 
         for (id in plan.toDeleteRemote) {
@@ -128,12 +136,14 @@ class FavoriteSyncEngine(
             }
             tally.recordRemoteDelete(outcome)
             _state.value = FavoriteSyncUiState(running = true, writing = true, completed = ++completed, total = totalWrites)
-            delay(WRITE_SPACING_MS)
+            if (completed < totalWrites) {
+                delay(WRITE_SPACING_MS)
+            }
         }
 
-        for (id in plan.toDeleteLocal) {
-            database.removeFavorite(id)
-            localSet.remove(id)
+        if (plan.toDeleteLocal.isNotEmpty()) {
+            database.removeFavorites(plan.toDeleteLocal)
+            localSet.removeAll(plan.toDeleteLocal.toHashSet())
         }
 
         val reconciled = HashSet(localSet).apply { addAll(plan.toDownload) }
@@ -192,14 +202,24 @@ class FavoriteSyncEngine(
 
     private suspend fun writeWithBackoff(galleryId: Int, favorite: Boolean): FavoriteSyncPlanner.WriteOutcome {
         for (attempt in 0 until MAX_ATTEMPTS) {
-            val (code, ok) = runCatching { api.setOnlineFavorite(galleryId, favorite) }
-                .getOrDefault(-1 to false)
-            when (code) {
+            val res = try {
+                api.setOnlineFavoriteDetailed(galleryId, favorite)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                FavoriteWriteResult(-1, false, null)
+            }
+            when (res.statusCode) {
                 404 -> return FavoriteSyncPlanner.WriteOutcome.GONE
                 503 -> return FavoriteSyncPlanner.WriteOutcome.DISABLED
                 401, 403 -> return FavoriteSyncPlanner.WriteOutcome.EXPIRED
-                429 -> if (attempt < MAX_ATTEMPTS - 1) delay(60_000L) else return FavoriteSyncPlanner.WriteOutcome.FAILED
-                in 200..299 -> return if (ok) FavoriteSyncPlanner.WriteOutcome.OK else FavoriteSyncPlanner.WriteOutcome.FAILED
+                429 -> if (attempt < MAX_ATTEMPTS - 1) {
+                    val waitSec = (res.retryAfterSeconds ?: 60).toLong()
+                    delay((waitSec * 1000L).coerceIn(1000L, 60_000L))
+                } else {
+                    return FavoriteSyncPlanner.WriteOutcome.FAILED
+                }
+                in 200..299 -> return if (res.ok) FavoriteSyncPlanner.WriteOutcome.OK else FavoriteSyncPlanner.WriteOutcome.FAILED
                 else -> return FavoriteSyncPlanner.WriteOutcome.FAILED
             }
         }

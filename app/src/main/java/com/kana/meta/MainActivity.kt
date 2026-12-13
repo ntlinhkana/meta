@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -34,6 +35,8 @@ import com.kana.meta.ui.theme.MetaTheme
 import com.kana.meta.ui.theme.resolveRawFluentTokens
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.io.File
 
 class MainActivity : AppCompatActivity() {
@@ -59,56 +62,31 @@ class MainActivity : AppCompatActivity() {
         handleIncomingIntent(intent)
 
         setContent {
-            val settings by container.settingsStore.state.collectAsState()
+            val themeModeFlow = remember(container) {
+                container.settingsStore.state.map { it.themeMode }.distinctUntilChanged()
+            }
+            val hideMultitaskingFlow = remember(container) {
+                container.settingsStore.state.map { it.hideMultitasking }.distinctUntilChanged()
+            }
+            val themeMode by themeModeFlow.collectAsState(initial = startupTheme)
+            val hideMultitasking by hideMultitaskingFlow.collectAsState(
+                initial = container.settingsStore.current.hideMultitasking
+            )
             val deepLink by pendingDeepLink.collectAsState()
-            val updateState by container.appUpdateManager.state.collectAsState()
-            var canInstallPackages by remember {
-                mutableStateOf(container.appUpdateManager.canRequestPackageInstalls(this))
-            }
-
-            val installPermLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.StartActivityForResult()
-            ) {
-                canInstallPackages = container.appUpdateManager.canRequestPackageInstalls(this)
-                val readyPath = container.appUpdateManager.state.value.downloadedApkPath
-                if (canInstallPackages && !readyPath.isNullOrBlank()) {
-                    val file = File(readyPath)
-                    if (file.isFile) {
-                        val launched = container.appUpdateManager.launchApkInstaller(this, file)
-                        if (!launched) {
-                            container.statusFeedback.show("Unable to open package installer")
-                        }
-                    }
-                }
-            }
-
-            fun installOrRequestPermission(apkFile: File) {
-                canInstallPackages = container.appUpdateManager.canRequestPackageInstalls(this)
-                if (canInstallPackages) {
-                    val launched = container.appUpdateManager.launchApkInstaller(this, apkFile)
-                    if (!launched) {
-                        container.statusFeedback.show("Unable to open package installer")
-                    }
-                } else {
-                    installPermLauncher.launch(
-                        container.appUpdateManager.buildUnknownSourcesSettingsIntent(this)
-                    )
-                }
-            }
 
             LaunchedEffect(Unit) {
                 container.appUpdateManager.checkOnStartupIfEnabled()
             }
 
-            LaunchedEffect(settings.hideMultitasking) {
-                if (settings.hideMultitasking) {
+            LaunchedEffect(hideMultitasking) {
+                if (hideMultitasking) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
             }
 
-            MetaTheme(themeMode = settings.themeMode) {
+            MetaTheme(themeMode = themeMode) {
                 GlobalImeDismissHost(modifier = Modifier.fillMaxSize()) {
                     MetaNavHost(
                         container = container,
@@ -119,38 +97,10 @@ class MainActivity : AppCompatActivity() {
                     CloudflareChallengeOverlay(container = container)
                     InstantStatusPillHost(controller = container.statusFeedback)
                 }
-
-                if (updateState.showSheet && updateState.candidate != null) {
-                    AppUpdateSheet(
-                        state = updateState,
-                        canInstallPackages = canInstallPackages,
-                        onDismiss = { container.appUpdateManager.dismissSheet() },
-                        onDownloadAndInstall = {
-                            container.appUpdateManager.startDownload { apkFile ->
-                                canInstallPackages = container.appUpdateManager.canRequestPackageInstalls(this)
-                                if (canInstallPackages) {
-                                    container.appUpdateManager.launchApkInstaller(this, apkFile)
-                                } else {
-                                    installPermLauncher.launch(
-                                        container.appUpdateManager.buildUnknownSourcesSettingsIntent(this)
-                                    )
-                                }
-                            }
-                        },
-                        onInstallReadyApk = {
-                            val path = updateState.downloadedApkPath
-                            if (!path.isNullOrBlank()) {
-                                installOrRequestPermission(File(path))
-                            }
-                        },
-                        onRequestInstallPermission = {
-                            installPermLauncher.launch(
-                                container.appUpdateManager.buildUnknownSourcesSettingsIntent(this)
-                            )
-                        },
-                        onCancelDownload = { container.appUpdateManager.cancelDownload() }
-                    )
-                }
+                AppUpdateOverlayHost(
+                    container = container,
+                    activity = this
+                )
             }
         }
     }
@@ -178,5 +128,78 @@ class MainActivity : AppCompatActivity() {
         if (parsed != null) {
             pendingDeepLink.value = parsed
         }
+    }
+}
+
+@Composable
+private fun AppUpdateOverlayHost(
+    container: MetaContainer,
+    activity: MainActivity
+) {
+    val updateState by container.appUpdateManager.state.collectAsState()
+    var canInstallPackages by remember {
+        mutableStateOf(container.appUpdateManager.canRequestPackageInstalls(activity))
+    }
+
+    val installPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        canInstallPackages = container.appUpdateManager.canRequestPackageInstalls(activity)
+        val readyPath = container.appUpdateManager.state.value.downloadedApkPath
+        if (canInstallPackages && !readyPath.isNullOrBlank()) {
+            val file = File(readyPath)
+            if (file.isFile) {
+                val launched = container.appUpdateManager.launchApkInstaller(activity, file)
+                if (!launched) {
+                    container.statusFeedback.show("Unable to open package installer")
+                }
+            }
+        }
+    }
+
+    fun installOrRequestPermission(apkFile: File) {
+        canInstallPackages = container.appUpdateManager.canRequestPackageInstalls(activity)
+        if (canInstallPackages) {
+            val launched = container.appUpdateManager.launchApkInstaller(activity, apkFile)
+            if (!launched) {
+                container.statusFeedback.show("Unable to open package installer")
+            }
+        } else {
+            installPermLauncher.launch(
+                container.appUpdateManager.buildUnknownSourcesSettingsIntent(activity)
+            )
+        }
+    }
+
+    if (updateState.showSheet && updateState.candidate != null) {
+        AppUpdateSheet(
+            state = updateState,
+            canInstallPackages = canInstallPackages,
+            onDismiss = { container.appUpdateManager.dismissSheet() },
+            onDownloadAndInstall = {
+                container.appUpdateManager.startDownload { apkFile ->
+                    canInstallPackages = container.appUpdateManager.canRequestPackageInstalls(activity)
+                    if (canInstallPackages) {
+                        container.appUpdateManager.launchApkInstaller(activity, apkFile)
+                    } else {
+                        installPermLauncher.launch(
+                            container.appUpdateManager.buildUnknownSourcesSettingsIntent(activity)
+                        )
+                    }
+                }
+            },
+            onInstallReadyApk = {
+                val path = updateState.downloadedApkPath
+                if (!path.isNullOrBlank()) {
+                    installOrRequestPermission(File(path))
+                }
+            },
+            onRequestInstallPermission = {
+                installPermLauncher.launch(
+                    container.appUpdateManager.buildUnknownSourcesSettingsIntent(activity)
+                )
+            },
+            onCancelDownload = { container.appUpdateManager.cancelDownload() }
+        )
     }
 }

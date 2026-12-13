@@ -21,6 +21,7 @@ object SettingsSearchIndex {
     ) {
         val lowerTitle: String = title.lowercase(Locale.ROOT)
         val compactTitle: String = lowerTitle.replace("-", "")
+        val hasHyphenTitle: Boolean = compactTitle != lowerTitle
         val lowerSummary: String = summary.lowercase(Locale.ROOT)
         val lowerSection: String = section.lowercase(Locale.ROOT)
         val lowerKeywords: String = keywords.lowercase(Locale.ROOT)
@@ -29,40 +30,86 @@ object SettingsSearchIndex {
 
     val defaultEntries: List<Entry> by lazy { buildEntries() }
 
+    private fun tokenizeWhitespace(text: String): List<String> {
+        val tokens = ArrayList<String>(4)
+        var start = -1
+        for (i in text.indices) {
+            if (text[i].isWhitespace()) {
+                if (start >= 0) {
+                    tokens.add(text.substring(start, i))
+                    start = -1
+                }
+            } else if (start < 0) {
+                start = i
+            }
+        }
+        if (start >= 0) {
+            tokens.add(text.substring(start))
+        }
+        return tokens
+    }
+
     fun search(rawQuery: String?, entries: List<Entry> = defaultEntries): List<Entry> {
         val trimmed = rawQuery?.trim()?.lowercase(Locale.ROOT).orEmpty()
         if (trimmed.isEmpty()) return entries
-        val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
-        data class Scored(val entry: Entry, val score: Int, val order: Int)
-        val matches = mutableListOf<Scored>()
+        val tokens = tokenizeWhitespace(trimmed)
+        if (tokens.isEmpty()) return entries
+        val compactQuery = if ('-' in trimmed) trimmed.replace("-", "") else trimmed
+        val compactTokens = Array(tokens.size) { idx ->
+            val t = tokens[idx]
+            if ('-' in t) t.replace("-", "") else t
+        }
+        class Scored(val entry: Entry, val score: Int, val order: Int)
+        val matches = ArrayList<Scored>(16)
         for (i in entries.indices) {
             val e = entries[i]
-            val score = scoreEntry(e, trimmed, tokens)
+            val score = scoreEntry(e, trimmed, compactQuery, tokens, compactTokens)
             if (score > 0) matches.add(Scored(e, score, i))
         }
-        matches.sortWith(compareByDescending<Scored> { it.score }.thenBy { it.order })
-        return matches.map { it.entry }
+        if (matches.size > 1) {
+            matches.sortWith { a, b ->
+                val cmp = b.score.compareTo(a.score)
+                if (cmp != 0) cmp else a.order.compareTo(b.order)
+            }
+        }
+        val out = ArrayList<Entry>(matches.size)
+        for (i in matches.indices) {
+            out.add(matches[i].entry)
+        }
+        return out
     }
 
-    private fun scoreEntry(entry: Entry, fullQuery: String, tokens: List<String>): Int {
+    private fun scoreEntry(
+        entry: Entry,
+        fullQuery: String,
+        compactQuery: String,
+        tokens: List<String>,
+        compactTokens: Array<String>
+    ): Int {
         var score = 0
-        val compactQuery = fullQuery.replace("-", "")
-        for (token in tokens) {
-            val compactToken = token.replace("-", "")
-            if (!entry.haystack.contains(token) && !entry.haystack.contains(compactToken)) return 0
+        val queryHasHyphen = compactQuery !== fullQuery
+        for (i in tokens.indices) {
+            val token = tokens[i]
+            val compactToken = compactTokens[i]
+            val tokenHasHyphen = compactToken !== token
+            if (!entry.haystack.contains(token) && (!tokenHasHyphen || !entry.haystack.contains(compactToken))) {
+                return 0
+            }
+            val checkCompact = tokenHasHyphen || entry.hasHyphenTitle
             score += when {
-                entry.lowerTitle.startsWith(token) || entry.compactTitle.startsWith(compactToken) -> 60
-                entry.lowerTitle.contains(token) || entry.compactTitle.contains(compactToken) -> 40
+                entry.lowerTitle.startsWith(token) || (checkCompact && entry.compactTitle.startsWith(compactToken)) -> 60
+                entry.lowerTitle.contains(token) || (checkCompact && entry.compactTitle.contains(compactToken)) -> 40
                 entry.lowerSummary.contains(token) -> 20
                 entry.lowerSection.contains(token) -> 15
                 entry.lowerKeywords.contains(token) -> 12
                 else -> 5
             }
         }
+        val checkFullCompact = queryHasHyphen || entry.hasHyphenTitle
         score += when {
-            entry.lowerTitle == fullQuery || entry.compactTitle == compactQuery -> 100
-            entry.lowerTitle.startsWith(fullQuery) || entry.compactTitle.startsWith(compactQuery) -> 50
-            entry.lowerTitle.contains(fullQuery) || entry.compactTitle.contains(compactQuery) -> 25
+            entry.lowerTitle == fullQuery || (checkFullCompact && entry.compactTitle == compactQuery) -> 100
+            entry.lowerTitle.startsWith(fullQuery) || (checkFullCompact && entry.compactTitle.startsWith(compactQuery)) -> 50
+            entry.lowerTitle.contains(fullQuery) || (checkFullCompact && entry.compactTitle.contains(compactQuery)) -> 25
             else -> 0
         }
         return score

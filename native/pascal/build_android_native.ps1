@@ -176,7 +176,7 @@ if (-not $SkipHostTests) {
     New-Item -ItemType Directory -Force -Path $hostBuildDir | Out-Null
     $testExe = Join-Path $hostBuildDir 'test_meta_core.exe'
     Write-Host '=== Compiling & running host Pascal tests ==='
-    & (Join-Path $hostFpcBin 'fpc.exe') -O2 -Fu"$SrcDir" -FU"$hostBuildDir" -o"$testExe" (Join-Path $TestsDir 'test_meta_core.lpr')
+    & (Join-Path $hostFpcBin 'fpc.exe') -O3 -Fu"$SrcDir" -FU"$hostBuildDir" -o"$testExe" (Join-Path $TestsDir 'test_meta_core.lpr')
     if ($LASTEXITCODE -ne 0) { throw "Host test compilation failed ($LASTEXITCODE)" }
     & $testExe
     if ($LASTEXITCODE -ne 0) { throw "Host Pascal tests failed ($LASTEXITCODE)" }

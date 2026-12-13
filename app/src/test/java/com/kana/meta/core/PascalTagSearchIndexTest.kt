@@ -119,4 +119,55 @@ class PascalTagSearchIndexTest {
         val index = buildIndex()
         assertTrue(index.searchTags("   ", limit = 10).isEmpty())
     }
+
+    @Test
+    fun rankingFixes_handleLeadingSwapDeletionWordBoundaryAndExtraKeystrokePrefix() = runBlocking {
+        val extraTags = sampleTags + listOf(
+            Tag(id = 109, name = "lolita", count = 31_000, type = TagType.TAG),
+            Tag(id = 110, name = "female male", count = 500_000, type = TagType.TAG),
+            Tag(id = 111, name = "femaledom", count = 600_000, type = TagType.TAG)
+        )
+        val index = buildIndex { extraTags }
+
+        val delHits = index.searchTags("olita", limit = 5)
+        assertTrue(delHits.isNotEmpty())
+        assertEquals("lolita", delHits[0].name)
+
+        val wbHits = index.searchTags("male", limit = 5)
+        assertTrue(wbHits.size >= 2)
+        val fmRank = wbHits.indexOfFirst { it.name == "female male" }
+        val fdRank = wbHits.indexOfFirst { it.name == "femaledom" }
+        assertTrue("female male word-boundary hit must outrank mid-word femaledom", fmRank in 0 until fdRank)
+
+        val extraKeystrokeHits = index.searchTags("schoolgg", limit = 5)
+        assertTrue(extraKeystrokeHits.isNotEmpty())
+        assertEquals("schoolgirl uniform", extraKeystrokeHits[0].name)
+    }
+
+    @Test
+    fun concurrentInvalidateDuringLoadIsNotLost() = runBlocking {
+        var version = 0
+        lateinit var index: PascalTagSearchIndex
+        index = PascalTagSearchIndex(
+            loadCorpus = {
+                version++
+                if (version == 1) {
+                    index.invalidate()
+                    CompactTagCorpus.fromTags(sampleTags)
+                } else {
+                    CompactTagCorpus.fromTags(sampleTags + Tag(id = 888, name = "mecha", count = 9000, type = TagType.TAG))
+                }
+            },
+            hydrateTagsByIds = { ids ->
+                val all = sampleTags + Tag(id = 888, name = "mecha", count = 9000, type = TagType.TAG)
+                val map = all.associateBy { it.id }
+                ids.mapNotNull { id -> map[id]?.let { id to it } }.toMap()
+            },
+            isNativeAvailable = { false }
+        )
+
+        val hits = index.searchTags("mecha", limit = 5)
+        assertEquals(2, version)
+        assertEquals(listOf(888), hits.map { it.id })
+    }
 }

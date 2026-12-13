@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -82,10 +83,24 @@ fun HomeTab(
     var themeBadgeNonce by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(gridState) {
-        snapshotFlow {
-            gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
-        }.distinctUntilChanged().collect { (idx, off) ->
-            viewModel.saveHomeScrollPosition(idx, off)
+        snapshotFlow { gridState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                if (!scrolling) {
+                    viewModel.saveHomeScrollPosition(
+                        gridState.firstVisibleItemIndex,
+                        gridState.firstVisibleItemScrollOffset
+                    )
+                }
+            }
+    }
+
+    DisposableEffect(gridState) {
+        onDispose {
+            viewModel.saveHomeScrollPosition(
+                gridState.firstVisibleItemIndex,
+                gridState.firstVisibleItemScrollOffset
+            )
         }
     }
 
@@ -119,8 +134,10 @@ fun HomeTab(
         snapshotFlow {
             val info = gridState.layoutInfo
             val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible to info.totalItemsCount
-        }.distinctUntilChanged().collect { (last, total) ->
+            (lastVisible.toLong() shl 32) or (info.totalItemsCount.toLong() and 0xFFFF_FFFFL)
+        }.distinctUntilChanged().collect { packed ->
+            val last = (packed ushr 32).toInt()
+            val total = (packed and 0xFFFF_FFFFL).toInt()
             if (total > 0 && last >= total - 4 && !state.loading && state.page < state.totalPages) {
                 viewModel.loadHome(page = state.page + 1, forceNetwork = false, append = true)
             }
@@ -259,8 +276,7 @@ fun HomeTab(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
-                                    val hasAvoided = avoidedIds.isNotEmpty() &&
-                                        gallery.tags.allTags.any { it.id in avoidedIds }
+                                    val hasAvoided = avoidedIds.isNotEmpty() && gallery.tags.hasAnyId(avoidedIds)
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         showTitles = settings.showTitles,

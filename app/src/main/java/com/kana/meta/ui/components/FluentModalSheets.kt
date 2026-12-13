@@ -579,6 +579,10 @@ private val FluentStatusSwatches = listOf(
     Color(0xFF4F46E5)
 )
 
+private val HueSpectrumBrush = Brush.horizontalGradient(
+    listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReadingStatusSheet(
@@ -668,8 +672,6 @@ fun ReadingStatusSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     FluentStatusSwatches.forEach { swatch ->
-                        val hsv = FloatArray(3)
-                        android.graphics.Color.colorToHSV(swatch.toArgb(), hsv)
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
@@ -677,6 +679,8 @@ fun ReadingStatusSheet(
                                 .background(swatch)
                                 .border(2.dp, fluent.borderStrong, CircleShape)
                                 .clickable {
+                                    val hsv = FloatArray(3)
+                                    android.graphics.Color.colorToHSV(swatch.toArgb(), hsv)
                                     hue = hsv[0]
                                     sat = hsv[1]
                                     value = hsv[2]
@@ -706,19 +710,7 @@ fun ReadingStatusSheet(
                         .fillMaxWidth()
                         .height(10.dp)
                         .clip(RoundedCornerShape(5.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(
-                                    Color.Red,
-                                    Color.Yellow,
-                                    Color.Green,
-                                    Color.Cyan,
-                                    Color.Blue,
-                                    Color.Magenta,
-                                    Color.Red
-                                )
-                            )
-                        )
+                        .background(HueSpectrumBrush)
                 )
                 Slider(
                     value = hue,

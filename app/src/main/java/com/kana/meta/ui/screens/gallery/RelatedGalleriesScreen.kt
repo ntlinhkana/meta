@@ -21,6 +21,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -45,6 +46,9 @@ import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -66,13 +70,19 @@ fun RelatedGalleriesScreen(
     val columns = (if (isLandscape) settings.colLandMain else settings.colPortMain).coerceIn(1, 6)
 
     var pager by remember(seedGalleryId) { mutableStateOf<RelatedGalleryPager?>(null) }
-    var items by remember(seedGalleryId) { mutableStateOf<List<GallerySummary>>(emptyList()) }
+    var items by remember(seedGalleryId) { mutableStateOf<ImmutableList<GallerySummary>>(persistentListOf()) }
     var loading by remember(seedGalleryId) { mutableStateOf(true) }
     var loadingMore by remember(seedGalleryId) { mutableStateOf(false) }
     var hasMore by remember(seedGalleryId) { mutableStateOf(true) }
     var errorMessage by remember(seedGalleryId) { mutableStateOf<String?>(null) }
     var retryNonce by remember(seedGalleryId) { mutableIntStateOf(0) }
     val gridState = rememberLazyGridState()
+
+    DisposableEffect(Unit) {
+        onDispose {
+            container.feedThumbnailPrefetcher.cancelScope("related")
+        }
+    }
 
     fun loadMore(initial: Boolean = false) {
         val activePager = pager ?: return
@@ -85,7 +95,7 @@ fun RelatedGalleriesScreen(
                         hasMore = false
                     } else {
                         val merged = (items + batch).distinctBy { it.id }
-                        items = merged
+                        items = merged.toImmutableList()
                         withContext(Dispatchers.IO) {
                             container.apiCache.putRelated(seedGalleryId, merged)
                         }
@@ -144,7 +154,7 @@ fun RelatedGalleriesScreen(
             titleType = settings.titleType
         )
         pager = created
-        items = initialRelated
+        items = initialRelated.toImmutableList()
         container.feedThumbnailPrefetcher.prefetchCovers("related", initialRelated)
         if (cachedRelated.freshness == CacheFreshness.FRESH && !cachedRelated.value.isNullOrEmpty()) {
             loading = false
@@ -154,7 +164,7 @@ fun RelatedGalleriesScreen(
         if (firstBatch.isNotEmpty()) {
             container.feedThumbnailPrefetcher.prefetchCovers("related", firstBatch)
             val merged = (items + firstBatch).distinctBy { it.id }
-            items = merged
+            items = merged.toImmutableList()
             withContext(Dispatchers.IO) {
                 container.apiCache.putRelated(seedGalleryId, merged)
             }
@@ -170,8 +180,10 @@ fun RelatedGalleriesScreen(
         snapshotFlow {
             val info = gridState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            last to info.totalItemsCount
-        }.distinctUntilChanged().collect { (last, total) ->
+            (last.toLong() shl 32) or (info.totalItemsCount.toLong() and 0xFFFFFFFFL)
+        }.distinctUntilChanged().collect { packed ->
+            val last = (packed ushr 32).toInt()
+            val total = packed.toInt()
             if (total > 0 && last >= total - 4 && hasMore && !loadingMore && !loading) {
                 loadMore(initial = false)
             }

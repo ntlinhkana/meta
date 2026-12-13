@@ -43,10 +43,15 @@ object ApiErrorParser {
             return true
         }
         if (statusCode != 403 && statusCode != 503) return false
-        val ct = contentType?.lowercase(Locale.ROOT).orEmpty()
+        if (contentType != null && contentType.contains("application/json", ignoreCase = true)) {
+            return false
+        }
         val preview = bodyPreview.orEmpty()
-        val trimmed = preview.trimStart()
-        if (ct.contains("application/json") || trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        var firstNonWs = 0
+        while (firstNonWs < preview.length && preview[firstNonWs].isWhitespace()) {
+            firstNonWs++
+        }
+        if (firstNonWs < preview.length && (preview[firstNonWs] == '{' || preview[firstNonWs] == '[')) {
             return false
         }
         val lower = preview.take(4096).lowercase(Locale.ROOT)

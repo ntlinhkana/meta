@@ -258,7 +258,7 @@ fi
 
 echo "=== Compiling & running host Pascal tests ==="
 mkdir -p "${BUILD_DIR}/host"
-fpc -O2 -Fu"${SRC_DIR}" -FU"${BUILD_DIR}/host" -o"${BUILD_DIR}/host/test_meta_core" "${TESTS_DIR}/test_meta_core.lpr"
+fpc -O3 -Fu"${SRC_DIR}" -FU"${BUILD_DIR}/host" -o"${BUILD_DIR}/host/test_meta_core" "${TESTS_DIR}/test_meta_core.lpr"
 "${BUILD_DIR}/host/test_meta_core"
 
 echo "=== Building arm64-v8a libmeta_pascal.so (API 26, 16KB aligned) ==="

@@ -104,6 +104,9 @@ fun SearchScreen(
     val fluent = LocalFluentColors.current
     val settings by container.settingsStore.state.collectAsState()
     val recentSearches by container.searchHistoryStore.recentSearches.collectAsState()
+    val uniqueRecentSearches = remember(recentSearches) {
+        recentSearches.distinctBy { it.rawValue }
+    }
 
     var queryText by remember(initialQuery) { mutableStateOf(initialQuery) }
     var queryFieldValue by remember(initialQuery) {
@@ -561,7 +564,7 @@ fun SearchScreen(
                 }
             }
 
-            if (recentSearches.isNotEmpty()) {
+            if (uniqueRecentSearches.isNotEmpty()) {
                 item(key = "recent_header") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -578,7 +581,7 @@ fun SearchScreen(
                         }
                     }
                 }
-                items(recentSearches.distinctBy { it.rawValue }, key = { it.rawValue }, contentType = { "recent_search" }) { item ->
+                items(uniqueRecentSearches, key = { it.rawValue }, contentType = { "recent_search" }) { item ->
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()

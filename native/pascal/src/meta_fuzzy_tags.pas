@@ -45,22 +45,78 @@ function c_malloc(Size: PtrUInt): Pointer; cdecl; external 'c' name 'malloc';
 procedure c_free(P: Pointer); cdecl; external 'c' name 'free';
 {$endif}
 
+const
+  BUCKET_COUNT = 9;
+  OTHER_BUCKET = 8;
+  SCAN_ORDER: array[0..BUCKET_COUNT - 1] of LongInt = (3, 4, 1, 2, 5, 6, 7, 0, 8);
+
 type
-  THeapEntry = record
-    Score: LongInt;
-    Count: LongInt;
-    TagId: LongInt;
+  TTagHotRec = packed record
+    Mask: QWord;
+    NameOff: LongInt;
+    NameLen: Word;
+    FirstChar: Byte;
+    SecondChar: Byte;
   end;
+  PTagHotRec = ^TTagHotRec;
 
 var
   FTagCount: LongInt = 0;
   FNameBytesLen: LongInt = 0;
-  FTagIds: PLongInt = nil;
-  FTagTypes: PByte = nil;
-  FTagCounts: PLongInt = nil;
-  FNameOffsets: PLongInt = nil;
-  FNameBytes: PByte = nil;
-  FNameMasks: PDWord = nil;
+
+  FRawIds: PLongInt = nil;
+  FRawTypes: PByte = nil;
+  FRawCounts: PLongInt = nil;
+  FRawOffsets: PLongInt = nil;
+  FRawNameBytes: PByte = nil;
+
+  FHotRecs: PTagHotRec = nil;
+  FOrderedIds: PLongInt = nil;
+  FOrderedCounts: PLongInt = nil;
+  FOrderedTypes: PByte = nil;
+  FOrderedNameBytes: PByte = nil;
+  FTypeStarts: array[0..BUCKET_COUNT - 1] of LongInt;
+  FTypeEnds: array[0..BUCKET_COUNT - 1] of LongInt;
+
+  FLutsReady: Boolean = False;
+  FAsciiLowerLut: array[0..255] of Byte;
+  FWordSepLut: array[0..255] of Byte;
+  FCharMaskLut: array[0..255] of QWord;
+
+procedure EnsureLuts;
+var
+  I: LongInt;
+  B: Byte;
+begin
+  if FLutsReady then
+    Exit;
+  for I := 0 to 255 do
+  begin
+    B := Byte(I);
+    if (B >= Ord('A')) and (B <= Ord('Z')) then
+      FAsciiLowerLut[I] := B + 32
+    else
+      FAsciiLowerLut[I] := B;
+
+    if (B = Ord(' ')) or (B = Ord('-')) or (B = Ord('_')) or
+       (B = Ord('/')) or (B = Ord('(')) or (B = Ord('.')) then
+      FWordSepLut[I] := 1
+    else
+      FWordSepLut[I] := 0;
+
+    if (B >= Ord('a')) and (B <= Ord('z')) then
+      FCharMaskLut[I] := QWord(1) shl (B - Ord('a'))
+    else if (B >= Ord('A')) and (B <= Ord('Z')) then
+      FCharMaskLut[I] := QWord(1) shl (B - Ord('A'))
+    else if (B >= Ord('0')) and (B <= Ord('9')) then
+      FCharMaskLut[I] := QWord(1) shl (26 + (B - Ord('0')))
+    else if (B > 32) and (FWordSepLut[I] = 0) then
+      FCharMaskLut[I] := QWord(1) shl (36 + ((LongInt(B) * 17) mod 28))
+    else
+      FCharMaskLut[I] := 0;
+  end;
+  FLutsReady := True;
+end;
 
 function RawAlloc(Bytes: PtrUInt): Pointer; inline;
 begin
@@ -86,63 +142,151 @@ begin
   end;
 end;
 
-function AsciiLower(B: Byte): Byte; inline;
-begin
-  if (B >= Ord('A')) and (B <= Ord('Z')) then
-    Result := B + 32
-  else
-    Result := B;
-end;
-
-function CharMaskBit(B: Byte): DWord; inline;
-begin
-  if (B >= Ord('a')) and (B <= Ord('z')) then
-    Result := DWord(1) shl (B - Ord('a'))
-  else if (B >= Ord('0')) and (B <= Ord('9')) then
-    Result := DWord(1) shl 26
-  else
-    Result := 0;
-end;
-
-function IsWordSep(B: Byte): Boolean; inline;
-begin
-  Result :=
-    (B = Ord(' ')) or
-    (B = Ord('-')) or
-    (B = Ord('_')) or
-    (B = Ord('/')) or
-    (B = Ord('(')) or
-    (B = Ord('.'));
-end;
-
-function ComputeBitmask(Buf: PByte; Len: LongInt): DWord; inline;
+procedure FreeRawStaging;
 var
-  I: LongInt;
-  M: DWord;
+  P: Pointer;
 begin
-  M := 0;
-  for I := 0 to Len - 1 do
-    M := M or CharMaskBit(Buf[I]);
-  Result := M;
+  P := FRawIds; RawFree(P); FRawIds := nil;
+  P := FRawTypes; RawFree(P); FRawTypes := nil;
+  P := FRawCounts; RawFree(P); FRawCounts := nil;
+  P := FRawOffsets; RawFree(P); FRawOffsets := nil;
+  P := FRawNameBytes; RawFree(P); FRawNameBytes := nil;
 end;
 
 procedure MetaFuzzyClear;
 var
   P: Pointer;
+  B: LongInt;
 begin
   FTagCount := 0;
   FNameBytesLen := 0;
-  P := FTagIds; RawFree(P); FTagIds := nil;
-  P := FTagTypes; RawFree(P); FTagTypes := nil;
-  P := FTagCounts; RawFree(P); FTagCounts := nil;
-  P := FNameOffsets; RawFree(P); FNameOffsets := nil;
-  P := FNameBytes; RawFree(P); FNameBytes := nil;
-  P := FNameMasks; RawFree(P); FNameMasks := nil;
+  FreeRawStaging;
+  P := FHotRecs; RawFree(P); FHotRecs := nil;
+  P := FOrderedIds; RawFree(P); FOrderedIds := nil;
+  P := FOrderedCounts; RawFree(P); FOrderedCounts := nil;
+  P := FOrderedTypes; RawFree(P); FOrderedTypes := nil;
+  P := FOrderedNameBytes; RawFree(P); FOrderedNameBytes := nil;
+  for B := 0 to BUCKET_COUNT - 1 do
+  begin
+    FTypeStarts[B] := 0;
+    FTypeEnds[B] := 0;
+  end;
 end;
 
 function MetaFuzzyCount: LongInt;
 begin
   Result := FTagCount;
+end;
+
+function ComputeBitmask(Buf: PByte; Len: LongInt): QWord; inline;
+var
+  I: LongInt;
+  M: QWord;
+begin
+  M := 0;
+  for I := 0 to Len - 1 do
+    M := M or FCharMaskLut[Buf[I]];
+  Result := M;
+end;
+
+function RawIndexIsBefore(IdxA, IdxB: LongInt; Counts, Ids: PLongInt): Boolean; inline;
+var
+  CA, CB: LongInt;
+begin
+  CA := Counts[IdxA];
+  CB := Counts[IdxB];
+  if CA <> CB then
+    Exit(CA > CB);
+  Result := Ids[IdxA] < Ids[IdxB];
+end;
+
+procedure SortBucketByCountDesc(Order: PLongInt; LoIdx, HiIdx: LongInt; Counts, Ids: PLongInt);
+var
+  StackLo, StackHi: array[0..63] of LongInt;
+  Top, Lo, Hi, I, J, Mid, Pivot, Tmp, KeyIdx, LeftLen, RightLen: LongInt;
+begin
+  if HiIdx <= LoIdx then
+    Exit;
+  Top := 0;
+  StackLo[0] := LoIdx;
+  StackHi[0] := HiIdx;
+  Inc(Top);
+
+  while Top > 0 do
+  begin
+    Dec(Top);
+    Lo := StackLo[Top];
+    Hi := StackHi[Top];
+
+    while Hi - Lo > 16 do
+    begin
+      Mid := Lo + ((Hi - Lo) shr 1);
+      if RawIndexIsBefore(Order[Mid], Order[Lo], Counts, Ids) then
+      begin
+        Tmp := Order[Lo]; Order[Lo] := Order[Mid]; Order[Mid] := Tmp;
+      end;
+      if RawIndexIsBefore(Order[Hi], Order[Lo], Counts, Ids) then
+      begin
+        Tmp := Order[Lo]; Order[Lo] := Order[Hi]; Order[Hi] := Tmp;
+      end;
+      if RawIndexIsBefore(Order[Hi], Order[Mid], Counts, Ids) then
+      begin
+        Tmp := Order[Mid]; Order[Mid] := Order[Hi]; Order[Hi] := Tmp;
+      end;
+
+      Pivot := Order[Mid];
+      I := Lo;
+      J := Hi;
+      while I <= J do
+      begin
+        while RawIndexIsBefore(Order[I], Pivot, Counts, Ids) do
+          Inc(I);
+        while RawIndexIsBefore(Pivot, Order[J], Counts, Ids) do
+          Dec(J);
+        if I <= J then
+        begin
+          Tmp := Order[I]; Order[I] := Order[J]; Order[J] := Tmp;
+          Inc(I);
+          Dec(J);
+        end;
+      end;
+
+      LeftLen := J - Lo;
+      RightLen := Hi - I;
+      if LeftLen > RightLen then
+      begin
+        if (Lo < J) and (Top < 64) then
+        begin
+          StackLo[Top] := Lo;
+          StackHi[Top] := J;
+          Inc(Top);
+        end;
+        Lo := I;
+      end
+      else
+      begin
+        if (I < Hi) and (Top < 64) then
+        begin
+          StackLo[Top] := I;
+          StackHi[Top] := Hi;
+          Inc(Top);
+        end;
+        Hi := J;
+      end;
+    end;
+
+    for I := Lo + 1 to Hi do
+    begin
+      KeyIdx := Order[I];
+      J := I - 1;
+      while (J >= Lo) and RawIndexIsBefore(KeyIdx, Order[J], Counts, Ids) do
+      begin
+        Order[J + 1] := Order[J];
+        Dec(J);
+      end;
+      Order[J + 1] := KeyIdx;
+    end;
+  end;
 end;
 
 function MetaFuzzyPrepareBuffers(
@@ -155,6 +299,7 @@ function MetaFuzzyPrepareBuffers(
   out OutNameBytes: PByte
 ): Boolean;
 begin
+  EnsureLuts;
   OutIds := nil;
   OutTypes := nil;
   OutCounts := nil;
@@ -165,64 +310,145 @@ begin
   if (TagCount <= 0) or (NameBytesLen < 0) or (TagCount > 5000000) then
     Exit(False);
 
-  FTagIds := PLongInt(RawAlloc(PtrUInt(TagCount) * SizeOf(LongInt)));
-  FTagTypes := PByte(RawAlloc(PtrUInt(TagCount)));
-  FTagCounts := PLongInt(RawAlloc(PtrUInt(TagCount) * SizeOf(LongInt)));
-  FNameOffsets := PLongInt(RawAlloc(PtrUInt(TagCount + 1) * SizeOf(LongInt)));
-  FNameBytes := PByte(RawAlloc(PtrUInt(NameBytesLen)));
-  FNameMasks := PDWord(RawAlloc(PtrUInt(TagCount) * SizeOf(DWord)));
+  FRawIds := PLongInt(RawAlloc(PtrUInt(TagCount) * SizeOf(LongInt)));
+  FRawTypes := PByte(RawAlloc(PtrUInt(TagCount)));
+  FRawCounts := PLongInt(RawAlloc(PtrUInt(TagCount) * SizeOf(LongInt)));
+  FRawOffsets := PLongInt(RawAlloc(PtrUInt(TagCount + 1) * SizeOf(LongInt)));
+  FRawNameBytes := PByte(RawAlloc(PtrUInt(NameBytesLen)));
 
-  if (FTagIds = nil) or (FTagTypes = nil) or (FTagCounts = nil) or
-     (FNameOffsets = nil) or (FNameBytes = nil) or (FNameMasks = nil) then
+  if (FRawIds = nil) or (FRawTypes = nil) or (FRawCounts = nil) or
+     (FRawOffsets = nil) or (FRawNameBytes = nil) then
   begin
     MetaFuzzyClear;
     Exit(False);
   end;
 
-  OutIds := FTagIds;
-  OutTypes := FTagTypes;
-  OutCounts := FTagCounts;
-  OutOffsets := FNameOffsets;
-  OutNameBytes := FNameBytes;
+  OutIds := FRawIds;
+  OutTypes := FRawTypes;
+  OutCounts := FRawCounts;
+  OutOffsets := FRawOffsets;
+  OutNameBytes := FRawNameBytes;
   Result := True;
 end;
 
 function MetaFuzzyFinalizeBuffers(TagCount: LongInt; NameBytesLen: LongInt): LongInt;
 var
-  I, StartOff, EndOff, SegLen: LongInt;
+  BucketCounts, BucketWrite: array[0..BUCKET_COUNT - 1] of LongInt;
+  Order: PLongInt;
+  OrderPtr: Pointer;
+  I, B, RawIdx, StartOff, EndOff, SegLen, WriteByteOff, K: LongInt;
+  TVal: Byte;
+  Rec: PTagHotRec;
 begin
-  if (TagCount <= 0) or (NameBytesLen < 0) or (FTagIds = nil) or (FNameOffsets = nil) or
-     (FNameBytes = nil) or (FNameMasks = nil) then
+  EnsureLuts;
+  if (TagCount <= 0) or (NameBytesLen < 0) or (FRawIds = nil) or (FRawTypes = nil) or
+     (FRawCounts = nil) or (FRawOffsets = nil) or (FRawNameBytes = nil) then
   begin
     MetaFuzzyClear;
     Exit(0);
   end;
 
-  for I := 0 to NameBytesLen - 1 do
-    FNameBytes[I] := AsciiLower(FNameBytes[I]);
+  FHotRecs := PTagHotRec(RawAlloc(PtrUInt(TagCount) * SizeOf(TTagHotRec)));
+  FOrderedIds := PLongInt(RawAlloc(PtrUInt(TagCount) * SizeOf(LongInt)));
+  FOrderedCounts := PLongInt(RawAlloc(PtrUInt(TagCount) * SizeOf(LongInt)));
+  FOrderedTypes := PByte(RawAlloc(PtrUInt(TagCount)));
+  FOrderedNameBytes := PByte(RawAlloc(PtrUInt(NameBytesLen) + 8));
+  Order := PLongInt(RawAlloc(PtrUInt(TagCount) * SizeOf(LongInt)));
+
+  if (FHotRecs = nil) or (FOrderedIds = nil) or (FOrderedCounts = nil) or
+     (FOrderedTypes = nil) or (FOrderedNameBytes = nil) or (Order = nil) then
+  begin
+    OrderPtr := Order;
+    RawFree(OrderPtr);
+    MetaFuzzyClear;
+    Exit(0);
+  end;
+
+  for B := 0 to BUCKET_COUNT - 1 do
+    BucketCounts[B] := 0;
 
   for I := 0 to TagCount - 1 do
   begin
-    StartOff := FNameOffsets[I];
-    EndOff := FNameOffsets[I + 1];
-    if (StartOff < 0) or (EndOff < StartOff) or (EndOff > NameBytesLen) then
+    TVal := FRawTypes[I];
+    if TVal < OTHER_BUCKET then
+      Inc(BucketCounts[TVal])
+    else
+      Inc(BucketCounts[OTHER_BUCKET]);
+  end;
+
+  WriteByteOff := 0;
+  for B := 0 to BUCKET_COUNT - 1 do
+  begin
+    FTypeStarts[B] := WriteByteOff;
+    BucketWrite[B] := WriteByteOff;
+    Inc(WriteByteOff, BucketCounts[B]);
+    FTypeEnds[B] := WriteByteOff;
+  end;
+
+  for I := 0 to TagCount - 1 do
+  begin
+    TVal := FRawTypes[I];
+    if TVal < OTHER_BUCKET then
+      B := TVal
+    else
+      B := OTHER_BUCKET;
+    Order[BucketWrite[B]] := I;
+    Inc(BucketWrite[B]);
+  end;
+
+  for B := 0 to BUCKET_COUNT - 1 do
+  begin
+    if FTypeEnds[B] - FTypeStarts[B] > 1 then
+      SortBucketByCountDesc(Order, FTypeStarts[B], FTypeEnds[B] - 1, FRawCounts, FRawIds);
+  end;
+
+  WriteByteOff := 0;
+  for I := 0 to TagCount - 1 do
+  begin
+    RawIdx := Order[I];
+    FOrderedIds[I] := FRawIds[RawIdx];
+    FOrderedCounts[I] := FRawCounts[RawIdx];
+    FOrderedTypes[I] := FRawTypes[RawIdx];
+
+    StartOff := FRawOffsets[RawIdx];
+    EndOff := FRawOffsets[RawIdx + 1];
+    Rec := @FHotRecs[I];
+    if (StartOff < 0) or (EndOff <= StartOff) or (EndOff > NameBytesLen) then
     begin
-      FNameOffsets[I] := 0;
-      FNameOffsets[I + 1] := 0;
-      FNameMasks[I] := 0;
+      Rec^.Mask := 0;
+      Rec^.NameOff := 0;
+      Rec^.NameLen := 0;
+      Rec^.FirstChar := 0;
+      Rec^.SecondChar := 0;
     end
     else
     begin
       SegLen := EndOff - StartOff;
-      if SegLen > 0 then
-        FNameMasks[I] := ComputeBitmask(@FNameBytes[StartOff], SegLen)
+      if SegLen > 65535 then
+        SegLen := 65535;
+      Rec^.NameOff := WriteByteOff;
+      Rec^.NameLen := Word(SegLen);
+      for K := 0 to SegLen - 1 do
+        FOrderedNameBytes[WriteByteOff + K] := FAsciiLowerLut[FRawNameBytes[StartOff + K]];
+      Rec^.FirstChar := FOrderedNameBytes[WriteByteOff];
+      if SegLen >= 2 then
+        Rec^.SecondChar := FOrderedNameBytes[WriteByteOff + 1]
       else
-        FNameMasks[I] := 0;
+        Rec^.SecondChar := 0;
+      Rec^.Mask := ComputeBitmask(@FOrderedNameBytes[WriteByteOff], SegLen);
+      Inc(WriteByteOff, SegLen);
     end;
   end;
 
+  for K := 0 to 7 do
+    FOrderedNameBytes[WriteByteOff + K] := 0;
+
+  OrderPtr := Order;
+  RawFree(OrderPtr);
+  FreeRawStaging;
+
   FTagCount := TagCount;
-  FNameBytesLen := NameBytesLen;
+  FNameBytesLen := WriteByteOff;
   Result := FTagCount;
 end;
 
@@ -271,30 +497,77 @@ begin
   Result := True;
 end;
 
-function FindSubstringPos(NamePtr: PByte; NameLen: LongInt; QueryPtr: PByte; QueryLen: LongInt): LongInt; inline;
+function ScoreSubstringMatch(NamePtr: PByte; NameLen: LongInt; QueryPtr: PByte; QueryLen: LongInt; MinScore: LongInt): LongInt;
 var
-  I, MaxStart: LongInt;
-  FirstByte: Byte;
+  I, MaxStart, K, FirstMidPos, Penalty: LongInt;
+  FirstByte, LastByte: Byte;
+  Matched: Boolean;
 begin
-  if (QueryLen <= 0) or (QueryLen > NameLen) then
-    Exit(-1);
+  if (QueryLen <= 0) or (QueryLen >= NameLen) then
+    Exit(0);
   FirstByte := QueryPtr[0];
+  LastByte := QueryPtr[QueryLen - 1];
   MaxStart := NameLen - QueryLen;
-  for I := 0 to MaxStart do
+  FirstMidPos := -1;
+
+  for I := 1 to MaxStart do
   begin
-    if (NamePtr[I] = FirstByte) and BytesEqualAt(@NamePtr[I], QueryPtr, QueryLen) then
-      Exit(I);
+    if (NamePtr[I] = FirstByte) and (NamePtr[I + QueryLen - 1] = LastByte) then
+    begin
+      Matched := True;
+      for K := 1 to QueryLen - 2 do
+      begin
+        if NamePtr[I + K] <> QueryPtr[K] then
+        begin
+          Matched := False;
+          Break;
+        end;
+      end;
+      if Matched then
+      begin
+        if FWordSepLut[NamePtr[I - 1]] <> 0 then
+        begin
+          Penalty := I * 10 + (NameLen - QueryLen);
+          if Penalty > 500 then
+            Penalty := 500;
+          Exit(7000 - Penalty);
+        end
+        else if FirstMidPos < 0 then
+        begin
+          if MinScore > 5500 then
+            Continue;
+          FirstMidPos := I;
+        end;
+      end;
+    end;
   end;
-  Result := -1;
+
+  if FirstMidPos > 0 then
+  begin
+    Penalty := FirstMidPos * 10 + (NameLen - QueryLen);
+    if Penalty > 500 then
+      Penalty := 500;
+    Exit(5500 - Penalty);
+  end;
+  Result := 0;
 end;
 
-function IsWithinOneEdit(A: PByte; ALen: LongInt; B: PByte; BLen: LongInt): Boolean; inline;
+function IsWithinOneEdit(A: PByte; ALen: LongInt; B: PByte; BLen: LongInt): Boolean;
 var
   Diff, I, J, Edits: LongInt;
+  A0, A1, B0, B1: Byte;
 begin
   Diff := ALen - BLen;
   if (Diff > 1) or (Diff < -1) then
     Exit(False);
+  if (ALen >= 2) and (BLen >= 2) then
+  begin
+    A0 := A[0]; A1 := A[1];
+    B0 := B[0]; B1 := B[1];
+    if (A0 <> B0) and (A1 <> B1) and (A0 <> B1) and (A1 <> B0) then
+      Exit(False);
+  end;
+
   I := 0;
   J := 0;
   Edits := 0;
@@ -310,7 +583,7 @@ begin
       Inc(Edits);
       if Edits > 1 then
         Exit(False);
-      if (I + 1 < ALen) and (J + 1 < BLen) and (A[I + 1] = B[J]) and (A[I] = B[J + 1]) then
+      if (ALen = BLen) and (I + 1 < ALen) and (A[I + 1] = B[J]) and (A[I] = B[J + 1]) then
       begin
         Inc(I, 2);
         Inc(J, 2);
@@ -331,14 +604,16 @@ begin
   Result := Edits <= 1;
 end;
 
-function MatchSubsequenceScore(NamePtr: PByte; NameLen: LongInt; QueryPtr: PByte; QueryLen: LongInt): LongInt; inline;
+function MatchSubsequenceScore(NamePtr: PByte; NameLen: LongInt; QueryPtr: PByte; QueryLen: LongInt): LongInt;
 var
   Ni, Qi, FirstPos, PrevPos, Consecutive, WordStarts, Gaps: LongInt;
   Score: LongInt;
+  CurQ: Byte;
 begin
   if (QueryLen < 2) or (QueryLen > NameLen) then
     Exit(0);
   Qi := 0;
+  CurQ := QueryPtr[0];
   FirstPos := -1;
   PrevPos := -2;
   Consecutive := 0;
@@ -347,7 +622,7 @@ begin
 
   for Ni := 0 to NameLen - 1 do
   begin
-    if NamePtr[Ni] = QueryPtr[Qi] then
+    if NamePtr[Ni] = CurQ then
     begin
       if FirstPos < 0 then
         FirstPos := Ni
@@ -358,12 +633,13 @@ begin
         else
           Inc(Gaps, Ni - PrevPos - 1);
       end;
-      if (Ni = 0) or IsWordSep(NamePtr[Ni - 1]) then
+      if (Ni = 0) or (FWordSepLut[NamePtr[Ni - 1]] <> 0) then
         Inc(WordStarts);
       PrevPos := Ni;
       Inc(Qi);
       if Qi = QueryLen then
         Break;
+      CurQ := QueryPtr[Qi];
     end;
   end;
 
@@ -386,33 +662,48 @@ begin
   Result := Score;
 end;
 
-function MatchOneEditWordOrPrefix(NamePtr: PByte; NameLen: LongInt; QueryPtr: PByte; QueryLen: LongInt): LongInt; inline;
+function MatchOneEditWordOrPrefix(
+  NamePtr: PByte;
+  NameLen: LongInt;
+  QueryPtr: PByte;
+  QueryLen: LongInt;
+  AllBitsPresent: Boolean
+): LongInt;
 var
-  WordStart, I, WordLen, PrefixLen: LongInt;
+  WordStart, I, WordLen: LongInt;
 begin
-  if QueryLen < 4 then
+  if (QueryLen < 4) or (NameLen < QueryLen - 1) then
     Exit(0);
 
-  if IsWithinOneEdit(NamePtr, NameLen, QueryPtr, QueryLen) then
-    Exit(4200);
+  if (Abs(NameLen - QueryLen) <= 1) and (AllBitsPresent or (NameLen <= QueryLen)) then
+  begin
+    if IsWithinOneEdit(NamePtr, NameLen, QueryPtr, QueryLen) then
+      Exit(4200);
+  end;
 
   if NameLen > QueryLen then
   begin
-    PrefixLen := QueryLen;
-    if IsWithinOneEdit(NamePtr, PrefixLen, QueryPtr, QueryLen) then
+    if IsWithinOneEdit(NamePtr, QueryLen, QueryPtr, QueryLen) then
       Exit(3750);
-    if (QueryLen + 1 <= NameLen) and IsWithinOneEdit(NamePtr, QueryLen + 1, QueryPtr, QueryLen) then
+    if (QueryLen >= 5) and IsWithinOneEdit(NamePtr, QueryLen - 1, QueryPtr, QueryLen) then
+      Exit(3700);
+    if AllBitsPresent and (QueryLen + 1 <= NameLen) and IsWithinOneEdit(NamePtr, QueryLen + 1, QueryPtr, QueryLen) then
       Exit(3650);
+  end
+  else if (QueryLen >= 5) and (NameLen = QueryLen) then
+  begin
+    if IsWithinOneEdit(NamePtr, QueryLen - 1, QueryPtr, QueryLen) then
+      Exit(3700);
   end;
 
   WordStart := 0;
   I := 0;
   while I <= NameLen do
   begin
-    if (I = NameLen) or IsWordSep(NamePtr[I]) then
+    if (I = NameLen) or (FWordSepLut[NamePtr[I]] <> 0) then
     begin
       WordLen := I - WordStart;
-      if (WordLen >= 3) and (Abs(WordLen - QueryLen) <= 1) then
+      if (WordLen >= 3) and (Abs(WordLen - QueryLen) <= 1) and (AllBitsPresent or (WordLen <= QueryLen)) then
       begin
         if IsWithinOneEdit(@NamePtr[WordStart], WordLen, QueryPtr, QueryLen) then
           Exit(3600);
@@ -425,45 +716,47 @@ begin
   Result := 0;
 end;
 
-function ScoreCandidate(
+function ScoreCandidateSlow(
   NamePtr: PByte;
   NameLen: LongInt;
   QueryPtr: PByte;
   QueryLen: LongInt;
-  AllBitsPresent: Boolean
-): LongInt; inline;
+  AllBitsPresent: Boolean;
+  MinScore: LongInt
+): LongInt;
 var
-  SubPos, Penalty, SubseqScore, TypoScore: LongInt;
+  SubScore, Penalty, SubseqScore, TypoScore: LongInt;
 begin
-  if (NameLen <= 0) or (QueryLen <= 0) then
-    Exit(0);
-
   if AllBitsPresent then
   begin
-    if (NameLen = QueryLen) and BytesEqualAt(NamePtr, QueryPtr, QueryLen) then
-      Exit(10000);
-
-    if (NameLen > QueryLen) and BytesEqualAt(NamePtr, QueryPtr, QueryLen) then
+    if NameLen >= QueryLen then
     begin
-      Penalty := NameLen - QueryLen;
-      if Penalty > 400 then
-        Penalty := 400;
-      Exit(8500 - Penalty);
+      if (NamePtr[0] = QueryPtr[0]) and BytesEqualAt(NamePtr, QueryPtr, QueryLen) then
+      begin
+        if NameLen = QueryLen then
+          Exit(10000);
+        Penalty := NameLen - QueryLen;
+        if Penalty > 400 then
+          Penalty := 400;
+        Exit(8500 - Penalty);
+      end;
+
+      if MinScore <= 7000 then
+      begin
+        SubScore := ScoreSubstringMatch(NamePtr, NameLen, QueryPtr, QueryLen, MinScore);
+        if SubScore > 0 then
+          Exit(SubScore);
+      end;
     end;
 
-    SubPos := FindSubstringPos(NamePtr, NameLen, QueryPtr, QueryLen);
-    if SubPos > 0 then
-    begin
-      Penalty := SubPos * 10 + (NameLen - QueryLen);
-      if Penalty > 500 then
-        Penalty := 500;
-      if IsWordSep(NamePtr[SubPos - 1]) then
-        Exit(7000 - Penalty)
-      else
-        Exit(5500 - Penalty);
-    end;
+    if MinScore > 4950 then
+      Exit(0);
 
-    TypoScore := MatchOneEditWordOrPrefix(NamePtr, NameLen, QueryPtr, QueryLen);
+    if MinScore <= 4200 then
+      TypoScore := MatchOneEditWordOrPrefix(NamePtr, NameLen, QueryPtr, QueryLen, True)
+    else
+      TypoScore := 0;
+
     SubseqScore := MatchSubsequenceScore(NamePtr, NameLen, QueryPtr, QueryLen);
     if TypoScore >= SubseqScore then
       Exit(TypoScore)
@@ -471,24 +764,53 @@ begin
       Exit(SubseqScore);
   end
   else
-    Result := MatchOneEditWordOrPrefix(NamePtr, NameLen, QueryPtr, QueryLen);
+  begin
+    if MinScore > 4200 then
+      Exit(0);
+    Result := MatchOneEditWordOrPrefix(NamePtr, NameLen, QueryPtr, QueryLen, False);
+  end;
 end;
 
-function EntryIsBetter(const A, B: THeapEntry): Boolean; inline;
+function HeapKeyIsBetter(KeyA: QWord; IdA: LongInt; KeyB: QWord; IdB: LongInt): Boolean; inline;
 begin
-  if A.Score <> B.Score then
-    Exit(A.Score > B.Score);
-  if A.Count <> B.Count then
-    Exit(A.Count > B.Count);
-  Result := A.TagId < B.TagId;
+  if KeyA <> KeyB then
+    Exit(KeyA > KeyB);
+  Result := IdA < IdB;
 end;
 
-procedure HeapSiftDown(var Heap: array of THeapEntry; HeapSize, StartIdx: LongInt); inline;
+procedure HeapSiftUp(Keys: PQWord; Ids: PLongInt; Idx: LongInt);
+var
+  Parent: LongInt;
+  CandKey: QWord;
+  CandId: LongInt;
+begin
+  CandKey := Keys[Idx];
+  CandId := Ids[Idx];
+  while Idx > 0 do
+  begin
+    Parent := (Idx - 1) shr 1;
+    if HeapKeyIsBetter(Keys[Parent], Ids[Parent], CandKey, CandId) then
+    begin
+      Keys[Idx] := Keys[Parent];
+      Ids[Idx] := Ids[Parent];
+      Idx := Parent;
+    end
+    else
+      Break;
+  end;
+  Keys[Idx] := CandKey;
+  Ids[Idx] := CandId;
+end;
+
+procedure HeapSiftDown(Keys: PQWord; Ids: PLongInt; HeapSize, StartIdx: LongInt);
 var
   Idx, Left, Right, Worst: LongInt;
-  Tmp: THeapEntry;
+  CandKey: QWord;
+  CandId: LongInt;
 begin
   Idx := StartIdx;
+  CandKey := Keys[Idx];
+  CandId := Ids[Idx];
   while True do
   begin
     Left := (Idx shl 1) + 1;
@@ -496,38 +818,19 @@ begin
       Break;
     Right := Left + 1;
     Worst := Left;
-    if (Right < HeapSize) and EntryIsBetter(Heap[Left], Heap[Right]) then
+    if (Right < HeapSize) and HeapKeyIsBetter(Keys[Left], Ids[Left], Keys[Right], Ids[Right]) then
       Worst := Right;
-    if EntryIsBetter(Heap[Idx], Heap[Worst]) then
+    if HeapKeyIsBetter(CandKey, CandId, Keys[Worst], Ids[Worst]) then
     begin
-      Tmp := Heap[Idx];
-      Heap[Idx] := Heap[Worst];
-      Heap[Worst] := Tmp;
+      Keys[Idx] := Keys[Worst];
+      Ids[Idx] := Ids[Worst];
       Idx := Worst;
     end
     else
       Break;
   end;
-end;
-
-procedure HeapSiftUp(var Heap: array of THeapEntry; Idx: LongInt); inline;
-var
-  Parent: LongInt;
-  Tmp: THeapEntry;
-begin
-  while Idx > 0 do
-  begin
-    Parent := (Idx - 1) shr 1;
-    if EntryIsBetter(Heap[Parent], Heap[Idx]) then
-    begin
-      Tmp := Heap[Parent];
-      Heap[Parent] := Heap[Idx];
-      Heap[Idx] := Tmp;
-      Idx := Parent;
-    end
-    else
-      Break;
-  end;
+  Keys[Idx] := CandKey;
+  Ids[Idx] := CandId;
 end;
 
 function MetaFuzzySearch(
@@ -540,15 +843,29 @@ function MetaFuzzySearch(
 ): LongInt;
 var
   QBuf: array[0..META_FUZZY_MAX_QUERY_LEN - 1] of Byte;
-  TrimStart, TrimEnd, CleanLen, ResultCount: LongInt;
-  I, StartOff, EndOff, NameLen, Score, HeapSize, MaxResults: LongInt;
-  QMask, MissMask: DWord;
-  AllBitsPresent, AllowTypo: Boolean;
-  Heap: array[0..META_FUZZY_MAX_RESULTS - 1] of THeapEntry;
-  Cand: THeapEntry;
+  HeapKeys: array[0..META_FUZZY_MAX_RESULTS - 1] of QWord;
+  HeapIds: array[0..META_FUZZY_MAX_RESULTS - 1] of LongInt;
+  TrimStart, TrimEnd, CleanLen, ResultCount, MaxResults, HeapSize: LongInt;
+  MinScore, MinReqLen, BucketStep, BucketId, StartIdx, EndIdx, I: LongInt;
+  NameLen, Score, TagCount, TagId, Penalty: LongInt;
+  QMask, MissMask, CandKey, CountPart: QWord;
+  Q0, Q1: Byte;
+  AllowTypoBase, AllowTypoNow, AllBitsPresent, CheckExactType: Boolean;
+  HotRecs: PTagHotRec;
+  CurRec: PTagHotRec;
+  OrderedCounts, OrderedIds: PLongInt;
+  OrderedTypes, OrderedNames: PByte;
+  PHeapKeys: PQWord;
+  PHeapIds: PLongInt;
 begin
-  if (FTagCount <= 0) or (FTagIds = nil) or (FTagTypes = nil) or (FTagCounts = nil) or
-     (FNameOffsets = nil) or (FNameBytes = nil) or (FNameMasks = nil) or
+  HotRecs := FHotRecs;
+  OrderedCounts := FOrderedCounts;
+  OrderedIds := FOrderedIds;
+  OrderedTypes := FOrderedTypes;
+  OrderedNames := FOrderedNameBytes;
+
+  if (FTagCount <= 0) or (HotRecs = nil) or (OrderedCounts = nil) or (OrderedIds = nil) or
+     (OrderedTypes = nil) or (OrderedNames = nil) or
      (OutIds = nil) or (Limit <= 0) or (QueryUtf8 = nil) or (QueryLen <= 0) then
     Exit(0);
 
@@ -565,69 +882,170 @@ begin
   if CleanLen > META_FUZZY_MAX_QUERY_LEN then
     CleanLen := META_FUZZY_MAX_QUERY_LEN;
   for I := 0 to CleanLen - 1 do
-    QBuf[I] := AsciiLower(QueryUtf8[TrimStart + I]);
+    QBuf[I] := FAsciiLowerLut[QueryUtf8[TrimStart + I]];
+
+  Q0 := QBuf[0];
+  if CleanLen >= 2 then
+    Q1 := QBuf[1]
+  else
+    Q1 := 0;
 
   MaxResults := Limit;
   if MaxResults > META_FUZZY_MAX_RESULTS then
     MaxResults := META_FUZZY_MAX_RESULTS;
 
   QMask := ComputeBitmask(@QBuf[0], CleanLen);
-  AllowTypo := CleanLen >= 4;
+  AllowTypoBase := CleanLen >= 4;
+  AllowTypoNow := AllowTypoBase;
+  if AllowTypoNow then
+    MinReqLen := CleanLen - 1
+  else
+    MinReqLen := CleanLen;
+
   HeapSize := 0;
+  MinScore := 0;
+  PHeapKeys := @HeapKeys[0];
+  PHeapIds := @HeapIds[0];
 
-  for I := 0 to FTagCount - 1 do
+  CheckExactType := TypeFilter >= OTHER_BUCKET;
+
+  for BucketStep := 0 to BUCKET_COUNT - 1 do
   begin
-    if (TypeFilter >= 0) and (FTagTypes[I] <> Byte(TypeFilter)) then
-      Continue;
-    if (MinCount > 0) and (FTagCounts[I] < MinCount) then
-      Continue;
-
-    MissMask := QMask and (not FNameMasks[I]);
-    if MissMask <> 0 then
+    if TypeFilter >= 0 then
     begin
-      if (not AllowTypo) or ((MissMask and (MissMask - 1)) <> 0) then
-        Continue;
-      AllBitsPresent := False;
+      if BucketStep > 0 then
+        Break;
+      if TypeFilter < OTHER_BUCKET then
+        BucketId := TypeFilter
+      else
+        BucketId := OTHER_BUCKET;
     end
     else
-      AllBitsPresent := True;
+      BucketId := SCAN_ORDER[BucketStep];
 
-    StartOff := FNameOffsets[I];
-    EndOff := FNameOffsets[I + 1];
-    NameLen := EndOff - StartOff;
-    if (NameLen <= 0) or (StartOff < 0) or (EndOff > FNameBytesLen) then
+    StartIdx := FTypeStarts[BucketId];
+    EndIdx := FTypeEnds[BucketId];
+    if StartIdx >= EndIdx then
       Continue;
 
-    Score := ScoreCandidate(@FNameBytes[StartOff], NameLen, @QBuf[0], CleanLen, AllBitsPresent);
-    if Score <= 0 then
-      Continue;
-
-    Cand.Score := Score;
-    Cand.Count := FTagCounts[I];
-    Cand.TagId := FTagIds[I];
-
-    if HeapSize < MaxResults then
+    CurRec := @HotRecs[StartIdx];
+    for I := StartIdx to EndIdx - 1 do
     begin
-      Heap[HeapSize] := Cand;
-      HeapSiftUp(Heap, HeapSize);
-      Inc(HeapSize);
-    end
-    else if EntryIsBetter(Cand, Heap[0]) then
-    begin
-      Heap[0] := Cand;
-      HeapSiftDown(Heap, HeapSize, 0);
+      TagCount := OrderedCounts[I];
+      if (MinCount > 0) and (TagCount < MinCount) then
+        Break;
+
+      if CheckExactType and (OrderedTypes[I] <> Byte(TypeFilter)) then
+      begin
+        Inc(CurRec);
+        Continue;
+      end;
+
+      NameLen := CurRec^.NameLen;
+      if NameLen < MinReqLen then
+      begin
+        Inc(CurRec);
+        Continue;
+      end;
+
+      MissMask := QMask and (not CurRec^.Mask);
+      if MissMask <> 0 then
+      begin
+        if (not AllowTypoNow) or ((MissMask and (MissMask - 1)) <> 0) then
+        begin
+          Inc(CurRec);
+          Continue;
+        end;
+        AllBitsPresent := False;
+      end
+      else
+        AllBitsPresent := True;
+
+      if MinScore > 7000 then
+      begin
+        if (not AllBitsPresent) or (NameLen < CleanLen) or (CurRec^.FirstChar <> Q0) or
+           ((CleanLen >= 2) and (CurRec^.SecondChar <> Q1)) then
+        begin
+          Inc(CurRec);
+          Continue;
+        end;
+        if (MinScore >= 8500) and (NameLen <> CleanLen) then
+        begin
+          Inc(CurRec);
+          Continue;
+        end;
+        if BytesEqualAt(@OrderedNames[CurRec^.NameOff], @QBuf[0], CleanLen) then
+        begin
+          if NameLen = CleanLen then
+            Score := 10000
+          else
+          begin
+            Penalty := NameLen - CleanLen;
+            if Penalty > 400 then
+              Penalty := 400;
+            Score := 8500 - Penalty;
+          end;
+        end
+        else
+          Score := 0;
+      end
+      else
+        Score := ScoreCandidateSlow(@OrderedNames[CurRec^.NameOff], NameLen, @QBuf[0], CleanLen, AllBitsPresent, MinScore);
+
+      Inc(CurRec);
+      if Score <= 0 then
+        Continue;
+      if (HeapSize = MaxResults) and (Score < MinScore) then
+        Continue;
+
+      if TagCount < 0 then
+        CountPart := 0
+      else
+        CountPart := QWord(DWord(TagCount));
+      CandKey := (QWord(DWord(Score)) shl 32) or CountPart;
+      TagId := OrderedIds[I];
+
+      if HeapSize < MaxResults then
+      begin
+        PHeapKeys[HeapSize] := CandKey;
+        PHeapIds[HeapSize] := TagId;
+        HeapSiftUp(PHeapKeys, PHeapIds, HeapSize);
+        Inc(HeapSize);
+        if HeapSize = MaxResults then
+        begin
+          MinScore := LongInt(PHeapKeys[0] shr 32);
+          if MinScore > 4200 then
+          begin
+            AllowTypoNow := False;
+            MinReqLen := CleanLen;
+          end;
+        end;
+      end
+      else if HeapKeyIsBetter(CandKey, TagId, PHeapKeys[0], PHeapIds[0]) then
+      begin
+        PHeapKeys[0] := CandKey;
+        PHeapIds[0] := TagId;
+        HeapSiftDown(PHeapKeys, PHeapIds, HeapSize, 0);
+        MinScore := LongInt(PHeapKeys[0] shr 32);
+        if AllowTypoNow and (MinScore > 4200) then
+        begin
+          AllowTypoNow := False;
+          MinReqLen := CleanLen;
+        end;
+      end;
     end;
   end;
 
   ResultCount := HeapSize;
   for I := ResultCount - 1 downto 0 do
   begin
-    OutIds[I] := Heap[0].TagId;
+    OutIds[I] := PHeapIds[0];
     Dec(HeapSize);
     if HeapSize > 0 then
     begin
-      Heap[0] := Heap[HeapSize];
-      HeapSiftDown(Heap, HeapSize, 0);
+      PHeapKeys[0] := PHeapKeys[HeapSize];
+      PHeapIds[0] := PHeapIds[HeapSize];
+      HeapSiftDown(PHeapKeys, PHeapIds, HeapSize, 0);
     end;
   end;
 

@@ -5,32 +5,82 @@ import java.util.Locale
 object UrlUtils {
     const val ORIGINAL_HOST: String = "nhentai.net"
 
+    private val UNSAFE_FOLDER_CHARS_REGEX = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]")
+
+    private class HostCache(rawMirror: String) {
+        val baseHost: String = rawMirror.ifBlank { ORIGINAL_HOST }
+        val baseUrl: String = "https://$baseHost/"
+        val apiBaseUrl: String = "${baseUrl}api/v2/"
+        val imageHost: String = "i.$baseHost"
+        val thumbHost: String = "t.$baseHost"
+    }
+
     @Volatile
-    var configuredMirror: String = ORIGINAL_HOST
+    private var hostCache: HostCache = HostCache(ORIGINAL_HOST)
 
-    fun baseHost(): String = configuredMirror.ifBlank { ORIGINAL_HOST }
+    var configuredMirror: String
+        get() = hostCache.baseHost
+        set(value) {
+            val normalized = value.ifBlank { ORIGINAL_HOST }
+            if (hostCache.baseHost != normalized) {
+                hostCache = HostCache(normalized)
+            }
+        }
 
-    fun baseUrl(): String = "https://${baseHost()}/"
+    fun baseHost(): String = hostCache.baseHost
 
-    fun apiBaseUrl(): String = "${baseUrl()}api/v2/"
+    fun baseUrl(): String = hostCache.baseUrl
 
-    fun imageHost(): String = "i.${baseHost()}"
+    fun apiBaseUrl(): String = hostCache.apiBaseUrl
 
-    fun thumbHost(): String = "t.${baseHost()}"
+    fun imageHost(): String = hostCache.imageHost
+
+    fun thumbHost(): String = hostCache.thumbHost
 
     fun normalizeImageHost(url: String?): String {
         if (url.isNullOrBlank()) return url.orEmpty()
-        var out = url.trim()
-        val host = baseHost()
-        for (i in 1..4) {
-            out = out.replace("://i$i.$host", "://${imageHost()}")
-            out = out.replace("://t$i.$host", "://${thumbHost()}")
-            if (host != ORIGINAL_HOST) {
-                out = out.replace("://i$i.$ORIGINAL_HOST", "://${imageHost()}")
-                out = out.replace("://t$i.$ORIGINAL_HOST", "://${thumbHost()}")
+        val out = url.trim()
+        val cache = hostCache
+        val host = cache.baseHost
+        val checkOriginal = host != ORIGINAL_HOST
+        val len = out.length
+        var searchFrom = 0
+        var sb: StringBuilder? = null
+        var copyFrom = 0
+
+        while (searchFrom < len) {
+            val sep = out.indexOf("://", searchFrom)
+            if (sep < 0) break
+            val subIdx = sep + 3
+            if (subIdx + 3 < len) {
+                val kind = out[subIdx]
+                val digit = out[subIdx + 1]
+                if ((kind == 'i' || kind == 't') && digit in '1'..'4' && out[subIdx + 2] == '.') {
+                    val hostStart = subIdx + 3
+                    val matchedLen = when {
+                        out.regionMatches(hostStart, host, 0, host.length) -> host.length
+                        checkOriginal && out.regionMatches(hostStart, ORIGINAL_HOST, 0, ORIGINAL_HOST.length) -> ORIGINAL_HOST.length
+                        else -> -1
+                    }
+                    if (matchedLen > 0) {
+                        val replacement = if (kind == 'i') cache.imageHost else cache.thumbHost
+                        if (sb == null) {
+                            sb = StringBuilder(len)
+                        }
+                        sb.append(out, copyFrom, subIdx)
+                        sb.append(replacement)
+                        copyFrom = hostStart + matchedLen
+                        searchFrom = copyFrom
+                        continue
+                    }
+                }
             }
+            searchFrom = subIdx
         }
-        return out
+
+        if (sb == null) return out
+        sb.append(out, copyFrom, len)
+        return sb.toString()
     }
 
     fun normalizeAvatarUrl(raw: String?): String? {
@@ -51,25 +101,35 @@ object UrlUtils {
         if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
             return normalizeImageHost(trimmed)
         }
-        val cleanPath = trimmed.removePrefix("/")
-        val host = if (isFullPage) imageHost() else thumbHost()
-        return "https://$host/$cleanPath"
+        val cache = hostCache
+        val host = if (isFullPage) cache.imageHost else cache.thumbHost
+        val start = if (trimmed.startsWith('/')) 1 else 0
+        return StringBuilder(9 + host.length + trimmed.length - start).apply {
+            append("https://").append(host).append('/')
+            append(trimmed, start, trimmed.length)
+        }.toString()
     }
 
     fun unescapeUnicode(raw: String?): String {
         if (raw.isNullOrEmpty()) return ""
-        val sb = StringBuilder(raw.length)
-        var i = 0
-        while (i < raw.length) {
+        val firstSlash = raw.indexOf('\\')
+        if (firstSlash < 0) return raw
+        val len = raw.length
+        val sb = StringBuilder(len)
+        sb.append(raw, 0, firstSlash)
+        var i = firstSlash
+        while (i < len) {
             val c = raw[i]
-            if (c == '\\' && i + 1 < raw.length) {
+            if (c == '\\' && i + 1 < len) {
                 when (val next = raw[i + 1]) {
                     'u' -> {
-                        if (i + 5 < raw.length) {
-                            val hex = raw.substring(i + 2, i + 6)
-                            val parsed = hex.toIntOrNull(16)
-                            if (parsed != null) {
-                                sb.append(parsed.toChar())
+                        if (i + 5 < len) {
+                            val h0 = hexVal(raw[i + 2])
+                            val h1 = hexVal(raw[i + 3])
+                            val h2 = hexVal(raw[i + 4])
+                            val h3 = hexVal(raw[i + 5])
+                            if (h0 >= 0 && h1 >= 0 && h2 >= 0 && h3 >= 0) {
+                                sb.append(((h0 shl 12) or (h1 shl 8) or (h2 shl 4) or h3).toChar())
                                 i += 6
                                 continue
                             }
@@ -98,9 +158,16 @@ object UrlUtils {
         return sb.toString()
     }
 
+    private fun hexVal(c: Char): Int = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        in 'A'..'F' -> c - 'A' + 10
+        else -> -1
+    }
+
     fun sanitizeFolderName(title: String, fallbackId: Int): String {
         val cleaned = title
-            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+            .replace(UNSAFE_FOLDER_CHARS_REGEX, "_")
             .trim()
             .trimEnd('.')
             .take(120)

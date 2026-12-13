@@ -93,6 +93,7 @@ import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -179,8 +180,8 @@ fun ReaderScreen(
             hudState = hudMachine.reset(isWebtoon = isWebtoon, startsInTopSpacer = clamped == 0)
             container.chapterPreloadManager.onEnterReader(d.id, d, clamped + 1)
             if (d.id > 0) {
-                container.database.upsertGallery(d)
-                container.database.addHistory(
+                container.database.upsertGalleryAndAddHistory(
+                    detail = d,
                     summary = d.toSummary(settings.titleType),
                     configuredCap = settings.effectiveHistoryCap
                 )
@@ -276,6 +277,7 @@ fun ReaderScreen(
             if (decision is ResumeUpdateDecision.CommitNewResume) {
                 bookmarkedPage = decision.newResumePage
                 container.galleryDetailCache.updateBadges(galleryId = d.id, resumePage = decision.newResumePage)
+                delay(450L)
                 container.database.setResumePage(d.id, decision.newResumePage)
             }
         }
@@ -303,43 +305,55 @@ fun ReaderScreen(
 
     LaunchedEffect(listState, isListMode, isWebtoon, pages.size) {
         if (!isListMode || pages.isEmpty()) return@LaunchedEffect
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect { firstIdx ->
+                val pageIdx = if (isWebtoon) (firstIdx - 1).coerceAtLeast(0) else firstIdx
+                currentPageZero = pageIdx.coerceIn(0, pages.lastIndex)
+            }
+    }
+
+    LaunchedEffect(listState, isWebtoon, pages.size) {
+        if (!isWebtoon || pages.isEmpty()) return@LaunchedEffect
         snapshotFlow {
-            Triple(
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset,
-                listState.isScrollInProgress
+            val firstIdx = listState.firstVisibleItemIndex
+            val firstOffset = listState.firstVisibleItemScrollOffset
+            val dragging = listState.isScrollInProgress
+            val inSpacer = ReaderHudScrollStateMachine.isInTopSpacerZone(
+                firstVisibleIndex = firstIdx,
+                firstVisibleScrollOffsetPx = firstOffset,
+                measuredTopBarHeightPx = measuredTopBarPx
             )
-        }.distinctUntilChanged().collect { (firstIdx, firstOffset, dragging) ->
-            val pageIdx = if (isWebtoon) (firstIdx - 1).coerceAtLeast(0) else firstIdx
-            currentPageZero = pageIdx.coerceIn(0, pages.lastIndex)
-            if (isWebtoon) {
-                val topPx = measuredTopBarPx
-                val inSpacer = ReaderHudScrollStateMachine.isInTopSpacerZone(
-                    firstVisibleIndex = firstIdx,
-                    firstVisibleScrollOffsetPx = firstOffset,
-                    measuredTopBarHeightPx = topPx
-                )
-                hudState = hudMachine.onSpacerZoneChanged(
-                    nowInSpacerZone = inSpacer,
-                    isUserDragging = dragging,
-                    suppressed = isScrubbing
-                )
-                if (dragging && firstOffset > 20) {
-                    hudState = hudMachine.onWebtoonDragPastThreshold(isDragging = true, suppressed = isScrubbing)
-                }
+            val pastThreshold = dragging && firstOffset > 20
+            (if (inSpacer) 1 else 0) or
+                (if (dragging) 2 else 0) or
+                (if (pastThreshold) 4 else 0)
+        }.distinctUntilChanged().collect { flags ->
+            val inSpacer = (flags and 1) != 0
+            val dragging = (flags and 2) != 0
+            val pastThreshold = (flags and 4) != 0
+            hudState = hudMachine.onSpacerZoneChanged(
+                nowInSpacerZone = inSpacer,
+                isUserDragging = dragging,
+                suppressed = isScrubbing
+            )
+            if (pastThreshold) {
+                hudState = hudMachine.onWebtoonDragPastThreshold(isDragging = true, suppressed = isScrubbing)
             }
         }
     }
 
-    fun jumpToPageZero(targetZero: Int) {
+    fun jumpToPageZero(targetZero: Int, animate: Boolean = true) {
         if (pages.isEmpty()) return
         val clamped = targetZero.coerceIn(0, pages.lastIndex)
         currentPageZero = clamped
         scope.launch {
             if (isListMode) {
                 listState.scrollToItem(if (isWebtoon) clamped + 1 else clamped)
-            } else {
+            } else if (animate) {
                 pagerState.animateScrollToPage(clamped)
+            } else {
+                pagerState.scrollToPage(clamped)
             }
         }
     }
@@ -619,14 +633,7 @@ fun ReaderScreen(
                 onNextPage = { jumpToPageZero(currentPageZero + 1) },
                 onScrubStart = { isScrubbing = true },
                 onPagePreview = { targetOneBased ->
-                    resumeSession?.let { cur ->
-                        resumeSession = ResumeProgressPolicy.evaluateInReaderPageChange(
-                            state = cur,
-                            newPage = targetOneBased,
-                            isUserScrubbing = true
-                        ).nextState
-                    }
-                    jumpToPageZero(targetOneBased - 1)
+                    jumpToPageZero(targetOneBased - 1, animate = false)
                 },
                 onScrubEnd = { targetOneBased ->
                     isScrubbing = false

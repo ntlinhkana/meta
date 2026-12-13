@@ -1,6 +1,7 @@
 package com.kana.meta.data.db
 
 import android.content.ContentValues
+import android.database.CharArrayBuffer
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import com.kana.meta.core.model.GalleryDetail
@@ -8,6 +9,7 @@ import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.model.Size
+import com.kana.meta.core.model.SpecialTagIds
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagStatus
@@ -15,14 +17,29 @@ import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.GalleryPagesCodec
 import com.kana.meta.core.policy.HistoryPruningPolicy
+import com.kana.meta.core.policy.TagFilterPolicy
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.tags.CompactTagCorpus
-import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+
+data class FavoriteSummaryUpsert(
+    val id: Int,
+    val itemJson: JSONObject,
+    val sortTime: Long?,
+    val preserveSortTime: Boolean
+)
+
+data class GalleryBadgesSnapshot(
+    val isFavorite: Boolean,
+    val resumePage: Int,
+    val currentStatus: ReadingStatus?,
+    val allStatuses: List<ReadingStatus>,
+    val isPendingDownload: Boolean
+)
 
 class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     private val writeMutex = Mutex()
@@ -36,128 +53,286 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
     }
 
-    suspend fun upsertGallery(detail: GalleryDetail) = runWrite { d ->
-        upsertGalleryInternal(d, detail)
+    suspend fun clearOrphanedGalleries() = runWrite { d ->
+        helper.clearOrphanedGalleries(d)
     }
 
-    private fun upsertGalleryInternal(d: SQLiteDatabase, detail: GalleryDetail) {
+    suspend fun upsertGallery(detail: GalleryDetail) = runWrite { d ->
         d.beginTransaction()
         try {
-            val encodedPages = GalleryPagesCodec.encodeV2Relative(
-                coverUrl = detail.coverUrl,
-                thumbnailUrl = detail.thumbnailUrl,
-                pages = detail.pages
-            )
-            val cv = ContentValues(12).apply {
-                put("idGallery", detail.id)
-                put("title_eng", detail.titleEnglish)
-                put("title_jp", detail.titleJapanese)
-                put("title_pretty", detail.titlePretty)
-                put("favorite_count", detail.favoriteCount)
-                put("mediaId", detail.mediaId)
-                put("pages", encodedPages)
-                put("upload", detail.uploadDateMillis)
-                put("maxW", detail.maxSize.width)
-                put("maxH", detail.maxSize.height)
-                put("minW", detail.minSize.width)
-                put("minH", detail.minSize.height)
-            }
-            d.insertWithOnConflict("Gallery", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-
-            for (tag in detail.tags.allTags) {
-                val tagCv = ContentValues(5).apply {
-                    put("idTag", tag.id)
-                    put("name", tag.name)
-                    put("type", tag.type.id)
-                    put("count", tag.count)
-                    put("status", tag.status.ordinal)
-                }
-                d.insertWithOnConflict("Tags", null, tagCv, SQLiteDatabase.CONFLICT_IGNORE)
-                val bridgeCv = ContentValues(2).apply {
-                    put("id_gallery", detail.id)
-                    put("id_tag", tag.id)
-                }
-                d.insertWithOnConflict("GalleryTags", null, bridgeCv, SQLiteDatabase.CONFLICT_IGNORE)
-            }
+            upsertGalleryInsideTx(d, detail)
             d.setTransactionSuccessful()
         } finally {
             d.endTransaction()
         }
     }
 
-    suspend fun upsertFavoriteSummaryItem(itemJson: JSONObject, sortTime: Long?, preserveSortTime: Boolean) =
-        runWrite { d ->
-            val id = itemJson.optInt("id", -1)
-            if (id <= 0) return@runWrite
-            val mediaId = itemJson.optString("media_id").toIntOrNull() ?: itemJson.optInt("media_id", 0)
-            val titleObj = itemJson.optJSONObject("title")
-            val eng = titleObj?.optString("english").orEmpty().ifBlank { itemJson.optString("english_title") }
-            val jp = titleObj?.optString("japanese").orEmpty().ifBlank { itemJson.optString("japanese_title") }
-            val pretty = titleObj?.optString("pretty").orEmpty().ifBlank { eng.ifBlank { jp } }
-            val favCount = itemJson.optInt("num_favorites", 0)
-            val upload = itemJson.optLong("upload_date", 0L) * 1000L
+    suspend fun upsertGalleryAndAddHistory(
+        detail: GalleryDetail,
+        summary: GallerySummary,
+        configuredCap: Int,
+        userExplicitlyLowered: Boolean = false
+    ): Int = runWrite { d ->
+        d.beginTransaction()
+        try {
+            upsertGalleryInsideTx(d, detail)
+            val result = if (summary.id > 0) {
+                addHistoryInsideTx(d, summary, configuredCap, userExplicitlyLowered)
+            } else {
+                countHistoryInternal(d)
+            }
+            d.setTransactionSuccessful()
+            result
+        } finally {
+            d.endTransaction()
+        }
+    }
 
+    private fun upsertGalleryInsideTx(d: SQLiteDatabase, detail: GalleryDetail) {
+        val encodedPages = GalleryPagesCodec.encodeV2Relative(
+            coverUrl = detail.coverUrl,
+            thumbnailUrl = detail.thumbnailUrl,
+            pages = detail.pages
+        )
+        val cv = ContentValues(12).apply {
+            put("idGallery", detail.id)
+            put("title_eng", detail.titleEnglish)
+            put("title_jp", detail.titleJapanese)
+            put("title_pretty", detail.titlePretty)
+            put("favorite_count", detail.favoriteCount)
+            put("mediaId", detail.mediaId)
+            put("pages", encodedPages)
+            put("upload", detail.uploadDateMillis)
+            put("maxW", detail.maxSize.width)
+            put("maxH", detail.maxSize.height)
+            put("minW", detail.minSize.width)
+            put("minH", detail.minSize.height)
+        }
+        d.insertWithOnConflict("Gallery", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+
+        val tags = detail.tags.allTags
+        if (tags.isNotEmpty()) {
+            val tagStmt = d.compileStatement(
+                "INSERT OR IGNORE INTO Tags(idTag, name, type, count, status) VALUES(?, ?, ?, ?, ?)"
+            )
+            val bridgeStmt = d.compileStatement(
+                "INSERT OR IGNORE INTO GalleryTags(id_gallery, id_tag) VALUES(?, ?)"
+            )
+            try {
+                val galleryIdLong = detail.id.toLong()
+                for (i in tags.indices) {
+                    val tag = tags[i]
+                    tagStmt.clearBindings()
+                    tagStmt.bindLong(1, tag.id.toLong())
+                    tagStmt.bindString(2, tag.name)
+                    tagStmt.bindLong(3, tag.type.id.toLong())
+                    tagStmt.bindLong(4, tag.count.toLong())
+                    tagStmt.bindLong(5, tag.status.ordinal.toLong())
+                    tagStmt.executeInsert()
+
+                    bridgeStmt.clearBindings()
+                    bridgeStmt.bindLong(1, galleryIdLong)
+                    bridgeStmt.bindLong(2, tag.id.toLong())
+                    bridgeStmt.executeInsert()
+                }
+            } finally {
+                tagStmt.close()
+                bridgeStmt.close()
+            }
+        }
+    }
+
+    suspend fun upsertFavoriteSummaryItem(itemJson: JSONObject, sortTime: Long?, preserveSortTime: Boolean) {
+        val id = itemJson.optInt("id", -1)
+        if (id <= 0) return
+        bulkUpsertFavoriteSummaryItems(listOf(FavoriteSummaryUpsert(id, itemJson, sortTime, preserveSortTime)))
+    }
+
+    suspend fun bulkUpsertFavoriteSummaryItems(items: List<FavoriteSummaryUpsert>) {
+        if (items.isEmpty()) return
+        val chunkSize = SQL_IN_CHUNK_SIZE
+        var idx = 0
+        while (idx < items.size) {
+            val end = minOf(idx + chunkSize, items.size)
+            val slice = items.subList(idx, end)
+            runWrite { d ->
+                val sliceIds = ArrayList<Int>(slice.size)
+                for (i in slice.indices) {
+                    val gid = slice[i].id
+                    if (gid > 0) sliceIds.add(gid)
+                }
+                if (sliceIds.isEmpty()) return@runWrite
+
+                val v2Existing = HashSet<Int>(sliceIds.size)
+                for (idChunk in chunkIdsForInClause(sliceIds)) {
+                    val placeholders = buildPlaceholders(idChunk.size)
+                    val args = Array(idChunk.size) { idChunk[it].toString() }
+                    d.rawQuery("SELECT idGallery, pages FROM Gallery WHERE idGallery IN ($placeholders)", args).use { c ->
+                        while (c.moveToNext()) {
+                            val rawPages = c.getString(1)
+                            if (GalleryPagesCodec.detectFormat(rawPages) == GalleryPagesCodec.Format.V2_RELATIVE) {
+                                v2Existing.add(c.getInt(0))
+                            }
+                        }
+                    }
+                }
+
+                d.beginTransaction()
+                val galleryStmt = d.compileStatement(
+                    "INSERT OR REPLACE INTO Gallery(idGallery, title_eng, title_jp, title_pretty, " +
+                        "favorite_count, mediaId, pages, upload, maxW, maxH, minW, minH) " +
+                        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0)"
+                )
+                val favInsertStmt = d.compileStatement(
+                    "INSERT OR IGNORE INTO Favorite(id_gallery, time) VALUES(?, ?)"
+                )
+                val favUpdateStmt = d.compileStatement(
+                    "UPDATE Favorite SET time = ? WHERE id_gallery = ?"
+                )
+                try {
+                    val now = System.currentTimeMillis()
+                    for (i in slice.indices) {
+                        val entry = slice[i]
+                        val id = entry.id
+                        if (id <= 0) continue
+                        val itemJson = entry.itemJson
+                        if (id !in v2Existing) {
+                            val mediaId = itemJson.optString("media_id").toIntOrNull()
+                                ?: itemJson.optInt("media_id", 0)
+                            val titleObj = itemJson.optJSONObject("title")
+                            val eng = titleObj?.optString("english").orEmpty()
+                                .ifBlank { itemJson.optString("english_title") }
+                            val jp = titleObj?.optString("japanese").orEmpty()
+                                .ifBlank { itemJson.optString("japanese_title") }
+                            val pretty = titleObj?.optString("pretty").orEmpty()
+                                .ifBlank { eng.ifBlank { jp } }
+                            val favCount = itemJson.optInt("num_favorites", 0)
+                            val upload = itemJson.optLong("upload_date", 0L) * 1000L
+
+                            galleryStmt.clearBindings()
+                            galleryStmt.bindLong(1, id.toLong())
+                            galleryStmt.bindString(2, eng)
+                            galleryStmt.bindString(3, jp)
+                            galleryStmt.bindString(4, pretty)
+                            galleryStmt.bindLong(5, favCount.toLong())
+                            galleryStmt.bindLong(6, mediaId.toLong())
+                            galleryStmt.bindString(7, GalleryPagesCodec.FAVORITE_SUMMARY_PREFIX + itemJson.toString())
+                            galleryStmt.bindLong(8, upload)
+                            galleryStmt.executeInsert()
+                        }
+
+                        val effectiveTime = entry.sortTime ?: now
+                        favInsertStmt.clearBindings()
+                        favInsertStmt.bindLong(1, id.toLong())
+                        favInsertStmt.bindLong(2, effectiveTime)
+                        val inserted = favInsertStmt.executeInsert()
+                        if (inserted == -1L && !entry.preserveSortTime && entry.sortTime != null) {
+                            favUpdateStmt.clearBindings()
+                            favUpdateStmt.bindLong(1, entry.sortTime)
+                            favUpdateStmt.bindLong(2, id.toLong())
+                            favUpdateStmt.executeUpdateDelete()
+                        }
+                    }
+                    d.setTransactionSuccessful()
+                } finally {
+                    galleryStmt.close()
+                    favInsertStmt.close()
+                    favUpdateStmt.close()
+                    d.endTransaction()
+                }
+            }
+            idx = end
+        }
+    }
+
+    suspend fun getGalleryById(id: Int): GalleryDetail? = withContext(Dispatchers.IO) {
+        val sql = "SELECT idGallery, mediaId, title_eng, title_jp, title_pretty, favorite_count, " +
+            "pages, upload, maxW, maxH, minW, minH FROM Gallery WHERE idGallery = ? LIMIT 1"
+        db.rawQuery(sql, arrayOf(id.toString())).use { c ->
+            if (!c.moveToFirst()) return@withContext null
+            val tags = readTagsForGallerySync(id)
+            readGalleryDetailPositional(c, tags)
+        }
+    }
+
+    suspend fun loadGalleryBadges(galleryId: Int): GalleryBadgesSnapshot = withContext(Dispatchers.IO) {
+        val d = db
+        val idArg = arrayOf(galleryId.toString())
+        val isFav = if (galleryId > 0) {
+            d.rawQuery("SELECT 1 FROM Favorite WHERE id_gallery = ? LIMIT 1", idArg).use { it.moveToFirst() }
+        } else {
+            false
+        }
+        val resume = if (galleryId > 0) {
+            d.rawQuery("SELECT page FROM Resume WHERE id_gallery = ? LIMIT 1", idArg).use { c ->
+                if (c.moveToFirst()) c.getInt(0) else -1
+            }
+        } else {
+            -1
+        }
+        val status = if (galleryId > 0) {
+            val statusSql = "SELECT Status.name, Status.color FROM StatusManga " +
+                "INNER JOIN Status ON Status.name = StatusManga.name WHERE StatusManga.gallery = ? LIMIT 1"
+            d.rawQuery(statusSql, idArg).use { c ->
+                if (c.moveToFirst()) ReadingStatus(c.getString(0), c.getInt(1)) else null
+            }
+        } else {
+            null
+        }
+        val allStatuses = d.rawQuery("SELECT name, color FROM Status ORDER BY name ASC", null).use { c ->
+            val out = ArrayList<ReadingStatus>(c.count)
+            while (c.moveToNext()) out.add(ReadingStatus(c.getString(0), c.getInt(1)))
+            out
+        }
+        val pendingDl = if (galleryId > 0) {
+            d.rawQuery("SELECT 1 FROM Downloads WHERE id_gallery = ? LIMIT 1", idArg).use { it.moveToFirst() }
+        } else {
+            false
+        }
+        GalleryBadgesSnapshot(
+            isFavorite = isFav,
+            resumePage = resume,
+            currentStatus = status,
+            allStatuses = allStatuses,
+            isPendingDownload = pendingDl
+        )
+    }
+
+    suspend fun addFavorite(detail: GalleryDetail) = runWrite { d ->
+        d.beginTransaction()
+        try {
+            upsertGalleryInsideTx(d, detail)
+            val cv = ContentValues(2).apply {
+                put("id_gallery", detail.id)
+                put("time", System.currentTimeMillis())
+            }
+            d.insertWithOnConflict("Favorite", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+            d.setTransactionSuccessful()
+        } finally {
+            d.endTransaction()
+        }
+    }
+
+    suspend fun removeFavorite(galleryId: Int) = runWrite { d ->
+        d.delete("Favorite", "id_gallery = ?", arrayOf(galleryId.toString()))
+    }
+
+    suspend fun removeFavorites(galleryIds: Collection<Int>) {
+        val chunks = chunkIdsForInClause(galleryIds)
+        if (chunks.isEmpty()) return
+        runWrite { d ->
             d.beginTransaction()
             try {
-                val existingPages = d.rawQuery(
-                    "SELECT pages FROM Gallery WHERE idGallery = ? LIMIT 1",
-                    arrayOf(id.toString())
-                ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
-
-                val shouldWriteSummary = existingPages == null ||
-                    GalleryPagesCodec.detectFormat(existingPages) != GalleryPagesCodec.Format.V2_RELATIVE
-
-                if (shouldWriteSummary) {
-                    val cv = ContentValues(12).apply {
-                        put("idGallery", id)
-                        put("title_eng", eng)
-                        put("title_jp", jp)
-                        put("title_pretty", pretty)
-                        put("favorite_count", favCount)
-                        put("mediaId", mediaId)
-                        put("pages", GalleryPagesCodec.FAVORITE_SUMMARY_PREFIX + itemJson.toString())
-                        put("upload", upload)
-                        put("maxW", 0)
-                        put("maxH", 0)
-                        put("minW", 0)
-                        put("minH", 0)
-                    }
-                    d.insertWithOnConflict("Gallery", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-                }
-
-                val favCv = ContentValues(2).apply {
-                    put("id_gallery", id)
-                    put("time", sortTime ?: System.currentTimeMillis())
-                }
-                d.insertWithOnConflict("Favorite", null, favCv, SQLiteDatabase.CONFLICT_IGNORE)
-                if (!preserveSortTime && sortTime != null) {
-                    val upd = ContentValues(1).apply { put("time", sortTime) }
-                    d.update("Favorite", upd, "id_gallery = ?", arrayOf(id.toString()))
+                for (chunk in chunks) {
+                    val placeholders = buildPlaceholders(chunk.size)
+                    val args = Array(chunk.size) { chunk[it].toString() }
+                    d.delete("Favorite", "id_gallery IN ($placeholders)", args)
                 }
                 d.setTransactionSuccessful()
             } finally {
                 d.endTransaction()
             }
         }
-
-    suspend fun getGalleryById(id: Int): GalleryDetail? = withContext(Dispatchers.IO) {
-        db.rawQuery("SELECT * FROM Gallery WHERE idGallery = ? LIMIT 1", arrayOf(id.toString())).use { c ->
-            if (!c.moveToFirst()) return@withContext null
-            readGalleryDetailRow(c)
-        }
-    }
-
-    suspend fun addFavorite(detail: GalleryDetail) = runWrite { d ->
-        upsertGalleryInternal(d, detail)
-        val cv = ContentValues(2).apply {
-            put("id_gallery", detail.id)
-            put("time", System.currentTimeMillis())
-        }
-        d.insertWithOnConflict("Favorite", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
-    }
-
-    suspend fun removeFavorite(galleryId: Int) = runWrite { d ->
-        d.delete("Favorite", "id_gallery = ?", arrayOf(galleryId.toString()))
     }
 
     suspend fun isFavorite(galleryId: Int): Boolean = withContext(Dispatchers.IO) {
@@ -197,7 +372,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             TitleType.JAPANESE -> "Gallery.title_jp"
         }
         val orderBy = if (sortByTitle) "$titleCol COLLATE NOCASE ASC" else "Favorite.time DESC"
-        val args = mutableListOf<String>()
+        val args = ArrayList<String>(3)
         val where = if (trimmed.isNotEmpty()) {
             val like = "%$trimmed%"
             args.add(like)
@@ -208,19 +383,21 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             ""
         }
         val limitClause = if (limit > 0) "LIMIT $limit OFFSET $offset" else ""
-        val sql = "SELECT Gallery.*, StatusManga.name AS sm_name, Status.color AS sm_color " +
+        val sql = "SELECT Gallery.idGallery, Gallery.mediaId, Gallery.title_eng, Gallery.title_jp, " +
+            "Gallery.title_pretty, Gallery.pages, StatusManga.name AS sm_name, Status.color AS sm_color " +
             "FROM Favorite INNER JOIN Gallery ON Favorite.id_gallery = Gallery.idGallery " +
             "LEFT JOIN StatusManga ON StatusManga.gallery = Gallery.idGallery " +
             "LEFT JOIN Status ON Status.name = StatusManga.name " +
             where +
             "ORDER BY $orderBy $limitClause"
-        db.rawQuery(sql, args.toTypedArray()).use { c ->
-            val out = ArrayList<GallerySummary>(c.count)
+        val rawRows = db.rawQuery(sql, args.toTypedArray()).use { c ->
+            val out = ArrayList<RawSummaryRow>(c.count)
             while (c.moveToNext()) {
-                out.add(readGallerySummaryRow(c, titleType))
+                out.add(readRawSummaryRowPositional(c))
             }
             out
         }
+        hydrateSummaryRowsBatch(rawRows, titleType)
     }
 
     suspend fun getFavoriteIdsOldestFirst(): List<Int> = withContext(Dispatchers.IO) {
@@ -249,14 +426,17 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
     suspend fun replaceSyncBaseline(ids: Collection<Int>) = runWrite { d ->
         d.beginTransaction()
+        val stmt = d.compileStatement("INSERT OR IGNORE INTO FavoriteSyncBaseline(id_gallery) VALUES(?)")
         try {
             d.delete("FavoriteSyncBaseline", null, null)
             for (id in ids) {
-                val cv = ContentValues(1).apply { put("id_gallery", id) }
-                d.insertWithOnConflict("FavoriteSyncBaseline", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+                stmt.clearBindings()
+                stmt.bindLong(1, id.toLong())
+                stmt.executeInsert()
             }
             d.setTransactionSuccessful()
         } finally {
+            stmt.close()
             d.endTransaction()
         }
     }
@@ -274,37 +454,88 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     }
 
     suspend fun loadAllTagsCompact(): CompactTagCorpus = withContext(Dispatchers.IO) {
+        val totalCount = db.rawQuery("SELECT COUNT(*) FROM Tags", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+        if (totalCount <= 0) return@withContext CompactTagCorpus.EMPTY
+
         db.rawQuery("SELECT idTag, name, type, count FROM Tags", null).use { c ->
-            val n = c.count
-            if (n <= 0) return@use CompactTagCorpus.EMPTY
-            val ids = IntArray(n)
-            val types = ByteArray(n)
-            val counts = IntArray(n)
-            val offsets = IntArray(n + 1)
-            val out = ByteArrayOutputStream(n * 14)
+            var ids = IntArray(totalCount)
+            var types = ByteArray(totalCount)
+            var counts = IntArray(totalCount)
+            var offsets = IntArray(totalCount + 1)
+            var nameBuf = ByteArray((totalCount * 18).coerceAtLeast(1024))
+            val charBuf = CharArrayBuffer(128)
             var idx = 0
-            var currentOffset = 0
-            while (c.moveToNext() && idx < n) {
+            var writePos = 0
+
+            while (c.moveToNext()) {
+                if (idx >= ids.size) {
+                    val grown = (ids.size * 3) / 2 + 16
+                    ids = ids.copyOf(grown)
+                    types = types.copyOf(grown)
+                    counts = counts.copyOf(grown)
+                    offsets = offsets.copyOf(grown + 1)
+                }
                 ids[idx] = c.getInt(0)
-                val name = c.getString(1).orEmpty()
+                c.copyStringToBuffer(1, charBuf)
                 types[idx] = c.getInt(2).toByte()
                 counts[idx] = c.getInt(3)
-                offsets[idx] = currentOffset
-                val raw = name.toByteArray(Charsets.UTF_8)
-                out.write(raw)
-                currentOffset += raw.size
+                offsets[idx] = writePos
+
+                val charLen = charBuf.sizeCopied
+                val needed = writePos + charLen * 3
+                if (needed > nameBuf.size) {
+                    var nextSize = nameBuf.size shl 1
+                    while (nextSize < needed) {
+                        nextSize = nextSize shl 1
+                    }
+                    nameBuf = nameBuf.copyOf(nextSize)
+                }
+                val chars = charBuf.data
+                var i = 0
+                while (i < charLen) {
+                    val ch = chars[i].code
+                    if (ch < 0x80) {
+                        nameBuf[writePos++] = ch.toByte()
+                        i++
+                    } else if (ch < 0x800) {
+                        nameBuf[writePos++] = (0xC0 or (ch shr 6)).toByte()
+                        nameBuf[writePos++] = (0x80 or (ch and 0x3F)).toByte()
+                        i++
+                    } else if (ch in 0xD800..0xDBFF && i + 1 < charLen) {
+                        val low = chars[i + 1].code
+                        if (low in 0xDC00..0xDFFF) {
+                            val cp = 0x10000 + (((ch - 0xD800) shl 10) or (low - 0xDC00))
+                            nameBuf[writePos++] = (0xF0 or (cp shr 18)).toByte()
+                            nameBuf[writePos++] = (0x80 or ((cp shr 12) and 0x3F)).toByte()
+                            nameBuf[writePos++] = (0x80 or ((cp shr 6) and 0x3F)).toByte()
+                            nameBuf[writePos++] = (0x80 or (cp and 0x3F)).toByte()
+                            i += 2
+                        } else {
+                            nameBuf[writePos++] = '?'.code.toByte()
+                            i++
+                        }
+                    } else {
+                        nameBuf[writePos++] = (0xE0 or (ch shr 12)).toByte()
+                        nameBuf[writePos++] = (0x80 or ((ch shr 6) and 0x3F)).toByte()
+                        nameBuf[writePos++] = (0x80 or (ch and 0x3F)).toByte()
+                        i++
+                    }
+                }
                 idx++
             }
-            offsets[idx] = currentOffset
-            if (idx == n) {
-                CompactTagCorpus(ids, types, counts, offsets, out.toByteArray())
+            offsets[idx] = writePos
+            val finalBytes = if (writePos == nameBuf.size) nameBuf else nameBuf.copyOf(writePos)
+            if (idx == ids.size) {
+                CompactTagCorpus(ids, types, counts, offsets, finalBytes)
             } else {
                 CompactTagCorpus(
                     ids = ids.copyOf(idx),
                     types = types.copyOf(idx),
                     counts = counts.copyOf(idx),
                     nameOffsets = offsets.copyOf(idx + 1),
-                    nameBytes = out.toByteArray()
+                    nameBytes = finalBytes
                 )
             }
         }
@@ -338,7 +569,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         limit: Int,
         offset: Int
     ): List<Tag> = withContext(Dispatchers.IO) {
-        val built = com.kana.meta.core.policy.TagFilterPolicy.buildPagedSql(
+        val built = TagFilterPolicy.buildPagedSql(
             query = query,
             type = type,
             onlyApplied = onlyApplied,
@@ -349,9 +580,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             offset = offset
         )
         db.rawQuery(built.sql, built.args.toTypedArray()).use { c ->
-            val out = ArrayList<Tag>(c.count)
-            while (c.moveToNext()) out.add(readTagRow(c))
-            out
+            readAllTagRows(c)
         }
     }
 
@@ -360,37 +589,48 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             val trimmed = prefixOrContains.trim()
             if (trimmed.isEmpty()) return@withContext emptyList()
             db.rawQuery(
-                "SELECT * FROM Tags WHERE name LIKE ? ORDER BY count DESC, name ASC LIMIT ?",
+                "SELECT idTag, name, count, type, status, online FROM Tags WHERE name LIKE ? ORDER BY count DESC, name ASC LIMIT ?",
                 arrayOf("%$trimmed%", limit.toString())
             ).use { c ->
-                val out = ArrayList<Tag>(c.count)
-                while (c.moveToNext()) out.add(readTagRow(c))
-                out
+                readAllTagRowsPositional(c)
             }
         }
 
     suspend fun getFilteredTags(includeAvoided: Boolean = true): List<Tag> = withContext(Dispatchers.IO) {
         val sql = if (includeAvoided) {
-            "SELECT * FROM Tags WHERE status != 0 ORDER BY count DESC"
+            "SELECT idTag, name, count, type, status, online FROM Tags " +
+                "WHERE status IN (${TagStatus.AVOIDED.ordinal}, ${TagStatus.ACCEPTED.ordinal}) ORDER BY count DESC"
         } else {
-            "SELECT * FROM Tags WHERE status = ${TagStatus.ACCEPTED.ordinal} ORDER BY count DESC"
+            "SELECT idTag, name, count, type, status, online FROM Tags " +
+                "WHERE status = ${TagStatus.ACCEPTED.ordinal} ORDER BY count DESC"
         }
         db.rawQuery(sql, null).use { c ->
-            val out = ArrayList<Tag>(c.count)
-            while (c.moveToNext()) out.add(readTagRow(c))
-            out
+            readAllTagRowsPositional(c)
         }
     }
 
     suspend fun getAvoidedTags(includeOnline: Boolean): List<Tag> = withContext(Dispatchers.IO) {
         val sql = if (includeOnline) {
-            "SELECT * FROM Tags WHERE status = ${TagStatus.AVOIDED.ordinal} OR online = 1"
+            "SELECT idTag, name, count, type, status, online FROM Tags " +
+                "WHERE status = ${TagStatus.AVOIDED.ordinal} OR online = 1"
         } else {
-            "SELECT * FROM Tags WHERE status = ${TagStatus.AVOIDED.ordinal}"
+            "SELECT idTag, name, count, type, status, online FROM Tags " +
+                "WHERE status = ${TagStatus.AVOIDED.ordinal}"
         }
         db.rawQuery(sql, null).use { c ->
             val out = ArrayList<Tag>(c.count)
-            while (c.moveToNext()) out.add(readTagRow(c).copy(status = TagStatus.AVOIDED))
+            while (c.moveToNext()) {
+                out.add(
+                    Tag(
+                        id = c.getInt(0),
+                        name = c.getString(1).orEmpty(),
+                        count = c.getInt(2),
+                        type = TagType.fromId(c.getInt(3)),
+                        status = TagStatus.AVOIDED,
+                        online = c.getInt(5) == 1
+                    )
+                )
+            }
             out
         }
     }
@@ -398,7 +638,9 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     suspend fun getFilteredTagCounts(): Pair<Int, Int> = withContext(Dispatchers.IO) {
         var accepted = 0
         var avoided = 0
-        db.rawQuery("SELECT status, COUNT(*) FROM Tags WHERE status != 0 GROUP BY status", null).use { c ->
+        val sql = "SELECT status, COUNT(*) FROM Tags " +
+            "WHERE status IN (${TagStatus.AVOIDED.ordinal}, ${TagStatus.ACCEPTED.ordinal}) GROUP BY status"
+        db.rawQuery(sql, null).use { c ->
             while (c.moveToNext()) {
                 when (c.getInt(0)) {
                     TagStatus.ACCEPTED.ordinal -> accepted = c.getInt(1)
@@ -410,34 +652,50 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     }
 
     suspend fun updateTagStatus(tag: Tag, newStatus: TagStatus) = runWrite { d ->
-        val insertCv = ContentValues(5).apply {
-            put("idTag", tag.id)
-            put("name", tag.name)
-            put("type", tag.type.id)
-            put("count", tag.count)
-            put("status", newStatus.ordinal)
+        d.beginTransaction()
+        try {
+            val insertCv = ContentValues(5).apply {
+                put("idTag", tag.id)
+                put("name", tag.name)
+                put("type", tag.type.id)
+                put("count", tag.count)
+                put("status", newStatus.ordinal)
+            }
+            val inserted = d.insertWithOnConflict("Tags", null, insertCv, SQLiteDatabase.CONFLICT_IGNORE)
+            if (inserted == -1L) {
+                val upd = ContentValues(1).apply { put("status", newStatus.ordinal) }
+                d.update("Tags", upd, "idTag = ?", arrayOf(tag.id.toString()))
+            }
+            d.setTransactionSuccessful()
+        } finally {
+            d.endTransaction()
         }
-        d.insertWithOnConflict("Tags", null, insertCv, SQLiteDatabase.CONFLICT_IGNORE)
-        val upd = ContentValues(1).apply { put("status", newStatus.ordinal) }
-        d.update("Tags", upd, "idTag = ?", arrayOf(tag.id.toString()))
     }
 
     suspend fun resetAllTagStatuses() = runWrite { d ->
         val cv = ContentValues(1).apply { put("status", TagStatus.DEFAULT.ordinal) }
-        d.update("Tags", cv, null, null)
+        d.update(
+            "Tags",
+            cv,
+            "status IN (${TagStatus.AVOIDED.ordinal}, ${TagStatus.ACCEPTED.ordinal})",
+            null
+        )
     }
 
     suspend fun setOnlineBlacklistedTags(tagIds: Set<Int>) = runWrite { d ->
         d.beginTransaction()
+        val stmt = d.compileStatement("UPDATE Tags SET online = 1 WHERE idTag = ?")
         try {
             val clearCv = ContentValues(1).apply { put("online", 0) }
-            d.update("Tags", clearCv, null, null)
-            val setCv = ContentValues(1).apply { put("online", 1) }
+            d.update("Tags", clearCv, "online = 1", null)
             for (id in tagIds) {
-                d.update("Tags", setCv, "idTag = ?", arrayOf(id.toString()))
+                stmt.clearBindings()
+                stmt.bindLong(1, id.toLong())
+                stmt.executeUpdateDelete()
             }
             d.setTransactionSuccessful()
         } finally {
+            stmt.close()
             d.endTransaction()
         }
     }
@@ -447,39 +705,56 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         d.update("Tags", cv, "idTag = ?", arrayOf(tagId.toString()))
     }
 
-    suspend fun bulkUpsertScrapedTags(tags: List<Tag>) = runWrite { d ->
-        val existingStatuses = HashMap<Int, Pair<Int, Int>>()
-        d.rawQuery("SELECT idTag, status, online FROM Tags WHERE status != 0 OR online = 1", null).use { c ->
+    suspend fun loadPreservedTagFlags(): Map<Int, Long> = withContext(Dispatchers.IO) {
+        val existing = HashMap<Int, Long>()
+        val sql = "SELECT idTag, status, online FROM Tags " +
+            "WHERE status IN (${TagStatus.AVOIDED.ordinal}, ${TagStatus.ACCEPTED.ordinal}) OR online = 1"
+        db.rawQuery(sql, null).use { c ->
             while (c.moveToNext()) {
-                existingStatuses[c.getInt(0)] = c.getInt(1) to c.getInt(2)
+                val status = c.getInt(1).toLong()
+                val online = c.getInt(2).toLong()
+                existing[c.getInt(0)] = (status shl 8) or (online and 0xFFL)
             }
         }
-        val chunkSize = 5000
-        var idx = 0
-        while (idx < tags.size) {
-            val end = minOf(idx + chunkSize, tags.size)
+        existing
+    }
+
+    suspend fun bulkUpsertScrapedTagsChunk(tags: List<Tag>, preservedFlags: Map<Int, Long>) {
+        if (tags.isEmpty()) return
+        runWrite { d ->
             d.beginTransaction()
+            val stmt = d.compileStatement(
+                "INSERT OR REPLACE INTO Tags(idTag, name, type, count, status, online) VALUES(?, ?, ?, ?, ?, ?)"
+            )
             try {
-                val stmt = d.compileStatement(
-                    "INSERT OR REPLACE INTO Tags(idTag, name, type, count, status, online) VALUES(?, ?, ?, ?, ?, ?)"
-                )
-                for (i in idx until end) {
+                for (i in tags.indices) {
                     val t = tags[i]
-                    val preserved = existingStatuses[t.id]
+                    val packed = preservedFlags[t.id] ?: 0L
                     stmt.clearBindings()
                     stmt.bindLong(1, t.id.toLong())
                     stmt.bindString(2, t.name)
                     stmt.bindLong(3, t.type.id.toLong())
                     stmt.bindLong(4, t.count.toLong())
-                    stmt.bindLong(5, (preserved?.first ?: 0).toLong())
-                    stmt.bindLong(6, (preserved?.second ?: 0).toLong())
+                    stmt.bindLong(5, packed ushr 8)
+                    stmt.bindLong(6, packed and 0xFFL)
                     stmt.executeInsert()
                 }
-                stmt.close()
                 d.setTransactionSuccessful()
             } finally {
+                stmt.close()
                 d.endTransaction()
             }
+        }
+    }
+
+    suspend fun bulkUpsertScrapedTags(tags: List<Tag>) {
+        if (tags.isEmpty()) return
+        val preserved = loadPreservedTagFlags()
+        val chunkSize = 5000
+        var idx = 0
+        while (idx < tags.size) {
+            val end = minOf(idx + chunkSize, tags.size)
+            bulkUpsertScrapedTagsChunk(tags.subList(idx, end), preserved)
             idx = end
         }
     }
@@ -495,26 +770,47 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     suspend fun addHistory(summary: GallerySummary, configuredCap: Int, userExplicitlyLowered: Boolean = false): Int =
         runWrite { d ->
             if (summary.id <= 0) return@runWrite countHistoryInternal(d)
-            val existingCount = countHistoryInternal(d)
-            val cv = ContentValues(5).apply {
-                put("id", summary.id)
-                put("mediaId", summary.mediaId)
-                put("title", summary.title)
-                put("thumbType", summary.thumbnailUrl)
-                put("time", System.currentTimeMillis())
+            d.beginTransaction()
+            try {
+                val finalCount = addHistoryInsideTx(d, summary, configuredCap, userExplicitlyLowered)
+                d.setTransactionSuccessful()
+                finalCount
+            } finally {
+                d.endTransaction()
             }
-            d.insertWithOnConflict("History", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-            val newCount = countHistoryInternal(d)
-            val effectiveCap = HistoryPruningPolicy.computeEffectiveCap(configuredCap, existingCount, userExplicitlyLowered)
-            val excess = HistoryPruningPolicy.rowsToPrune(newCount, effectiveCap)
-            if (excess > 0) {
-                d.execSQL(
-                    "DELETE FROM History WHERE id IN (SELECT id FROM History ORDER BY time ASC LIMIT ?)",
-                    arrayOf(excess)
-                )
-            }
-            countHistoryInternal(d)
         }
+
+    private fun addHistoryInsideTx(
+        d: SQLiteDatabase,
+        summary: GallerySummary,
+        configuredCap: Int,
+        userExplicitlyLowered: Boolean
+    ): Int {
+        val existingCount = countHistoryInternal(d)
+        val alreadyPresent = d.rawQuery(
+            "SELECT 1 FROM History WHERE id = ? LIMIT 1",
+            arrayOf(summary.id.toString())
+        ).use { it.moveToFirst() }
+        val cv = ContentValues(5).apply {
+            put("id", summary.id)
+            put("mediaId", summary.mediaId)
+            put("title", summary.title)
+            put("thumbType", summary.thumbnailUrl)
+            put("time", System.currentTimeMillis())
+        }
+        d.insertWithOnConflict("History", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        val newCount = if (alreadyPresent) existingCount else existingCount + 1
+        val effectiveCap = HistoryPruningPolicy.computeEffectiveCap(configuredCap, existingCount, userExplicitlyLowered)
+        val excess = HistoryPruningPolicy.rowsToPrune(newCount, effectiveCap)
+        if (excess > 0) {
+            d.execSQL(
+                "DELETE FROM History WHERE id IN (SELECT id FROM History ORDER BY time ASC LIMIT ?)",
+                arrayOf(excess)
+            )
+            return (newCount - excess).coerceAtLeast(0)
+        }
+        return newCount
+    }
 
     suspend fun pruneHistoryToCap(cap: Int) = runWrite { d ->
         if (cap <= HistoryPruningPolicy.UNLIMITED) return@runWrite
@@ -550,7 +846,11 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             out
         }
         if (rawRows.isEmpty()) return@withContext emptyList()
-        val ids = rawRows.mapNotNull { it.id.takeIf { gid -> gid > 0 } }.distinct()
+        val ids = ArrayList<Int>(rawRows.size)
+        for (i in rawRows.indices) {
+            val gid = rawRows[i].id
+            if (gid > 0) ids.add(gid)
+        }
         val tagsByGallery = readTagsForGalleriesSync(ids)
         val pagesByGallery = readPageCountsForGalleriesSync(ids)
         val statusByGallery = readStatusesForGalleriesSync(ids)
@@ -619,31 +919,31 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     }
 
     suspend fun upsertStatus(status: ReadingStatus, oldName: String? = null) = runWrite { d ->
-        upsertStatusInternal(d, status, oldName)
-    }
-
-    private fun upsertStatusInternal(d: SQLiteDatabase, status: ReadingStatus, oldName: String? = null) {
         d.beginTransaction()
         try {
-            if (oldName != null && oldName != status.name) {
-                val cv = ContentValues(2).apply {
-                    put("name", status.name)
-                    put("color", status.colorArgb)
-                }
-                d.insertWithOnConflict("Status", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-                val upd = ContentValues(1).apply { put("name", status.name) }
-                d.update("StatusManga", upd, "name = ?", arrayOf(oldName))
-                d.delete("Status", "name = ?", arrayOf(oldName))
-            } else {
-                val cv = ContentValues(2).apply {
-                    put("name", status.name)
-                    put("color", status.colorArgb)
-                }
-                d.insertWithOnConflict("Status", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-            }
+            upsertStatusInsideTx(d, status, oldName)
             d.setTransactionSuccessful()
         } finally {
             d.endTransaction()
+        }
+    }
+
+    private fun upsertStatusInsideTx(d: SQLiteDatabase, status: ReadingStatus, oldName: String? = null) {
+        if (oldName != null && oldName != status.name) {
+            val cv = ContentValues(2).apply {
+                put("name", status.name)
+                put("color", status.colorArgb)
+            }
+            d.insertWithOnConflict("Status", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            val upd = ContentValues(1).apply { put("name", status.name) }
+            d.update("StatusManga", upd, "name = ?", arrayOf(oldName))
+            d.delete("Status", "name = ?", arrayOf(oldName))
+        } else {
+            val cv = ContentValues(2).apply {
+                put("name", status.name)
+                put("color", status.colorArgb)
+            }
+            d.insertWithOnConflict("Status", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         }
     }
 
@@ -672,38 +972,52 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             d.delete("StatusManga", "gallery = ?", arrayOf(detail.id.toString()))
             return@runWrite
         }
-        upsertGalleryInternal(d, detail)
-        upsertStatusInternal(d, status)
-        val cv = ContentValues(3).apply {
-            put("gallery", detail.id)
-            put("name", status.name)
-            put("time", System.currentTimeMillis())
+        d.beginTransaction()
+        try {
+            upsertGalleryInsideTx(d, detail)
+            upsertStatusInsideTx(d, status)
+            val cv = ContentValues(3).apply {
+                put("gallery", detail.id)
+                put("name", status.name)
+                put("time", System.currentTimeMillis())
+            }
+            d.insertWithOnConflict("StatusManga", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            d.setTransactionSuccessful()
+        } finally {
+            d.endTransaction()
         }
-        d.insertWithOnConflict("StatusManga", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     suspend fun getGalleriesForStatus(statusName: String, titleType: TitleType): List<GallerySummary> =
         withContext(Dispatchers.IO) {
-            val sql = "SELECT Gallery.*, StatusManga.name AS sm_name, Status.color AS sm_color " +
+            val sql = "SELECT Gallery.idGallery, Gallery.mediaId, Gallery.title_eng, Gallery.title_jp, " +
+                "Gallery.title_pretty, Gallery.pages, StatusManga.name AS sm_name, Status.color AS sm_color " +
                 "FROM StatusManga INNER JOIN Gallery ON StatusManga.gallery = Gallery.idGallery " +
                 "LEFT JOIN Status ON Status.name = StatusManga.name " +
                 "WHERE StatusManga.name = ? ORDER BY StatusManga.time DESC"
-            db.rawQuery(sql, arrayOf(statusName)).use { c ->
-                val out = ArrayList<GallerySummary>(c.count)
-                while (c.moveToNext()) out.add(readGallerySummaryRow(c, titleType))
+            val rawRows = db.rawQuery(sql, arrayOf(statusName)).use { c ->
+                val out = ArrayList<RawSummaryRow>(c.count)
+                while (c.moveToNext()) out.add(readRawSummaryRowPositional(c))
                 out
             }
+            hydrateSummaryRowsBatch(rawRows, titleType)
         }
 
     suspend fun addPendingDownload(detail: GalleryDetail, rangeStart: Int, rangeEnd: Int) =
         runWrite { d ->
-            upsertGalleryInternal(d, detail)
-            val cv = ContentValues(3).apply {
-                put("id_gallery", detail.id)
-                put("range_start", rangeStart)
-                put("range_end", rangeEnd)
+            d.beginTransaction()
+            try {
+                upsertGalleryInsideTx(d, detail)
+                val cv = ContentValues(3).apply {
+                    put("id_gallery", detail.id)
+                    put("range_start", rangeStart)
+                    put("range_end", rangeEnd)
+                }
+                d.insertWithOnConflict("Downloads", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                d.setTransactionSuccessful()
+            } finally {
+                d.endTransaction()
             }
-            d.insertWithOnConflict("Downloads", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         }
 
     suspend fun removePendingDownload(galleryId: Int) = runWrite { d ->
@@ -718,44 +1032,293 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     }
 
     suspend fun getAllPendingDownloads(): List<Triple<GalleryDetail, Int, Int>> = withContext(Dispatchers.IO) {
-        val sql = "SELECT Gallery.*, Downloads.range_start, Downloads.range_end " +
+        class RawPending(
+            val id: Int,
+            val mediaId: Int,
+            val eng: String,
+            val jp: String,
+            val pretty: String,
+            val favCount: Int,
+            val rawPages: String,
+            val upload: Long,
+            val maxW: Int,
+            val maxH: Int,
+            val minW: Int,
+            val minH: Int,
+            val rangeStart: Int,
+            val rangeEnd: Int
+        )
+        val sql = "SELECT Gallery.idGallery, Gallery.mediaId, Gallery.title_eng, Gallery.title_jp, " +
+            "Gallery.title_pretty, Gallery.favorite_count, Gallery.pages, Gallery.upload, " +
+            "Gallery.maxW, Gallery.maxH, Gallery.minW, Gallery.minH, " +
+            "Downloads.range_start, Downloads.range_end " +
             "FROM Downloads INNER JOIN Gallery ON Downloads.id_gallery = Gallery.idGallery"
-        db.rawQuery(sql, null).use { c ->
-            val out = ArrayList<Triple<GalleryDetail, Int, Int>>(c.count)
-            val rsCol = c.getColumnIndex("range_start")
-            val reCol = c.getColumnIndex("range_end")
+        val raws = db.rawQuery(sql, null).use { c ->
+            val out = ArrayList<RawPending>(c.count)
             while (c.moveToNext()) {
-                val detail = readGalleryDetailRow(c)
-                out.add(Triple(detail, c.getInt(rsCol), c.getInt(reCol)))
+                out.add(
+                    RawPending(
+                        id = c.getInt(0),
+                        mediaId = c.getInt(1),
+                        eng = c.getString(2).orEmpty(),
+                        jp = c.getString(3).orEmpty(),
+                        pretty = c.getString(4).orEmpty(),
+                        favCount = c.getInt(5),
+                        rawPages = c.getString(6).orEmpty(),
+                        upload = c.getLong(7),
+                        maxW = c.getInt(8),
+                        maxH = c.getInt(9),
+                        minW = c.getInt(10),
+                        minH = c.getInt(11),
+                        rangeStart = c.getInt(12),
+                        rangeEnd = c.getInt(13)
+                    )
+                )
             }
             out
         }
+        if (raws.isEmpty()) return@withContext emptyList()
+        val ids = ArrayList<Int>(raws.size)
+        for (r in raws) ids.add(r.id)
+        val tagsByGallery = readTagsForGalleriesSync(ids)
+        val out = ArrayList<Triple<GalleryDetail, Int, Int>>(raws.size)
+        for (r in raws) {
+            val decoded = GalleryPagesCodec.decode(r.rawPages, r.mediaId)
+            val tags = tagsByGallery[r.id] ?: TagList()
+            val detail = GalleryDetail(
+                id = r.id,
+                mediaId = r.mediaId,
+                titlePretty = r.pretty,
+                titleEnglish = r.eng,
+                titleJapanese = r.jp,
+                favoriteCount = r.favCount,
+                uploadDateMillis = r.upload,
+                pageCount = decoded.declaredCount.coerceAtLeast(decoded.pages.size),
+                coverUrl = decoded.coverUrl,
+                thumbnailUrl = decoded.thumbnailUrl,
+                pages = decoded.pages,
+                tags = tags,
+                language = tags.language(),
+                maxSize = Size(r.maxW, r.maxH),
+                minSize = Size(r.minW, r.minH)
+            )
+            out.add(Triple(detail, r.rangeStart, r.rangeEnd))
+        }
+        out
     }
 
-    private fun readTagRow(c: Cursor): Tag = Tag(
-        id = c.getInt(c.getColumnIndexOrThrow("idTag")),
-        name = c.getString(c.getColumnIndexOrThrow("name")).orEmpty(),
-        count = c.getInt(c.getColumnIndexOrThrow("count")),
-        type = TagType.fromId(c.getInt(c.getColumnIndexOrThrow("type"))),
-        status = TagStatus.fromOrdinal(c.getInt(c.getColumnIndexOrThrow("status"))),
-        online = c.getInt(c.getColumnIndexOrThrow("online")) == 1
+    private class RawSummaryRow(
+        val id: Int,
+        val mediaId: Int,
+        val eng: String,
+        val jp: String,
+        val pretty: String,
+        val rawPages: String,
+        val statusName: String?,
+        val statusColor: Int?
     )
 
-    private fun readGalleryDetailRow(c: Cursor): GalleryDetail {
-        val id = c.getInt(c.getColumnIndexOrThrow("idGallery"))
-        val mediaId = c.getInt(c.getColumnIndexOrThrow("mediaId"))
-        val eng = c.getString(c.getColumnIndexOrThrow("title_eng")).orEmpty()
-        val jp = c.getString(c.getColumnIndexOrThrow("title_jp")).orEmpty()
-        val pretty = c.getString(c.getColumnIndexOrThrow("title_pretty")).orEmpty()
-        val favCount = c.getInt(c.getColumnIndexOrThrow("favorite_count"))
-        val rawPages = c.getString(c.getColumnIndexOrThrow("pages")).orEmpty()
-        val upload = c.getLong(c.getColumnIndexOrThrow("upload"))
-        val maxW = c.getInt(c.getColumnIndexOrThrow("maxW"))
-        val maxH = c.getInt(c.getColumnIndexOrThrow("maxH"))
-        val minW = c.getInt(c.getColumnIndexOrThrow("minW"))
-        val minH = c.getInt(c.getColumnIndexOrThrow("minH"))
+    private fun readRawSummaryRowPositional(c: Cursor): RawSummaryRow {
+        return RawSummaryRow(
+            id = c.getInt(0),
+            mediaId = c.getInt(1),
+            eng = c.getString(2).orEmpty(),
+            jp = c.getString(3).orEmpty(),
+            pretty = c.getString(4).orEmpty(),
+            rawPages = c.getString(5).orEmpty(),
+            statusName = if (!c.isNull(6)) c.getString(6) else null,
+            statusColor = if (!c.isNull(7)) c.getInt(7) else null
+        )
+    }
+
+    private fun hydrateSummaryRowsBatch(rawRows: List<RawSummaryRow>, preferredTitle: TitleType): List<GallerySummary> {
+        if (rawRows.isEmpty()) return emptyList()
+        val ids = ArrayList<Int>(rawRows.size)
+        for (i in rawRows.indices) {
+            val gid = rawRows[i].id
+            if (gid > 0) ids.add(gid)
+        }
+        val tagsByGallery = readTagsForGalleriesSync(ids)
+
+        val headers = ArrayList<GalleryPagesCodec.DecodedPages>(rawRows.size)
+        val parsedSummaryObjs = arrayOfNulls<JSONObject>(rawRows.size)
+        val fallbackTagIdsByRow = arrayOfNulls<IntArray>(rawRows.size)
+        val allFallbackTagIds = LinkedHashSet<Int>()
+
+        for (i in rawRows.indices) {
+            val row = rawRows[i]
+            val decoded = GalleryPagesCodec.decodeHeaderOnly(row.rawPages, row.mediaId)
+            headers.add(decoded)
+            if (decoded.format == GalleryPagesCodec.Format.FAVORITE_SUMMARY_JSON && !decoded.summaryJson.isNullOrBlank()) {
+                val obj = runCatching { JSONObject(decoded.summaryJson) }.getOrNull()
+                parsedSummaryObjs[i] = obj
+                if (obj != null && (tagsByGallery[row.id]?.isEmpty() != false)) {
+                    val tagIdsArr = obj.optJSONArray("tag_ids")
+                    if (tagIdsArr != null && tagIdsArr.length() > 0) {
+                        val rowIds = IntArray(tagIdsArr.length())
+                        var count = 0
+                        for (j in 0 until tagIdsArr.length()) {
+                            val tid = tagIdsArr.optInt(j, -1)
+                            if (tid > 0) {
+                                rowIds[count++] = tid
+                                allFallbackTagIds.add(tid)
+                            }
+                        }
+                        if (count > 0) {
+                            fallbackTagIdsByRow[i] = if (count == rowIds.size) rowIds else rowIds.copyOf(count)
+                        }
+                    }
+                }
+            }
+        }
+
+        val resolvedFallbackTags = if (allFallbackTagIds.isNotEmpty()) {
+            getTagsByIdsSync(allFallbackTagIds)
+        } else {
+            emptyMap()
+        }
+
+        val out = ArrayList<GallerySummary>(rawRows.size)
+        for (i in rawRows.indices) {
+            val row = rawRows[i]
+            val decoded = headers[i]
+            var thumb = decoded.thumbnailUrl.ifBlank { decoded.coverUrl }
+            var pageCount = decoded.declaredCount
+            var tags = tagsByGallery[row.id] ?: TagList()
+            var lang = if (!tags.isEmpty()) tags.language() else Language.UNKNOWN
+
+            val obj = parsedSummaryObjs[i]
+            if (obj != null) {
+                pageCount = obj.optInt("num_pages", pageCount)
+                val thumbObj = obj.optJSONObject("thumbnail")
+                val thumbPath = thumbObj?.optString("path").orEmpty().ifBlank { obj.optString("thumbnail") }
+                if (thumbPath.isNotBlank()) {
+                    thumb = UrlUtils.resolveV2MediaUrl(thumbPath, isFullPage = false)
+                }
+                val rowTagIds = fallbackTagIdsByRow[i]
+                if (tags.isEmpty() && rowTagIds != null) {
+                    val found = ArrayList<Tag>(rowTagIds.size)
+                    for (tid in rowTagIds) {
+                        resolvedFallbackTags[tid]?.let(found::add)
+                    }
+                    if (found.isNotEmpty()) {
+                        tags = TagList.fromFlatList(found)
+                        lang = tags.language()
+                    }
+                    if (lang == Language.UNKNOWN) {
+                        for (tid in rowTagIds) {
+                            when (tid) {
+                                SpecialTagIds.LANGUAGE_ENGLISH -> { lang = Language.ENGLISH; break }
+                                SpecialTagIds.LANGUAGE_JAPANESE -> { lang = Language.JAPANESE; break }
+                                SpecialTagIds.LANGUAGE_CHINESE -> { lang = Language.CHINESE; break }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val title = selectSummaryTitle(row.id, row.pretty, row.eng, row.jp, preferredTitle)
+            out.add(
+                GallerySummary(
+                    id = row.id,
+                    mediaId = row.mediaId,
+                    title = title,
+                    thumbnailUrl = thumb,
+                    pageCount = pageCount,
+                    language = lang,
+                    tags = tags,
+                    statusName = row.statusName,
+                    statusColorArgb = row.statusColor,
+                    needsHydration = decoded.needsApiRefresh
+                )
+            )
+        }
+        return out
+    }
+
+    private fun selectSummaryTitle(
+        id: Int,
+        pretty: String,
+        eng: String,
+        jp: String,
+        preferredTitle: TitleType
+    ): String {
+        val first: String
+        val second: String
+        val third: String
+        when (preferredTitle) {
+            TitleType.PRETTY -> { first = pretty; second = eng; third = jp }
+            TitleType.ENGLISH -> { first = eng; second = pretty; third = jp }
+            TitleType.JAPANESE -> { first = jp; second = pretty; third = eng }
+        }
+        val t1 = first.trim()
+        if (t1.length > 2) return t1
+        val t2 = second.trim()
+        if (t2.length > 2) return t2
+        val t3 = third.trim()
+        if (t3.length > 2) return t3
+        if (t1.isNotEmpty()) return t1
+        if (t2.isNotEmpty()) return t2
+        if (t3.isNotEmpty()) return t3
+        return "Gallery #$id"
+    }
+
+    private fun readAllTagRows(c: Cursor): List<Tag> {
+        val count = c.count
+        if (count <= 0) return emptyList()
+        val idCol = c.getColumnIndexOrThrow("idTag")
+        val nameCol = c.getColumnIndexOrThrow("name")
+        val countCol = c.getColumnIndexOrThrow("count")
+        val typeCol = c.getColumnIndexOrThrow("type")
+        val statusCol = c.getColumnIndexOrThrow("status")
+        val onlineCol = c.getColumnIndexOrThrow("online")
+        val out = ArrayList<Tag>(count)
+        while (c.moveToNext()) {
+            out.add(
+                Tag(
+                    id = c.getInt(idCol),
+                    name = c.getString(nameCol).orEmpty(),
+                    count = c.getInt(countCol),
+                    type = TagType.fromId(c.getInt(typeCol)),
+                    status = TagStatus.fromOrdinal(c.getInt(statusCol)),
+                    online = c.getInt(onlineCol) == 1
+                )
+            )
+        }
+        return out
+    }
+
+    private fun readAllTagRowsPositional(c: Cursor): List<Tag> {
+        val out = ArrayList<Tag>(c.count)
+        while (c.moveToNext()) {
+            out.add(
+                Tag(
+                    id = c.getInt(0),
+                    name = c.getString(1).orEmpty(),
+                    count = c.getInt(2),
+                    type = TagType.fromId(c.getInt(3)),
+                    status = TagStatus.fromOrdinal(c.getInt(4)),
+                    online = c.getInt(5) == 1
+                )
+            )
+        }
+        return out
+    }
+
+    private fun readGalleryDetailPositional(c: Cursor, tags: TagList): GalleryDetail {
+        val id = c.getInt(0)
+        val mediaId = c.getInt(1)
+        val eng = c.getString(2).orEmpty()
+        val jp = c.getString(3).orEmpty()
+        val pretty = c.getString(4).orEmpty()
+        val favCount = c.getInt(5)
+        val rawPages = c.getString(6).orEmpty()
+        val upload = c.getLong(7)
+        val maxW = c.getInt(8)
+        val maxH = c.getInt(9)
+        val minW = c.getInt(10)
+        val minH = c.getInt(11)
         val decoded = GalleryPagesCodec.decode(rawPages, mediaId)
-        val tags = readTagsForGallerySync(id)
         return GalleryDetail(
             id = id,
             mediaId = mediaId,
@@ -775,106 +1338,35 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         )
     }
 
-    private fun readGallerySummaryRow(c: Cursor, preferredTitle: TitleType): GallerySummary {
-        val id = c.getInt(c.getColumnIndexOrThrow("idGallery"))
-        val mediaId = c.getInt(c.getColumnIndexOrThrow("mediaId"))
-        val eng = c.getString(c.getColumnIndexOrThrow("title_eng")).orEmpty()
-        val jp = c.getString(c.getColumnIndexOrThrow("title_jp")).orEmpty()
-        val pretty = c.getString(c.getColumnIndexOrThrow("title_pretty")).orEmpty()
-        val rawPages = c.getString(c.getColumnIndexOrThrow("pages")).orEmpty()
-        val statusNameCol = c.getColumnIndex("sm_name")
-        val statusColorCol = c.getColumnIndex("sm_color")
-        val statusName = if (statusNameCol >= 0 && !c.isNull(statusNameCol)) c.getString(statusNameCol) else null
-        val statusColor = if (statusColorCol >= 0 && !c.isNull(statusColorCol)) c.getInt(statusColorCol) else null
-
-        val decoded = GalleryPagesCodec.decode(rawPages, mediaId)
-        var thumb = decoded.thumbnailUrl.ifBlank { decoded.coverUrl }
-        var pageCount = decoded.declaredCount
-        var tags = readTagsForGallerySync(id)
-        var lang = if (!tags.isEmpty()) tags.language() else Language.UNKNOWN
-
-        if (decoded.format == GalleryPagesCodec.Format.FAVORITE_SUMMARY_JSON && !decoded.summaryJson.isNullOrBlank()) {
-            runCatching {
-                val obj = JSONObject(decoded.summaryJson)
-                pageCount = obj.optInt("num_pages", pageCount)
-                val thumbPath = obj.optString("thumbnail").ifBlank { obj.optJSONObject("thumbnail")?.optString("path").orEmpty() }
-                if (thumbPath.isNotBlank()) {
-                    thumb = UrlUtils.resolveV2MediaUrl(thumbPath, isFullPage = false)
-                }
-                if (tags.isEmpty()) {
-                    val tagIdsArr = obj.optJSONArray("tag_ids")
-                    if (tagIdsArr != null && tagIdsArr.length() > 0) {
-                        val tagIds = ArrayList<Int>(tagIdsArr.length())
-                        for (i in 0 until tagIdsArr.length()) {
-                            val tid = tagIdsArr.optInt(i, -1)
-                            if (tid > 0) tagIds.add(tid)
-                        }
-                        if (tagIds.isNotEmpty()) {
-                            val resolved = getTagsByIdsSync(tagIds).values
-                            if (resolved.isNotEmpty()) {
-                                tags = TagList.fromFlatList(resolved)
-                                lang = tags.language()
-                            }
-                            if (lang == Language.UNKNOWN) {
-                                lang = when {
-                                    com.kana.meta.core.model.SpecialTagIds.LANGUAGE_ENGLISH in tagIds -> Language.ENGLISH
-                                    com.kana.meta.core.model.SpecialTagIds.LANGUAGE_JAPANESE in tagIds -> Language.JAPANESE
-                                    com.kana.meta.core.model.SpecialTagIds.LANGUAGE_CHINESE in tagIds -> Language.CHINESE
-                                    else -> Language.UNKNOWN
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        val candidates = when (preferredTitle) {
-            TitleType.PRETTY -> listOf(pretty, eng, jp)
-            TitleType.ENGLISH -> listOf(eng, pretty, jp)
-            TitleType.JAPANESE -> listOf(jp, pretty, eng)
-        }
-        val title = candidates.firstOrNull { it.trim().length > 2 }?.trim()
-            ?: candidates.firstOrNull { it.isNotBlank() }?.trim()
-            ?: "Gallery #$id"
-
-        return GallerySummary(
-            id = id,
-            mediaId = mediaId,
-            title = title,
-            thumbnailUrl = thumb,
-            pageCount = pageCount,
-            language = lang,
-            tags = tags,
-            statusName = statusName,
-            statusColorArgb = statusColor,
-            needsHydration = decoded.needsApiRefresh
-        )
-    }
-
     private fun readTagsForGallerySync(galleryId: Int): TagList {
-        val sql = "SELECT Tags.* FROM Tags INNER JOIN GalleryTags ON Tags.idTag = GalleryTags.id_tag WHERE GalleryTags.id_gallery = ?"
+        val sql = "SELECT Tags.idTag, Tags.name, Tags.count, Tags.type, Tags.status, Tags.online " +
+            "FROM Tags INNER JOIN GalleryTags ON Tags.idTag = GalleryTags.id_tag WHERE GalleryTags.id_gallery = ?"
         return db.rawQuery(sql, arrayOf(galleryId.toString())).use { tc ->
-            val list = ArrayList<Tag>(tc.count)
-            while (tc.moveToNext()) list.add(readTagRow(tc))
-            TagList.fromFlatList(list)
+            TagList.fromFlatList(readAllTagRowsPositional(tc))
         }
     }
 
     private fun getTagsByIdsSync(ids: Collection<Int>): Map<Int, Tag> {
-        val unique = ids.filter { it > 0 }.distinct()
-        if (unique.isEmpty()) return emptyMap()
-        val result = HashMap<Int, Tag>(unique.size)
-        for (chunk in chunkIdsForInClause(unique)) {
-            val placeholders = chunk.joinToString(",") { "?" }
-            val args = chunk.map { it.toString() }.toTypedArray()
+        val chunks = chunkIdsForInClause(ids)
+        if (chunks.isEmpty()) return emptyMap()
+        val result = HashMap<Int, Tag>(ids.size)
+        for (chunk in chunks) {
+            val placeholders = buildPlaceholders(chunk.size)
+            val args = Array(chunk.size) { chunk[it].toString() }
             db.rawQuery(
                 "SELECT idTag, name, count, type, status, online FROM Tags WHERE idTag IN ($placeholders)",
                 args
             ).use { c ->
                 while (c.moveToNext()) {
-                    val tag = readTagRow(c)
-                    result[tag.id] = tag
+                    val tagId = c.getInt(0)
+                    result[tagId] = Tag(
+                        id = tagId,
+                        name = c.getString(1).orEmpty(),
+                        count = c.getInt(2),
+                        type = TagType.fromId(c.getInt(3)),
+                        status = TagStatus.fromOrdinal(c.getInt(4)),
+                        online = c.getInt(5) == 1
+                    )
                 }
             }
         }
@@ -885,8 +1377,8 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         if (galleryIds.isEmpty()) return emptyMap()
         val grouped = HashMap<Int, MutableList<Tag>>(galleryIds.size)
         for (chunk in chunkIdsForInClause(galleryIds)) {
-            val placeholders = chunk.joinToString(",") { "?" }
-            val args = chunk.map { it.toString() }.toTypedArray()
+            val placeholders = buildPlaceholders(chunk.size)
+            val args = Array(chunk.size) { chunk[it].toString() }
             val sql = "SELECT GalleryTags.id_gallery, Tags.idTag, Tags.name, Tags.count, Tags.type, Tags.status, Tags.online " +
                 "FROM Tags INNER JOIN GalleryTags ON Tags.idTag = GalleryTags.id_tag " +
                 "WHERE GalleryTags.id_gallery IN ($placeholders)"
@@ -905,21 +1397,25 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                 }
             }
         }
-        return grouped.mapValues { (_, list) -> TagList.fromFlatList(list) }
+        val out = HashMap<Int, TagList>(grouped.size)
+        for ((gid, list) in grouped) {
+            out[gid] = TagList.fromFlatList(list)
+        }
+        return out
     }
 
     private fun readPageCountsForGalleriesSync(galleryIds: List<Int>): Map<Int, Int> {
         if (galleryIds.isEmpty()) return emptyMap()
         val out = HashMap<Int, Int>(galleryIds.size)
         for (chunk in chunkIdsForInClause(galleryIds)) {
-            val placeholders = chunk.joinToString(",") { "?" }
-            val args = chunk.map { it.toString() }.toTypedArray()
+            val placeholders = buildPlaceholders(chunk.size)
+            val args = Array(chunk.size) { chunk[it].toString() }
             db.rawQuery("SELECT idGallery, mediaId, pages FROM Gallery WHERE idGallery IN ($placeholders)", args).use { c ->
                 while (c.moveToNext()) {
                     val gid = c.getInt(0)
                     val mediaId = c.getInt(1)
                     val raw = c.getString(2).orEmpty()
-                    val decoded = GalleryPagesCodec.decode(raw, mediaId)
+                    val decoded = GalleryPagesCodec.decodeHeaderOnly(raw, mediaId)
                     var count = decoded.declaredCount
                     if (count <= 0 &&
                         decoded.format == GalleryPagesCodec.Format.FAVORITE_SUMMARY_JSON &&
@@ -938,12 +1434,16 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         return out
     }
 
+    suspend fun getStatusesForGalleries(galleryIds: List<Int>): Map<Int, ReadingStatus> = withContext(Dispatchers.IO) {
+        readStatusesForGalleriesSync(galleryIds)
+    }
+
     private fun readStatusesForGalleriesSync(galleryIds: List<Int>): Map<Int, ReadingStatus> {
         if (galleryIds.isEmpty()) return emptyMap()
         val out = HashMap<Int, ReadingStatus>(galleryIds.size)
         for (chunk in chunkIdsForInClause(galleryIds)) {
-            val placeholders = chunk.joinToString(",") { "?" }
-            val args = chunk.map { it.toString() }.toTypedArray()
+            val placeholders = buildPlaceholders(chunk.size)
+            val args = Array(chunk.size) { chunk[it].toString() }
             val sql = "SELECT StatusManga.gallery, Status.name, Status.color " +
                 "FROM StatusManga INNER JOIN Status ON Status.name = StatusManga.name " +
                 "WHERE StatusManga.gallery IN ($placeholders)"
@@ -971,6 +1471,16 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         return if (mediaId > 0) "https://${UrlUtils.thumbHost()}/galleries/$mediaId/thumb.$ext" else ""
     }
 
+    private fun buildPlaceholders(count: Int): String {
+        if (count <= 1) return "?"
+        val sb = StringBuilder(count * 2 - 1)
+        sb.append('?')
+        for (i in 1 until count) {
+            sb.append(",?")
+        }
+        return sb.toString()
+    }
+
     companion object {
         const val SQL_IN_CHUNK_SIZE: Int = 400
 
@@ -979,9 +1489,24 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             chunkSize: Int = SQL_IN_CHUNK_SIZE
         ): List<List<Int>> {
             val safeSize = chunkSize.coerceIn(1, 900)
-            val unique = ids.filter { it > 0 }.distinct()
-            if (unique.isEmpty()) return emptyList()
-            return unique.chunked(safeSize)
+            val seen = LinkedHashSet<Int>(ids.size)
+            for (id in ids) {
+                if (id > 0) seen.add(id)
+            }
+            if (seen.isEmpty()) return emptyList()
+            val out = ArrayList<List<Int>>((seen.size + safeSize - 1) / safeSize)
+            var bucket = ArrayList<Int>(minOf(safeSize, seen.size))
+            for (id in seen) {
+                bucket.add(id)
+                if (bucket.size == safeSize) {
+                    out.add(bucket)
+                    bucket = ArrayList(safeSize)
+                }
+            }
+            if (bucket.isNotEmpty()) {
+                out.add(bucket)
+            }
+            return out
         }
     }
 }

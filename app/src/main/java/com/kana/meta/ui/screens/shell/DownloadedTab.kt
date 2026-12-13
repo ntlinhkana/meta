@@ -33,6 +33,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -115,12 +116,26 @@ fun DownloadedTab(
         initialFirstVisibleItemScrollOffset = viewModel.savedDownloadedScrollOffset
     )
 
-    LaunchedEffect(gridState) {
-        snapshotFlow {
-            gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
-        }.distinctUntilChanged().collect { (idx, off) ->
-            viewModel.saveDownloadedScrollPosition(idx, off)
+    DisposableEffect(gridState) {
+        onDispose {
+            viewModel.saveDownloadedScrollPosition(
+                gridState.firstVisibleItemIndex,
+                gridState.firstVisibleItemScrollOffset
+            )
         }
+    }
+
+    LaunchedEffect(gridState) {
+        snapshotFlow { gridState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                if (!scrolling) {
+                    viewModel.saveDownloadedScrollPosition(
+                        gridState.firstVisibleItemIndex,
+                        gridState.firstVisibleItemScrollOffset
+                    )
+                }
+            }
     }
 
     LaunchedEffect(state.loading, state.loadedOnce) {
@@ -148,11 +163,16 @@ fun DownloadedTab(
 
     LaunchedEffect(gridState) {
         val controller = ScrollFabVisibilityController(thresholdPx = 28)
-        var prevIndex = 0
-        var prevOffset = 0
-        snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
+        var prevIndex = viewModel.savedDownloadedScrollIndex
+        var prevOffset = viewModel.savedDownloadedScrollOffset
+        snapshotFlow {
+            (gridState.firstVisibleItemIndex.toLong() shl 32) or
+                (gridState.firstVisibleItemScrollOffset.toLong() and 0xFFFF_FFFFL)
+        }
             .distinctUntilChanged()
-            .collect { (idx, off) ->
+            .collect { packed ->
+                val idx = (packed ushr 32).toInt()
+                val off = (packed and 0xFFFF_FFFFL).toInt()
                 if (idx == 0 && off == 0) {
                     controller.forceVisible()
                 } else {
@@ -294,9 +314,11 @@ fun DownloadedTab(
 
                         items(state.items, key = { it.folderPath }, contentType = { "local_gallery_card" }) { localItem ->
                             val isSelected = localItem.folderPath in state.selectedPaths
+                            val summary = remember(localItem) { localItem.toSummary() }
                             FluentGalleryCard(
-                                gallery = localItem.toSummary(),
+                                gallery = summary,
                                 showTitles = settings.showTitles,
+                                enableSelection = true,
                                 selectionMode = state.selectionMode,
                                 selected = isSelected,
                                 onClick = {

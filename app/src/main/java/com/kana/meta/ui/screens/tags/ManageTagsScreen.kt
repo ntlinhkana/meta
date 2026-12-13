@@ -93,6 +93,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 private val TagCardShape = RoundedCornerShape(12.dp)
@@ -117,8 +118,7 @@ data class TagTabChunkState(
 class ManageTagsViewModel(
     private val container: MetaContainer
 ) : ViewModel() {
-    private val _tabStates = MutableStateFlow<Map<Int, TagTabChunkState>>(emptyMap())
-    val tabStates: StateFlow<Map<Int, TagTabChunkState>> = _tabStates.asStateFlow()
+    private val scopeFlows = ConcurrentHashMap<Int, MutableStateFlow<TagTabChunkState>>()
 
     private val _counts = MutableStateFlow(0 to 0)
     val counts: StateFlow<Pair<Int, Int>> = _counts.asStateFlow()
@@ -127,6 +127,16 @@ class ManageTagsViewModel(
 
     init {
         refreshCounts()
+    }
+
+    fun stateForScope(scopeId: Int): StateFlow<TagTabChunkState> {
+        return getOrCreateScopeFlow(scopeId).asStateFlow()
+    }
+
+    private fun getOrCreateScopeFlow(scopeId: Int): MutableStateFlow<TagTabChunkState> {
+        return scopeFlows.computeIfAbsent(scopeId) {
+            MutableStateFlow(TagTabChunkState(loading = true))
+        }
     }
 
     fun refreshCounts() {
@@ -150,8 +160,8 @@ class ManageTagsViewModel(
             minCount = minCount,
             dataRevision = revision
         )
-        val existing = _tabStates.value[tab.scopeId]
-        if (!TagFilterPolicy.shouldReload(existing?.signature, signature)) {
+        val flow = getOrCreateScopeFlow(tab.scopeId)
+        if (!TagFilterPolicy.shouldReload(flow.value.signature, signature)) {
             return
         }
         loadJobs[tab.scopeId]?.cancel()
@@ -160,21 +170,16 @@ class ManageTagsViewModel(
                 val waitMs = TagFilterPolicy.resolveDebounceDelayMs(userTyping = query.isNotBlank())
                 if (waitMs > 0L) delay(waitMs)
             }
-            _tabStates.update { map ->
-                val prev = map[tab.scopeId] ?: TagTabChunkState()
-                map + (tab.scopeId to prev.copy(loading = true, loadingMore = false))
-            }
+            flow.update { prev -> prev.copy(loading = true, loadingMore = false) }
             val chunk = queryChunk(tab, query, sortByName, minCount, offset = 0)
                 .distinctBy { it.type.id to it.id }
-            _tabStates.update { map ->
-                map + (tab.scopeId to TagTabChunkState(
-                    items = chunk.toImmutableList(),
-                    loading = false,
-                    loadingMore = false,
-                    hasMore = chunk.size >= TagFilterPolicy.PAGE_SIZE,
-                    signature = signature
-                ))
-            }
+            flow.value = TagTabChunkState(
+                items = chunk.toImmutableList(),
+                loading = false,
+                loadingMore = false,
+                hasMore = chunk.size >= TagFilterPolicy.PAGE_SIZE,
+                signature = signature
+            )
         }
     }
 
@@ -184,22 +189,20 @@ class ManageTagsViewModel(
         sortByName: Boolean,
         minCount: Int
     ) {
-        val cur = _tabStates.value[tab.scopeId] ?: return
+        val flow = scopeFlows[tab.scopeId] ?: return
+        val cur = flow.value
         if (cur.loading || cur.loadingMore || !cur.hasMore) return
         val offset = cur.items.size
-        _tabStates.update { map ->
-            map + (tab.scopeId to cur.copy(loadingMore = true))
-        }
+        flow.update { it.copy(loadingMore = true) }
         viewModelScope.launch {
             val extra = queryChunk(tab, query, sortByName, minCount, offset = offset)
-            _tabStates.update { map ->
-                val latest = map[tab.scopeId] ?: return@update map
+            flow.update { latest ->
                 val merged = (latest.items + extra).distinctBy { it.type.id to it.id }.toImmutableList()
-                map + (tab.scopeId to latest.copy(
+                latest.copy(
                     items = merged,
                     loadingMore = false,
                     hasMore = extra.size >= TagFilterPolicy.PAGE_SIZE
-                ))
+                )
             }
         }
     }
@@ -231,20 +234,17 @@ class ManageTagsViewModel(
                 container.database.updateTagStatus(tag, nextStatus)
                 container.notifyTagFiltersChanged()
                 refreshCounts()
-                _tabStates.update { map ->
-                    val updatedMap = map.toMutableMap()
-                    for ((scopeId, state) in map) {
-                        if (scopeId == TagFilterPolicy.SCOPE_APPLIED || scopeId == TagFilterPolicy.SCOPE_ONLINE) {
-                            continue
-                        }
-                        val idx = state.items.indexOfFirst { it.id == tag.id && it.type == tag.type }
-                        if (idx >= 0) {
-                            val copied = state.items.toMutableList()
-                            copied[idx] = copied[idx].copy(status = nextStatus)
-                            updatedMap[scopeId] = state.copy(items = copied.toImmutableList())
-                        }
+                for ((scopeId, flow) in scopeFlows) {
+                    if (scopeId == TagFilterPolicy.SCOPE_APPLIED || scopeId == TagFilterPolicy.SCOPE_ONLINE) {
+                        continue
                     }
-                    updatedMap
+                    val cur = flow.value
+                    val idx = cur.items.indexOfFirst { it.id == tag.id && it.type == tag.type }
+                    if (idx >= 0) {
+                        val copied = cur.items.toMutableList()
+                        copied[idx] = copied[idx].copy(status = nextStatus)
+                        flow.value = cur.copy(items = copied.toImmutableList())
+                    }
                 }
                 invalidateAndReloadScope(
                     TagScopeTab(TagFilterPolicy.SCOPE_APPLIED, "Applied", null),
@@ -269,7 +269,9 @@ class ManageTagsViewModel(
             container.database.resetAllTagStatuses()
             container.notifyTagFiltersChanged()
             refreshCounts()
-            _tabStates.value = emptyMap()
+            for (flow in scopeFlows.values) {
+                flow.value = TagTabChunkState(loading = true)
+            }
             ensureLoaded(activeTab, query, sortByName, minCount, nextRevision, debounce = false)
             onDone()
         }
@@ -282,14 +284,7 @@ class ManageTagsViewModel(
         minCount: Int,
         nextRevision: Int
     ) {
-        _tabStates.update { map ->
-            val prev = map[targetTab.scopeId]
-            if (prev != null) {
-                map + (targetTab.scopeId to prev.copy(signature = null))
-            } else {
-                map
-            }
-        }
+        scopeFlows[targetTab.scopeId]?.update { it.copy(signature = null) }
         ensureLoaded(targetTab, query, sortByName, minCount, nextRevision, debounce = false)
     }
 
@@ -354,7 +349,6 @@ fun ManageTagsScreen(
     val account by container.loginManager.accountState.collectAsState()
     val minCount by container.searchHistoryStore.tagMinCount.collectAsState()
     val sortByName by container.searchHistoryStore.tagSortByName.collectAsState()
-    val tabStates by viewModel.tabStates.collectAsState()
     val counts by viewModel.counts.collectAsState()
     val tagFilterRevision by container.tagFilterRevision.collectAsState()
 
@@ -514,7 +508,10 @@ fun ManageTagsScreen(
                     )
             ) { pageIndex ->
                 val pageTab = tabs[pageIndex]
-                val chunkState = tabStates[pageTab.scopeId] ?: TagTabChunkState(loading = true)
+                val chunkStateFlow = remember(viewModel, pageTab.scopeId) {
+                    viewModel.stateForScope(pageTab.scopeId)
+                }
+                val chunkState by chunkStateFlow.collectAsState()
                 TagScopeGridPage(
                     tab = pageTab,
                     chunkState = chunkState,

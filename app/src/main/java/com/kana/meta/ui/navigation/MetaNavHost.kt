@@ -9,11 +9,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleOut
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -30,6 +29,7 @@ import com.kana.meta.core.policy.DeepLinkTarget
 import com.kana.meta.core.policy.SafeBackPopGuard
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.LocalAnimatedVisibilityScope
+import com.kana.meta.ui.components.LocalSharedCoverGalleryId
 import com.kana.meta.ui.components.LocalSharedTransitionScope
 import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.SmoothOutEasing
@@ -61,13 +61,13 @@ fun MetaNavHost(
     volumeKeyEvents: SharedFlow<Int>
 ) {
     val navController = rememberNavController()
-    val settings by container.settingsStore.state.collectAsState()
     val shellViewModel: MainShellViewModel = viewModel(
         factory = MainShellViewModel.Factory(container)
     )
-    val sharedCoverByEntryId = remember { mutableStateMapOf<String, Int>() }
-    val heroVisibleByEntryId = remember { mutableStateMapOf<String, Boolean>() }
-    var pendingSharedCoverId by remember { mutableIntStateOf(-1) }
+    val sharedCoverByEntryId = remember { HashMap<String, Int>() }
+    val heroVisibleByEntryId = remember { HashMap<String, Boolean>() }
+    val pendingSharedCoverRef = remember { IntArray(1) { -1 } }
+    var activeSharedCoverId by remember { mutableIntStateOf(-1) }
     val backPopGuard = remember { SafeBackPopGuard() }
 
     fun safePopBack(entry: NavBackStackEntry) {
@@ -84,16 +84,20 @@ fun MetaNavHost(
 
     fun navigateToDetailWithSharedCover(targetId: Int, localPath: String? = null, randomMode: String = "NONE", enableShared: Boolean) {
         val chosen = if (enableShared && targetId > 0) targetId else -1
-        pendingSharedCoverId = chosen
+        pendingSharedCoverRef[0] = chosen
+        activeSharedCoverId = chosen
         navController.navigate(MetaRoutes.galleryDetail(targetId, localPath, randomMode))
     }
 
-    val startDestination = when {
-        settings.hasCredentialsLock -> MetaRoutes.PIN_LOCK
-        !settings.onboardingCompleted -> MetaRoutes.ONBOARDING
-        else -> MetaRoutes.MAIN_SHELL
+    val startDestination = remember {
+        val snap = container.settingsStore.current
+        when {
+            snap.hasCredentialsLock -> MetaRoutes.PIN_LOCK
+            !snap.onboardingCompleted -> MetaRoutes.ONBOARDING
+            else -> MetaRoutes.MAIN_SHELL
+        }
     }
-    var pinUnlocked by remember { mutableStateOf(!settings.hasCredentialsLock) }
+    var pinUnlocked by remember { mutableStateOf(!container.settingsStore.current.hasCredentialsLock) }
 
     LaunchedEffect(pendingDeepLink, pinUnlocked) {
         if (!pinUnlocked) return@LaunchedEffect
@@ -111,7 +115,8 @@ fun MetaNavHost(
                 navigateToDetailWithSharedCover(action.galleryId, enableShared = false)
             }
             is DeepLinkTarget.ReaderPage -> {
-                pendingSharedCoverId = -1
+                pendingSharedCoverRef[0] = -1
+                activeSharedCoverId = -1
                 navController.navigate(MetaRoutes.reader(action.galleryId, action.pageOneBased))
             }
             is DeepLinkTarget.Search -> {
@@ -133,7 +138,8 @@ fun MetaNavHost(
 
     SharedTransitionLayout {
         CompositionLocalProvider(
-            LocalSharedTransitionScope provides this
+            LocalSharedTransitionScope provides this,
+            LocalSharedCoverGalleryId provides activeSharedCoverId
         ) {
             NavHost(
                 navController = navController,
@@ -147,7 +153,7 @@ fun MetaNavHost(
             PinLockScreen(
                 onUnlocked = {
                     pinUnlocked = true
-                    val next = if (!settings.onboardingCompleted) MetaRoutes.ONBOARDING else MetaRoutes.MAIN_SHELL
+                    val next = if (!container.settingsStore.current.onboardingCompleted) MetaRoutes.ONBOARDING else MetaRoutes.MAIN_SHELL
                     navController.navigate(next) {
                         popUpTo(MetaRoutes.PIN_LOCK) { inclusive = true }
                     }
@@ -290,13 +296,22 @@ fun MetaNavHost(
             val randomMode = entry.arguments?.getString("randomMode").orEmpty()
             val entrySharedId = remember(entry.id) {
                 sharedCoverByEntryId.getOrPut(entry.id) {
-                    val picked = pendingSharedCoverId
-                    pendingSharedCoverId = -1
+                    val picked = pendingSharedCoverRef[0]
+                    pendingSharedCoverRef[0] = -1
                     picked
                 }
             }
-            val effectiveSharedId = sharedCoverByEntryId[entry.id] ?: entrySharedId
-            val allowSharedCover = effectiveSharedId > 0 && effectiveSharedId == id
+            var sharedInvalidated by remember(entry.id) { mutableStateOf(false) }
+            val allowSharedCover = !sharedInvalidated && entrySharedId > 0 && entrySharedId == id
+            LaunchedEffect(entry.id, allowSharedCover, entrySharedId) {
+                activeSharedCoverId = if (allowSharedCover) entrySharedId else -1
+            }
+            DisposableEffect(entry.id) {
+                onDispose {
+                    sharedCoverByEntryId.remove(entry.id)
+                    heroVisibleByEntryId.remove(entry.id)
+                }
+            }
             CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
                 GalleryDetailScreen(
                     container = container,
@@ -325,7 +340,9 @@ fun MetaNavHost(
                         heroVisibleByEntryId[entry.id] = visible
                     },
                     onSharedCoverInvalidated = {
+                        sharedInvalidated = true
                         sharedCoverByEntryId[entry.id] = -1
+                        activeSharedCoverId = -1
                     }
                 )
             }

@@ -61,11 +61,15 @@ class FocusedTextFieldBoundsRegistry {
 
 val LocalFocusedTextFieldRegistry = staticCompositionLocalOf<FocusedTextFieldBoundsRegistry?> { null }
 
+private class RegisteredFieldBoundsState {
+    var lastBounds: Rect? = null
+    var isFocused: Boolean = false
+}
+
 fun Modifier.registerFocusedTextFieldBounds(): Modifier = composed {
     val registry = LocalFocusedTextFieldRegistry.current ?: return@composed this
     val token = remember { Any() }
-    var lastBounds by remember { mutableStateOf<Rect?>(null) }
-    var isFocused by remember { mutableStateOf(false) }
+    val state = remember { RegisteredFieldBoundsState() }
 
     DisposableEffect(registry, token) {
         onDispose {
@@ -76,14 +80,14 @@ fun Modifier.registerFocusedTextFieldBounds(): Modifier = composed {
     this
         .onGloballyPositioned { coords ->
             val rect = coords.boundsInRoot()
-            lastBounds = rect
-            if (isFocused) {
+            state.lastBounds = rect
+            if (state.isFocused) {
                 registry.update(token, focused = true, boundsInRoot = rect)
             }
         }
-        .onFocusChanged { state ->
-            isFocused = state.isFocused
-            registry.update(token, focused = state.isFocused, boundsInRoot = lastBounds)
+        .onFocusChanged { focusState ->
+            state.isFocused = focusState.isFocused
+            registry.update(token, focused = focusState.isFocused, boundsInRoot = state.lastBounds)
         }
 }
 

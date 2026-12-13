@@ -160,13 +160,13 @@ object PascalEngine {
     }
 
     @JvmStatic
-    external fun nativeGetEngineInfo(): String
+    private external fun nativeGetEngineInfo(): String
 
     @JvmStatic
-    external fun nativeSha256(input: ByteArray): ByteArray
+    private external fun nativeSha256(input: ByteArray): ByteArray
 
     @JvmStatic
-    external fun nativeSolvePowChunk(
+    private external fun nativeSolvePowChunk(
         challengeUtf8: ByteArray,
         difficulty: Int,
         startNonce: Long,
@@ -174,7 +174,7 @@ object PascalEngine {
     ): Long
 
     @JvmStatic
-    external fun nativeLoadTagIndex(
+    private external fun nativeLoadTagIndex(
         ids: IntArray,
         types: ByteArray,
         counts: IntArray,
@@ -183,13 +183,13 @@ object PascalEngine {
     ): Int
 
     @JvmStatic
-    external fun nativeClearTagIndex()
+    private external fun nativeClearTagIndex()
 
     @JvmStatic
-    external fun nativeGetTagIndexCount(): Int
+    private external fun nativeGetTagIndexCount(): Int
 
     @JvmStatic
-    external fun nativeSearchTags(
+    private external fun nativeSearchTags(
         queryUtf8: ByteArray,
         typeFilter: Int,
         minCount: Int,

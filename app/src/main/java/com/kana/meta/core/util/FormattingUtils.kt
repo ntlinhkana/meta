@@ -1,10 +1,14 @@
 package com.kana.meta.core.util
 
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 object FormattingUtils {
+    private val SHORT_DATE_FORMATTER: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+
     fun formatRelativeDate(epochMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
         if (epochMillis <= 0L) return ""
         val diff = (nowMillis - epochMillis).coerceAtLeast(0L)
@@ -17,13 +21,15 @@ object FormattingUtils {
             hours < 24 -> "${hours}h ago"
             days < 30 -> "${days}d ago"
             days < 365 -> "${days / 30}mo ago"
-            else -> SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date(epochMillis))
+            else -> formatShortDate(epochMillis)
         }
     }
 
     fun formatShortDate(epochMillis: Long): String {
         if (epochMillis <= 0L) return "—"
-        return SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date(epochMillis))
+        return Instant.ofEpochMilli(epochMillis)
+            .atZone(ZoneId.systemDefault())
+            .format(SHORT_DATE_FORMATTER)
     }
 
     fun formatByteSize(bytes: Long): String {
