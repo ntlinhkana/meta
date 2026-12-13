@@ -1,0 +1,212 @@
+name: Meta iOS IPA Build & Test
+
+on:
+  push:
+    branches:
+      - 'ios'
+    paths-ignore:
+      - '*.md'
+      - 'docs/**'
+  pull_request:
+    branches:
+      - 'ios'
+  workflow_dispatch:
+    inputs:
+      build_config:
+        description: 'Xcode build configuration'
+        required: true
+        default: 'Release'
+        type: choice
+        options:
+          - Release
+          - Debug
+      version_name:
+        description: 'CFBundleShortVersionString (e.g. 1.0)'
+        required: false
+        default: '1.0'
+        type: string
+      build_number:
+        description: 'CFBundleVersion build number (defaults to GitHub run_number)'
+        required: false
+        default: ''
+        type: string
+      publish_prerelease:
+        description: 'Publish tagged GitHub pre-release attaching the .ipa'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+permissions:
+  contents: write
+
+jobs:
+  ios-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve build metadata
+        id: meta
+        env:
+          INPUT_CONFIG: ${{ inputs.build_config || 'Release' }}
+          INPUT_VNAME: ${{ inputs.version_name || '1.0' }}
+          INPUT_BNUM: ${{ inputs.build_number || '' }}
+          RUN_NUM: ${{ github.run_number }}
+        run: |
+          VNAME="${INPUT_VNAME:-1.0}"
+          BNUM="${INPUT_BNUM:-$RUN_NUM}"
+          CONFIG="${INPUT_CONFIG:-Release}"
+          IPA_NAME="Meta_iOS_${VNAME}_${BNUM}.ipa"
+          echo "config=$CONFIG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VNAME" >> "$GITHUB_OUTPUT"
+          echo "build_number=$BNUM" >> "$GITHUB_OUTPUT"
+          echo "ipa_name=$IPA_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Verify Xcode and install XcodeGen
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+          xcodegen --version
+
+      - name: Step A — Lexical zero-// and KMP invariant audit
+        run: python3 scripts/audit_ios_invariants.py
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Step B — Run shared JVM and native iOS Simulator tests
+        run: |
+          ./gradlew :shared:jvmTest --no-daemon
+          ./gradlew :shared:iosSimulatorArm64Test --no-daemon
+
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iOS-KMP-Test-Reports
+          path: shared/build/reports/tests/
+          retention-days: 30
+
+      - name: Step C & D — Generate Xcode project and build unsigned arm64 Meta.app
+        env:
+          BUILD_CONFIG: ${{ steps.meta.outputs.config }}
+          VNAME: ${{ steps.meta.outputs.version_name }}
+          BNUM: ${{ steps.meta.outputs.build_number }}
+        run: |
+          (cd iosApp && xcodegen generate)
+          xcodebuild \
+            -project iosApp/Meta.xcodeproj \
+            -scheme Meta \
+            -configuration "${BUILD_CONFIG}" \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath iosApp/build/DerivedData \
+            MARKETING_VERSION="${VNAME}" \
+            CURRENT_PROJECT_VERSION="${BNUM}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_ENTITLEMENTS="" \
+            ONLY_ACTIVE_ARCH=NO \
+            ARCHS=arm64 \
+            build
+
+      - name: Step E — Package unsigned installable .ipa
+        env:
+          BUILD_CONFIG: ${{ steps.meta.outputs.config }}
+          IPA_NAME: ${{ steps.meta.outputs.ipa_name }}
+        run: |
+          APP_PATH="iosApp/build/DerivedData/Build/Products/${BUILD_CONFIG}-iphoneos/Meta.app"
+          test -d "$APP_PATH"
+          rm -rf iosApp/build/ipa
+          mkdir -p iosApp/build/ipa/Payload
+          cp -R "$APP_PATH" iosApp/build/ipa/Payload/Meta.app
+          (cd iosApp/build/ipa && zip -r -9 "../${IPA_NAME}" Payload)
+          test -f "iosApp/build/${IPA_NAME}"
+
+      - name: Step F — Mandatory .ipa binary, Info.plist, icon, and resource integrity audit
+        env:
+          IPA_NAME: ${{ steps.meta.outputs.ipa_name }}
+        run: |
+          IPA_PATH="iosApp/build/${IPA_NAME}"
+          python3 - "$IPA_PATH" <<'PYEOF'
+          import hashlib, os, plistlib, subprocess, sys, tempfile, zipfile
+
+          ipa_path = sys.argv[1]
+          assert os.path.isfile(ipa_path), f"Missing IPA: {ipa_path}"
+          with zipfile.ZipFile(ipa_path, "r") as z:
+              names = set(z.namelist())
+              assert "Payload/Meta.app/Meta" in names, "Missing Payload/Meta.app/Meta binary"
+              assert "Payload/Meta.app/Info.plist" in names, "Missing Payload/Meta.app/Info.plist"
+              assets_car = [n for n in names if n == "Payload/Meta.app/Assets.car"]
+              assert assets_car and z.getinfo(assets_car[0]).file_size > 0, "Missing or empty Assets.car"
+              compose_res = [n for n in names if "compose-resources" in n]
+              assert compose_res, f"Missing Compose Multiplatform resources in IPA! Top entries: {sorted(list(names))[:40]}"
+
+              with tempfile.TemporaryDirectory() as tmp:
+                  z.extract("Payload/Meta.app/Meta", tmp)
+                  z.extract("Payload/Meta.app/Info.plist", tmp)
+                  bin_path = os.path.join(tmp, "Payload/Meta.app/Meta")
+                  plist_path = os.path.join(tmp, "Payload/Meta.app/Info.plist")
+
+                  lipo_out = subprocess.check_output(["lipo", "-info", bin_path], text=True).strip()
+                  print("lipo -info:", lipo_out)
+                  assert "arm64" in lipo_out and "x86_64" not in lipo_out, f"Unexpected arch: {lipo_out}"
+
+                  subprocess.check_call(["plutil", "-lint", plist_path])
+                  with open(plist_path, "rb") as pf:
+                      plist = plistlib.load(pf)
+
+                  assert plist.get("CADisableMinimumFrameDurationOnPhone") is True, "Missing 120Hz ProMotion key"
+                  assert plist.get("UIFileSharingEnabled") is True, "Missing UIFileSharingEnabled"
+                  assert plist.get("NSFaceIDUsageDescription"), "Missing NSFaceIDUsageDescription"
+                  assert plist.get("NSPhotoLibraryAddUsageDescription"), "Missing NSPhotoLibraryAddUsageDescription"
+                  assert plist.get("CFBundleIdentifier") == "com.kana.meta", f"Bad bundle id: {plist.get('CFBundleIdentifier')}"
+                  assert plist.get("MinimumOSVersion") == "16.0", f"Bad min OS: {plist.get('MinimumOSVersion')}"
+
+          size_mb = os.path.getsize(ipa_path) / (1024 * 1024)
+          sha256 = hashlib.sha256(open(ipa_path, "rb").read()).hexdigest()
+          print(f"VERIFIED IPA: {ipa_path}")
+          print(f"COMPOSE_RESOURCES_ENTRIES={len(compose_res)}")
+          print(f"SIZE_MB={size_mb:.2f}")
+          print(f"SHA256={sha256}")
+          PYEOF
+
+      - name: Step G — Upload unsigned installable .ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Meta-iOS-IPA
+          path: iosApp/build/${{ steps.meta.outputs.ipa_name }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Optional — Publish GitHub Pre-release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_prerelease == true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VNAME: ${{ steps.meta.outputs.version_name }}
+          BNUM: ${{ steps.meta.outputs.build_number }}
+          IPA_NAME: ${{ steps.meta.outputs.ipa_name }}
+        run: |
+          TAG="ios-v${VNAME}-${BNUM}"
+          IPA_PATH="iosApp/build/${IPA_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA_PATH" --clobber
+          else
+            gh release create "$TAG" "$IPA_PATH" \
+              --title "Meta iOS ${VNAME}(${BNUM})" \
+              --notes "Automated unsigned iOS arm64 .ipa build from branch ios." \
+              --prerelease
+          fi
