@@ -122,3 +122,4 @@ class ApiErrorParserTest {
         assertTrue(net is MetaApiError.NetworkTransport)
     }
 }
+
