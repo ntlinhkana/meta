@@ -104,11 +104,16 @@ jobs:
                   print(res.stdout)
                   print(res.stderr, file=sys.stderr)
                   raise SystemExit(f"update.json[{channel}].apkUrl failed live HTTP 200 check: {url}")
-              headers = res.stdout.lower()
-              final_block = headers.strip().split("\r\n\r\n")[-1]
-              if "content-type: text/html" in final_block:
+              headers = res.stdout.replace("\r\n", "\n").strip()
+              blocks = [b for b in headers.split("\n\n") if b.strip()]
+              final_block = blocks[-1] if blocks else ""
+              final_lower = final_block.lower()
+              status_line = final_block.splitlines()[0] if final_block else ""
+              if " 200" not in status_line:
+                  raise SystemExit(f"update.json[{channel}].apkUrl did not return HTTP 200 ({status_line}): {url}")
+              if "content-type: text/html" in final_lower:
                   raise SystemExit(f"update.json[{channel}].apkUrl returned text/html instead of APK: {url}")
-              print(f"[OK] {channel} live HTTP 200 verified: {url}")
+              print(f"[OK] {channel} live HTTP 200 verified ({status_line}): {url}")
           PY
 
       - name: Compute next OTA version
