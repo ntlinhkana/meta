@@ -11,6 +11,7 @@ import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.policy.HostSecurityPolicy
 import com.kana.meta.core.policy.TurnstileWebViewErrorPolicy
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.ObjCSignatureOverride
 import kotlinx.cinterop.readValue
 import platform.CoreGraphics.CGRectZero
 import platform.Foundation.NSError
@@ -25,6 +26,8 @@ import platform.UIKit.UIColor
 import platform.UIKit.UIUserInterfaceStyle
 import platform.UIKit.UIWindow
 import platform.UIKit.UIWindowScene
+import platform.UIKit.setAlternateIconName
+import platform.UIKit.supportsAlternateIcons
 import platform.WebKit.WKNavigation
 import platform.WebKit.WKNavigationAction
 import platform.WebKit.WKNavigationActionPolicy
@@ -224,6 +227,7 @@ private class TurnstileNavigationDelegate(
         decisionHandler(WKNavigationResponsePolicy.WKNavigationResponsePolicyAllow)
     }
 
+    @ObjCSignatureOverride
     override fun webView(
         webView: WKWebView,
         didFailNavigation: WKNavigation?,
@@ -234,6 +238,7 @@ private class TurnstileNavigationDelegate(
         onFatalError("webview_error_$code")
     }
 
+    @ObjCSignatureOverride
     override fun webView(
         webView: WKWebView,
         didFailProvisionalNavigation: WKNavigation?,

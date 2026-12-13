@@ -608,6 +608,10 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         out
     }
 
+    suspend fun getStatusesForGalleries(galleryIds: List<Int>): Map<Int, ReadingStatus> = withContext(Dispatchers.IO) {
+        readStatusesForGalleriesSync(galleryIds)
+    }
+
     suspend fun getStatusCounts(): Map<String, Int> = withContext(Dispatchers.IO) {
         val map = HashMap<String, Int>()
         val sql = "SELECT StatusManga.name, COUNT(*) FROM StatusManga " +
