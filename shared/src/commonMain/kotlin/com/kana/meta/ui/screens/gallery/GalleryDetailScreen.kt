@@ -1,0 +1,1326 @@
+package com.kana.meta.ui.screens.gallery
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.viewmodel.compose.viewModel
+import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
+import coil3.request.CachePolicy
+import com.kana.meta.core.model.GalleryDetail
+import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.Page
+import com.kana.meta.core.model.ReadingStatus
+import com.kana.meta.core.model.Tag
+import com.kana.meta.core.model.TagType
+import com.kana.meta.core.policy.GalleryDownloadTileState
+import com.kana.meta.core.policy.GalleryTagClassifier
+import com.kana.meta.core.policy.ResumeProgressPolicy
+import com.kana.meta.core.policy.ScrollFabVisibilityController
+import com.kana.meta.core.util.FormattingUtils
+import com.kana.meta.core.util.UrlUtils
+import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.cache.CoverImageRequestFactory
+import com.kana.meta.platform.PlatformPhotosAndShare
+import com.kana.meta.resources.Res
+import com.kana.meta.resources.ic_bookmark_border
+import com.kana.meta.resources.ic_chat_bubble
+import com.kana.meta.resources.ic_check_circle
+import com.kana.meta.resources.ic_content_copy
+import com.kana.meta.resources.ic_meta_download
+import com.kana.meta.resources.ic_play
+import com.kana.meta.resources.ic_refresh
+import com.kana.meta.resources.ic_share
+import com.kana.meta.resources.ic_shuffle
+import com.kana.meta.ui.components.AnimatedFavoriteHeartButton
+import com.kana.meta.ui.components.EditorialScreentoneSurface
+import com.kana.meta.ui.components.FloatingBookLoader
+import com.kana.meta.ui.components.FloatingMonetActionButton
+import com.kana.meta.ui.components.FluentCard
+import com.kana.meta.ui.components.FluentDetailSkeleton
+import com.kana.meta.ui.components.FluentEmptyKind
+import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentGalleryCard
+import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.MetaIcons
+import com.kana.meta.ui.components.RandomHistorySheet
+import com.kana.meta.ui.components.RangeDownloadSheet
+import com.kana.meta.ui.components.ReadingStatusSheet
+import com.kana.meta.ui.components.ResumeOrJumpSheet
+import com.kana.meta.ui.components.SharedGalleryCoverShape
+import com.kana.meta.ui.components.VectorLanguageFlag
+import com.kana.meta.ui.components.metaSharedGalleryCover
+import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.DrawableResource
+import org.jetbrains.compose.resources.painterResource
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@Composable
+fun GalleryDetailScreen(
+    container: MetaContainer,
+    initialGalleryId: Int,
+    initialLocalPath: String?,
+    randomMode: String,
+    allowSharedCover: Boolean = true,
+    onBack: () -> Unit,
+    onOpenReader: (galleryId: Int, pageOneBased: Int, localPath: String?, protectedJump: Boolean) -> Unit,
+    onOpenComments: (galleryId: Int, title: String) -> Unit,
+    onOpenRelated: (galleryId: Int, title: String) -> Unit,
+    onOpenGallery: (GallerySummary) -> Unit,
+    onOpenTagSearch: (String, String) -> Unit,
+    onHeroCoverVisibilityChanged: (Boolean) -> Unit = {},
+    onSharedCoverInvalidated: () -> Unit = {}
+) {
+    val fluent = LocalFluentColors.current
+    val scope = rememberCoroutineScope()
+    val viewModel: GalleryDetailViewModel = viewModel(
+        key = "detail_${initialGalleryId}_${initialLocalPath.orEmpty()}_$randomMode"
+    ) {
+        GalleryDetailViewModel(container, initialGalleryId, initialLocalPath, randomMode)
+    }
+    val uiState by viewModel.uiState.collectAsState()
+    val settings by container.settingsStore.state.collectAsState()
+    val downloadsMap by container.downloadRepository.downloads.collectAsState()
+    val randomHistory by container.randomHistoryStore.items.collectAsState()
+    val preloadStatus by container.chapterPreloadManager.status.collectAsState()
+    val currentActiveId by rememberUpdatedState(uiState.activeId)
+
+    var showRangeSheet by remember { mutableStateOf(false) }
+    var showStatusSheet by remember { mutableStateOf(false) }
+    var showRandomHistorySheet by remember { mutableStateOf(false) }
+    var pendingJumpPage by remember { mutableStateOf<Int?>(null) }
+    var shuffleFabVisible by remember { mutableStateOf(true) }
+
+    val gridState = rememberLazyGridState()
+    val heroCoverVisible by remember(gridState) {
+        derivedStateOf { gridState.firstVisibleItemIndex == 0 }
+    }
+    LaunchedEffect(heroCoverVisible) {
+        onHeroCoverVisibilityChanged(heroCoverVisible)
+    }
+    val isRandomSession = randomMode == "RANDOM" || randomMode == "RANDOM_FAVORITE"
+
+    fun openReaderSafely(galleryId: Int, pageOneBased: Int, localPath: String?, protectedJump: Boolean) {
+        container.chapterPreloadManager.markOpeningReader(galleryId)
+        onOpenReader(galleryId, pageOneBased, localPath, protectedJump)
+    }
+
+    LaunchedEffect(uiState.activeId) {
+        if (uiState.activeId > 0) {
+            container.chapterPreloadManager.onDetailMounted(uiState.activeId)
+        }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (currentActiveId > 0) {
+            container.chapterPreloadManager.onDetailMounted(currentActiveId)
+        }
+        viewModel.refreshBadgesOnResume()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            container.chapterPreloadManager.onLeaveDetailWithoutReader(currentActiveId)
+        }
+    }
+
+    LaunchedEffect(gridState) {
+        val controller = ScrollFabVisibilityController(thresholdPx = 28)
+        var prevIndex = 0
+        var prevOffset = 0
+        snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .collect { (idx, off) ->
+                if (idx == 0 && off == 0) {
+                    controller.forceVisible()
+                } else {
+                    val dy = if (idx == prevIndex) off - prevOffset else (idx - prevIndex) * 140
+                    controller.onScrolled(dy)
+                }
+                prevIndex = idx
+                prevOffset = off
+                shuffleFabVisible = controller.isVisible
+            }
+    }
+
+    val currentDetail = uiState.detail
+    val activeId = uiState.activeId
+    val isFavorite = uiState.isFavorite
+    val resumePage = uiState.resumePage
+    val commentCount = uiState.commentCount
+    val currentStatus = uiState.currentStatus
+    val allStatuses = uiState.allStatuses
+    val related = uiState.related
+    val loading = uiState.loading
+    val errorMessage = uiState.errorMessage
+    val shuffling = uiState.shuffling
+    val activeDownload = downloadsMap[activeId]
+    val downloadTileState = remember(
+        currentDetail?.isLocal,
+        activeDownload,
+        uiState.hasPendingDbDownload,
+        uiState.onDiskPageCount,
+        currentDetail?.pageCount
+    ) {
+        GalleryDownloadTileState.resolve(
+            isLocalGallery = currentDetail?.isLocal == true,
+            activeQueueStatus = activeDownload?.status,
+            activeDownloadedPages = activeDownload?.downloadedPages ?: 0,
+            activeTotalPages = activeDownload?.totalPages ?: 0,
+            hasPendingDbDownload = uiState.hasPendingDbDownload,
+            onDiskPageCount = uiState.onDiskPageCount,
+            expectedPageCount = currentDetail?.pageCount ?: 0
+        )
+    }
+
+    fun toggleFavorite() {
+        viewModel.toggleFavorite { msg ->
+            container.statusFeedback.show(msg)
+        }
+    }
+
+    fun handleDownloadTileClick() {
+        val d = currentDetail ?: return
+        when (downloadTileState.phase) {
+            GalleryDownloadTileState.Phase.IDLE -> {
+                container.downloadRepository.enqueue(d)
+                viewModel.markDownloadPending()
+                container.statusFeedback.show("Download started")
+            }
+            GalleryDownloadTileState.Phase.QUEUED,
+            GalleryDownloadTileState.Phase.DOWNLOADING,
+            GalleryDownloadTileState.Phase.PAUSED -> {
+                container.downloadRepository.togglePause(d.id)
+            }
+            GalleryDownloadTileState.Phase.SAVED -> {
+                container.statusFeedback.show("Gallery is saved offline")
+            }
+        }
+    }
+
+    fun shuffleNextGallery() {
+        onSharedCoverInvalidated()
+        viewModel.shuffleNext(
+            onScrolledTop = { scope.launch { gridState.scrollToItem(0) } },
+            onToast = { msg -> container.statusFeedback.show(msg) }
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(fluent.canvas)
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            FluentTopBar(
+                title = if (currentDetail != null) "#${currentDetail.id}" else "Gallery",
+                onBack = onBack,
+                actions = {
+                    if (isRandomSession) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { showRandomHistorySheet = true },
+                            shape = RoundedCornerShape(12.dp),
+                            color = fluent.surface,
+                            border = BorderStroke(1.dp, fluent.border)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = MetaIcons.History,
+                                    contentDescription = "Random roll history",
+                                    tint = fluent.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                if (randomHistory.isNotEmpty()) {
+                                    Text(
+                                        text = randomHistory.size.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    AnimatedFavoriteHeartButton(
+                        isFavorite = isFavorite,
+                        onClick = { toggleFavorite() }
+                    )
+                }
+            )
+
+            when {
+                loading && currentDetail == null -> {
+                    val previewSummary = remember(initialGalleryId) {
+                        if (!isRandomSession && initialGalleryId > 0) {
+                            container.getGalleryPreview(initialGalleryId)
+                        } else {
+                            null
+                        }
+                    }
+                    if (allowSharedCover && !isRandomSession && initialGalleryId > 0) {
+                        HeroLoadingPreviewLayout(
+                            galleryId = initialGalleryId,
+                            preview = previewSummary,
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        FluentDetailSkeleton(modifier = Modifier.weight(1f))
+                    }
+                }
+                errorMessage != null && currentDetail == null -> {
+                    FluentEmptyState(
+                        title = "Couldn't load gallery",
+                        subtitle = errorMessage,
+                        actionLabel = "Retry",
+                        emptyKind = FluentEmptyKind.HOME_OFFLINE,
+                        onAction = {
+                            viewModel.loadGallery(uiState.activeId, uiState.activeLocalPath, uiState.forceOnline)
+                        }
+                    )
+                }
+                currentDetail != null -> {
+                    val renderDetailGrid: @Composable (GalleryDetail) -> Unit = { shownDetail ->
+                        val previewCols = settings.detailPreviewColumns.coerceIn(1, 4)
+                        val creator = remember(shownDetail.tags) {
+                            GalleryTagClassifier.resolveCreator(shownDetail.tags)
+                        }
+                        val displayTitle = remember(shownDetail, settings.titleType) {
+                            shownDetail.displayTitle(settings.titleType)
+                        }
+
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(previewCols),
+                            state = gridState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = 4.dp,
+                                bottom = 96.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "hero_card", contentType = "hero") {
+                                HeroDetailCard(
+                                    detail = shownDetail,
+                                    displayTitle = displayTitle,
+                                    creator = creator,
+                                    currentStatus = currentStatus,
+                                    enableSharedCover = allowSharedCover && !isRandomSession && heroCoverVisible,
+                                    onCoverClick = {
+                                        openReaderSafely(shownDetail.id, resumePage, shownDetail.localFolderPath, false)
+                                    },
+                                    onCopyTitle = {
+                                        PlatformPhotosAndShare.copyToClipboard(displayTitle)
+                                        container.statusFeedback.show("Title copied")
+                                    },
+                                    onCopyId = {
+                                        PlatformPhotosAndShare.copyToClipboard(shownDetail.id.toString())
+                                        container.statusFeedback.show("Copied #${shownDetail.id}")
+                                    },
+                                    onOpenStatusSheet = { showStatusSheet = true },
+                                    onGoOnline = if (shownDetail.isLocal && shownDetail.id > 0) {
+                                        {
+                                            viewModel.loadGallery(shownDetail.id, localPath = null, onlineOverride = true)
+                                        }
+                                    } else null
+                                )
+                            }
+
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "read_cta_row", contentType = "read_cta") {
+                                StartReadingPrimaryCta(
+                                    onStartReading = {
+                                        openReaderSafely(
+                                            shownDetail.id,
+                                            1,
+                                            shownDetail.localFolderPath,
+                                            protectedJump = resumePage > 1
+                                        )
+                                    }
+                                )
+                            }
+
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "action_tiles", contentType = "actions") {
+                                ActionTilesRow(
+                                    resumePage = resumePage,
+                                    downloadState = downloadTileState,
+                                    relatedCount = related.size,
+                                    commentCount = commentCount,
+                                    onResume = {
+                                        openReaderSafely(
+                                            shownDetail.id,
+                                            resumePage.coerceAtLeast(1),
+                                            shownDetail.localFolderPath,
+                                            protectedJump = false
+                                        )
+                                    },
+                                    onDownloadClick = { handleDownloadTileClick() },
+                                    onDownloadLongClick = { showRangeSheet = true },
+                                    onRelated = {
+                                        onOpenRelated(shownDetail.id, displayTitle)
+                                    },
+                                    onComments = {
+                                        onOpenComments(shownDetail.id, displayTitle)
+                                    },
+                                    onShare = {
+                                        val url = "${UrlUtils.baseUrl()}g/${shownDetail.id}/"
+                                        PlatformPhotosAndShare.shareText("$displayTitle\n$url")
+                                    }
+                                )
+                            }
+
+                            if (!shownDetail.tags.isEmpty()) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "tags_card", contentType = "tags") {
+                                    GalleryTagsSection(
+                                        detail = shownDetail,
+                                        onTagClick = { tag ->
+                                            val q = tag.toQueryTag()
+                                            onOpenTagSearch(q, tag.name)
+                                        }
+                                    )
+                                }
+                            }
+
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "preview_header", contentType = "preview_header") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Pages (${shownDetail.pages.size})",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = fluent.textPrimary,
+                                            maxLines = 1
+                                        )
+                                        val showReadyBadge = !shownDetail.isLocal &&
+                                            preloadStatus.galleryId == shownDetail.id &&
+                                            preloadStatus.totalPages > 0 &&
+                                            (preloadStatus.cachedPagesCount > 0 || preloadStatus.isActive)
+                                        if (showReadyBadge) {
+                                            val allReady = preloadStatus.cachedPagesCount >= preloadStatus.totalPages
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = if (allReady) fluent.accentContainer else fluent.surface,
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (allReady) fluent.accent.copy(alpha = 0.45f) else fluent.border
+                                                )
+                                            ) {
+                                                Text(
+                                                    text = "${preloadStatus.cachedPagesCount}/${preloadStatus.totalPages} ready",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontFeatureSettings = "tnum"
+                                                    ),
+                                                    color = if (allReady) fluent.accent else fluent.textSecondary,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        listOf(1, 2, 3, 4).forEach { cols ->
+                                            val selected = previewCols == cols
+                                            Surface(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { container.settingsStore.setDetailPreviewColumns(cols) },
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = if (selected) fluent.accent else fluent.surface,
+                                                border = BorderStroke(1.dp, if (selected) fluent.accent else fluent.border)
+                                            ) {
+                                                Text(
+                                                    text = "$cols",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = if (selected) fluent.onAccent else fluent.textSecondary,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            items(shownDetail.pages.distinctBy { it.index }, key = { "page_${it.index}" }, contentType = { "page_thumb" }) { pageItem ->
+                                val targetPageOneBased = pageItem.index + 1
+                                PagePreviewThumb(
+                                    galleryId = shownDetail.id,
+                                    page = pageItem,
+                                    onClick = {
+                                        if (ResumeProgressPolicy.shouldPromptBeforeOpeningPage(resumePage, targetPageOneBased)) {
+                                            pendingJumpPage = targetPageOneBased
+                                        } else {
+                                            openReaderSafely(shownDetail.id, targetPageOneBased, shownDetail.localFolderPath, false)
+                                        }
+                                    }
+                                )
+                            }
+
+                            if (related.isNotEmpty()) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "related_section", contentType = "related_carousel") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "Related Galleries",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = fluent.textPrimary
+                                            )
+                                            TextButton(onClick = { onOpenRelated(shownDetail.id, displayTitle) }) {
+                                                Text("More Gallery")
+                                            }
+                                        }
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            items(related.distinctBy { it.id }, key = { "rel_${it.id}" }, contentType = { "related_card" }) { rel ->
+                                                FluentGalleryCard(
+                                                    gallery = rel,
+                                                    showTitles = true,
+                                                    enableSharedCover = false,
+                                                    onClick = { onOpenGallery(rel) },
+                                                    modifier = Modifier.width(148.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (isRandomSession) {
+                        AnimatedContent(
+                            targetState = currentDetail,
+                            contentKey = { it.id },
+                            transitionSpec = {
+                                (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                                    slideInHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 8 }) togetherWith
+                                    (fadeOut(tween(140, easing = FastOutSlowInEasing)) +
+                                        slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { -it / 8 })
+                            },
+                            label = "galleryDetailSwap",
+                            modifier = Modifier.weight(1f)
+                        ) { shownDetail ->
+                            renderDetailGrid(shownDetail)
+                        }
+                    } else {
+                        Box(modifier = Modifier.weight(1f)) {
+                            renderDetailGrid(currentDetail)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isRandomSession) {
+            FloatingMonetActionButton(
+                visible = shuffleFabVisible && !shuffling,
+                iconRes = Res.drawable.ic_shuffle,
+                contentDescription = "Next random gallery",
+                onClick = { shuffleNextGallery() },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 16.dp, bottom = 20.dp)
+            )
+        }
+    }
+
+    if (showRangeSheet && currentDetail != null) {
+        RangeDownloadSheet(
+            totalPages = currentDetail.pageCount,
+            onDismiss = { showRangeSheet = false },
+            onConfirmRange = { start, end ->
+                container.downloadRepository.enqueue(currentDetail, start + 1, end + 1)
+                viewModel.markDownloadPending()
+                container.statusFeedback.show("Range download started")
+            }
+        )
+    }
+
+    if (showStatusSheet && currentDetail != null) {
+        ReadingStatusSheet(
+            statuses = allStatuses,
+            currentStatusName = currentStatus?.name,
+            onDismiss = { showStatusSheet = false },
+            onSelectStatus = { picked -> viewModel.updateStatus(picked) },
+            onCreateStatus = { name, colorArgb -> viewModel.createStatus(name, colorArgb) }
+        )
+    }
+
+    val jumpTarget = pendingJumpPage
+    if (jumpTarget != null && currentDetail != null) {
+        ResumeOrJumpSheet(
+            savedResumePage = resumePage,
+            tappedPage = jumpTarget,
+            totalPages = currentDetail.pageCount.coerceAtLeast(currentDetail.pages.size),
+            onDismiss = { pendingJumpPage = null },
+            onContinueSaved = {
+                openReaderSafely(currentDetail.id, resumePage, currentDetail.localFolderPath, false)
+            },
+            onOpenTappedProtected = {
+                openReaderSafely(currentDetail.id, jumpTarget, currentDetail.localFolderPath, true)
+            }
+        )
+    }
+
+    if (showRandomHistorySheet) {
+        RandomHistorySheet(
+            items = randomHistory,
+            activeGalleryId = activeId,
+            onDismiss = { showRandomHistorySheet = false },
+            onSelectItem = { item ->
+                viewModel.loadGallery(item.id, localPath = null, onlineOverride = false)
+            },
+            onRemoveItem = { item ->
+                container.randomHistoryStore.remove(item.id)
+                container.statusFeedback.show("Removed from random history")
+            },
+            onClearHistory = {
+                container.randomHistoryStore.clearAll()
+            }
+        )
+    }
+}
+
+@Composable
+private fun HeroLoadingPreviewLayout(
+    galleryId: Int,
+    preview: GallerySummary?,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val coverRequest = remember(preview?.thumbnailUrl) {
+        val url = preview?.thumbnailUrl.orEmpty()
+        if (url.isNotBlank()) CoverImageRequestFactory.build(rawUrl = url) else null
+    }
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(start = 12.dp, end = 12.dp, top = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        FluentCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .metaSharedGalleryCover(galleryId, enabled = true)
+                        .width(122.dp)
+                        .aspectRatio(100f / 140f)
+                        .clip(SharedGalleryCoverShape)
+                        .background(fluent.sunken)
+                        .border(1.dp, fluent.border, SharedGalleryCoverShape)
+                ) {
+                    if (coverRequest != null) {
+                        AsyncImage(
+                            model = coverRequest,
+                            contentDescription = preview?.title ?: "Gallery #$galleryId",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(SharedGalleryCoverShape)
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (!preview?.title.isNullOrBlank()) {
+                        Text(
+                            text = preview!!.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.textPrimary,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.92f)
+                                .height(18.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(fluent.sunken)
+                        )
+                    }
+                    val author = preview?.authorDisplay
+                    if (!author.isNullOrBlank()) {
+                        Text(
+                            text = author,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = fluent.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.55f)
+                                .height(14.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(fluent.sunken)
+                        )
+                    }
+                    Text(
+                        text = "#$galleryId",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fluent.textSecondary
+                    )
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            FloatingBookLoader(label = "Loading gallery...")
+        }
+    }
+}
+
+@Composable
+private fun StartReadingPrimaryCta(
+    onStartReading: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val ctaShape = RoundedCornerShape(14.dp)
+
+    EditorialScreentoneSurface(
+        shape = ctaShape,
+        onClick = onStartReading,
+        elevation = 4.dp,
+        pressedScale = 0.97f,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(50.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = MetaIcons.PlayArrow,
+                contentDescription = null,
+                tint = fluent.onAccent,
+                modifier = Modifier.size(22.dp)
+            )
+            Text(
+                text = "Start Reading",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = fluent.onAccent
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HeroDetailCard(
+    detail: GalleryDetail,
+    displayTitle: String,
+    creator: String,
+    currentStatus: ReadingStatus?,
+    enableSharedCover: Boolean,
+    onCoverClick: () -> Unit,
+    onCopyTitle: () -> Unit,
+    onCopyId: () -> Unit,
+    onOpenStatusSheet: () -> Unit,
+    onGoOnline: (() -> Unit)?
+) {
+    val fluent = LocalFluentColors.current
+    val coverRequest = remember(detail.thumbnailUrl, detail.coverUrl) {
+        CoverImageRequestFactory.build(rawUrl = detail.thumbnailUrl.ifBlank { detail.coverUrl })
+    }
+
+    FluentCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .metaSharedGalleryCover(detail.id, enabled = enableSharedCover)
+                    .width(122.dp)
+                    .aspectRatio(100f / 140f)
+                    .clip(SharedGalleryCoverShape)
+                    .background(fluent.sunken)
+                    .border(1.dp, fluent.border, SharedGalleryCoverShape)
+                    .clickable(onClick = onCoverClick)
+            ) {
+                AsyncImage(
+                    model = coverRequest,
+                    contentDescription = displayTitle,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(SharedGalleryCoverShape)
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = displayTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary,
+                    modifier = Modifier.combinedClickable(
+                        onClick = {},
+                        onLongClick = onCopyTitle
+                    )
+                )
+                Text(
+                    text = creator,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = fluent.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    VectorLanguageFlag(language = detail.language)
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onCopyId),
+                        shape = RoundedCornerShape(8.dp),
+                        color = fluent.sunken,
+                        border = BorderStroke(1.dp, fluent.border)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "#${detail.id}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = fluent.textSecondary
+                            )
+                            Icon(
+                                painter = painterResource(Res.drawable.ic_content_copy),
+                                contentDescription = "Copy ID",
+                                tint = fluent.textTertiary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = buildString {
+                        append("${detail.pageCount} pages")
+                        if (detail.favoriteCount > 0) append(" · ♥ ${detail.favoriteCount}")
+                        if (detail.uploadDateMillis > 0L) {
+                            append(" · ${FormattingUtils.formatShortDate(detail.uploadDateMillis)}")
+                        }
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fluent.textSecondary
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onOpenStatusSheet),
+                        shape = RoundedCornerShape(8.dp),
+                        color = currentStatus?.let { Color(it.colorArgb).copy(alpha = 0.2f) } ?: fluent.sunken,
+                        border = BorderStroke(
+                            1.dp,
+                            currentStatus?.let { Color(it.colorArgb) } ?: fluent.border
+                        )
+                    ) {
+                        Text(
+                            text = currentStatus?.name ?: "+ Status",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fluent.textPrimary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    if (onGoOnline != null) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onGoOnline),
+                            shape = RoundedCornerShape(8.dp),
+                            color = fluent.accentContainer,
+                            border = BorderStroke(1.dp, fluent.accent)
+                        ) {
+                            Text(
+                                text = "Go Online",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = fluent.textPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ActionTilesRow(
+    resumePage: Int,
+    downloadState: GalleryDownloadTileState,
+    relatedCount: Int,
+    commentCount: Int,
+    onResume: () -> Unit,
+    onDownloadClick: () -> Unit,
+    onDownloadLongClick: () -> Unit,
+    onRelated: () -> Unit,
+    onComments: () -> Unit,
+    onShare: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        ActionTile(
+            label = if (resumePage > 1) "P.$resumePage" else "Bookmark",
+            iconRes = if (resumePage > 1) Res.drawable.ic_play else Res.drawable.ic_bookmark_border,
+            accent = resumePage > 1,
+            onClick = onResume,
+            modifier = Modifier.weight(1f)
+        )
+
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .combinedClickable(
+                    onClick = onDownloadClick,
+                    onLongClick = onDownloadLongClick
+                ),
+            shape = RoundedCornerShape(14.dp),
+            color = if (downloadState.phase == GalleryDownloadTileState.Phase.SAVED) {
+                fluent.success.copy(alpha = 0.14f)
+            } else {
+                fluent.surface
+            },
+            border = BorderStroke(
+                1.dp,
+                when (downloadState.phase) {
+                    GalleryDownloadTileState.Phase.SAVED -> fluent.success
+                    GalleryDownloadTileState.Phase.DOWNLOADING,
+                    GalleryDownloadTileState.Phase.QUEUED -> fluent.accent
+                    GalleryDownloadTileState.Phase.PAUSED -> fluent.warning
+                    GalleryDownloadTileState.Phase.IDLE -> fluent.border
+                }
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                    when (downloadState.phase) {
+                        GalleryDownloadTileState.Phase.IDLE -> {
+                            Icon(
+                                painter = painterResource(Res.drawable.ic_meta_download),
+                                contentDescription = "Download",
+                                tint = fluent.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        GalleryDownloadTileState.Phase.QUEUED -> {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = fluent.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        GalleryDownloadTileState.Phase.DOWNLOADING -> {
+                            CircularProgressIndicator(
+                                progress = { (downloadState.progressPercent / 100f).coerceIn(0f, 1f) },
+                                strokeWidth = 2.2.dp,
+                                color = fluent.accent,
+                                trackColor = fluent.border,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        GalleryDownloadTileState.Phase.PAUSED -> {
+                            CircularProgressIndicator(
+                                progress = { (downloadState.progressPercent / 100f).coerceIn(0f, 1f) },
+                                strokeWidth = 2.2.dp,
+                                color = fluent.warning,
+                                trackColor = fluent.border,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        GalleryDownloadTileState.Phase.SAVED -> {
+                            Icon(
+                                painter = painterResource(Res.drawable.ic_check_circle),
+                                contentDescription = "Saved",
+                                tint = fluent.success,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = when (downloadState.phase) {
+                        GalleryDownloadTileState.Phase.IDLE -> "Download"
+                        GalleryDownloadTileState.Phase.QUEUED -> "Queued"
+                        GalleryDownloadTileState.Phase.DOWNLOADING -> "${downloadState.progressPercent}%"
+                        GalleryDownloadTileState.Phase.PAUSED -> "Paused"
+                        GalleryDownloadTileState.Phase.SAVED -> "Saved"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fluent.textPrimary,
+                    maxLines = 1
+                )
+            }
+        }
+
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(onClick = onRelated),
+            shape = RoundedCornerShape(14.dp),
+            color = fluent.surface,
+            border = BorderStroke(1.dp, fluent.border)
+        ) {
+            Column(
+                modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = MetaIcons.AutoAwesomeMosaic,
+                    contentDescription = "Related galleries",
+                    tint = fluent.textPrimary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = if (relatedCount > 0) "Related ($relatedCount)" else "Related",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fluent.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        ActionTile(
+            label = if (commentCount >= 0) "$commentCount" else "Comments",
+            iconRes = Res.drawable.ic_chat_bubble,
+            accent = false,
+            onClick = onComments,
+            modifier = Modifier.weight(1f)
+        )
+        ActionTile(
+            label = "Share",
+            iconRes = Res.drawable.ic_share,
+            accent = false,
+            onClick = onShare,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun ActionTile(
+    label: String,
+    iconRes: DrawableResource,
+    accent: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = if (accent) fluent.accent else fluent.surface,
+        border = BorderStroke(1.dp, if (accent) fluent.accent else fluent.border)
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = label,
+                tint = if (accent) fluent.onAccent else fluent.textPrimary,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (accent) fluent.onAccent else fluent.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GalleryTagsSection(
+    detail: GalleryDetail,
+    onTagClick: (Tag) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val orderedTypes = listOf(
+        TagType.PARODY to "Parodies",
+        TagType.CHARACTER to "Characters",
+        TagType.TAG to "Tags",
+        TagType.ARTIST to "Artists",
+        TagType.GROUP to "Groups",
+        TagType.LANGUAGE to "Languages",
+        TagType.CATEGORY to "Categories"
+    )
+    FluentCard {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            orderedTypes.forEach { (type, heading) ->
+                val list = detail.tags.forType(type)
+                if (list.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = heading,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = fluent.textSecondary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            list.forEach { tag ->
+                                val tone = GalleryTagClassifier.classify(tag)
+                                val bg = when (tone) {
+                                    GalleryTagClassifier.TagVisualTone.FORMAT -> fluent.accentContainer
+                                    GalleryTagClassifier.TagVisualTone.WARNING -> fluent.warning.copy(alpha = 0.16f)
+                                    GalleryTagClassifier.TagVisualTone.AVOIDED -> fluent.danger.copy(alpha = 0.16f)
+                                    GalleryTagClassifier.TagVisualTone.NEUTRAL -> fluent.surfaceElevated
+                                }
+                                val border = when (tone) {
+                                    GalleryTagClassifier.TagVisualTone.FORMAT -> fluent.accent.copy(alpha = 0.45f)
+                                    GalleryTagClassifier.TagVisualTone.WARNING -> fluent.warning.copy(alpha = 0.5f)
+                                    GalleryTagClassifier.TagVisualTone.AVOIDED -> fluent.danger.copy(alpha = 0.55f)
+                                    GalleryTagClassifier.TagVisualTone.NEUTRAL -> fluent.border
+                                }
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onTagClick(tag) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = bg,
+                                    border = BorderStroke(1.dp, border)
+                                ) {
+                                    Text(
+                                        text = if (tag.count > 0) "${tag.name} (${tag.count})" else tag.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = fluent.textPrimary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PagePreviewThumb(
+    galleryId: Int,
+    page: Page,
+    onClick: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    var retryNonce by remember(page.index, page.imageUrl, page.localPath) { mutableIntStateOf(0) }
+    var loadState by remember(page.index, retryNonce) {
+        mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
+    }
+    val rawUrl = remember(page.localPath, page.thumbUrl, page.imageUrl) {
+        page.localPath ?: page.thumbUrl?.takeIf { it.isNotBlank() } ?: page.imageUrl
+    }
+    val ratio = remember(page.width, page.height) {
+        if (page.width > 0 && page.height > 0) {
+            (page.width.toFloat() / page.height.toFloat()).coerceIn(0.45f, 1.8f)
+        } else {
+            100f / 140f
+        }
+    }
+    val thumbRequest = remember(galleryId, page.index, rawUrl, retryNonce) {
+        val base = CoverImageRequestFactory.buildPreviewThumb(galleryId = galleryId, pageIndex = page.index, rawUrl = rawUrl)
+        if (retryNonce > 0 && base != null) {
+            base.newBuilder().memoryCachePolicy(CachePolicy.WRITE_ONLY).build()
+        } else {
+            base
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(ratio)
+            .clip(RoundedCornerShape(10.dp))
+            .background(fluent.sunken)
+            .border(1.dp, fluent.border, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+    ) {
+        val pageNumOneBased = page.index + 1
+        AsyncImage(
+            model = thumbRequest,
+            contentDescription = "Page $pageNumOneBased",
+            contentScale = ContentScale.Fit,
+            onState = { loadState = it },
+            modifier = Modifier.fillMaxSize()
+        )
+        if (loadState is AsyncImagePainter.State.Error) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { retryNonce++ },
+                shape = RoundedCornerShape(10.dp),
+                color = fluent.surfaceElevated.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, fluent.accent)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(Res.drawable.ic_refresh),
+                        contentDescription = "Retry page $pageNumOneBased",
+                        tint = fluent.accent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Retry",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fluent.textPrimary
+                    )
+                }
+            }
+        }
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(5.dp),
+            shape = CircleShape,
+            color = Color(0xB80E1117)
+        ) {
+            Text(
+                text = "$pageNumOneBased",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
