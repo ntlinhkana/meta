@@ -105,6 +105,11 @@ for line in src:
     stripped = line.strip()
     if stripped.startswith(".macosx_version_min") or stripped.startswith(".build_version "):
         continue
+    if "RTTI_$SYSTEM_$$_" in stripped:
+        if stripped.startswith((".quad ", ".quad\t", ".xword ", ".xword\t")):
+            out.append("\t.quad\t0\n")
+            continue
+        raise SystemExit(f"ERROR: Unexpected non-data reference to system RTTI: {line!r}")
     out.append(line)
 pathlib.Path(sys.argv[2]).write_text("".join(out), encoding="utf-8")
 PYEOF
