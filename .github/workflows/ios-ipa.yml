@@ -83,8 +83,11 @@ jobs:
       - name: Step A — Lexical zero-// and KMP invariant audit
         run: python3 scripts/audit_ios_invariants.py
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+      - name: Grant execute permission for gradlew and Pascal build script
+        run: chmod +x gradlew native/pascal/build_ios_native.sh
+
+      - name: Step A2 — Build and verify Free Pascal iOS static libraries (libmeta_pascal.a)
+        run: bash native/pascal/build_ios_native.sh
 
       - name: Step B — Run shared JVM and native iOS Simulator tests
         run: |
@@ -175,6 +178,10 @@ jobs:
                   assert plist.get("NSPhotoLibraryAddUsageDescription"), "Missing NSPhotoLibraryAddUsageDescription"
                   assert plist.get("CFBundleIdentifier") == "com.kana.meta", f"Bad bundle id: {plist.get('CFBundleIdentifier')}"
                   assert plist.get("MinimumOSVersion") == "16.0", f"Bad min OS: {plist.get('MinimumOSVersion')}"
+
+                  bin_bytes = open(bin_path, "rb").read()
+                  assert b"FPC 3.2.2 (aarch64-ios, static C-ABI v1)" in bin_bytes, "Missing linked Free Pascal static core banner in Meta binary!"
+                  print("VERIFIED PASCAL STATIC CORE BANNER IN Payload/Meta.app/Meta")
 
           size_mb = os.path.getsize(ipa_path) / (1024 * 1024)
           sha256 = hashlib.sha256(open(ipa_path, "rb").read()).hexdigest()

@@ -1,0 +1,125 @@
+package com.kana.meta
+
+import com.kana.meta.core.model.Tag
+import com.kana.meta.core.model.TagType
+import com.kana.meta.data.nativebridge.PascalEngine
+import com.kana.meta.data.tags.CompactTagCorpus
+import com.kana.meta.platform.PlatformTime
+import com.kana.meta.platform.toLowerHexString
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+class IosPascalCoreNativeTest {
+
+    @Test
+    fun pascalEngineIsAvailableAndReportsFpcVersion() {
+        assertTrue(PascalEngine.isAvailable, "PascalEngine must be active on iOS ARM64")
+        val info = PascalEngine.engineInfo()
+        assertTrue(info.contains("FPC 3.2.2"), "Unexpected engineInfo: $info")
+    }
+
+    @Test
+    fun pascalSha256MatchesAllNistVectorsAndThroughput() {
+        val emptyHex = assertNotNull(PascalEngine.sha256(ByteArray(0))).toLowerHexString()
+        assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", emptyHex)
+
+        val abcHex = assertNotNull(PascalEngine.sha256("abc".encodeToByteArray())).toLowerHexString()
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", abcHex)
+
+        val twoBlockHex = assertNotNull(
+            PascalEngine.sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".encodeToByteArray())
+        ).toLowerHexString()
+        assertEquals("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", twoBlockHex)
+
+        val millionA = ByteArray(1_000_000) { 'a'.code.toByte() }
+        val millionHex = assertNotNull(PascalEngine.sha256(millionA)).toLowerHexString()
+        assertEquals("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0", millionHex)
+
+        val t0 = PlatformTime.currentTimeMillis()
+        repeat(8) {
+            assertNotNull(PascalEngine.sha256(millionA))
+        }
+        val elapsedMs = (PlatformTime.currentTimeMillis() - t0).coerceAtLeast(1L)
+        val mbPerSec = (8.0 * 1_000_000.0 / (1024.0 * 1024.0)) / (elapsedMs / 1000.0)
+        println("IOS_PASCAL_SHA256_MB_PER_SEC=${mbPerSec.toInt()}")
+    }
+
+    @Test
+    fun pascalFuzzySearchFixesAllThreeBugsAndHandles86kVariedCorpus() {
+        val sample = listOf(
+            Tag(1, "sole female", 206097, TagType.TAG),
+            Tag(2, "sole male", 184731, TagType.TAG),
+            Tag(3, "lalala", 5000, TagType.TAG),
+            Tag(4, "female male", 1000, TagType.TAG),
+            Tag(5, "female", 50000, TagType.TAG),
+            Tag(6, "schoolgirl uniform", 68000, TagType.TAG),
+            Tag(7, "kuro shiro", 900, TagType.ARTIST),
+            Tag(8, "mikoto", 15, TagType.ARTIST),
+            Tag(9, "mikoto", 20, TagType.GROUP),
+            Tag(10, "mikoto", 5000, TagType.CHARACTER),
+            Tag(11, "mikoto", 90000, TagType.TAG),
+            Tag(12, "mikoto alpha", 85000, TagType.TAG)
+        )
+        val corpus = CompactTagCorpus.fromTags(sample)
+        val loaded = PascalEngine.loadTagIndex(corpus.ids, corpus.types, corpus.counts, corpus.nameOffsets, corpus.nameBytes)
+        assertEquals(sample.size, loaded)
+        assertEquals(sample.size, PascalEngine.getTagIndexCount())
+
+        val bug1 = PascalEngine.searchTags("lallala".encodeToByteArray(), -1, 0, 5)
+        assertTrue(bug1.contains(3), "Bug 1 regression failed on iOS Pascal core")
+
+        val bug2 = PascalEngine.searchTags("male".encodeToByteArray(), -1, 0, 10)
+        val idxFemaleMale = bug2.indexOf(4)
+        val idxFemale = bug2.indexOf(5)
+        assertTrue(idxFemaleMale in 0 until idxFemale, "Bug 2 regression failed on iOS Pascal core")
+
+        val bug3 = PascalEngine.searchTags("schoolgg".encodeToByteArray(), -1, 0, 5)
+        assertTrue(bug3.contains(6), "Bug 3 regression failed on iOS Pascal core")
+
+        val multi = PascalEngine.searchTags("shiro kuro".encodeToByteArray(), -1, 0, 5)
+        assertTrue(multi.isNotEmpty() && multi[0] == 7, "Multi-token search failed on iOS Pascal core")
+
+        val cross = PascalEngine.searchTags("mikoto".encodeToByteArray(), -1, 0, 4).toSet()
+        assertTrue(cross.containsAll(setOf(8, 9, 10, 11)), "Cross-type collision diversity failed: $cross")
+
+        val wordsA = arrayOf(
+            "sakura", "hikari", "yume", "kuro", "shiro", "akane", "haruka", "mitsuki",
+            "ren", "sora", "kaede", "minato", "tsubasa", "aoi", "kanade", "rin"
+        )
+        val wordsB = arrayOf(
+            "atelier", "studio", "project", "works", "circle", "maid", "uniform", "ribbon",
+            "witch", "knight", "shrine", "summer", "winter", "dream", "story", "fantasy"
+        )
+        val benchTags = ArrayList<Tag>(86_411)
+        for (t in sample) benchTags.add(t)
+        for (i in sample.size until 86_411) {
+            val type = TagType.fromId((i % 7) + 1)
+            val name = "${wordsA[i and 15]} ${wordsB[(i ushr 4) and 15]} $i"
+            benchTags.add(Tag(1000 + i, name, (i * 37) % 150_000, type))
+        }
+        val benchCorpus = CompactTagCorpus.fromTags(benchTags)
+        val benchLoaded = PascalEngine.loadTagIndex(
+            benchCorpus.ids,
+            benchCorpus.types,
+            benchCorpus.counts,
+            benchCorpus.nameOffsets,
+            benchCorpus.nameBytes
+        )
+        assertEquals(86_411, benchLoaded)
+
+        val queries = arrayOf("sole female", "schoolgg", "hikari witch", "witch hikari", "mikoto", "lallala")
+        val t0 = PlatformTime.currentTimeMillis()
+        for (round in 0 until 18) {
+            val hits = PascalEngine.searchTags(queries[round % queries.size].encodeToByteArray(), -1, 0, 36)
+            assertTrue(hits.isNotEmpty())
+        }
+        val avgMs = (PlatformTime.currentTimeMillis() - t0).toDouble() / 18.0
+        println("IOS_PASCAL_86K_AVG_MS=$avgMs")
+        assertTrue(avgMs < 25.0, "86k iOS Pascal fuzzy latency too high: ${avgMs}ms")
+
+        PascalEngine.clearTagIndex()
+        assertEquals(0, PascalEngine.getTagIndexCount())
+    }
+}

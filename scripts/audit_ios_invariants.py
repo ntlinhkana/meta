@@ -14,7 +14,7 @@ import os
 import re
 import sys
 
-CODE_EXTS = (".kt", ".kts", ".swift", ".pas", ".lpr")
+CODE_EXTS = (".kt", ".kts", ".swift", ".pas", ".lpr", ".h")
 FORBIDDEN_COMMON_IMPORT = re.compile(
     r"^\s*import\s+(?:java|javax|android|org\.json|okhttp3|org\.jsoup|com\.airbnb|com\.franmontiel)\."
 )

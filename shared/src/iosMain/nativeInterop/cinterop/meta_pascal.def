@@ -1,0 +1,4 @@
+package = com.kana.meta.platform.pascal
+headers = meta_pascal.h
+headerFilter = meta_pascal.h
+staticLibraries = libmeta_pascal.a

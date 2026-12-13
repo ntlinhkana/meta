@@ -187,8 +187,9 @@ internal class FallbackPreparedCorpus(
     val types: ByteArray,
     val counts: IntArray,
     val nameOffsets: IntArray,
+    val nameLens: IntArray,
     val lowerNameBytes: ByteArray,
-    val nameMasks: IntArray,
+    val nameMasks: LongArray,
     val typeBucketStarts: IntArray,
     val typeBucketEnds: IntArray
 ) {
@@ -199,6 +200,26 @@ internal object TagFuzzyScorer {
     private const val MAX_RESULTS = 512
     private const val MAX_QUERY_LEN = 128
     private const val NUM_TYPE_BUCKETS = 8
+    private const val MAX_QUERY_TOKENS = 3
+    private const val STRONG_COLLISION_SCORE = 8100
+
+    private val ASCII_LOWER_LUT = ByteArray(256) { i ->
+        if (i in 65..90) (i + 32).toByte() else i.toByte()
+    }
+
+    private val WORD_SEP_LUT = BooleanArray(256) { i ->
+        i == 32 || i == 45 || i == 95 || i == 47 || i == 40 || i == 46
+    }
+
+    private val CHAR_MASK64_LUT = LongArray(256) { v ->
+        when {
+            v in 65..90 -> 1L shl (v - 65)
+            v in 97..122 -> 1L shl (v - 97)
+            v in 48..57 -> 1L shl (26 + (v - 48))
+            v <= 32 || WORD_SEP_LUT[v] -> 0L
+            else -> 1L shl (36 + (v % 28))
+        }
+    }
 
     fun prepare(corpus: CompactTagCorpus): FallbackPreparedCorpus {
         val n = corpus.size
@@ -208,8 +229,9 @@ internal object TagFuzzyScorer {
                 types = ByteArray(0),
                 counts = IntArray(0),
                 nameOffsets = IntArray(1),
+                nameLens = IntArray(0),
                 lowerNameBytes = ByteArray(0),
-                nameMasks = IntArray(0),
+                nameMasks = LongArray(0),
                 typeBucketStarts = IntArray(NUM_TYPE_BUCKETS),
                 typeBucketEnds = IntArray(NUM_TYPE_BUCKETS)
             )
@@ -217,7 +239,7 @@ internal object TagFuzzyScorer {
 
         val order = IntArray(n) { it }
         val sortedIndices = order.sortedWith(
-            compareBy<Int> { (corpus.types[it].toInt() and 0xFF).coerceIn(0, NUM_TYPE_BUCKETS - 1) }
+            compareBy<Int> { clampBucket(corpus.types[it]) }
                 .thenByDescending { corpus.counts[it] }
                 .thenBy { corpus.ids[it] }
         )
@@ -226,15 +248,16 @@ internal object TagFuzzyScorer {
         val types = ByteArray(n)
         val counts = IntArray(n)
         val offsets = IntArray(n + 1)
+        val lens = IntArray(n)
         val lower = ByteArray(corpus.nameBytes.size)
-        val masks = IntArray(n)
+        val masks = LongArray(n)
         val bucketStarts = IntArray(NUM_TYPE_BUCKETS) { -1 }
         val bucketEnds = IntArray(NUM_TYPE_BUCKETS) { 0 }
 
         var cursor = 0
         for (dst in 0 until n) {
             val src = sortedIndices[dst]
-            val tVal = (corpus.types[src].toInt() and 0xFF).coerceIn(0, NUM_TYPE_BUCKETS - 1)
+            val tVal = clampBucket(corpus.types[src])
             if (bucketStarts[tVal] < 0) bucketStarts[tVal] = dst
             bucketEnds[tVal] = dst + 1
 
@@ -247,12 +270,13 @@ internal object TagFuzzyScorer {
             val srcEnd = corpus.nameOffsets[src + 1]
             val len = (srcEnd - srcStart).coerceAtLeast(0)
             if (srcStart >= 0 && srcEnd <= corpus.nameBytes.size && cursor + len <= lower.size) {
-                var mask = 0
+                var mask = 0L
                 for (k in 0 until len) {
-                    val lb = asciiLower(corpus.nameBytes[srcStart + k])
+                    val lb = ASCII_LOWER_LUT[corpus.nameBytes[srcStart + k].toInt() and 0xFF]
                     lower[cursor + k] = lb
-                    mask = mask or charMaskBit(lb)
+                    mask = mask or CHAR_MASK64_LUT[lb.toInt() and 0xFF]
                 }
+                lens[dst] = len
                 masks[dst] = mask
                 cursor += len
             }
@@ -270,6 +294,7 @@ internal object TagFuzzyScorer {
             types = types,
             counts = counts,
             nameOffsets = offsets,
+            nameLens = lens,
             lowerNameBytes = lower.copyOf(cursor),
             nameMasks = masks,
             typeBucketStarts = bucketStarts,
@@ -302,34 +327,49 @@ internal object TagFuzzyScorer {
         val cleanLen = minOf(trimEnd - trimStart + 1, MAX_QUERY_LEN)
         val qBuf = ByteArray(cleanLen)
         for (i in 0 until cleanLen) {
-            qBuf[i] = asciiLower(queryUtf8[trimStart + i])
+            qBuf[i] = ASCII_LOWER_LUT[queryUtf8[trimStart + i].toInt() and 0xFF]
         }
         val maxResults = minOf(limit, MAX_RESULTS)
-        val qMask = computeBitmask(qBuf, 0, cleanLen)
+        val qMask = computeBitmask64(qBuf, cleanLen)
         val allowTypo = cleanLen >= 4
-        val tokens = splitTokens(qBuf, cleanLen)
+        val tokOff = IntArray(MAX_QUERY_TOKENS)
+        val tokLen = IntArray(MAX_QUERY_TOKENS)
+        val tokenCount = splitTokens(qBuf, cleanLen, tokOff, tokLen)
 
-        val heapScores = IntArray(maxResults)
-        val heapCounts = IntArray(maxResults)
+        val heapKeys = LongArray(maxResults)
         val heapIds = IntArray(maxResults)
         val heapTypes = ByteArray(maxResults)
         var heapSize = 0
+        var minHeapScore = 0
+        val useCrossTypeDiversity = typeFilter < 0 && maxResults >= 2
+        val bestCrossPresent = BooleanArray(NUM_TYPE_BUCKETS)
+        val bestCrossKeys = LongArray(NUM_TYPE_BUCKETS)
+        val bestCrossIds = IntArray(NUM_TYPE_BUCKETS)
 
+        if (typeFilter >= NUM_TYPE_BUCKETS) return IntArray(0)
         val startBucket = if (typeFilter in 0 until NUM_TYPE_BUCKETS) typeFilter else 0
         val endBucket = if (typeFilter in 0 until NUM_TYPE_BUCKETS) typeFilter + 1 else NUM_TYPE_BUCKETS
+
+        val ids = corpus.ids
+        val types = corpus.types
+        val counts = corpus.counts
+        val offsets = corpus.nameOffsets
+        val lens = corpus.nameLens
+        val nameBytes = corpus.lowerNameBytes
+        val masks = corpus.nameMasks
 
         for (b in startBucket until endBucket) {
             val rangeStart = corpus.typeBucketStarts[b]
             val rangeEnd = corpus.typeBucketEnds[b]
             for (i in rangeStart until rangeEnd) {
-                val tagCount = corpus.counts[i]
+                val tagCount = counts[i]
                 if (minCount > 0 && tagCount < minCount) {
                     break
                 }
-                val missMask = qMask and corpus.nameMasks[i].inv()
+                val missMask = qMask and masks[i].inv()
                 val allBitsPresent: Boolean
-                if (missMask != 0) {
-                    if (!allowTypo || (missMask and (missMask - 1)) != 0) {
+                if (missMask != 0L) {
+                    if (!allowTypo || minHeapScore > 4200 || (missMask and (missMask - 1L)) != 0L) {
                         continue
                     }
                     allBitsPresent = false
@@ -337,40 +377,113 @@ internal object TagFuzzyScorer {
                     allBitsPresent = true
                 }
 
-                val start = corpus.nameOffsets[i]
-                val end = corpus.nameOffsets[i + 1]
-                val nameLen = end - start
-                if (nameLen <= 0 || start < 0 || end > corpus.lowerNameBytes.size) {
-                    continue
+                val nameLen = lens[i]
+                if (nameLen <= 0) continue
+                val start = offsets[i]
+
+                val score = if (allBitsPresent) {
+                    if (nameLen == cleanLen && bytesEqual(nameBytes, start, qBuf, 0, cleanLen)) {
+                        10000
+                    } else if (nameLen > cleanLen && bytesEqual(nameBytes, start, qBuf, 0, cleanLen)) {
+                        8500 - minOf(nameLen - cleanLen, 400)
+                    } else if (minHeapScore <= 7000) {
+                        scoreCandidateSlow(
+                            name = nameBytes,
+                            nameOff = start,
+                            nameLen = nameLen,
+                            q = qBuf,
+                            qLen = cleanLen,
+                            allBitsPresent = true,
+                            minScoreFloor = minHeapScore,
+                            tokenCount = tokenCount,
+                            tokOff = tokOff,
+                            tokLen = tokLen
+                        )
+                    } else {
+                        0
+                    }
+                } else {
+                    scoreCandidateSlow(
+                        name = nameBytes,
+                        nameOff = start,
+                        nameLen = nameLen,
+                        q = qBuf,
+                        qLen = cleanLen,
+                        allBitsPresent = false,
+                        minScoreFloor = minHeapScore,
+                        tokenCount = tokenCount,
+                        tokOff = tokOff,
+                        tokLen = tokLen
+                    )
                 }
-                val score = scoreCandidate(
-                    name = corpus.lowerNameBytes,
-                    nameOff = start,
-                    nameLen = nameLen,
-                    q = qBuf,
-                    qLen = cleanLen,
-                    tokens = tokens,
-                    allBitsPresent = allBitsPresent
-                )
-                if (score <= 0) {
-                    continue
+                if (score <= 0) continue
+
+                val tagId = ids[i]
+                val tagType = types[i]
+                val candKey = packHeapKey(score, tagCount)
+
+                if (useCrossTypeDiversity && score >= STRONG_COLLISION_SCORE) {
+                    if (!bestCrossPresent[b] || keyIsBetter(candKey, tagId, bestCrossKeys[b], bestCrossIds[b])) {
+                        bestCrossPresent[b] = true
+                        bestCrossKeys[b] = candKey
+                        bestCrossIds[b] = tagId
+                    }
                 }
-                val tagId = corpus.ids[i]
-                val tagType = corpus.types[i]
+
                 if (heapSize < maxResults) {
-                    heapScores[heapSize] = score
-                    heapCounts[heapSize] = tagCount
+                    heapKeys[heapSize] = candKey
                     heapIds[heapSize] = tagId
                     heapTypes[heapSize] = tagType
-                    siftUp(heapScores, heapCounts, heapIds, heapTypes, heapSize)
+                    siftUp(heapKeys, heapIds, heapTypes, heapSize)
                     heapSize++
-                } else if (isBetter(score, tagCount, tagId, heapScores[0], heapCounts[0], heapIds[0])) {
-                    heapScores[0] = score
-                    heapCounts[0] = tagCount
+                    if (heapSize == maxResults) {
+                        minHeapScore = (heapKeys[0] ushr 32).toInt()
+                    }
+                } else if (keyIsBetter(candKey, tagId, heapKeys[0], heapIds[0])) {
+                    heapKeys[0] = candKey
                     heapIds[0] = tagId
                     heapTypes[0] = tagType
-                    siftDown(heapScores, heapCounts, heapIds, heapTypes, heapSize, 0)
+                    siftDown(heapKeys, heapIds, heapTypes, heapSize, 0)
+                    minHeapScore = (heapKeys[0] ushr 32).toInt()
                 }
+            }
+        }
+
+        if (useCrossTypeDiversity && heapSize == maxResults) {
+            val typeCounts = IntArray(NUM_TYPE_BUCKETS)
+            for (j in 0 until heapSize) {
+                typeCounts[clampBucket(heapTypes[j])]++
+            }
+            for (b in 0 until NUM_TYPE_BUCKETS) {
+                if (!bestCrossPresent[b]) continue
+                var alreadyInHeap = false
+                for (j in 0 until heapSize) {
+                    if (heapIds[j] == bestCrossIds[b]) {
+                        alreadyInHeap = true
+                        break
+                    }
+                }
+                if (alreadyInHeap) continue
+
+                var replaceIdx = -1
+                for (j in 0 until heapSize) {
+                    val existingBucket = clampBucket(heapTypes[j])
+                    if (typeCounts[existingBucket] > 1) {
+                        if (replaceIdx < 0 || keyIsBetter(heapKeys[replaceIdx], heapIds[replaceIdx], heapKeys[j], heapIds[j])) {
+                            replaceIdx = j
+                        }
+                    }
+                }
+                if (replaceIdx >= 0) {
+                    typeCounts[clampBucket(heapTypes[replaceIdx])]--
+                    typeCounts[b]++
+                    heapKeys[replaceIdx] = bestCrossKeys[b]
+                    heapIds[replaceIdx] = bestCrossIds[b]
+                    heapTypes[replaceIdx] = b.toByte()
+                }
+            }
+            for (j in (heapSize / 2) - 1 downTo 0) {
+                siftDown(heapKeys, heapIds, heapTypes, heapSize, j)
             }
         }
 
@@ -380,55 +493,46 @@ internal object TagFuzzyScorer {
             outIds[pos] = heapIds[0]
             remaining--
             if (remaining > 0) {
-                heapScores[0] = heapScores[remaining]
-                heapCounts[0] = heapCounts[remaining]
+                heapKeys[0] = heapKeys[remaining]
                 heapIds[0] = heapIds[remaining]
                 heapTypes[0] = heapTypes[remaining]
-                siftDown(heapScores, heapCounts, heapIds, heapTypes, remaining, 0)
+                siftDown(heapKeys, heapIds, heapTypes, remaining, 0)
             }
         }
         return outIds
     }
 
-    private fun splitTokens(q: ByteArray, qLen: Int): List<Pair<Int, Int>> {
-        val result = ArrayList<Pair<Int, Int>>(4)
+    private fun clampBucket(rawType: Byte): Int {
+        val v = rawType.toInt() and 0xFF
+        return if (v < NUM_TYPE_BUCKETS) v else NUM_TYPE_BUCKETS - 1
+    }
+
+    private fun splitTokens(q: ByteArray, qLen: Int, tokOff: IntArray, tokLen: IntArray): Int {
+        var count = 0
         var start = 0
         var i = 0
         while (i <= qLen) {
-            if (i == qLen || isWordSep(q[i])) {
+            if (i == qLen || WORD_SEP_LUT[q[i].toInt() and 0xFF]) {
                 if (i > start) {
-                    result.add(start to (i - start))
+                    if (count < MAX_QUERY_TOKENS) {
+                        tokOff[count] = start
+                        tokLen[count] = i - start
+                        count++
+                    } else {
+                        return 0
+                    }
                 }
                 start = i + 1
             }
             i++
         }
-        return result
+        return count
     }
 
-    private fun asciiLower(b: Byte): Byte {
-        val v = b.toInt() and 0xFF
-        return if (v in 65..90) (v + 32).toByte() else b
-    }
-
-    private fun charMaskBit(b: Byte): Int {
-        val v = b.toInt() and 0xFF
-        return when (v) {
-            in 97..122 -> 1 shl (v - 97)
-            in 48..57 -> 1 shl 26
-            else -> 0
-        }
-    }
-
-    private fun isWordSep(b: Byte): Boolean {
-        val v = b.toInt() and 0xFF
-        return v == 32 || v == 45 || v == 95 || v == 47 || v == 40 || v == 46
-    }
-
-    private fun computeBitmask(buf: ByteArray, offset: Int, len: Int): Int {
-        var mask = 0
+    private fun computeBitmask64(buf: ByteArray, len: Int): Long {
+        var mask = 0L
         for (i in 0 until len) {
-            mask = mask or charMaskBit(buf[offset + i])
+            mask = mask or CHAR_MASK64_LUT[buf[i].toInt() and 0xFF]
         }
         return mask
     }
@@ -451,12 +555,18 @@ internal object TagFuzzyScorer {
         if (qLen <= 0 || qLen > nameLen) return -1
         val first = q[qOff]
         val maxStart = nameLen - qLen
+        var firstMidWord = -1
         for (i in 0..maxStart) {
             if (name[nameOff + i] == first && bytesEqual(name, nameOff + i, q, qOff, qLen)) {
-                return i
+                if (i == 0 || WORD_SEP_LUT[name[nameOff + i - 1].toInt() and 0xFF]) {
+                    return i
+                }
+                if (firstMidWord < 0) {
+                    firstMidWord = i
+                }
             }
         }
-        return -1
+        return firstMidWord
     }
 
     private fun isWithinOneEdit(a: ByteArray, aOff: Int, aLen: Int, b: ByteArray, bOff: Int, bLen: Int): Boolean {
@@ -472,7 +582,7 @@ internal object TagFuzzyScorer {
             } else {
                 edits++
                 if (edits > 1) return false
-                if (i + 1 < aLen && j + 1 < bLen && a[aOff + i + 1] == b[bOff + j] && a[aOff + i] == b[bOff + j + 1]) {
+                if (aLen == bLen && i + 1 < aLen && a[aOff + i + 1] == b[bOff + j] && a[aOff + i] == b[bOff + j + 1]) {
                     i += 2
                     j += 2
                 } else if (aLen > bLen) {
@@ -494,21 +604,24 @@ internal object TagFuzzyScorer {
         nameOff: Int,
         nameLen: Int,
         q: ByteArray,
-        tokens: List<Pair<Int, Int>>
+        qLen: Int,
+        tokenCount: Int,
+        tokOff: IntArray,
+        tokLen: IntArray
     ): Int {
-        if (tokens.size < 2) return 0
+        if (tokenCount < 2) return 0
         var wordBoundaryHits = 0
         var totalPos = 0
-        for ((tOff, tLen) in tokens) {
-            val pos = findSubstringPos(name, nameOff, nameLen, q, tOff, tLen)
+        for (t in 0 until tokenCount) {
+            val pos = findSubstringPos(name, nameOff, nameLen, q, tokOff[t], tokLen[t])
             if (pos < 0) return 0
             totalPos += pos
-            if (pos == 0 || isWordSep(name[nameOff + pos - 1])) {
+            if (pos == 0 || WORD_SEP_LUT[name[nameOff + pos - 1].toInt() and 0xFF]) {
                 wordBoundaryHits++
             }
         }
-        val base = if (wordBoundaryHits == tokens.size) 6400 else 5100
-        val penalty = minOf(totalPos * 4 + abs(nameLen - q.size) * 2, 400)
+        val base = if (wordBoundaryHits == tokenCount) 6400 else 5100
+        val penalty = minOf(totalPos * 4 + abs(nameLen - qLen) * 2, 400)
         return (base - penalty).coerceAtLeast(4500)
     }
 
@@ -529,7 +642,7 @@ internal object TagFuzzyScorer {
                 } else {
                     gaps += ni - prevPos - 1
                 }
-                if (ni == 0 || isWordSep(name[nameOff + ni - 1])) {
+                if (ni == 0 || WORD_SEP_LUT[name[nameOff + ni - 1].toInt() and 0xFF]) {
                     wordStarts++
                 }
                 prevPos = ni
@@ -559,10 +672,15 @@ internal object TagFuzzyScorer {
                 return 3650
             }
         }
+        if (qLen >= 5 && nameLen >= qLen - 1) {
+            if (isWithinOneEdit(name, nameOff, qLen - 1, q, 0, qLen)) {
+                return 3620
+            }
+        }
         var wordStart = 0
         var i = 0
         while (i <= nameLen) {
-            if (i == nameLen || isWordSep(name[nameOff + i])) {
+            if (i == nameLen || WORD_SEP_LUT[name[nameOff + i].toInt() and 0xFF]) {
                 val wordLen = i - wordStart
                 if (wordLen >= 3 && abs(wordLen - qLen) <= 1) {
                     if (isWithinOneEdit(name, nameOff + wordStart, wordLen, q, 0, qLen)) {
@@ -576,65 +694,63 @@ internal object TagFuzzyScorer {
         return 0
     }
 
-    private fun scoreCandidate(
+    private fun scoreCandidateSlow(
         name: ByteArray,
         nameOff: Int,
         nameLen: Int,
         q: ByteArray,
         qLen: Int,
-        tokens: List<Pair<Int, Int>>,
-        allBitsPresent: Boolean
+        allBitsPresent: Boolean,
+        minScoreFloor: Int,
+        tokenCount: Int,
+        tokOff: IntArray,
+        tokLen: IntArray
     ): Int {
-        if (nameLen <= 0 || qLen <= 0) return 0
         if (allBitsPresent) {
-            if (nameLen == qLen && bytesEqual(name, nameOff, q, 0, qLen)) {
-                return 10000
+            if (minScoreFloor <= 7000) {
+                val subPos = findSubstringPos(name, nameOff, nameLen, q, 0, qLen)
+                if (subPos > 0) {
+                    val penalty = minOf(subPos * 10 + (nameLen - qLen), 500)
+                    return if (WORD_SEP_LUT[name[nameOff + subPos - 1].toInt() and 0xFF]) {
+                        7000 - penalty
+                    } else {
+                        5500 - penalty
+                    }
+                }
             }
-            if (nameLen > qLen && bytesEqual(name, nameOff, q, 0, qLen)) {
-                val penalty = minOf(nameLen - qLen, 400)
-                return 8500 - penalty
+            if (tokenCount >= 2 && minScoreFloor <= 6400) {
+                val multiScore = matchMultiTokenScore(name, nameOff, nameLen, q, qLen, tokenCount, tokOff, tokLen)
+                if (multiScore > 0) return multiScore
             }
-            val subPos = findSubstringPos(name, nameOff, nameLen, q, 0, qLen)
-            if (subPos > 0) {
-                val penalty = minOf(subPos * 10 + (nameLen - qLen), 500)
-                return if (isWordSep(name[nameOff + subPos - 1])) 7000 - penalty else 5500 - penalty
+            if (minScoreFloor > 4950) return 0
+            val typoScore = if (minScoreFloor <= 4200) {
+                matchOneEditWordOrPrefix(name, nameOff, nameLen, q, qLen)
+            } else {
+                0
             }
-            val multiTokenScore = matchMultiTokenScore(name, nameOff, nameLen, q, tokens)
-            if (multiTokenScore > 0) {
-                return multiTokenScore
-            }
-            val typoScore = matchOneEditWordOrPrefix(name, nameOff, nameLen, q, qLen)
             val subseqScore = matchSubsequenceScore(name, nameOff, nameLen, q, qLen)
             return maxOf(typoScore, subseqScore)
         }
+        if (minScoreFloor > 4200) return 0
         return matchOneEditWordOrPrefix(name, nameOff, nameLen, q, qLen)
     }
 
-    private fun isBetter(
-        scoreA: Int,
-        countA: Int,
-        idA: Int,
-        scoreB: Int,
-        countB: Int,
-        idB: Int
-    ): Boolean {
-        if (scoreA != scoreB) return scoreA > scoreB
-        if (countA != countB) return countA > countB
+    private fun packHeapKey(score: Int, count: Int): Long {
+        val safeCount = count.coerceAtLeast(0).toLong() and 0xFFFFFFFFL
+        return (score.toLong() shl 32) or safeCount
+    }
+
+    private fun keyIsBetter(keyA: Long, idA: Int, keyB: Long, idB: Int): Boolean {
+        if (keyA != keyB) return keyA > keyB
         return idA < idB
     }
 
-    private fun siftUp(
-        scores: IntArray,
-        counts: IntArray,
-        ids: IntArray,
-        types: ByteArray,
-        startIdx: Int
-    ) {
+    private fun siftUp(keys: LongArray, ids: IntArray, types: ByteArray, startIdx: Int) {
         var idx = startIdx
         while (idx > 0) {
             val parent = (idx - 1) ushr 1
-            if (isBetter(scores[parent], counts[parent], ids[parent], scores[idx], counts[idx], ids[idx])) {
-                swap(scores, counts, ids, types, parent, idx)
+            if (keyIsBetter(keys[parent], ids[parent], keys[idx], ids[idx])) {
+                swap(keys, ids, types, parent, idx)
                 idx = parent
             } else {
                 break
@@ -642,25 +758,18 @@ internal object TagFuzzyScorer {
         }
     }
 
-    private fun siftDown(
-        scores: IntArray,
-        counts: IntArray,
-        ids: IntArray,
-        types: ByteArray,
-        size: Int,
-        startIdx: Int
-    ) {
+    private fun siftDown(keys: LongArray, ids: IntArray, types: ByteArray, size: Int, startIdx: Int) {
         var idx = startIdx
         while (true) {
             val left = (idx shl 1) + 1
             if (left >= size) break
             val right = left + 1
             var worst = left
-            if (right < size && isBetter(scores[left], counts[left], ids[left], scores[right], counts[right], ids[right])) {
+            if (right < size && keyIsBetter(keys[left], ids[left], keys[right], ids[right])) {
                 worst = right
             }
-            if (isBetter(scores[idx], counts[idx], ids[idx], scores[worst], counts[worst], ids[worst])) {
-                swap(scores, counts, ids, types, idx, worst)
+            if (keyIsBetter(keys[idx], ids[idx], keys[worst], ids[worst])) {
+                swap(keys, ids, types, idx, worst)
                 idx = worst
             } else {
                 break
@@ -668,25 +777,9 @@ internal object TagFuzzyScorer {
         }
     }
 
-    private fun swap(
-        scores: IntArray,
-        counts: IntArray,
-        ids: IntArray,
-        types: ByteArray,
-        i: Int,
-        j: Int
-    ) {
-        val ts = scores[i]
-        scores[i] = scores[j]
-        scores[j] = ts
-        val tc = counts[i]
-        counts[i] = counts[j]
-        counts[j] = tc
-        val ti = ids[i]
-        ids[i] = ids[j]
-        ids[j] = ti
-        val tt = types[i]
-        types[i] = types[j]
-        types[j] = tt
+    private fun swap(keys: LongArray, ids: IntArray, types: ByteArray, i: Int, j: Int) {
+        val tk = keys[i]; keys[i] = keys[j]; keys[j] = tk
+        val ti = ids[i]; ids[i] = ids[j]; ids[j] = ti
+        val tt = types[i]; types[i] = types[j]; types[j] = tt
     }
 }

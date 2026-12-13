@@ -31,6 +31,31 @@ inline fun <T> PlatformLock.withLock(block: () -> T): T {
     }
 }
 
+expect class PlatformReadWriteLock() {
+    fun readLock()
+    fun readUnlock()
+    fun writeLock()
+    fun writeUnlock()
+}
+
+inline fun <T> PlatformReadWriteLock.withReadLock(block: () -> T): T {
+    readLock()
+    return try {
+        block()
+    } finally {
+        readUnlock()
+    }
+}
+
+inline fun <T> PlatformReadWriteLock.withWriteLock(block: () -> T): T {
+    writeLock()
+    return try {
+        block()
+    } finally {
+        writeUnlock()
+    }
+}
+
 expect object PlatformLog {
     fun d(tag: String, message: String)
     fun i(tag: String, message: String)

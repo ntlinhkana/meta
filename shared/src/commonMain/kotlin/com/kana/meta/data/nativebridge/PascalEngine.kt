@@ -9,7 +9,7 @@ expect object PascalEngine {
         prefixUtf8: ByteArray,
         difficulty: Int,
         startNonce: Long,
-        iterations: Long
+        maxIterations: Int
     ): Long
     fun loadTagIndex(
         ids: IntArray,
@@ -18,6 +18,7 @@ expect object PascalEngine {
         nameOffsets: IntArray,
         nameBytes: ByteArray
     ): Int
+    fun getTagIndexCount(): Int
     fun searchTags(
         queryUtf8: ByteArray,
         typeFilter: Int,

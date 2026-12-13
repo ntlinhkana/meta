@@ -19,19 +19,28 @@ kotlin {
     }
 
     listOf(
-        iosArm64(),
-        iosSimulatorArm64()
-    ).forEach { iosTarget ->
+        iosArm64() to rootProject.file("native/pascal/build/ios-arm64"),
+        iosSimulatorArm64() to rootProject.file("native/pascal/build/ios-sim-arm64")
+    ).forEach { (iosTarget, pascalLibDir) ->
         iosTarget.compilations.getByName("main") {
             cinterops.create("sqlite3") {
                 definitionFile.set(project.file("src/iosMain/nativeInterop/cinterop/sqlite3.def"))
                 packageName("com.kana.meta.platform.sqlite3")
             }
+            cinterops.create("meta_pascal") {
+                definitionFile.set(project.file("src/iosMain/nativeInterop/cinterop/meta_pascal.def"))
+                packageName("com.kana.meta.platform.pascal")
+                includeDirs(rootProject.file("native/pascal/include"))
+                extraOpts("-libraryPath", pascalLibDir.absolutePath)
+            }
+        }
+        iosTarget.binaries.all {
+            linkerOpts("-L${pascalLibDir.absolutePath}", "-lmeta_pascal")
         }
         iosTarget.binaries.framework {
             baseName = "ComposeApp"
             isStatic = true
-            linkerOpts("-lsqlite3", "-lz")
+            linkerOpts("-lsqlite3", "-lz", "-L${pascalLibDir.absolutePath}", "-lmeta_pascal")
         }
     }
 

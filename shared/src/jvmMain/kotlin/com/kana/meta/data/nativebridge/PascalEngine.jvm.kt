@@ -12,7 +12,7 @@ actual object PascalEngine {
         prefixUtf8: ByteArray,
         difficulty: Int,
         startNonce: Long,
-        iterations: Long
+        maxIterations: Int
     ): Long = -1L
 
     actual fun loadTagIndex(
@@ -22,6 +22,8 @@ actual object PascalEngine {
         nameOffsets: IntArray,
         nameBytes: ByteArray
     ): Int = 0
+
+    actual fun getTagIndexCount(): Int = 0
 
     actual fun searchTags(
         queryUtf8: ByteArray,

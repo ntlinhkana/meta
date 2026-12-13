@@ -31,6 +31,10 @@ targets:
           - "$(inherited)"
           - "-lsqlite3"
           - "-lz"
+          - "-lmeta_pascal"
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/../native/pascal/build/ios-arm64"
         FRAMEWORK_SEARCH_PATHS:
           - "$(inherited)"
           - "$(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)"

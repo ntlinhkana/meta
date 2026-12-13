@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC_DIR="${SCRIPT_DIR}/src"
+BUILD_DIR="${SCRIPT_DIR}/build"
+IOS_ARM64_DIR="${BUILD_DIR}/ios-arm64"
+IOS_SIM_DIR="${BUILD_DIR}/ios-sim-arm64"
+OBJ_ARM64_DIR="${BUILD_DIR}/obj-ios-arm64"
+OBJ_SIM_DIR="${BUILD_DIR}/obj-ios-sim-arm64"
+
+resolve_ppca64() {
+  for cand in \
+    "${FPC_PPCA64:-}" \
+    "$(command -v ppca64 2>/dev/null || true)" \
+    "/opt/homebrew/lib/fpc/3.2.2/ppca64" \
+    "/usr/local/lib/fpc/3.2.2/ppca64"
+  do
+    if [[ -n "${cand}" && -x "${cand}" ]]; then
+      echo "${cand}"
+      return 0
+    fi
+  done
+  if command -v fpc >/dev/null 2>&1; then
+    local fpc_bin
+    fpc_bin="$(fpc -PB 2>/dev/null || true)"
+    if [[ -n "${fpc_bin}" && -x "${fpc_bin}" ]]; then
+      echo "${fpc_bin}"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+resolve_rtl_dir() {
+  local ppca64_bin="$1"
+  local fpc_root
+  fpc_root="$(cd "$(dirname "${ppca64_bin}")/.." && pwd)"
+  for cand in \
+    "${fpc_root}/units/aarch64-darwin/rtl" \
+    "/opt/homebrew/lib/fpc/3.2.2/units/aarch64-darwin/rtl" \
+    "/usr/local/lib/fpc/3.2.2/units/aarch64-darwin/rtl"
+  do
+    if [[ -f "${cand}/system.ppu" ]]; then
+      echo "${cand}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+PPCA64="$(resolve_ppca64 || true)"
+if [[ -z "${PPCA64}" ]]; then
+  echo "Installing Free Pascal (fpc) via Homebrew..."
+  brew install fpc
+  PPCA64="$(resolve_ppca64)"
+fi
+
+RTL_DIR="$(resolve_rtl_dir "${PPCA64}")"
+echo "Using FPC compiler: ${PPCA64}"
+echo "Using Darwin AArch64 RTL units: ${RTL_DIR}"
+"${PPCA64}" -iV
+
+build_target_archive() {
+  local label="$1"
+  local sdk="$2"
+  local clang_target="$3"
+  local expected_platform="$4"
+  local extra_define="$5"
+  local obj_dir="$6"
+  local out_dir="$7"
+
+  echo "=== Building ${label} (${clang_target}) ==="
+  rm -rf "${obj_dir}" "${out_dir}"
+  mkdir -p "${obj_dir}" "${out_dir}"
+
+  local define_args=()
+  if [[ -n "${extra_define}" ]]; then
+    define_args+=("-d${extra_define}")
+  fi
+
+  "${PPCA64}" -n -Tdarwin -Paarch64 -O3 -Cg -a -s \
+    "${define_args[@]}" \
+    -Fu"${RTL_DIR}" \
+    -Fu"${SRC_DIR}" \
+    -FU"${obj_dir}" \
+    "${SRC_DIR}/meta_pascal_capi.pas"
+
+  local units=(meta_sha256 meta_pow meta_fuzzy_tags meta_pascal_capi)
+  local objs=()
+  for u in "${units[@]}"; do
+    local asm_file="${obj_dir}/${u}.s"
+    local clean_asm="${obj_dir}/${u}.ios.s"
+    local obj_file="${obj_dir}/${u}.o"
+    test -f "${asm_file}"
+
+    python3 - "${asm_file}" "${clean_asm}" <<'PYEOF'
+import sys, pathlib
+src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace").splitlines(True)
+out = []
+for line in src:
+    stripped = line.strip()
+    if stripped.startswith(".macosx_version_min") or stripped.startswith(".build_version "):
+        continue
+    out.append(line)
+pathlib.Path(sys.argv[2]).write_text("".join(out), encoding="utf-8")
+PYEOF
+
+    xcrun --sdk "${sdk}" clang \
+      -target "${clang_target}" \
+      -c -x assembler \
+      -Wno-unused-command-line-argument \
+      "${clean_asm}" \
+      -o "${obj_file}"
+
+    objs+=("${obj_file}")
+  done
+
+  local archive="${out_dir}/libmeta_pascal.a"
+  xcrun ar rcs "${archive}" "${objs[@]}"
+  xcrun ranlib "${archive}"
+
+  echo "--- Verifying ${archive} ---"
+  lipo -info "${archive}"
+  lipo -info "${archive}" | grep -q "arm64"
+
+  for obj in "${objs[@]}"; do
+    local vtool_out
+    vtool_out="$(vtool -show-build "${obj}")"
+    echo "${vtool_out}" | grep -q "platform ${expected_platform}" || {
+      echo "ERROR: ${obj} missing expected platform ${expected_platform}" >&2
+      echo "${vtool_out}" >&2
+      exit 1
+    }
+    echo "${vtool_out}" | grep -q "minos 16.0" || {
+      echo "ERROR: ${obj} missing minos 16.0" >&2
+      echo "${vtool_out}" >&2
+      exit 1
+    }
+  done
+
+  local defined_syms
+  defined_syms="$(nm -gU "${archive}")"
+  for sym in \
+    _meta_pascal_engine_info \
+    _meta_pascal_sha256 \
+    _meta_pascal_solve_pow_chunk \
+    _meta_pascal_fuzzy_load \
+    _meta_pascal_fuzzy_clear \
+    _meta_pascal_fuzzy_count \
+    _meta_pascal_fuzzy_search
+  do
+    echo "${defined_syms}" | grep -q " ${sym}$" || {
+      echo "ERROR: Missing required C-ABI symbol ${sym} in ${archive}" >&2
+      echo "${defined_syms}" >&2
+      exit 1
+    }
+  done
+
+  if echo "${defined_syms}" | grep -Eq ' (_main|_PASCALMAIN)$'; then
+    echo "ERROR: Forbidden _main or _PASCALMAIN symbol found in ${archive}" >&2
+    exit 1
+  fi
+
+  python3 - "${archive}" <<'PYEOF'
+import subprocess, sys
+archive = sys.argv[1]
+allowed = {"_malloc", "_free", "_memcpy", "_memset", "_memmove", "_bzero", "___bzero", "___chkstk_darwin"}
+defined = set()
+for line in subprocess.check_output(["nm", "-gU", archive], text=True).splitlines():
+    parts = line.split()
+    if len(parts) >= 3:
+        defined.add(parts[-1])
+undef = set()
+for line in subprocess.check_output(["nm", "-u", archive], text=True).splitlines():
+    s = line.strip()
+    if not s or s.endswith(":"):
+        continue
+    sym = s.split()[-1]
+    if sym not in defined and sym not in allowed:
+        undef.add(sym)
+if undef:
+    print("ERROR: Disallowed undefined external symbols in", archive, sorted(undef), file=sys.stderr)
+    sys.exit(1)
+print("OK: Zero disallowed external symbols in", archive)
+PYEOF
+
+  echo "VERIFIED ARCHIVE: ${archive} ($(wc -c < "${archive}") bytes)"
+}
+
+build_target_archive \
+  "iOS Device (arm64)" \
+  "iphoneos" \
+  "arm64-apple-ios16.0" \
+  "IOS" \
+  "" \
+  "${OBJ_ARM64_DIR}" \
+  "${IOS_ARM64_DIR}"
+
+build_target_archive \
+  "iOS Simulator (arm64)" \
+  "iphonesimulator" \
+  "arm64-apple-ios16.0-simulator" \
+  "IOSSIMULATOR" \
+  "META_IOS_SIMULATOR" \
+  "${OBJ_SIM_DIR}" \
+  "${IOS_SIM_DIR}"
+
+echo "=== Free Pascal iOS static libraries built and verified ==="

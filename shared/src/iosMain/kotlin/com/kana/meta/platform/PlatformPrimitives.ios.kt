@@ -2,6 +2,9 @@ package com.kana.meta.platform
 
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.nativeHeap
+import kotlinx.cinterop.ptr
 import kotlinx.cinterop.usePinned
 import okio.IOException
 import platform.CoreCrypto.CC_SHA256
@@ -11,6 +14,11 @@ import platform.Foundation.NSLog
 import platform.Foundation.NSProcessInfo
 import platform.Foundation.NSRecursiveLock
 import platform.Foundation.timeIntervalSince1970
+import platform.posix.pthread_rwlock_init
+import platform.posix.pthread_rwlock_rdlock
+import platform.posix.pthread_rwlock_t
+import platform.posix.pthread_rwlock_unlock
+import platform.posix.pthread_rwlock_wrlock
 
 actual object PlatformTime {
     actual fun currentTimeMillis(): Long {
@@ -44,6 +52,29 @@ actual class PlatformLock actual constructor() {
 
     actual fun unlock() {
         delegate.unlock()
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual class PlatformReadWriteLock actual constructor() {
+    private val rwlock: pthread_rwlock_t = nativeHeap.alloc<pthread_rwlock_t>().also {
+        pthread_rwlock_init(it.ptr, null)
+    }
+
+    actual fun readLock() {
+        pthread_rwlock_rdlock(rwlock.ptr)
+    }
+
+    actual fun readUnlock() {
+        pthread_rwlock_unlock(rwlock.ptr)
+    }
+
+    actual fun writeLock() {
+        pthread_rwlock_wrlock(rwlock.ptr)
+    }
+
+    actual fun writeUnlock() {
+        pthread_rwlock_unlock(rwlock.ptr)
     }
 }
 

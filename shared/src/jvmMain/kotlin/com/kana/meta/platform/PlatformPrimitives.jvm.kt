@@ -7,6 +7,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.concurrent.locks.ReentrantLock
+import java.util.concurrent.locks.ReentrantReadWriteLock
 import javax.net.ssl.SSLException
 
 actual object PlatformTime {
@@ -28,6 +29,26 @@ actual class PlatformLock actual constructor() {
 
     actual fun unlock() {
         delegate.unlock()
+    }
+}
+
+actual class PlatformReadWriteLock actual constructor() {
+    private val delegate = ReentrantReadWriteLock()
+
+    actual fun readLock() {
+        delegate.readLock().lock()
+    }
+
+    actual fun readUnlock() {
+        delegate.readLock().unlock()
+    }
+
+    actual fun writeLock() {
+        delegate.writeLock().lock()
+    }
+
+    actual fun writeUnlock() {
+        delegate.writeLock().unlock()
     }
 }
 
