@@ -44,6 +44,7 @@ import kotlinx.serialization.json.JsonObject
 import okio.FileSystem
 import okio.Path
 import okio.buffer
+import okio.use
 
 object AppBuildInfo {
     const val APPLICATION_ID: String = "com.kana.meta"

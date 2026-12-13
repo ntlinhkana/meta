@@ -1,0 +1,475 @@
+package com.kana.meta.platform
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.UIKitView
+import com.kana.meta.core.model.ThemeMode
+import com.kana.meta.core.policy.HostSecurityPolicy
+import com.kana.meta.core.policy.TurnstileWebViewErrorPolicy
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.readValue
+import platform.CoreGraphics.CGRectZero
+import platform.Foundation.NSError
+import platform.Foundation.NSSelectorFromString
+import platform.Foundation.NSURL
+import platform.Foundation.NSURLRequest
+import platform.Foundation.NSUserDefaults
+import platform.LocalAuthentication.LAContext
+import platform.LocalAuthentication.LAPolicyDeviceOwnerAuthentication
+import platform.UIKit.UIApplication
+import platform.UIKit.UIColor
+import platform.UIKit.UIUserInterfaceStyle
+import platform.UIKit.UIWindow
+import platform.UIKit.UIWindowScene
+import platform.WebKit.WKNavigation
+import platform.WebKit.WKNavigationAction
+import platform.WebKit.WKNavigationActionPolicy
+import platform.WebKit.WKNavigationDelegateProtocol
+import platform.WebKit.WKNavigationResponse
+import platform.WebKit.WKNavigationResponsePolicy
+import platform.WebKit.WKScriptMessage
+import platform.WebKit.WKScriptMessageHandlerProtocol
+import platform.WebKit.WKUserContentController
+import platform.WebKit.WKWebView
+import platform.WebKit.WKWebViewConfiguration
+import platform.WebKit.WKWebsiteDataStore
+import platform.darwin.NSObject
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_main_queue
+
+private fun argbToUiColor(argb: Int): UIColor {
+    val a = ((argb ushr 24) and 0xFF) / 255.0
+    val r = ((argb ushr 16) and 0xFF) / 255.0
+    val g = ((argb ushr 8) and 0xFF) / 255.0
+    val b = (argb and 0xFF) / 255.0
+    return UIColor(red = r, green = g, blue = b, alpha = a)
+}
+
+actual object PlatformSystemChrome {
+    actual fun syncAppearance(themeMode: ThemeMode, canvasArgb: Int) {
+        dispatch_async(dispatch_get_main_queue()) {
+            val bg = argbToUiColor(canvasArgb)
+            val style = if (themeMode.isDark) {
+                UIUserInterfaceStyle.UIUserInterfaceStyleDark
+            } else {
+                UIUserInterfaceStyle.UIUserInterfaceStyleLight
+            }
+            val scenes = UIApplication.sharedApplication.connectedScenes
+            for (scene in scenes) {
+                val ws = scene as? UIWindowScene ?: continue
+                for (w in ws.windows) {
+                    val window = w as? UIWindow ?: continue
+                    window.overrideUserInterfaceStyle = style
+                    window.backgroundColor = bg
+                    window.rootViewController?.view?.backgroundColor = bg
+                }
+            }
+        }
+    }
+}
+
+actual object PlatformIme {
+    @OptIn(ExperimentalForeignApi::class)
+    actual fun dismissKeyboard() {
+        dispatch_async(dispatch_get_main_queue()) {
+            UIApplication.sharedApplication.sendAction(
+                action = NSSelectorFromString("resignFirstResponder"),
+                to = null,
+                from = null,
+                forEvent = null
+            )
+        }
+    }
+}
+
+actual object PlatformBiometricAuthenticator {
+    @OptIn(ExperimentalForeignApi::class)
+    actual fun isAvailable(): Boolean {
+        val ctx = LAContext()
+        return ctx.canEvaluatePolicy(LAPolicyDeviceOwnerAuthentication, error = null)
+    }
+
+    @OptIn(ExperimentalForeignApi::class)
+    actual fun authenticate(
+        title: String,
+        subtitle: String,
+        onResult: (success: Boolean, errorMessage: String?) -> Unit
+    ) {
+        val ctx = LAContext()
+        if (!ctx.canEvaluatePolicy(LAPolicyDeviceOwnerAuthentication, error = null)) {
+            onResult(false, "Biometrics and device passcode are not configured")
+            return
+        }
+        val reason = subtitle.ifBlank { title.ifBlank { "Unlock Meta" } }
+        ctx.evaluatePolicy(
+            policy = LAPolicyDeviceOwnerAuthentication,
+            localizedReason = reason
+        ) { success, err ->
+            dispatch_async(dispatch_get_main_queue()) {
+                onResult(success, err?.localizedDescription)
+            }
+        }
+    }
+}
+
+actual object PlatformAppIconController {
+    actual fun supportsAlternateIcons(): Boolean {
+        return UIApplication.sharedApplication.supportsAlternateIcons
+    }
+
+    actual fun setCalculatorDisguise(
+        enabled: Boolean,
+        onResult: (success: Boolean, errorMessage: String?) -> Unit
+    ) {
+        dispatch_async(dispatch_get_main_queue()) {
+            val app = UIApplication.sharedApplication
+            if (!app.supportsAlternateIcons) {
+                onResult(false, "Alternate icons are not supported on this device")
+                return@dispatch_async
+            }
+            val targetName: String? = if (enabled) "CalculatorIcon" else null
+            app.setAlternateIconName(targetName) { error: NSError? ->
+                dispatch_async(dispatch_get_main_queue()) {
+                    if (error == null) {
+                        onResult(true, null)
+                    } else {
+                        onResult(false, error.localizedDescription)
+                    }
+                }
+            }
+        }
+    }
+}
+
+actual object PlatformAppLocale {
+    actual fun applyLanguageCode(code: String) {
+        val defaults = NSUserDefaults.standardUserDefaults
+        if (code.isBlank() || code.equals("system", ignoreCase = true) || code.equals("sys", ignoreCase = true)) {
+            defaults.removeObjectForKey("AppleLanguages")
+        } else {
+            defaults.setObject(listOf(code), forKey = "AppleLanguages")
+        }
+        defaults.synchronize()
+    }
+}
+
+actual object PlatformScreenKeeper {
+    actual fun setKeepScreenOn(enabled: Boolean) {
+        dispatch_async(dispatch_get_main_queue()) {
+            UIApplication.sharedApplication.idleTimerDisabled = enabled
+        }
+    }
+}
+
+@Composable
+actual fun PlatformBackHandler(
+    enabled: Boolean,
+    onBack: () -> Unit
+) {
+}
+
+private class WeakTurnstileMessageHandler(
+    private val onMessage: (Map<*, *>) -> Unit
+) : NSObject(), WKScriptMessageHandlerProtocol {
+    override fun userContentController(
+        userContentController: WKUserContentController,
+        didReceiveScriptMessage: WKScriptMessage
+    ) {
+        val body = didReceiveScriptMessage.body as? Map<*, *> ?: return
+        dispatch_async(dispatch_get_main_queue()) {
+            onMessage(body)
+        }
+    }
+}
+
+private class TurnstileNavigationDelegate(
+    private val isTokenObtained: () -> Boolean,
+    private val onFatalError: (String) -> Unit
+) : NSObject(), WKNavigationDelegateProtocol {
+
+    override fun webView(
+        webView: WKWebView,
+        decidePolicyForNavigationAction: WKNavigationAction,
+        decisionHandler: (WKNavigationActionPolicy) -> Unit
+    ) {
+        val isMain = decidePolicyForNavigationAction.targetFrame?.isMainFrame() ?: true
+        if (!isMain) {
+            decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyAllow)
+            return
+        }
+        val target = decidePolicyForNavigationAction.request.URL?.absoluteString.orEmpty()
+        if (target.isEmpty() || target == "about:blank" || HostSecurityPolicy.isAllowedChallengeNavigationUrl(target)) {
+            decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyAllow)
+        } else {
+            decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyCancel)
+        }
+    }
+
+    override fun webView(
+        webView: WKWebView,
+        decidePolicyForNavigationResponse: WKNavigationResponse,
+        decisionHandler: (WKNavigationResponsePolicy) -> Unit
+    ) {
+        val isMain = decidePolicyForNavigationResponse.isForMainFrame()
+        val url = decidePolicyForNavigationResponse.response.URL?.absoluteString
+        val httpResp = decidePolicyForNavigationResponse.response as? platform.Foundation.NSHTTPURLResponse
+        val status = httpResp?.statusCode?.toInt() ?: 200
+        if (status >= 400 && TurnstileWebViewErrorPolicy.isFatalHttpError(url, isMain, status) && !isTokenObtained()) {
+            onFatalError("http_$status")
+        }
+        decisionHandler(WKNavigationResponsePolicy.WKNavigationResponsePolicyAllow)
+    }
+
+    override fun webView(
+        webView: WKWebView,
+        didFailNavigation: WKNavigation?,
+        withError: NSError
+    ) {
+        val code = withError.code.toInt()
+        if (code == -999 || isTokenObtained()) return
+        onFatalError("webview_error_$code")
+    }
+
+    override fun webView(
+        webView: WKWebView,
+        didFailProvisionalNavigation: WKNavigation?,
+        withError: NSError
+    ) {
+        val code = withError.code.toInt()
+        if (code == -999 || isTokenObtained()) return
+        onFatalError("webview_error_$code")
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+@Composable
+actual fun PlatformTurnstileWebView(
+    originUrl: String,
+    htmlContent: String,
+    loadKey: String,
+    surfaceArgb: Int,
+    onWidgetRendered: () -> Unit,
+    onToken: (String) -> Unit,
+    onExpired: () -> Unit,
+    onError: (String) -> Unit,
+    modifier: Modifier
+) {
+    val latestRendered by rememberUpdatedState(onWidgetRendered)
+    val latestToken by rememberUpdatedState(onToken)
+    val latestExpired by rememberUpdatedState(onExpired)
+    val latestError by rememberUpdatedState(onError)
+
+    val holder = remember { TurnstileWebViewHolder() }
+
+    val iosHtml = remember(htmlContent) {
+        htmlContent
+            .replace("window.MetaTurnstile.onWidgetRendered()", "window.webkit.messageHandlers.MetaTurnstile.postMessage({type:'rendered'})")
+            .replace("window.MetaTurnstile.onToken(token)", "window.webkit.messageHandlers.MetaTurnstile.postMessage({type:'token',value:token})")
+            .replace("window.MetaTurnstile.onExpired()", "window.webkit.messageHandlers.MetaTurnstile.postMessage({type:'expired'})")
+            .replace("window.MetaTurnstile.onError(", "window.webkit.messageHandlers.MetaTurnstile.postMessage({type:'error',value:")
+            .replace("if (window.MetaTurnstile && token)", "if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.MetaTurnstile && token)")
+            .replace("if (window.MetaTurnstile)", "if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.MetaTurnstile)")
+            .replace("if(window.MetaTurnstile){window.webkit.messageHandlers.MetaTurnstile.postMessage({type:'error',value:'script_load_failed');}", "if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.MetaTurnstile){window.webkit.messageHandlers.MetaTurnstile.postMessage({type:'error',value:'script_load_failed'});}")
+            .replace("postMessage({type:'error',value:'turnstile_global_missing');", "postMessage({type:'error',value:'turnstile_global_missing'});")
+            .replace("postMessage({type:'error',value:String(code || 'widget_error'));", "postMessage({type:'error',value:String(code || 'widget_error')});")
+            .replace("postMessage({type:'error',value:'render_exception:' + String(e && e.message ? e.message : e));", "postMessage({type:'error',value:'render_exception:' + String(e && e.message ? e.message : e)});")
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            holder.controller?.removeScriptMessageHandlerForName("MetaTurnstile")
+            holder.webView?.stopLoading()
+            holder.webView?.navigationDelegate = null
+            holder.webView = null
+            holder.controller = null
+            holder.handler = null
+            holder.delegate = null
+        }
+    }
+
+    UIKitView(
+        modifier = modifier,
+        factory = {
+            val contentController = WKUserContentController()
+            val msgHandler = WeakTurnstileMessageHandler { payload ->
+                when (payload["type"] as? String) {
+                    "rendered" -> latestRendered()
+                    "token" -> {
+                        val tok = (payload["value"] as? String)?.trim().orEmpty()
+                        if (tok.isNotEmpty()) {
+                            holder.tokenObtained = true
+                            latestToken(tok)
+                        }
+                    }
+                    "expired" -> {
+                        holder.tokenObtained = false
+                        latestExpired()
+                    }
+                    "error" -> {
+                        holder.tokenObtained = false
+                        val code = (payload["value"] as? String)?.trim().orEmpty().ifBlank { "widget_error" }
+                        latestError(code)
+                    }
+                }
+            }
+            contentController.addScriptMessageHandler(msgHandler, name = "MetaTurnstile")
+
+            val config = WKWebViewConfiguration().apply {
+                userContentController = contentController
+                websiteDataStore = WKWebsiteDataStore.defaultDataStore()
+            }
+            val navDelegate = TurnstileNavigationDelegate(
+                isTokenObtained = { holder.tokenObtained },
+                onFatalError = { code -> latestError(code) }
+            )
+            val webView = WKWebView(frame = CGRectZero.readValue(), configuration = config).apply {
+                opaque = false
+                backgroundColor = argbToUiColor(surfaceArgb)
+                scrollView.scrollEnabled = false
+                scrollView.bounces = false
+                scrollView.backgroundColor = UIColor.clearColor
+                navigationDelegate = navDelegate
+                customUserAgent = PlatformUserAgent.current()
+            }
+            holder.controller = contentController
+            holder.handler = msgHandler
+            holder.delegate = navDelegate
+            holder.webView = webView
+            holder.lastLoadKey = loadKey
+            holder.tokenObtained = false
+            val baseNsUrl = NSURL.URLWithString(originUrl)
+            webView.loadHTMLString(iosHtml, baseURL = baseNsUrl)
+            webView
+        },
+        update = { webView ->
+            webView.backgroundColor = argbToUiColor(surfaceArgb)
+            if (holder.lastLoadKey != loadKey) {
+                holder.lastLoadKey = loadKey
+                holder.tokenObtained = false
+                val baseNsUrl = NSURL.URLWithString(originUrl)
+                webView.loadHTMLString(iosHtml, baseURL = baseNsUrl)
+            }
+        }
+    )
+}
+
+private class TurnstileWebViewHolder {
+    var webView: WKWebView? = null
+    var controller: WKUserContentController? = null
+    var handler: WeakTurnstileMessageHandler? = null
+    var delegate: TurnstileNavigationDelegate? = null
+    var lastLoadKey: String = ""
+    var tokenObtained: Boolean = false
+}
+
+private class CloudflareNavigationDelegate(
+    private val onUrl: (String) -> Unit,
+    private val onPossibleClearance: () -> Unit
+) : NSObject(), WKNavigationDelegateProtocol {
+
+    override fun webView(
+        webView: WKWebView,
+        decidePolicyForNavigationAction: WKNavigationAction,
+        decisionHandler: (WKNavigationActionPolicy) -> Unit
+    ) {
+        val isMain = decidePolicyForNavigationAction.targetFrame?.isMainFrame() ?: true
+        if (!isMain) {
+            decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyAllow)
+            return
+        }
+        val target = decidePolicyForNavigationAction.request.URL?.absoluteString.orEmpty()
+        if (target.isEmpty() || target == "about:blank" || HostSecurityPolicy.isAllowedChallengeNavigationUrl(target)) {
+            if (target.isNotEmpty()) onUrl(target)
+            decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyAllow)
+        } else {
+            decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyCancel)
+        }
+    }
+
+    override fun webView(webView: WKWebView, didFinishNavigation: WKNavigation?) {
+        val currentUrl = webView.URL?.absoluteString.orEmpty()
+        if (currentUrl.isNotEmpty()) onUrl(currentUrl)
+        WKWebsiteDataStore.defaultDataStore().httpCookieStore.getAllCookies { list ->
+            var hasClearance = false
+            if (list != null) {
+                for (item in list) {
+                    val cookie = item as? platform.Foundation.NSHTTPCookie ?: continue
+                    if (cookie.name == "cf_clearance" && cookie.value.isNotEmpty()) {
+                        hasClearance = true
+                        break
+                    }
+                }
+            }
+            if (hasClearance) {
+                dispatch_async(dispatch_get_main_queue()) {
+                    onPossibleClearance()
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+@Composable
+actual fun PlatformCloudflareWebView(
+    targetUrl: String,
+    userAgent: String,
+    onClearanceReady: () -> Unit,
+    onUrlChanged: (String) -> Unit,
+    modifier: Modifier
+) {
+    val latestClearance by rememberUpdatedState(onClearanceReady)
+    val latestUrlChanged by rememberUpdatedState(onUrlChanged)
+    val holder = remember { CloudflareWebViewHolder() }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            holder.webView?.stopLoading()
+            holder.webView?.navigationDelegate = null
+            holder.webView = null
+            holder.delegate = null
+        }
+    }
+
+    UIKitView(
+        modifier = modifier,
+        factory = {
+            val config = WKWebViewConfiguration().apply {
+                websiteDataStore = WKWebsiteDataStore.defaultDataStore()
+            }
+            val delegate = CloudflareNavigationDelegate(
+                onUrl = { u -> latestUrlChanged(u) },
+                onPossibleClearance = { latestClearance() }
+            )
+            val webView = WKWebView(frame = CGRectZero.readValue(), configuration = config).apply {
+                navigationDelegate = delegate
+                customUserAgent = userAgent.ifBlank { PlatformUserAgent.current() }
+            }
+            holder.webView = webView
+            holder.delegate = delegate
+            holder.lastUrl = targetUrl
+            NSURL.URLWithString(targetUrl)?.let { nsUrl ->
+                webView.loadRequest(NSURLRequest.requestWithURL(nsUrl))
+            }
+            webView
+        },
+        update = { webView ->
+            if (holder.lastUrl != targetUrl && targetUrl.isNotBlank()) {
+                holder.lastUrl = targetUrl
+                NSURL.URLWithString(targetUrl)?.let { nsUrl ->
+                    webView.loadRequest(NSURLRequest.requestWithURL(nsUrl))
+                }
+            }
+        }
+    )
+}
+
+private class CloudflareWebViewHolder {
+    var webView: WKWebView? = null
+    var delegate: CloudflareNavigationDelegate? = null
+    var lastUrl: String = ""
+}

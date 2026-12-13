@@ -13,6 +13,7 @@ import okio.BufferedSink
 import okio.FileSystem
 import okio.Path
 import okio.buffer
+import okio.use
 import platform.zlib.MAX_WBITS
 import platform.zlib.Z_DEFAULT_COMPRESSION
 import platform.zlib.Z_DEFAULT_STRATEGY
