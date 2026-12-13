@@ -86,39 +86,54 @@ class BackupManager(
     }
 
     suspend fun importFromPath(sourcePath: Path): BackupOperationResult = withContext(Dispatchers.IO) {
-        runCatching {
-            var dbJson: JsonObject? = null
-            var settingsJson: JsonObject? = null
-            var scrapedJson: JsonObject? = null
+        val fs = PlatformFs.fileSystem
+        val extractDir = PlatformFs.createTempDir("meta_backup_extract")
+        try {
+            val extracted = PlatformZip.extractEntriesToDir(
+                sourcePath = sourcePath,
+                targetDir = extractDir,
+                entryNames = setOf("Database.json", "Settings.json", "ScrapedTags.json")
+            )
 
-            PlatformZip.readZipEntries(sourcePath) { name, readBytes ->
-                when (name) {
-                    "Database.json" -> dbJson = MetaJson.parseObjectOrNull(readBytes().decodeToString())
-                    "Settings.json" -> settingsJson = MetaJson.parseObjectOrNull(readBytes().decodeToString())
-                    "ScrapedTags.json" -> scrapedJson = MetaJson.parseObjectOrNull(readBytes().decodeToString())
-                }
-            }
+            val dbFile = extracted["Database.json"]
+            val settingsFile = extracted["Settings.json"]
+            val scrapedFile = extracted["ScrapedTags.json"]
 
-            if (dbJson == null && settingsJson == null && scrapedJson == null) {
+            if (dbFile == null && settingsFile == null && scrapedFile == null) {
                 return@withContext BackupOperationResult(false, "Backup archive contains no valid Meta backup entries")
             }
 
             var tableCount = 0
-            dbJson?.let { json ->
-                tableCount = database.runWrite { d -> importDatabaseJson(d, json) }
+            if (dbFile != null) {
+                tableCount = database.runWrite { d ->
+                    d.transaction { tx ->
+                        BackupDatabaseStreamReader.importDatabaseFile(fs, dbFile, tx, exportedTables)
+                    }
+                }
             }
-            settingsJson?.let {
-                importPrefsJson(settingsStore.prefs, it)
-                settingsStore.refresh()
+            if (settingsFile != null) {
+                val settingsText = fs.read(settingsFile) { readUtf8() }
+                MetaJson.parseObjectOrNull(settingsText)?.let {
+                    importPrefsJson(settingsStore.prefs, it)
+                    settingsStore.refresh()
+                }
             }
-            scrapedJson?.let {
-                importPrefsJson(searchHistoryStore.scrapedTagsPrefs(), it)
-                searchHistoryStore.refreshScrapedPrefs()
+            if (scrapedFile != null) {
+                val scrapedText = fs.read(scrapedFile) { readUtf8() }
+                MetaJson.parseObjectOrNull(scrapedText)?.let {
+                    importPrefsJson(searchHistoryStore.scrapedTagsPrefs(), it)
+                    searchHistoryStore.refreshScrapedPrefs()
+                }
             }
             BackupOperationResult(true, "Backup restored ($tableCount tables)", tableCount)
-        }.getOrElse {
-            MetaLog.e("Backup import failed", it)
-            BackupOperationResult(false, it.message ?: "Backup import failed")
+        } catch (t: Throwable) {
+            MetaLog.e("Backup import failed", t)
+            BackupOperationResult(false, t.message ?: "Backup import failed")
+        } finally {
+            runCatching { PlatformFs.deleteRecursively(extractDir) }
+            if (sourcePath.name.startsWith("meta_import_") && sourcePath.name.endsWith(".zip")) {
+                runCatching { if (fs.exists(sourcePath)) fs.delete(sourcePath) }
+            }
         }
     }
 
@@ -157,49 +172,6 @@ class BackupManager(
             sink.writeUtf8("}")
             sink.flush()
         }
-    }
-
-    private fun importDatabaseJson(db: MetaSqliteDb, root: JsonObject): Int {
-        var count = 0
-        db.transaction { tx ->
-            for (table in exportedTables) {
-                val arr = root.optArray(table) ?: continue
-                tx.exec("DELETE FROM `$table`")
-                val rowsByCols = LinkedHashMap<List<String>, ArrayList<JsonObject>>()
-                for (i in arr.indices) {
-                    val obj = arr.optObject(i) ?: continue
-                    val cols = obj.keys.toList()
-                    if (cols.isEmpty()) continue
-                    rowsByCols.getOrPut(cols) { ArrayList() }.add(obj)
-                }
-                for ((cols, rowObjs) in rowsByCols) {
-                    val colSql = cols.joinToString(",") { "`$it`" }
-                    val placeholders = cols.joinToString(",") { "?" }
-                    val sql = "INSERT OR REPLACE INTO `$table`($colSql) VALUES($placeholders)"
-                    tx.prepareBatch(sql) { stmt ->
-                        for (obj in rowObjs) {
-                            val args = ArrayList<Any?>(cols.size)
-                            for (c in cols) {
-                                args.add(jsonElementToSqlArg(obj[c]))
-                            }
-                            stmt.execute(args)
-                        }
-                    }
-                }
-                count++
-            }
-        }
-        return count
-    }
-
-    private fun jsonElementToSqlArg(el: kotlinx.serialization.json.JsonElement?): Any? {
-        if (el == null || el is JsonNull) return null
-        val prim = el as? JsonPrimitive ?: return el.toString()
-        if (prim.isString) return prim.content
-        prim.booleanOrNull?.let { return if (it) 1 else 0 }
-        prim.longOrNull?.let { return it }
-        prim.doubleOrNull?.let { return it }
-        return prim.content
     }
 
     private fun exportPrefsJson(prefs: KeyValueStore): JsonObject = buildJsonObject {

@@ -55,7 +55,8 @@ object CoverImageRequestFactory {
         context: PlatformContext = PlatformCoilSupport.platformContext(),
         galleryId: Int,
         pageIndex: Int,
-        rawUrl: String
+        rawUrl: String,
+        diskOnlyPreload: Boolean = false
     ): ImageRequest? {
         val model = resolveDataModel(rawUrl) ?: return null
         val key = previewCacheKeyFor(galleryId, pageIndex, rawUrl)
@@ -63,11 +64,16 @@ object CoverImageRequestFactory {
             .data(model)
             .memoryCacheKey(key)
             .diskCacheKey(key)
-            .memoryCachePolicy(CachePolicy.ENABLED)
+            .memoryCachePolicy(if (diskOnlyPreload) CachePolicy.DISABLED else CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .size(COVER_WIDTH_PX, COVER_HEIGHT_PX)
             .precision(Precision.INEXACT)
             .crossfade(false)
+            .apply {
+                if (diskOnlyPreload) {
+                    extras[DISK_ONLY_PRELOAD_EXTRA] = true
+                }
+            }
             .build()
     }
 }

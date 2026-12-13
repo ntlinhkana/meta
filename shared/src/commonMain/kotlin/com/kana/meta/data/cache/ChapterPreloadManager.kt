@@ -89,7 +89,8 @@ class CoilPagePreloadBackend(
             context = platformContext,
             galleryId = galleryId,
             pageIndex = page.index,
-            rawUrl = thumbUrl
+            rawUrl = thumbUrl,
+            diskOnlyPreload = true
         ) ?: return false
         return imageLoader.execute(req) is SuccessResult
     }

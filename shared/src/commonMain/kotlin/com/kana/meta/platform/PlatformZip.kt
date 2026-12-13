@@ -15,4 +15,5 @@ interface ZipEntryWriter {
 expect object PlatformZip {
     fun writeZip(targetPath: Path, block: (ZipEntryWriter) -> Unit)
     fun readZipEntries(sourcePath: Path, onEntry: (name: String, readBytes: () -> ByteArray) -> Unit)
+    fun extractEntriesToDir(sourcePath: Path, targetDir: Path, entryNames: Set<String>): Map<String, Path>
 }

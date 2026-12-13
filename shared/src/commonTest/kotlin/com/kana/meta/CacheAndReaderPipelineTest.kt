@@ -1,5 +1,6 @@
 package com.kana.meta
 
+import coil3.request.CachePolicy
 import com.kana.meta.core.model.CommentItem
 import com.kana.meta.core.model.FeedPage
 import com.kana.meta.core.model.GalleryDetail
@@ -11,6 +12,8 @@ import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.OtaUpdatePolicy
 import com.kana.meta.core.util.MetaJson
 import com.kana.meta.data.cache.CachedGallerySnapshot
+import com.kana.meta.data.cache.CoverImageRequestFactory
+import com.kana.meta.data.cache.DISK_ONLY_PRELOAD_EXTRA
 import com.kana.meta.data.cache.GalleryDetailCache
 import com.kana.meta.data.cache.MetaApiCache
 import com.kana.meta.data.network.CommentsPage
@@ -108,6 +111,9 @@ class CacheAndReaderPipelineTest {
 
             cache.invalidateAllFeeds()
             assertNull(cache.getFeed(key).value)
+            cache.flushDiskForTest()
+            val remainingFeeds = fs.list(root).filter { it.name.startsWith("f_") }
+            assertTrue(remainingFeeds.isEmpty())
             assertNotNull(cache.getComments(177013, 1).value)
         } finally {
             runCatching { fs.deleteRecursively(root) }
@@ -173,6 +179,78 @@ class CacheAndReaderPipelineTest {
         "RIFF".encodeToByteArray().copyInto(validWebp, 0)
         "WEBP".encodeToByteArray().copyInto(validWebp, 8)
         assertTrue(ImageHeaderVerifier.verifyBytes(validWebp, "webp"))
+    }
+
+    @Test
+    fun imageHeaderVerifierVerifyFileReadsHeaderAndTailWithoutFullLoad() {
+        val fs = PlatformFs.fileSystem
+        val dir = PlatformFs.createTempDir("meta_hdr_verify")
+        try {
+            val largeJpg = ByteArray(128 * 1024)
+            largeJpg[0] = 0xFF.toByte()
+            largeJpg[1] = 0xD8.toByte()
+            largeJpg[largeJpg.size - 6] = 0xFF.toByte()
+            largeJpg[largeJpg.size - 5] = 0xD9.toByte()
+            val jpgPath = dir / "valid.jpg"
+            fs.write(jpgPath) { write(largeJpg) }
+            assertTrue(ImageHeaderVerifier.verifyFile(fs, jpgPath, "jpg"))
+
+            val badJpg = ByteArray(1024)
+            badJpg[0] = 0xFF.toByte()
+            badJpg[1] = 0xD8.toByte()
+            val badJpgPath = dir / "trunc.jpg"
+            fs.write(badJpgPath) { write(badJpg) }
+            assertFalse(ImageHeaderVerifier.verifyFile(fs, badJpgPath, "jpeg"))
+
+            val pngBytes = ByteArray(64)
+            pngBytes[0] = 0x89.toByte()
+            pngBytes[1] = 0x50
+            pngBytes[2] = 0x4E
+            pngBytes[3] = 0x47
+            val pngPath = dir / "valid.png"
+            fs.write(pngPath) { write(pngBytes) }
+            assertTrue(ImageHeaderVerifier.verifyFile(fs, pngPath, "png"))
+
+            val gifBytes = ByteArray(64)
+            "GIF89a".encodeToByteArray().copyInto(gifBytes, 0)
+            val gifPath = dir / "valid.gif"
+            fs.write(gifPath) { write(gifBytes) }
+            assertTrue(ImageHeaderVerifier.verifyFile(fs, gifPath, "gif"))
+
+            val webpBytes = ByteArray(64)
+            "RIFF".encodeToByteArray().copyInto(webpBytes, 0)
+            "WEBP".encodeToByteArray().copyInto(webpBytes, 8)
+            val webpPath = dir / "valid.webp"
+            fs.write(webpPath) { write(webpBytes) }
+            assertTrue(ImageHeaderVerifier.verifyFile(fs, webpPath, "webp"))
+        } finally {
+            PlatformFs.deleteRecursively(dir)
+        }
+    }
+
+    @Test
+    fun previewThumbDiskOnlyPreloadDisablesMemoryCacheAndSetsNoOpExtra() {
+        val url = "https://t3.nhentai.net/galleries/12345/1t.webp"
+        val diskOnlyReq = CoverImageRequestFactory.buildPreviewThumb(
+            galleryId = 999,
+            pageIndex = 0,
+            rawUrl = url,
+            diskOnlyPreload = true
+        )
+        assertNotNull(diskOnlyReq)
+        assertEquals(CachePolicy.DISABLED, diskOnlyReq.memoryCachePolicy)
+        assertEquals(CachePolicy.ENABLED, diskOnlyReq.diskCachePolicy)
+        assertEquals(true, diskOnlyReq.extras[DISK_ONLY_PRELOAD_EXTRA])
+
+        val uiReq = CoverImageRequestFactory.buildPreviewThumb(
+            galleryId = 999,
+            pageIndex = 0,
+            rawUrl = url,
+            diskOnlyPreload = false
+        )
+        assertNotNull(uiReq)
+        assertEquals(CachePolicy.ENABLED, uiReq.memoryCachePolicy)
+        assertNull(uiReq.extras[DISK_ONLY_PRELOAD_EXTRA])
     }
 
     @Test

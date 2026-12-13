@@ -1,6 +1,7 @@
 package com.kana.meta.platform
 
 import okio.Path
+import okio.Path.Companion.toPath
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -85,5 +86,36 @@ actual object PlatformZip {
                 entry = zis.nextEntry
             }
         }
+    }
+
+    actual fun extractEntriesToDir(sourcePath: Path, targetDir: Path, entryNames: Set<String>): Map<String, Path> {
+        if (entryNames.isEmpty()) return emptyMap()
+        val outDir = File(targetDir.toString())
+        outDir.mkdirs()
+        val extracted = LinkedHashMap<String, Path>()
+        val buf = ByteArray(65536)
+        val file = File(sourcePath.toString())
+        ZipInputStream(BufferedInputStream(FileInputStream(file), 65536)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                val name = entry.name
+                if (!entry.isDirectory && name in entryNames) {
+                    val safeName = name.substringAfterLast('/').substringAfterLast('\\').ifBlank { "entry" }
+                    val outFile = File(outDir, safeName)
+                    BufferedOutputStream(FileOutputStream(outFile), 65536).use { fos ->
+                        while (true) {
+                            val read = zis.read(buf)
+                            if (read <= 0) break
+                            fos.write(buf, 0, read)
+                        }
+                        fos.flush()
+                    }
+                    extracted[name] = outFile.absolutePath.toPath()
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        return extracted
     }
 }

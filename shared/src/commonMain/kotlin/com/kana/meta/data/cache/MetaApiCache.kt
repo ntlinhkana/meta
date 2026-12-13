@@ -28,6 +28,14 @@ import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.PlatformTime
 import com.kana.meta.platform.withLock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -81,16 +89,22 @@ class MetaApiCache(
     private val commentsLock = PlatformLock()
     private val relatedLock = PlatformLock()
     private val diskLock = PlatformLock()
+    private val diskIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val diskIoMutex = Mutex()
+    private var lastDiskIoJob: Job? = null
+
+    private var diskIndexHydrated: Boolean = false
+    private val diskMetaIndex = LinkedHashMap<String, DiskEntryMeta>()
+    private var trackedDiskBytes: Long = 0L
+    private var writeSeq: Long = 0L
+    private var minValidFeedWriteSeq: Long = 0L
+    private val fileWriteSeq = HashMap<String, Long>()
     private var writeCounter: Int = 0
 
     private val feedL1 = BoundedLru<String, TimedEntry<FeedPage>>(ApiCachePolicy.L1_FEED_CAPACITY)
     private val detailL1 = BoundedLru<String, TimedEntry<GalleryDetail>>(ApiCachePolicy.L1_DETAIL_CAPACITY)
     private val commentsL1 = BoundedLru<String, TimedEntry<CommentsPage>>(ApiCachePolicy.L1_COMMENTS_CAPACITY)
     private val relatedL1 = BoundedLru<String, TimedEntry<List<GallerySummary>>>(ApiCachePolicy.L1_RELATED_CAPACITY)
-
-    init {
-        runCatching { fs.createDirectories(diskDir) }
-    }
 
     fun getFeed(key: String): CacheLookup<FeedPage> {
         val now = clockMs()
@@ -214,14 +228,49 @@ class MetaApiCache(
 
     fun invalidateAllFeeds() {
         feedLock.withLock { feedL1.clear() }
-        diskLock.withLock {
-            val files = runCatching { fs.list(diskDir) }.getOrDefault(emptyList())
-            for (file in files) {
-                if (file.name.startsWith("${PREFIX_FEED}_")) {
-                    runCatching { fs.delete(file) }
+        val (snapshotMinSeq, namesToDelete) = diskLock.withLock {
+            writeSeq += 1L
+            minValidFeedWriteSeq = writeSeq
+            val targets = if (diskIndexHydrated) {
+                val matched = diskMetaIndex.keys.filter { it.startsWith("${PREFIX_FEED}_") }
+                for (name in matched) {
+                    val removed = diskMetaIndex.remove(name)
+                    if (removed != null) {
+                        trackedDiskBytes = (trackedDiskBytes - removed.sizeBytes).coerceAtLeast(0L)
+                    }
+                }
+                matched
+            } else {
+                null
+            }
+            minValidFeedWriteSeq to targets
+        }
+        enqueueDiskIo {
+            val filesToDelete = namesToDelete ?: diskLock.withLock {
+                ensureDiskIndexHydratedLocked()
+                val matched = diskMetaIndex.keys.filter {
+                    it.startsWith("${PREFIX_FEED}_") && (fileWriteSeq[it] ?: 0L) < snapshotMinSeq
+                }
+                for (name in matched) {
+                    val removed = diskMetaIndex.remove(name)
+                    if (removed != null) {
+                        trackedDiskBytes = (trackedDiskBytes - removed.sizeBytes).coerceAtLeast(0L)
+                    }
+                }
+                matched
+            }
+            for (name in filesToDelete) {
+                val stillStale = diskLock.withLock { (fileWriteSeq[name] ?: 0L) < snapshotMinSeq }
+                if (stillStale) {
+                    runCatching { fs.delete(diskDir / name) }
                 }
             }
         }
+    }
+
+    suspend fun flushDiskForTest() {
+        val job = diskLock.withLock { lastDiskIoJob }
+        job?.join()
     }
 
     fun invalidateDetail(galleryId: Int) {
@@ -246,6 +295,12 @@ class MetaApiCache(
     fun clearAll() {
         clearMemoryOnly()
         diskLock.withLock {
+            writeSeq += 1L
+            minValidFeedWriteSeq = writeSeq
+            diskMetaIndex.clear()
+            fileWriteSeq.clear()
+            trackedDiskBytes = 0L
+            diskIndexHydrated = true
             val files = runCatching { fs.list(diskDir) }.getOrDefault(emptyList())
             for (file in files) {
                 runCatching { fs.delete(file) }
@@ -254,33 +309,54 @@ class MetaApiCache(
     }
 
     fun diskUsageBytes(): Long = diskLock.withLock {
-        val files = runCatching { fs.list(diskDir) }.getOrDefault(emptyList())
-        var sum = 0L
-        for (f in files) {
-            if (f.name.endsWith(".json")) {
-                sum += runCatching { fs.metadataOrNull(f)?.size ?: 0L }.getOrDefault(0L)
-            }
-        }
-        sum
+        ensureDiskIndexHydratedLocked()
+        trackedDiskBytes
     }
 
     fun pruneDiskIfNeeded(force: Boolean = true) {
         diskLock.withLock {
-            if (!force && writeCounter % 8 != 0) return
+            ensureDiskIndexHydratedLocked()
+            if (!force && trackedDiskBytes <= maxDiskBytes) return
             pruneDiskLocked()
         }
     }
 
-    private fun pruneDiskLocked() {
-        val files = runCatching { fs.list(diskDir) }.getOrDefault(emptyList())
-            .filter { it.name.endsWith(".json") }
-        if (files.isEmpty()) return
-        val metas = files.map { f ->
-            val size = runCatching { fs.metadataOrNull(f)?.size ?: 0L }.getOrDefault(0L)
-            DiskEntryMeta(f.name, size, PlatformFs.lastModifiedMillis(f))
+    private fun enqueueDiskIo(block: () -> Unit) {
+        val prev = diskLock.withLock { lastDiskIoJob }
+        val next = diskIoScope.launch {
+            prev?.join()
+            diskIoMutex.withLock {
+                block()
+            }
         }
-        val toDelete = ApiCachePolicy.selectDiskEvictions(metas, maxDiskBytes)
+        diskLock.withLock { lastDiskIoJob = next }
+    }
+
+    private fun ensureDiskIndexHydratedLocked() {
+        if (diskIndexHydrated) return
+        diskMetaIndex.clear()
+        trackedDiskBytes = 0L
+        val files = runCatching { fs.list(diskDir) }.getOrDefault(emptyList())
+        for (f in files) {
+            if (f.name.endsWith(".json")) {
+                val size = runCatching { fs.metadataOrNull(f)?.size ?: 0L }.getOrDefault(0L)
+                val mtime = PlatformFs.lastModifiedMillis(f)
+                diskMetaIndex[f.name] = DiskEntryMeta(f.name, size, mtime)
+                trackedDiskBytes += size
+            }
+        }
+        diskIndexHydrated = true
+    }
+
+    private fun pruneDiskLocked() {
+        if (diskMetaIndex.isEmpty() || trackedDiskBytes <= maxDiskBytes) return
+        val toDelete = ApiCachePolicy.selectDiskEvictions(diskMetaIndex.values.toList(), maxDiskBytes)
         for (name in toDelete) {
+            val removed = diskMetaIndex.remove(name)
+            if (removed != null) {
+                trackedDiskBytes = (trackedDiskBytes - removed.sizeBytes).coerceAtLeast(0L)
+            }
+            fileWriteSeq.remove(name)
             runCatching { fs.delete(diskDir / name) }
         }
     }
@@ -288,6 +364,11 @@ class MetaApiCache(
     private fun deleteDiskEntry(rawKey: String, prefix: String) {
         val fileName = ApiCachePolicy.diskFileNameForKey(rawKey, prefix)
         diskLock.withLock {
+            val removed = diskMetaIndex.remove(fileName)
+            if (removed != null) {
+                trackedDiskBytes = (trackedDiskBytes - removed.sizeBytes).coerceAtLeast(0L)
+            }
+            fileWriteSeq.remove(fileName)
             runCatching { fs.delete(diskDir / fileName) }
         }
     }
@@ -302,12 +383,23 @@ class MetaApiCache(
         val bytes = envelope.toString().encodeToByteArray()
         val fileName = ApiCachePolicy.diskFileNameForKey(rawKey, prefix)
         diskLock.withLock {
+            ensureDiskIndexHydratedLocked()
             writeCounter++
-            runCatching {
+            writeSeq += 1L
+            fileWriteSeq[fileName] = writeSeq
+            val wroteOk = runCatching {
                 fs.createDirectories(diskDir)
                 PlatformFs.atomicWriteBytes(diskDir / fileName, bytes)
+                true
+            }.getOrDefault(false)
+            if (wroteOk) {
+                val prev = diskMetaIndex.put(fileName, DiskEntryMeta(fileName, bytes.size.toLong(), storedAtMs))
+                if (prev != null) {
+                    trackedDiskBytes = (trackedDiskBytes - prev.sizeBytes).coerceAtLeast(0L)
+                }
+                trackedDiskBytes += bytes.size.toLong()
             }
-            if (writeCounter % 8 == 0) {
+            if (trackedDiskBytes > maxDiskBytes) {
                 pruneDiskLocked()
             }
         }
@@ -320,6 +412,9 @@ class MetaApiCache(
     ): TimedEntry<T>? {
         val fileName = ApiCachePolicy.diskFileNameForKey(rawKey, prefix)
         val rawText = diskLock.withLock {
+            if (prefix == PREFIX_FEED && (fileWriteSeq[fileName] ?: 0L) < minValidFeedWriteSeq) {
+                return null
+            }
             val file = diskDir / fileName
             if (!fs.exists(file)) return null
             runCatching { fs.read(file) { readUtf8() } }.getOrNull() ?: return null

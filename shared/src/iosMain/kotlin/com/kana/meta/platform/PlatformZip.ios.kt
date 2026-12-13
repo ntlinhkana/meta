@@ -249,6 +249,137 @@ actual object PlatformZip {
         }
     }
 
+    actual fun extractEntriesToDir(sourcePath: Path, targetDir: Path, entryNames: Set<String>): Map<String, Path> {
+        if (entryNames.isEmpty()) return emptyMap()
+        val fs = FileSystem.SYSTEM
+        fs.createDirectories(targetDir)
+        val extracted = LinkedHashMap<String, Path>()
+        fs.openReadOnly(sourcePath).use { handle ->
+            val fileSize = handle.size()
+            if (fileSize < 22L) return extracted
+
+            val tailLen = minOf(fileSize, 65557L).toInt()
+            val tailOffset = fileSize - tailLen.toLong()
+            val tailBuf = readExact(handle, tailOffset, tailLen)
+            val eocdRel = findEocdOffset(tailBuf)
+            if (eocdRel < 0) return extracted
+
+            val entryCount = readU16LE(tailBuf, eocdRel + 10)
+            val cdSize = readU32LE(tailBuf, eocdRel + 12)
+            val cdOffset = readU32LE(tailBuf, eocdRel + 16)
+            if (cdOffset < 0L || cdSize < 0L || cdOffset + cdSize > fileSize) return extracted
+
+            val cdBuf = readExact(handle, cdOffset, cdSize.toInt())
+            val localHdr = ByteArray(30)
+            var pos = 0
+
+            for (i in 0 until entryCount) {
+                if (pos + 46 > cdBuf.size) break
+                if (readU32LE(cdBuf, pos) != CENTRAL_HEADER_SIG.toLong()) break
+                val method = readU16LE(cdBuf, pos + 10)
+                val compSize = readU32LE(cdBuf, pos + 20)
+                val nameLen = readU16LE(cdBuf, pos + 28)
+                val extraLen = readU16LE(cdBuf, pos + 30)
+                val commentLen = readU16LE(cdBuf, pos + 32)
+                val localOff = readU32LE(cdBuf, pos + 42)
+                val nameStart = pos + 46
+                if (nameStart + nameLen > cdBuf.size) break
+                val name = cdBuf.copyOfRange(nameStart, nameStart + nameLen).decodeToString()
+                pos = nameStart + nameLen + extraLen + commentLen
+
+                if (name.endsWith("/") || name !in entryNames) continue
+                if (localOff < 0L || localOff + 30L > fileSize) continue
+                readExactInto(handle, localOff, localHdr, 30)
+                if (readU32LE(localHdr, 0) != LOCAL_HEADER_SIG.toLong()) continue
+                val localNameLen = readU16LE(localHdr, 26)
+                val localExtraLen = readU16LE(localHdr, 28)
+                val dataStart = localOff + 30L + localNameLen.toLong() + localExtraLen.toLong()
+                val dataEnd = dataStart + compSize
+                if (dataStart < 0L || dataEnd > fileSize) continue
+
+                val safeName = name.substringAfterLast('/').substringAfterLast('\\').ifBlank { "entry" }
+                val outPath = targetDir / safeName
+                fs.sink(outPath).buffer().use { sink ->
+                    when (method) {
+                        0 -> streamStoreFromHandle(handle, dataStart, compSize, sink)
+                        8 -> streamInflateFromHandle(handle, dataStart, compSize, sink)
+                        else -> error("Unsupported ZIP compression method: $method")
+                    }
+                    sink.flush()
+                }
+                extracted[name] = outPath
+            }
+        }
+        return extracted
+    }
+
+    private fun streamStoreFromHandle(
+        handle: FileHandle,
+        offset: Long,
+        length: Long,
+        sink: BufferedSink
+    ) {
+        val buf = ByteArray(CHUNK_SIZE)
+        var remaining = length
+        var cursor = offset
+        while (remaining > 0L) {
+            val toRead = minOf(remaining, buf.size.toLong()).toInt()
+            val n = handle.read(cursor, buf, 0, toRead)
+            if (n <= 0) break
+            sink.write(buf, 0, n)
+            cursor += n.toLong()
+            remaining -= n.toLong()
+        }
+    }
+
+    private fun streamInflateFromHandle(
+        handle: FileHandle,
+        offset: Long,
+        compSize: Long,
+        sink: BufferedSink
+    ) = memScoped {
+        if (compSize <= 0L) return@memScoped
+        val stream = alloc<z_stream>()
+        val initRc = inflateInit2(stream.ptr, -MAX_WBITS)
+        if (initRc != Z_OK) error("zlib inflateInit2 failed: $initRc")
+        try {
+            val inBuf = ByteArray(CHUNK_SIZE)
+            val outBuf = ByteArray(CHUNK_SIZE)
+            var remaining = compSize
+            var cursor = offset
+            var reachedEnd = false
+            outBuf.usePinned { outPin ->
+                while (remaining > 0L && !reachedEnd) {
+                    val toRead = minOf(remaining, inBuf.size.toLong()).toInt()
+                    val n = handle.read(cursor, inBuf, 0, toRead)
+                    if (n <= 0) break
+                    cursor += n.toLong()
+                    remaining -= n.toLong()
+                    inBuf.usePinned { inPin ->
+                        stream.next_in = inPin.addressOf(0).reinterpret<UByteVar>()
+                        stream.avail_in = n.toUInt()
+                        while (stream.avail_in > 0u && !reachedEnd) {
+                            stream.next_out = outPin.addressOf(0).reinterpret<UByteVar>()
+                            stream.avail_out = outBuf.size.toUInt()
+                            val rc = inflate(stream.ptr, Z_NO_FLUSH)
+                            val produced = outBuf.size - stream.avail_out.toInt()
+                            if (produced > 0) {
+                                sink.write(outBuf, 0, produced)
+                            }
+                            if (rc == Z_STREAM_END) {
+                                reachedEnd = true
+                                break
+                            }
+                            if (rc != Z_OK) error("zlib stream inflate failed: $rc")
+                        }
+                    }
+                }
+            }
+        } finally {
+            inflateEnd(stream.ptr)
+        }
+    }
+
     private data class StreamDeflateStats(
         val crc: Long,
         val compSize: Long,

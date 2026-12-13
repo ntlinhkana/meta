@@ -94,6 +94,7 @@ class DownloadRepository(
     private val cachedDetails = HashMap<Int, GalleryDetail>()
     private val pausedIds = HashSet<Int>()
     private val canceledIds = HashSet<Int>()
+    private val activeGalleryJobs = HashMap<Int, kotlinx.coroutines.Job>()
 
     private val _downloads = MutableStateFlow<Map<Int, ActiveDownloadState>>(emptyMap())
     val downloads: StateFlow<Map<Int, ActiveDownloadState>> = _downloads.asStateFlow()
@@ -219,21 +220,32 @@ class DownloadRepository(
             _downloads.update { it + (galleryId to current.copy(status = DownloadStatus.NOT_STARTED)) }
             scheduleWorker()
         } else if (current.status == DownloadStatus.DOWNLOADING || current.status == DownloadStatus.NOT_STARTED) {
-            stateLock.withLock { pausedIds.add(galleryId) }
+            val activeJob = stateLock.withLock {
+                pausedIds.add(galleryId)
+                activeGalleryJobs[galleryId]
+            }
+            activeJob?.cancel()
             _downloads.update { it + (galleryId to current.copy(status = DownloadStatus.PAUSED)) }
         }
     }
 
     fun pauseAll() {
+        val jobsToCancel = ArrayList<kotlinx.coroutines.Job>()
         _downloads.update { map ->
             map.mapValues { (id, state) ->
                 if (state.status == DownloadStatus.DOWNLOADING || state.status == DownloadStatus.NOT_STARTED) {
-                    stateLock.withLock { pausedIds.add(id) }
+                    stateLock.withLock {
+                        pausedIds.add(id)
+                        activeGalleryJobs[id]?.let { jobsToCancel.add(it) }
+                    }
                     state.copy(status = DownloadStatus.PAUSED)
                 } else {
                     state
                 }
             }
+        }
+        for (job in jobsToCancel) {
+            job.cancel()
         }
     }
 
@@ -254,10 +266,13 @@ class DownloadRepository(
     }
 
     fun cancel(galleryId: Int) {
-        stateLock.withLock {
+        val activeJob = stateLock.withLock {
             canceledIds.add(galleryId)
             pausedIds.remove(galleryId)
+            cachedDetails.remove(galleryId)
+            activeGalleryJobs.remove(galleryId)
         }
+        activeJob?.cancel()
         _downloads.update { it - galleryId }
         scope.launch {
             database.removePendingDownload(galleryId)
@@ -418,27 +433,45 @@ class DownloadRepository(
         val workers = DownloadConcurrencyPolicy.resolveWorkerCount(pendingPages.size)
         val semaphore = Semaphore(workers)
 
-        coroutineScope {
-            pendingPages.map { page ->
-                async(Dispatchers.IO) {
-                    semaphore.withPermit {
-                        if (isPausedOrCanceled(id)) return@withPermit
-                        val ok = downloadSinglePage(folder, page, id)
-                        if (ok) {
-                            counterLock.withLock { doneCount++ }
-                            publishProgress()
-                        } else if (!isPausedOrCanceled(id)) {
-                            counterLock.withLock { anyFailed = true }
+        val galleryJob = scope.launch {
+            coroutineScope {
+                pendingPages.map { page ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            if (isPausedOrCanceled(id)) return@withPermit
+                            val ok = downloadSinglePage(folder, page, id)
+                            if (ok) {
+                                counterLock.withLock { doneCount++ }
+                                publishProgress()
+                            } else if (!isPausedOrCanceled(id)) {
+                                counterLock.withLock { anyFailed = true }
+                            }
                         }
                     }
+                }.awaitAll()
+            }
+        }
+        stateLock.withLock {
+            activeGalleryJobs[id] = galleryJob
+        }
+        if (isPausedOrCanceled(id)) {
+            galleryJob.cancel()
+        }
+        try {
+            galleryJob.join()
+        } finally {
+            stateLock.withLock {
+                if (activeGalleryJobs[id] === galleryJob) {
+                    activeGalleryJobs.remove(id)
                 }
-            }.awaitAll()
+            }
         }
 
         val finalDone = counterLock.withLock { doneCount }
         val hadFailure = counterLock.withLock { anyFailed }
 
         if (isCanceled(id)) {
+            stateLock.withLock { cachedDetails.remove(id) }
             database.removePendingDownload(id)
             _downloads.update { it - id }
             return
@@ -452,6 +485,7 @@ class DownloadRepository(
             return
         }
 
+        stateLock.withLock { cachedDetails.remove(id) }
         database.removePendingDownload(id)
         storageTree.invalidateDirectoryCache()
         _downloads.update { it - id }
@@ -480,6 +514,9 @@ class DownloadRepository(
                     var total = 0L
                     fs.sink(partPath).buffer().use { sink ->
                         while (true) {
+                            if (isPausedOrCanceled(galleryId)) {
+                                throw CancellationException("Download paused or canceled")
+                            }
                             val read = channel.readAvailable(buffer, 0, buffer.size)
                             if (read < 0) break
                             if (read > 0) {
@@ -524,8 +561,7 @@ class DownloadRepository(
         val meta = runCatching { fs.metadataOrNull(path) }.getOrNull() ?: return false
         val size = meta.size ?: 0L
         if (!meta.isRegularFile || size < 32L) return false
-        val bytes = runCatching { fs.read(path) { readByteArray() } }.getOrNull() ?: return false
-        return ImageHeaderVerifier.verifyBytes(bytes, ext)
+        return ImageHeaderVerifier.verifyFile(fs, path, ext)
     }
 
     private fun formatPageFileName(oneBasedPage: Int, ext: String): String {
