@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import com.kana.meta.core.model.ThemeMode
+import com.kana.meta.core.policy.ThemePolicy
 
 actual object PlatformSystemChrome {
     actual fun syncAppearance(themeMode: ThemeMode, canvasArgb: Int) {
@@ -14,7 +15,7 @@ actual object PlatformSystemChrome {
 }
 
 actual object PlatformStartupTheme {
-    actual fun isPersistedDarkTheme(): Boolean = true
+    actual fun isPersistedDarkTheme(): Boolean = ThemePolicy.resolveStartupMode(null, false).isDark
 }
 
 actual object PlatformIme {

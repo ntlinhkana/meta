@@ -11,7 +11,8 @@ class SmokeBootstrapTest {
     @Test
     fun runtimeBridgeDefaultsAndModalGuardsAreSafe() {
         assertFalse(MetaIosRuntimeBridge.shouldHideInMultitasking())
-        assertEquals(0xFF000000L, MetaIosRuntimeBridge.currentThemeBackgroundHex())
+        val initialExpectedBg = if (MetaIosRuntimeBridge.isDarkTheme()) 0xFF000000L else 0xFFF7F7FAL
+        assertEquals(initialExpectedBg, MetaIosRuntimeBridge.currentThemeBackgroundHex())
         assertFalse(MetaIosRuntimeBridge.isSystemModalOrAuthActive())
         assertFalse(MetaIosRuntimeBridge.hasPendingDownloads())
         assertFalse(MetaIosRuntimeBridge.isTagSyncDue())
@@ -35,7 +36,7 @@ class SmokeBootstrapTest {
 
         var observedDark: Boolean? = null
         MetaIosRuntimeBridge.registerThemeObserver { observedDark = it }
-        assertEquals(true, observedDark)
+        assertEquals(MetaIosRuntimeBridge.isDarkTheme(), observedDark)
         MetaIosRuntimeBridge.notifyThemeChanged(false)
         assertEquals(false, observedDark)
         assertEquals(0xFFF7F7FAL, MetaIosRuntimeBridge.currentThemeBackgroundHex())
