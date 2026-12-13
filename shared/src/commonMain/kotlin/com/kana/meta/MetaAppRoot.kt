@@ -1,0 +1,83 @@
+package com.kana.meta
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import coil3.compose.setSingletonImageLoaderFactory
+import com.kana.meta.core.policy.DeepLinkParser
+import com.kana.meta.data.MetaContainer
+import com.kana.meta.platform.PlatformPhotosAndShare
+import com.kana.meta.ui.components.AppUpdateSheet
+import com.kana.meta.ui.components.GlobalImeDismissHost
+import com.kana.meta.ui.components.InstantStatusPillHost
+import com.kana.meta.ui.navigation.MetaNavHost
+import com.kana.meta.ui.screens.auth.CloudflareChallengeOverlay
+import com.kana.meta.ui.theme.MetaTheme
+
+@Composable
+fun MetaAppRoot() {
+    val container = remember { MetaContainer.get() }
+    setSingletonImageLoaderFactory { container.imageLoader }
+
+    val settings by container.settingsStore.state.collectAsState()
+    val rawDeepLink by container.incomingDeepLink.collectAsState()
+    val updateState by container.appUpdateManager.state.collectAsState()
+    val parsedDeepLink = remember(rawDeepLink) {
+        rawDeepLink?.let { DeepLinkParser.parse(it) }
+    }
+
+    LaunchedEffect(container) {
+        container.appUpdateManager.checkOnStartupIfEnabled()
+    }
+
+    MetaTheme(themeMode = settings.themeMode) {
+        GlobalImeDismissHost(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                MetaNavHost(
+                    container = container,
+                    pendingDeepLink = parsedDeepLink,
+                    onDeepLinkConsumed = { container.consumeDeepLink(rawDeepLink) }
+                )
+
+                CloudflareChallengeOverlay(container = container)
+
+                InstantStatusPillHost(controller = container.statusFeedback)
+
+                if (updateState.showSheet && updateState.candidate != null) {
+                    AppUpdateSheet(
+                        state = updateState,
+                        onDismiss = { container.appUpdateManager.dismissSheet() },
+                        onDownloadIpa = {
+                            container.appUpdateManager.startDownload { path ->
+                                PlatformPhotosAndShare.shareFile(path, path.name)
+                            }
+                        },
+                        onShareReadyIpa = {
+                            if (!container.appUpdateManager.shareDownloadedIpa()) {
+                                container.statusFeedback.show("IPA package not found; tap Download .ipa")
+                            }
+                        },
+                        onOpenInSideloader = {
+                            if (!container.appUpdateManager.openInSideStoreOrAltStore()) {
+                                container.statusFeedback.show("Unable to open external download link")
+                            }
+                        },
+                        onCopyUrl = {
+                            if (container.appUpdateManager.copyDownloadUrl()) {
+                                container.statusFeedback.show("Download URL copied")
+                            }
+                        },
+                        onCancelDownload = {
+                            container.appUpdateManager.cancelDownload()
+                        }
+                    )
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,410 @@
+package com.kana.meta.ui.screens.shell
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.LocalGalleryItem
+import com.kana.meta.platform.PlatformBackHandler
+import com.kana.meta.platform.PlatformIme
+import com.kana.meta.resources.Res
+import com.kana.meta.resources.ic_close
+import com.kana.meta.resources.ic_search
+import com.kana.meta.ui.components.ChangePageSheet
+import com.kana.meta.ui.components.ErgonomicPageSwitcher
+import com.kana.meta.ui.components.FloatingHostOverlayBottomOffset
+import com.kana.meta.ui.components.FloatingMonetActionButton
+import com.kana.meta.ui.components.FloatingOverlayClusterGap
+import com.kana.meta.ui.components.FloatingOverlayHorizontalMargin
+import com.kana.meta.ui.components.FluentBottomNavBar
+import com.kana.meta.ui.components.MainShellTab
+import com.kana.meta.ui.components.RandomWaveOverlay
+import com.kana.meta.ui.components.SmoothOutEasing
+import com.kana.meta.ui.components.animateBottomChromeSlide
+import com.kana.meta.ui.components.animateEndFabSlide
+import com.kana.meta.ui.components.rememberMainShellNavBarInset
+import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
+import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalTabActive
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun MainShellScreen(
+    viewModel: MainShellViewModel,
+    onOpenGallery: (GallerySummary) -> Unit,
+    onOpenLocalGallery: (LocalGalleryItem) -> Unit,
+    onOpenGalleryById: (Int) -> Unit,
+    onOpenRandomGallery: () -> Unit,
+    onOpenRandomFavorite: (Int) -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenLogin: () -> Unit,
+    onOpenApiKey: () -> Unit,
+    onOpenUserProfile: (Int, String, String) -> Unit,
+    onOpenManageTags: () -> Unit,
+    onOpenStatusViewer: () -> Unit,
+    onOpenStatusManager: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenOnboarding: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val density = LocalDensity.current
+    val activeTab by viewModel.activeTab.collectAsState()
+    val homeState by viewModel.homeState.collectAsState()
+    val favoriteState by viewModel.favoriteState.collectAsState()
+    val downloadedState by viewModel.downloadedState.collectAsState()
+    val settings by viewModel.container.settingsStore.state.collectAsState()
+    val searchFabVisible by viewModel.searchFabVisible.collectAsState()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    var favSearchOpen by rememberSaveable { mutableStateOf(false) }
+    var downSearchOpen by rememberSaveable { mutableStateOf(false) }
+    var settingsSearchOpen by rememberSaveable { mutableStateOf(false) }
+    var favSearchFocusNonce by remember { mutableIntStateOf(0) }
+    var downSearchFocusNonce by remember { mutableIntStateOf(0) }
+    var settingsSearchFocusNonce by remember { mutableIntStateOf(0) }
+    var showHostJumpSheet by remember { mutableStateOf(false) }
+    var previousTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
+    var lastSelectedTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
+    var randomButtonCenter by remember { mutableStateOf(Offset.Zero) }
+    var randomWaveNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        viewModel.container.randomGalleryPool.warmUp()
+    }
+
+    LaunchedEffect(activeTab) {
+        if (activeTab.ordinal != lastSelectedTabIndex) {
+            previousTabIndex = lastSelectedTabIndex
+            lastSelectedTabIndex = activeTab.ordinal
+        }
+        if (activeTab != MainShellTab.FAVORITE && favSearchOpen) favSearchOpen = false
+        if (activeTab != MainShellTab.DOWNLOADED && downSearchOpen) downSearchOpen = false
+        if (activeTab != MainShellTab.SETTINGS && settingsSearchOpen) settingsSearchOpen = false
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        PlatformIme.dismissKeyboard()
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (activeTab == MainShellTab.HOME) {
+            viewModel.syncHomeWithTagFilterRevisionIfNeeded()
+        }
+    }
+
+    val mountedTabs = remember {
+        mutableStateMapOf<MainShellTab, Boolean>(MainShellTab.HOME to true)
+    }
+    if (mountedTabs[activeTab] != true) {
+        mountedTabs[activeTab] = true
+    }
+
+    val activeInlineSearchOpen = when (activeTab) {
+        MainShellTab.HOME -> false
+        MainShellTab.FAVORITE -> favSearchOpen
+        MainShellTab.DOWNLOADED -> downSearchOpen
+        MainShellTab.SETTINGS -> settingsSearchOpen
+    }
+
+    PlatformBackHandler(enabled = activeInlineSearchOpen || downloadedState.selectionMode || activeTab != MainShellTab.HOME) {
+        when {
+            activeTab == MainShellTab.FAVORITE && favSearchOpen -> favSearchOpen = false
+            activeTab == MainShellTab.DOWNLOADED && downSearchOpen -> downSearchOpen = false
+            activeTab == MainShellTab.SETTINGS && settingsSearchOpen -> settingsSearchOpen = false
+            downloadedState.selectionMode -> viewModel.clearDownloadedSelection()
+            activeTab != MainShellTab.HOME -> viewModel.selectTab(MainShellTab.HOME)
+        }
+    }
+
+    val showHomePager = activeTab == MainShellTab.HOME &&
+        !settings.infiniteScrollHome &&
+        homeState.totalPages > 1 &&
+        (homeState.galleries.isNotEmpty() || homeState.turningPage)
+    val showFavPager = activeTab == MainShellTab.FAVORITE &&
+        !settings.infiniteScrollFavorite &&
+        favoriteState.totalPages > 1 &&
+        favoriteState.galleries.isNotEmpty()
+    val showHostPager = showHomePager || showFavPager
+    val hostPagerPage = if (showFavPager) favoriteState.page else homeState.page
+    val hostPagerTotal = if (showFavPager) favoriteState.totalPages else homeState.totalPages
+    val showSearchFab = (activeTab == MainShellTab.HOME || searchFabVisible || activeInlineSearchOpen) &&
+        !downloadedState.selectionMode
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(fluent.canvas)
+    ) {
+        val slideDistancePx = with(density) { 28.dp.toPx() }
+        val moveDirection = if (activeTab.ordinal >= previousTabIndex) 1f else -1f
+        MainShellTab.entries.forEach { tab ->
+            if (mountedTabs[tab] == true) {
+                val isSelected = activeTab == tab
+                val tabAlphaState = animateFloatAsState(
+                    targetValue = if (isSelected) 1f else 0f,
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                    label = "tabAlpha_${tab.name}"
+                )
+                val targetTranslation = when {
+                    isSelected -> 0f
+                    tab.ordinal == previousTabIndex -> -moveDirection * slideDistancePx
+                    tab.ordinal < activeTab.ordinal -> -slideDistancePx
+                    else -> slideDistancePx
+                }
+                val tabSlideState = animateFloatAsState(
+                    targetValue = targetTranslation,
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                    label = "tabSlide_${tab.name}"
+                )
+                val baseModifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(if (isSelected) 1f else 0f)
+                    .graphicsLayer {
+                        alpha = tabAlphaState.value
+                        translationX = tabSlideState.value
+                    }
+                    .focusProperties { canFocus = isSelected }
+                val gatedModifier = if (isSelected) {
+                    baseModifier
+                } else {
+                    baseModifier
+                        .clearAndSetSemantics {}
+                        .pointerInput(tab) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                }
+                CompositionLocalProvider(LocalTabActive provides isSelected) {
+                    Box(modifier = gatedModifier) {
+                        when (tab) {
+                            MainShellTab.HOME -> HomeTab(
+                                viewModel = viewModel,
+                                onOpenGallery = onOpenGallery
+                            )
+                            MainShellTab.FAVORITE -> FavoriteTab(
+                                viewModel = viewModel,
+                                searchOpen = favSearchOpen,
+                                searchFocusNonce = favSearchFocusNonce,
+                                onCloseSearch = { favSearchOpen = false },
+                                onOpenGallery = onOpenGallery,
+                                onOpenRandomFavorite = onOpenRandomFavorite
+                            )
+                            MainShellTab.DOWNLOADED -> DownloadedTab(
+                                viewModel = viewModel,
+                                isActiveTab = isSelected,
+                                searchOpen = downSearchOpen,
+                                searchFocusNonce = downSearchFocusNonce,
+                                onCloseSearch = { downSearchOpen = false },
+                                onOpenLocalGallery = onOpenLocalGallery,
+                                onOpenOriginalGallery = onOpenGalleryById
+                            )
+                            MainShellTab.SETTINGS -> SettingsTab(
+                                viewModel = viewModel,
+                                searchOpen = settingsSearchOpen,
+                                searchFocusNonce = settingsSearchFocusNonce,
+                                onCloseSearch = { settingsSearchOpen = false },
+                                onOpenLogin = onOpenLogin,
+                                onOpenApiKey = onOpenApiKey,
+                                onOpenUserProfile = onOpenUserProfile,
+                                onOpenManageTags = onOpenManageTags,
+                                onOpenStatusViewer = onOpenStatusViewer,
+                                onOpenStatusManager = onOpenStatusManager,
+                                onOpenHistory = onOpenHistory,
+                                onOpenOnboarding = onOpenOnboarding
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val stableNavBarInset = rememberMainShellNavBarInset()
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .zIndex(2f)
+                .renderAboveSharedCoverOverlay(zIndex = 2f)
+                .padding(
+                    start = FloatingOverlayHorizontalMargin,
+                    end = FloatingOverlayHorizontalMargin,
+                    bottom = FloatingHostOverlayBottomOffset + stableNavBarInset
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(FloatingOverlayClusterGap)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .animateBottomChromeSlide(),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showHostPager,
+                    enter = fadeIn(tween(240, easing = SmoothOutEasing)) +
+                        slideInVertically(tween(320, easing = SmoothOutEasing)) { it },
+                    exit = fadeOut(tween(200, easing = SmoothOutEasing)) +
+                        slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
+                ) {
+                    ErgonomicPageSwitcher(
+                        currentPage = hostPagerPage,
+                        totalPages = hostPagerTotal,
+                        onSelectPage = { p ->
+                            if (activeTab == MainShellTab.FAVORITE) {
+                                viewModel.loadFavorites(page = p)
+                            } else {
+                                viewModel.loadHome(page = p, forceNetwork = false)
+                            }
+                        },
+                        onOpenJumpSheet = { showHostJumpSheet = true },
+                        compactForHostFab = true,
+                        fillCapsuleWidth = true
+                    )
+                }
+            }
+
+            FloatingMonetActionButton(
+                visible = showSearchFab,
+                iconRes = if (activeInlineSearchOpen) Res.drawable.ic_close else Res.drawable.ic_search,
+                contentDescription = if (activeInlineSearchOpen) "Close search" else "Search",
+                modifier = Modifier.animateEndFabSlide(),
+                onClick = {
+                    when (activeTab) {
+                        MainShellTab.HOME -> onOpenSearch()
+                        MainShellTab.FAVORITE -> {
+                            if (favSearchOpen) {
+                                favSearchOpen = false
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                PlatformIme.dismissKeyboard()
+                            } else {
+                                favSearchOpen = true
+                                favSearchFocusNonce++
+                            }
+                        }
+                        MainShellTab.DOWNLOADED -> {
+                            if (downSearchOpen) {
+                                downSearchOpen = false
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                PlatformIme.dismissKeyboard()
+                            } else {
+                                downSearchOpen = true
+                                downSearchFocusNonce++
+                            }
+                        }
+                        MainShellTab.SETTINGS -> {
+                            if (settingsSearchOpen) {
+                                settingsSearchOpen = false
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                PlatformIme.dismissKeyboard()
+                            } else {
+                                settingsSearchOpen = true
+                                settingsSearchFocusNonce++
+                            }
+                        }
+                    }
+                }
+            )
+        }
+
+        FluentBottomNavBar(
+            activeTab = activeTab,
+            onSelectTab = { viewModel.selectTab(it) },
+            onRandomClick = {
+                viewModel.container.randomGalleryPool.warmUp()
+                randomWaveNonce++
+            },
+            onRandomButtonCenterChanged = { randomButtonCenter = it },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .zIndex(3f)
+                .renderAboveSharedCoverOverlay(zIndex = 3f)
+                .animateBottomChromeSlide()
+        )
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .windowInsetsBottomHeight(WindowInsets.navigationBars)
+                .background(fluent.navBarBg)
+                .zIndex(4f)
+                .renderAboveSharedCoverOverlay(zIndex = 4f)
+                .animateBottomChromeSlide()
+        )
+
+        RandomWaveOverlay(
+            triggerNonce = randomWaveNonce,
+            originOffset = randomButtonCenter,
+            onWavePeak = { onOpenRandomGallery() },
+            onWaveDone = { randomWaveNonce = 0 },
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(10f)
+        )
+    }
+
+    if (showHostJumpSheet && showHostPager) {
+        ChangePageSheet(
+            currentPage = hostPagerPage,
+            totalPages = hostPagerTotal,
+            onDismiss = { showHostJumpSheet = false },
+            onJumpToPage = { p ->
+                if (activeTab == MainShellTab.FAVORITE) {
+                    viewModel.loadFavorites(page = p)
+                } else {
+                    viewModel.loadHome(page = p, forceNetwork = false)
+                }
+            }
+        )
+    }
+}

@@ -5,6 +5,7 @@ import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 
 object OnboardingDefaults {
+    const val ONBOARDING_STEP_COUNT: Int = 8
     const val SCROLL_MODE_PAGED: Int = 0
     const val SCROLL_MODE_VERTICAL: Int = 1
     const val SCROLL_MODE_WEBTOON: Int = 2

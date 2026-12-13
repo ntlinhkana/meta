@@ -73,7 +73,7 @@ class IosNativePersistenceAndMediaTest {
         fs.createDirectories(root)
         val dbPath = root / "Entries.db"
         val backupPath = root / "MetaBackup.zip"
-        val helper = EntriesDatabaseHelper(dbPath = dbPath)
+        val helper = EntriesDatabaseHelper(databasePath = dbPath)
         try {
             val database = MetaDatabase(helper)
             val tags = (1..1250).map { i ->
@@ -104,7 +104,7 @@ class IosNativePersistenceAndMediaTest {
             val settings = SettingsStore(KeyValueStoreFactory.open("ios_test_settings_${PlatformTime.currentTimeMillis()}", secure = false))
             val search = SearchHistoryStore(
                 historyPrefs = KeyValueStoreFactory.open("ios_test_hist_${PlatformTime.currentTimeMillis()}", secure = false),
-                scrapedPrefs = KeyValueStoreFactory.open("ios_test_scraped_${PlatformTime.currentTimeMillis()}", secure = false)
+                scrapedTagsPrefs = KeyValueStoreFactory.open("ios_test_scraped_${PlatformTime.currentTimeMillis()}", secure = false)
             )
             val backup = BackupManager(database, settings, search)
             val exp = backup.exportToPath(backupPath)

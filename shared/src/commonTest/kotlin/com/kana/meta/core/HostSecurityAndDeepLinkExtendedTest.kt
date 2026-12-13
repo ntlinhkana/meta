@@ -6,7 +6,7 @@ import com.kana.meta.core.policy.DeepLinkParser
 import com.kana.meta.core.policy.DeepLinkTarget
 import com.kana.meta.core.policy.HostSecurityPolicy
 import com.kana.meta.core.util.UrlUtils
-import org.junit.After
+import kotlin.test.AfterTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -15,7 +15,7 @@ import kotlin.test.Test
 
 class HostSecurityAndDeepLinkExtendedTest {
 
-    @After
+    @AfterTest
     fun tearDown() {
         UrlUtils.configuredMirror = UrlUtils.ORIGINAL_HOST
     }

@@ -6,12 +6,12 @@ import com.kana.meta.core.util.UrlUtils
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import org.junit.Before
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 
 class GalleryPagesCodecTest {
 
-    @Before
+    @BeforeTest
     fun resetHost() {
         UrlUtils.configuredMirror = UrlUtils.ORIGINAL_HOST
     }

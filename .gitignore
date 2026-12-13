@@ -4,6 +4,7 @@
 *.apk
 *.aab
 .gradle/
+.kotlin/
 .cxx/
 /local.properties
 .idea/

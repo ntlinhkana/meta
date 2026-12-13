@@ -2,14 +2,14 @@ package com.kana.meta.core
 
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.UrlUtils
-import org.junit.After
+import kotlin.test.AfterTest
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.Test
 
 class UrlAndFormattingTest {
 
-    @After
+    @AfterTest
     fun resetMirror() {
         UrlUtils.configuredMirror = UrlUtils.ORIGINAL_HOST
     }

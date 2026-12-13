@@ -1,0 +1,1129 @@
+package com.kana.meta.ui.screens.shell
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import com.kana.meta.core.model.DataUsageType
+import com.kana.meta.core.model.Language
+import com.kana.meta.core.model.ReadingMode
+import com.kana.meta.core.model.SortType
+import com.kana.meta.core.model.ThemeMode
+import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.OtaUpdatePolicy
+import com.kana.meta.core.policy.SavedImageConfig
+import com.kana.meta.core.policy.SettingsSearchIndex
+import com.kana.meta.core.util.FormattingUtils
+import com.kana.meta.data.nativebridge.PascalEngine
+import com.kana.meta.data.prefs.SettingsStore
+import com.kana.meta.data.update.AppBuildInfo
+import com.kana.meta.data.update.OtaPhase
+import com.kana.meta.platform.PlatformAppIconController
+import com.kana.meta.platform.PlatformAppLocale
+import com.kana.meta.platform.PlatformCoilSupport
+import com.kana.meta.platform.PlatformPhotosAndShare
+import com.kana.meta.resources.Res
+import com.kana.meta.resources.ic_access_time
+import com.kana.meta.resources.ic_archive
+import com.kana.meta.resources.ic_bookmark
+import com.kana.meta.resources.ic_content_copy
+import com.kana.meta.resources.ic_delete
+import com.kana.meta.resources.ic_hashtag
+import com.kana.meta.resources.ic_help
+import com.kana.meta.resources.ic_keyboard_arrow_right
+import com.kana.meta.resources.ic_mode_edit
+import com.kana.meta.resources.ic_person
+import com.kana.meta.resources.ic_refresh
+import com.kana.meta.resources.ic_sync
+import com.kana.meta.resources.ic_view_2
+import com.kana.meta.ui.components.BackupMigrationSheet
+import com.kana.meta.ui.components.ConfirmActionSheet
+import com.kana.meta.ui.components.FluentCard
+import com.kana.meta.ui.components.FluentChip
+import com.kana.meta.ui.components.FluentInlineSearchBar
+import com.kana.meta.ui.components.FluentSlider
+import com.kana.meta.ui.components.FluentSwitch
+import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.rememberMainShellBottomPadding
+import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.DrawableResource
+import org.jetbrains.compose.resources.painterResource
+import kotlin.math.roundToInt
+
+private val AppLocaleChoices = listOf(
+    "" to "System Default",
+    "en" to "English",
+    "ja" to "Japanese",
+    "zh-CN" to "Chinese (Simplified)",
+    "zh-TW" to "Chinese (Traditional)",
+    "es" to "Spanish",
+    "fr" to "French",
+    "de" to "German",
+    "it" to "Italian",
+    "ru" to "Russian",
+    "pt-BR" to "Portuguese (Brazil)",
+    "tr" to "Turkish",
+    "uk" to "Ukrainian",
+    "ar" to "Arabic"
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsTab(
+    viewModel: MainShellViewModel,
+    searchOpen: Boolean,
+    onCloseSearch: () -> Unit,
+    onOpenLogin: () -> Unit,
+    onOpenApiKey: () -> Unit,
+    onOpenUserProfile: (Int, String, String) -> Unit,
+    onOpenManageTags: () -> Unit,
+    onOpenStatusViewer: () -> Unit,
+    onOpenStatusManager: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenOnboarding: () -> Unit,
+    searchFocusNonce: Int = 0
+) {
+    val fluent = LocalFluentColors.current
+    val container = viewModel.container
+    val settings by container.settingsStore.state.collectAsState()
+    val account by container.loginManager.accountState.collectAsState()
+    val updateState by container.appUpdateManager.state.collectAsState()
+    val platformContext = remember { PlatformCoilSupport.platformContext() }
+    val currentDisplayVersion = remember {
+        OtaUpdatePolicy.formatDisplayVersion(AppBuildInfo.VERSION_NAME, AppBuildInfo.VERSION_CODE)
+    }
+    val scope = rememberCoroutineScope()
+
+    var searchQuery by remember { mutableStateOf("") }
+    var showColumnsEditor by remember { mutableStateOf(false) }
+    var showBackupSheet by remember { mutableStateOf(false) }
+    var showClearCacheConfirm by remember { mutableStateOf(false) }
+    var showClearCookiesConfirm by remember { mutableStateOf(false) }
+    var showLogoutConfirm by remember { mutableStateOf(false) }
+    var cacheSizeBytes by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(Unit) {
+        cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
+    }
+
+    LaunchedEffect(searchOpen) {
+        if (!searchOpen && searchQuery.isNotEmpty()) {
+            searchQuery = ""
+        }
+    }
+
+    val matchedSections: Set<String>? = remember(searchQuery) {
+        if (searchQuery.isBlank()) {
+            null
+        } else {
+            SettingsSearchIndex.search(searchQuery).map { it.section.lowercase() }.toSet()
+        }
+    }
+
+    fun sectionMatches(sectionPrefix: String): Boolean {
+        val filter = matchedSections ?: return true
+        val lower = sectionPrefix.lowercase()
+        return filter.any { it.startsWith(lower) || it.contains(lower) }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(fluent.canvas)
+    ) {
+        FluentTopBar(title = "Settings")
+
+        FluentInlineSearchBar(
+            visible = searchOpen,
+            query = searchQuery,
+            onQueryChange = { searchQuery = it },
+            placeholder = "Search settings (theme, sort, backup, zoom...)",
+            onClose = onCloseSearch,
+            focusRequestNonce = searchFocusNonce
+        )
+
+        val bottomPadding = rememberMainShellBottomPadding(extra = 12.dp)
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .inlineSearchContentDismiss(
+                    searchOpen = searchOpen,
+                    queryIsBlank = searchQuery.isBlank(),
+                    onCollapseBlankSearch = onCloseSearch
+                ),
+            contentPadding = PaddingValues(
+                start = 14.dp,
+                end = 14.dp,
+                top = 8.dp,
+                bottom = bottomPadding
+            ),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            if (sectionMatches("Account")) {
+                item(key = "sec_account") {
+                    SettingsSectionCard(title = "Account & Sync") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(fluent.accentContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val avatarUrl = account.identity?.avatarUrl
+                                if (!avatarUrl.isNullOrBlank()) {
+                                    val avatarReq = remember(avatarUrl) {
+                                        ImageRequest.Builder(platformContext)
+                                            .data(avatarUrl)
+                                            .size(128, 128)
+                                            .build()
+                                    }
+                                    AsyncImage(
+                                        model = avatarReq,
+                                        contentDescription = account.identity?.username,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(
+                                        painter = painterResource(Res.drawable.ic_person),
+                                        contentDescription = null,
+                                        tint = fluent.accent,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (account.canSyncFavorites) (account.identity?.username ?: "Signed in") else "Not signed in",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = fluent.textPrimary
+                                )
+                                Text(
+                                    text = when {
+                                        account.isSignedIn && account.hasValidApiKey -> "Native session + API key active"
+                                        account.hasValidApiKey -> "API key active"
+                                        account.isSignedIn -> "Native API v2 session active"
+                                        else -> "Sign in to sync favorites and online blacklist"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = fluent.textSecondary
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (account.canSyncFavorites) {
+                                Button(
+                                    onClick = {
+                                        val identity = account.identity
+                                        if (identity != null && identity.id > 0 && identity.slug.isNotBlank()) {
+                                            onOpenUserProfile(identity.id, identity.slug, identity.username)
+                                        } else {
+                                            onOpenLogin()
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = fluent.accent,
+                                        contentColor = fluent.onAccent
+                                    )
+                                ) {
+                                    Text("Profile")
+                                }
+                                OutlinedButton(
+                                    onClick = { showLogoutConfirm = true },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("Sign Out")
+                                }
+                            } else {
+                                Button(
+                                    onClick = onOpenLogin,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = fluent.accent,
+                                        contentColor = fluent.onAccent
+                                    )
+                                ) {
+                                    Text("Sign In")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onOpenApiKey,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("API Key")
+                            }
+                        }
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Use Account Blacklist",
+                            subtitle = "Apply avoided tags synced from your nhentai account",
+                            checked = settings.useAccountTags,
+                            onCheckedChange = { enabled ->
+                                container.settingsStore.setUseAccountTags(enabled)
+                                viewModel.refreshAvoidedTagCache()
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (sectionMatches("Library")) {
+                item(key = "sec_library") {
+                    SettingsSectionCard(title = "Library & Discovery") {
+                        SettingsActionRow(
+                            iconRes = Res.drawable.ic_hashtag,
+                            title = "Manage Tags",
+                            subtitle = "Include, avoid, and inspect all tag categories",
+                            onClick = onOpenManageTags
+                        )
+                        SettingsDivider()
+                        SettingsActionRow(
+                            iconRes = Res.drawable.ic_bookmark,
+                            title = "Status Viewer",
+                            subtitle = "Browse galleries grouped by reading status",
+                            onClick = onOpenStatusViewer
+                        )
+                        SettingsDivider()
+                        SettingsActionRow(
+                            iconRes = Res.drawable.ic_mode_edit,
+                            title = "Manage Statuses",
+                            subtitle = "Create, recolor, rename, or remove reading statuses",
+                            onClick = onOpenStatusManager
+                        )
+                        SettingsDivider()
+                        SettingsActionRow(
+                            iconRes = Res.drawable.ic_access_time,
+                            title = "Reading History",
+                            subtitle = "View recently opened galleries and random rolls",
+                            onClick = onOpenHistory
+                        )
+                    }
+                }
+            }
+
+            if (sectionMatches("Browsing")) {
+                item(key = "sec_browsing") {
+                    SettingsSectionCard(title = "Browsing & Feed") {
+                        SettingsSubheading("Default Home Feed Sort")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SortType.entries.forEach { sort ->
+                                FluentChip(
+                                    label = sort.displayLabel,
+                                    selected = settings.defaultSortType == sort,
+                                    onClick = { container.settingsStore.setDefaultSortType(sort) }
+                                )
+                            }
+                        }
+                        SettingsDivider()
+                        SettingsSubheading("Feed Language Filter")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Language.selectable.forEach { lang ->
+                                FluentChip(
+                                    label = lang.displayName,
+                                    selected = settings.feedLanguage == lang,
+                                    onClick = { container.settingsStore.setFeedLanguage(lang) }
+                                )
+                            }
+                        }
+                        SettingsDivider()
+                        SettingsSubheading("Preferred Title Type")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TitleType.entries.forEach { tt ->
+                                FluentChip(
+                                    label = tt.displayLabel,
+                                    selected = settings.titleType == tt,
+                                    onClick = { container.settingsStore.setTitleType(tt) }
+                                )
+                            }
+                        }
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Infinite Scroll (Home)",
+                            subtitle = "Automatically append next pages as you scroll",
+                            checked = settings.infiniteScrollHome,
+                            onCheckedChange = { container.settingsStore.setInfiniteScrollHome(it) }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Infinite Scroll (Favorites)",
+                            subtitle = "Continuously load favorites without paging",
+                            checked = settings.infiniteScrollFavorite,
+                            onCheckedChange = { container.settingsStore.setInfiniteScrollFavorite(it) }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Show Card Titles",
+                            subtitle = "Display author, title, flag, and parody below covers",
+                            checked = settings.showTitles,
+                            onCheckedChange = { container.settingsStore.setShowTitles(it) }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Keep Search History",
+                            subtitle = "Remember recent searches on the Search screen",
+                            checked = settings.keepSearchHistory,
+                            onCheckedChange = { container.settingsStore.setKeepSearchHistory(it) }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Exact Tag Match",
+                            subtitle = "Match tag names precisely during autocomplete",
+                            checked = settings.exactTagMatch,
+                            onCheckedChange = { container.settingsStore.setExactTagMatch(it) }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Hide Avoided Galleries",
+                            subtitle = "Exclude galleries containing avoided tags instead of dimming",
+                            checked = settings.removeAvoidedGalleries,
+                            onCheckedChange = { container.settingsStore.setRemoveAvoidedGalleries(it) }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Ignore Global Tags on Tag Click",
+                            subtitle = "When tapping a tag inside Gallery Detail, search only that tag",
+                            checked = settings.ignoreOtherTagsOnClick,
+                            onCheckedChange = { container.settingsStore.setIgnoreOtherTagsOnClick(it) }
+                        )
+                        SettingsDivider()
+                        SettingsSubheading("Favorite Tag Limit")
+                        FluentSlider(
+                            value = settings.favoriteTagLimit.toFloat(),
+                            onValueChange = { container.settingsStore.setFavoriteTagLimit(it.roundToInt()) },
+                            valueRange = 0f..30f,
+                            valueLabel = "${settings.favoriteTagLimit}"
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Unlimited Reading History",
+                            subtitle = "Keep all history without automatic pruning (legacy safe)",
+                            checked = settings.historyUnlimited,
+                            onCheckedChange = { unlimited ->
+                                container.settingsStore.setHistoryUnlimited(unlimited)
+                            }
+                        )
+                        if (!settings.historyUnlimited) {
+                            SettingsSubheading("Reading History Cap (1–1000)")
+                            FluentSlider(
+                                value = settings.maxHistorySize.coerceIn(1, 1000).toFloat(),
+                                onValueChange = { cap ->
+                                    container.settingsStore.setMaxHistorySize(cap.roundToInt())
+                                },
+                                onValueChangeFinished = {
+                                    scope.launch {
+                                        container.database.pruneHistoryToCap(settings.effectiveHistoryCap)
+                                    }
+                                },
+                                valueRange = 1f..1000f,
+                                valueLabel = "${settings.maxHistorySize}"
+                            )
+                        }
+                        SettingsDivider()
+                        SettingsActionRow(
+                            iconRes = Res.drawable.ic_view_2,
+                            title = "Grid Column Counts",
+                            subtitle = "Home ${settings.colPortMain}/${settings.colLandMain} · Fav ${settings.colPortFavorite}/${settings.colLandFavorite} · Down ${settings.colPortDownload}/${settings.colLandDownload}",
+                            onClick = { showColumnsEditor = !showColumnsEditor }
+                        )
+                        AnimatedVisibility(
+                            visible = showColumnsEditor,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(top = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ColumnSliderRow("Home (Portrait)", settings.colPortMain, SettingsStore.KEY_COL_PORT_MAIN, container.settingsStore)
+                                ColumnSliderRow("Home (Landscape)", settings.colLandMain, SettingsStore.KEY_COL_LAND_MAIN, container.settingsStore)
+                                ColumnSliderRow("Favorites (Portrait)", settings.colPortFavorite, SettingsStore.KEY_COL_PORT_FAVO, container.settingsStore)
+                                ColumnSliderRow("Favorites (Landscape)", settings.colLandFavorite, SettingsStore.KEY_COL_LAND_FAVO, container.settingsStore)
+                                ColumnSliderRow("Downloaded (Portrait)", settings.colPortDownload, SettingsStore.KEY_COL_PORT_DOWN, container.settingsStore)
+                                ColumnSliderRow("Downloaded (Landscape)", settings.colLandDownload, SettingsStore.KEY_COL_LAND_DOWN, container.settingsStore)
+                                ColumnSliderRow("History (Portrait)", settings.colPortHistory, SettingsStore.KEY_COL_PORT_HIST, container.settingsStore)
+                                ColumnSliderRow("History (Landscape)", settings.colLandHistory, SettingsStore.KEY_COL_LAND_HIST, container.settingsStore)
+                                ColumnSliderRow("Status (Portrait)", settings.colPortStatus, SettingsStore.KEY_COL_PORT_STAT, container.settingsStore)
+                                ColumnSliderRow("Status (Landscape)", settings.colLandStatus, SettingsStore.KEY_COL_LAND_STAT, container.settingsStore)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (sectionMatches("Reader")) {
+                item(key = "sec_reader") {
+                    SettingsSectionCard(title = "Reader & Display") {
+                        SettingsSubheading("Appearance")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                ThemeMode.LIGHT to "Light",
+                                ThemeMode.DARK to "Dark",
+                                ThemeMode.AMOLED to "True OLED Black"
+                            ).forEach { (mode, label) ->
+                                FluentChip(
+                                    label = label,
+                                    selected = settings.themeMode == mode,
+                                    onClick = { container.settingsStore.setThemeMode(mode) }
+                                )
+                            }
+                        }
+                        SettingsDivider()
+                        SettingsSubheading("Reading Mode")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ReadingMode.entries.forEach { mode ->
+                                FluentChip(
+                                    label = mode.displayLabel,
+                                    selected = settings.readingMode == mode,
+                                    onClick = { container.settingsStore.setReadingMode(mode) }
+                                )
+                            }
+                        }
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Right-to-Left (RTL) Paged Mode",
+                            subtitle = "Standard Japanese manga reading direction in Paged mode",
+                            checked = settings.useRtl,
+                            onCheckedChange = { container.settingsStore.setUseRtl(it) }
+                        )
+                        SettingsDivider()
+                        SettingsSubheading("Gallery Detail Preview Columns")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(1, 2, 3, 4).forEach { cols ->
+                                FluentChip(
+                                    label = "$cols col",
+                                    selected = settings.detailPreviewColumns == cols,
+                                    onClick = { container.settingsStore.setDetailPreviewColumns(cols) }
+                                )
+                            }
+                        }
+                        SettingsDivider()
+                        SettingsSubheading("Default Zoom")
+                        FluentSlider(
+                            value = settings.defaultZoomPercent.toFloat(),
+                            onValueChange = { container.settingsStore.setDefaultZoomPercent(it.roundToInt()) },
+                            valueRange = 100f..400f,
+                            valueLabel = "${settings.defaultZoomPercent}%"
+                        )
+                        SettingsDivider()
+                        SettingsSubheading("Offscreen Preload Pages")
+                        FluentSlider(
+                            value = settings.offscreenLimit.toFloat(),
+                            onValueChange = { container.settingsStore.setOffscreenLimit(it.roundToInt()) },
+                            valueRange = 1f..20f,
+                            valueLabel = "${settings.offscreenLimit}"
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Edge Tap Navigation",
+                            subtitle = "Tap left/right 20% edges in reader to turn pages",
+                            checked = settings.edgeTapZones,
+                            onCheckedChange = { container.settingsStore.setEdgeTapZones(it) }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Single-Column Gallery Zoom",
+                            subtitle = "Allow zooming directly when Gallery Detail uses 1 column",
+                            checked = settings.zoomOneColumn,
+                            onCheckedChange = { container.settingsStore.setZoomOneColumn(it) }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Keep Screen On in Reader",
+                            subtitle = "Disable iOS idle display sleep while reading",
+                            checked = settings.disableLock,
+                            onCheckedChange = { container.settingsStore.setDisableLock(it) }
+                        )
+                    }
+                }
+            }
+
+            if (sectionMatches("Storage")) {
+                item(key = "sec_storage") {
+                    SettingsSectionCard(title = "Storage, Files & Backups") {
+                        SettingsSubheading("iOS Files App Library Location")
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = fluent.surfaceElevated,
+                            border = BorderStroke(1.dp, fluent.border)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "On My iPhone → Meta → NClientV3/Download/",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.textPrimary
+                                )
+                                Text(
+                                    text = "Copy existing Meta Android or NClientV3 folders here via the Apple Files app or Finder with zero re-downloading.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = fluent.textSecondary
+                                )
+                            }
+                        }
+                        SettingsDivider()
+                        SettingsSubheading("Saved Page Image Destination")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FluentChip(
+                                label = "Photos Library",
+                                selected = settings.savedImageMode == SavedImageConfig.Destination.PUBLIC_GALLERY,
+                                onClick = {
+                                    container.settingsStore.setSavedImageDestination(
+                                        SavedImageConfig.Destination.PUBLIC_GALLERY
+                                    )
+                                }
+                            )
+                            FluentChip(
+                                label = "Files App (NClientV3/Screen)",
+                                selected = settings.savedImageMode != SavedImageConfig.Destination.PUBLIC_GALLERY,
+                                onClick = {
+                                    container.settingsStore.setSavedImageDestination(
+                                        SavedImageConfig.Destination.APP_PRIVATE
+                                    )
+                                }
+                            )
+                        }
+                        SettingsDivider()
+                        SettingsActionRow(
+                            iconRes = Res.drawable.ic_archive,
+                            title = "Backup & Restore (ZIP)",
+                            subtitle = "100% compatible with Meta Android and NClientV3 backups",
+                            onClick = { showBackupSheet = true }
+                        )
+                        SettingsDivider()
+                        SettingsActionRow(
+                            iconRes = Res.drawable.ic_delete,
+                            title = "Clear Image & API Cache",
+                            subtitle = "Current cache: ${FormattingUtils.formatByteSize(cacheSizeBytes)} (downloads & updates untouched)",
+                            onClick = { showClearCacheConfirm = true }
+                        )
+                        SettingsDivider()
+                        SettingsActionRow(
+                            iconRes = Res.drawable.ic_delete,
+                            title = "Clear WebView & Session Cookies",
+                            subtitle = "Reset Cloudflare clearance and browser cookies",
+                            onClick = { showClearCookiesConfirm = true }
+                        )
+                    }
+                }
+            }
+
+            if (sectionMatches("Data Usage")) {
+                item(key = "sec_network") {
+                    SettingsSectionCard(title = "Data Usage & Network") {
+                        SettingsSubheading("Wi-Fi Image Quality")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DataUsageType.entries.forEach { usage ->
+                                FluentChip(
+                                    label = usage.displayLabel,
+                                    selected = settings.wifiUsage == usage,
+                                    onClick = { container.settingsStore.setWifiUsage(usage) }
+                                )
+                            }
+                        }
+                        SettingsDivider()
+                        SettingsSubheading("Cellular Image Quality")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DataUsageType.entries.forEach { usage ->
+                                FluentChip(
+                                    label = usage.displayLabel,
+                                    selected = settings.mobileUsage == usage,
+                                    onClick = { container.settingsStore.setMobileUsage(usage) }
+                                )
+                            }
+                        }
+                        SettingsDivider()
+                        SettingsActionRow(
+                            iconRes = Res.drawable.ic_sync,
+                            title = "Refresh Tag Database",
+                            subtitle = "Sync latest tags index (v${settings.lastTagsVersion})",
+                            onClick = {
+                                container.tagsRefreshScheduler.schedule(force = true)
+                                viewModel.showToast("Tag database refresh started")
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (sectionMatches("Security")) {
+                item(key = "sec_security") {
+                    SettingsSectionCard(title = "Security & Privacy") {
+                        SettingsToggleRow(
+                            title = "Face ID / Touch ID / Passcode Lock",
+                            subtitle = "Require iOS authentication whenever Meta opens",
+                            checked = settings.hasCredentialsLock,
+                            onCheckedChange = { container.settingsStore.setHasCredentialsLock(it) }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Hide in App Switcher",
+                            subtitle = "Cover Meta with an opaque privacy veil in iOS multitasking",
+                            checked = settings.hideMultitasking,
+                            onCheckedChange = { container.settingsStore.setHideMultitasking(it) }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Calculator App Icon Disguise",
+                            subtitle = "Switch home screen icon to Calculator (iOS alternate icon)",
+                            checked = settings.fakeCalculatorIcon,
+                            onCheckedChange = { enabled ->
+                                if (!PlatformAppIconController.supportsAlternateIcons()) {
+                                    viewModel.showToast("Alternate app icons are not supported on this device")
+                                } else {
+                                    PlatformAppIconController.setCalculatorDisguise(enabled) { ok, err ->
+                                        if (ok) {
+                                            container.settingsStore.setFakeCalculatorIcon(enabled)
+                                            viewModel.showToast(
+                                                if (enabled) "Calculator icon enabled" else "Meta icon restored"
+                                            )
+                                        } else {
+                                            viewModel.showToast(err ?: "Unable to switch app icon")
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (sectionMatches("App")) {
+                item(key = "sec_about") {
+                    SettingsSectionCard(title = "App & About") {
+                        SettingsSubheading("App Language")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AppLocaleChoices.forEach { (tag, label) ->
+                                FluentChip(
+                                    label = label,
+                                    selected = settings.appLanguageTag == tag,
+                                    onClick = {
+                                        container.settingsStore.setAppLanguageTag(tag)
+                                        PlatformAppLocale.applyLanguageCode(tag)
+                                        viewModel.showToast("Language preference saved (restart app to apply)")
+                                    }
+                                )
+                            }
+                        }
+                        SettingsDivider()
+                        val updateSubtitle = when (updateState.phase) {
+                            OtaPhase.CHECKING -> "Checking for iOS updates..."
+                            OtaPhase.AVAILABLE -> "Update ready: ${updateState.candidate?.displayVersion.orEmpty()} — tap to download .ipa"
+                            OtaPhase.DOWNLOADING -> "Downloading ${(updateState.progressFraction * 100f).toInt()}%..."
+                            OtaPhase.READY_TO_INSTALL -> "Downloaded ${updateState.candidate?.displayVersion.orEmpty()} — tap to share .ipa"
+                            OtaPhase.UP_TO_DATE -> "Up to date ($currentDisplayVersion)"
+                            OtaPhase.ERROR -> updateState.errorMessage ?: "Check failed — tap to retry"
+                            OtaPhase.IDLE -> "Current version: $currentDisplayVersion"
+                        }
+                        SettingsActionRow(
+                            iconRes = Res.drawable.ic_refresh,
+                            title = "Check for iOS Updates",
+                            subtitle = updateSubtitle,
+                            onClick = {
+                                if (updateState.phase == OtaPhase.AVAILABLE ||
+                                    updateState.phase == OtaPhase.DOWNLOADING ||
+                                    updateState.phase == OtaPhase.READY_TO_INSTALL
+                                ) {
+                                    container.appUpdateManager.openUpdateSheetIfAvailable()
+                                } else {
+                                    container.appUpdateManager.checkForUpdates(
+                                        userInitiated = true,
+                                        onStatusMessage = { msg -> viewModel.showToast(msg) }
+                                    )
+                                }
+                            }
+                        )
+                        SettingsToggleRow(
+                            title = "Check for Updates on Startup",
+                            subtitle = "Automatically check iOS release manifest when Meta opens",
+                            checked = settings.checkUpdateOnStartup,
+                            onCheckedChange = { container.settingsStore.setCheckUpdateOnStartup(it) }
+                        )
+                        SettingsToggleRow(
+                            title = "Beta Updates (Pre-releases)",
+                            subtitle = "Include beta iOS builds published from branch ios",
+                            checked = settings.receiveBetaUpdates,
+                            onCheckedChange = { container.settingsStore.setReceiveBetaUpdates(it) }
+                        )
+                        SettingsDivider()
+                        SettingsActionRow(
+                            iconRes = Res.drawable.ic_help,
+                            title = "Re-run Setup Wizard",
+                            subtitle = "Configure login, sort, language, tags, theme, and reader defaults",
+                            onClick = onOpenOnboarding
+                        )
+                        SettingsDivider()
+                        SettingsActionRow(
+                            iconRes = Res.drawable.ic_content_copy,
+                            title = "Copy Diagnostic Info",
+                            subtitle = "Copy version, theme, storage root, and engine diagnostics",
+                            onClick = {
+                                val report = buildString {
+                                    appendLine("Meta ${AppBuildInfo.PLATFORM_NAME} $currentDisplayVersion [${AppBuildInfo.APPLICATION_ID}]")
+                                    appendLine("Theme: ${settings.themeMode.name}, ReadingMode: ${settings.readingMode.name}, RTL: ${settings.useRtl}")
+                                    appendLine("DefaultSort: ${settings.defaultSortType.prefValue}, FeedLang: ${settings.feedLanguage.name}")
+                                    appendLine("StorageRoot: ${container.storageTree.mainFolder}")
+                                    appendLine("CacheSize: ${FormattingUtils.formatByteSize(cacheSizeBytes)}")
+                                    appendLine("Auth: signedIn=${account.isSignedIn}, apiKeyValid=${account.hasValidApiKey}")
+                                    appendLine("NativeEngine: ${PascalEngine.engineInfo()}")
+                                }
+                                PlatformPhotosAndShare.copyToClipboard(report)
+                                viewModel.showToast("Diagnostic info copied to clipboard")
+                            }
+                        )
+                        SettingsDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Native Engine",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = fluent.textSecondary
+                            )
+                            Text(
+                                text = PascalEngine.engineInfo(),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = fluent.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 12.dp)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Meta Version",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = fluent.textSecondary
+                            )
+                            Text(
+                                text = currentDisplayVersion,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showBackupSheet) {
+        BackupMigrationSheet(
+            onDismiss = { showBackupSheet = false },
+            onExportZip = {
+                scope.launch {
+                    container.storageTree.ensureDirectories()
+                    val outPath = container.storageTree.backupFolder / "Meta_Backup_${AppBuildInfo.VERSION_NAME}.zip"
+                    val res = container.backupManager.exportToPath(outPath)
+                    if (res.success) {
+                        PlatformPhotosAndShare.presentBackupExportPicker(outPath) { ok, msg ->
+                            viewModel.showToast(if (ok) msg else "Saved to Files: NClientV3/Backup/${outPath.name}")
+                        }
+                    } else {
+                        viewModel.showToast(res.message)
+                    }
+                }
+            },
+            onImportZip = {
+                PlatformPhotosAndShare.presentBackupImportPicker { pickedPath ->
+                    if (pickedPath != null) {
+                        scope.launch {
+                            val res = container.backupManager.importFromPath(pickedPath)
+                            viewModel.showToast(res.message)
+                            if (res.success) {
+                                viewModel.loadFavorites(page = 1)
+                                viewModel.loadDownloaded(forceRescan = true)
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    if (showClearCacheConfirm) {
+        ConfirmActionSheet(
+            title = "Clear Image & API Cache",
+            message = "Remove ${FormattingUtils.formatByteSize(cacheSizeBytes)} of cached thumbnails and reader images? Downloaded galleries are untouched.",
+            confirmLabel = "Clear Cache",
+            destructive = true,
+            onDismiss = { showClearCacheConfirm = false },
+            onConfirm = {
+                scope.launch {
+                    container.apiCache.clearAll()
+                    container.storageTree.clearImageCache()
+                    runCatching { container.imageLoader.memoryCache?.clear() }
+                    cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
+                    viewModel.showToast("Image cache cleared")
+                }
+            }
+        )
+    }
+
+    if (showClearCookiesConfirm) {
+        ConfirmActionSheet(
+            title = "Clear Cookies",
+            message = "Clear WebView and HTTP cookies? You may need to pass Cloudflare verification again.",
+            confirmLabel = "Clear Cookies",
+            destructive = true,
+            onDismiss = { showClearCookiesConfirm = false },
+            onConfirm = {
+                container.httpProvider.cookieJar.clearAll()
+                container.httpProvider.clearWebViewCookies()
+                viewModel.showToast("Cookies cleared")
+            }
+        )
+    }
+
+    if (showLogoutConfirm) {
+        ConfirmActionSheet(
+            title = "Sign Out",
+            message = "Clear your nhentai session tokens and API key from Meta?",
+            confirmLabel = "Sign Out",
+            destructive = true,
+            onDismiss = { showLogoutConfirm = false },
+            onConfirm = {
+                scope.launch {
+                    container.loginManager.logout()
+                    viewModel.showToast("Signed out")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SettingsSectionCard(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = fluent.accent,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        FluentCard(contentPadding = PaddingValues(14.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSubheading(text: String) {
+    val fluent = LocalFluentColors.current
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleSmall,
+        color = fluent.textPrimary
+    )
+}
+
+@Composable
+private fun SettingsDivider() {
+    HorizontalDivider(color = LocalFluentColors.current.border, thickness = 0.75.dp)
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = fluent.textPrimary
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = fluent.textSecondary
+            )
+        }
+        FluentSwitch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun SettingsActionRow(
+    iconRes: DrawableResource,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = fluent.accent,
+            modifier = Modifier.size(22.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = fluent.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = fluent.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            painter = painterResource(Res.drawable.ic_keyboard_arrow_right),
+            contentDescription = null,
+            tint = fluent.textTertiary,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+@Composable
+private fun ColumnSliderRow(
+    label: String,
+    currentValue: Int,
+    prefKey: String,
+    store: SettingsStore
+) {
+    val fluent = LocalFluentColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = fluent.textSecondary
+        )
+        FluentSlider(
+            value = currentValue.toFloat(),
+            onValueChange = { store.setGridColumn(prefKey, it.roundToInt()) },
+            valueRange = 1f..6f,
+            steps = 4,
+            valueLabel = "$currentValue"
+        )
+    }
+}
