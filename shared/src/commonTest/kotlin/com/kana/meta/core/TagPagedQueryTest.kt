@@ -41,7 +41,7 @@ class TagPagedQueryTest {
             limit = 160,
             offset = 0
         )
-        assertTrue(applied.sql.contains("AND status!=0"))
+        assertTrue(applied.sql.contains("AND status IN (1, 2)"))
         assertFalse(applied.sql.contains("count>=?"))
         assertTrue(applied.sql.contains("ORDER BY name ASC"))
         assertTrue(applied.sql.endsWith("LIMIT 160"))

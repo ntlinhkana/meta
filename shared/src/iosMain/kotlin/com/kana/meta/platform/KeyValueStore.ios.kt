@@ -225,7 +225,6 @@ private class IosUserDefaultsStore(suiteSuffix: String) : KeyValueStore {
             editor.block()
             defaults.setObject(tracked.toList(), forKey = registryKey)
             defaults.setObject(types, forKey = typesKey)
-            defaults.synchronize()
         }
     }
 
@@ -253,7 +252,16 @@ private class IosSecureKeyValueStore(
 ) : KeyValueStore {
     private val lock = PlatformLock()
     private val secretKeys = setOf("token", "refresh_token", "secret")
-    private var keychainAvailable: Boolean = probeKeychainAvailability()
+    private var keychainProbed: Boolean = false
+    private var keychainAvailable: Boolean = false
+
+    private fun ensureKeychainAvailability(): Boolean {
+        if (!keychainProbed) {
+            keychainAvailable = probeKeychainAvailability()
+            keychainProbed = true
+        }
+        return keychainAvailable
+    }
 
     private fun probeKeychainAvailability(): Boolean {
         val probeAccount = "__meta_kc_probe__"
@@ -271,7 +279,7 @@ private class IosSecureKeyValueStore(
     }
 
     override fun contains(key: String): Boolean = lock.withLock {
-        if (keychainAvailable && key in secretKeys) {
+        if (key in secretKeys && ensureKeychainAvailability()) {
             keychainRead(key) != null || fallback.contains(key)
         } else {
             fallback.contains(key)
@@ -279,7 +287,7 @@ private class IosSecureKeyValueStore(
     }
 
     override fun getString(key: String, default: String?): String? = lock.withLock {
-        if (keychainAvailable && key in secretKeys) {
+        if (key in secretKeys && ensureKeychainAvailability()) {
             keychainRead(key) ?: fallback.getString(key, default)
         } else {
             fallback.getString(key, default)
@@ -300,7 +308,7 @@ private class IosSecureKeyValueStore(
             fallback.edit {
                 val delegating = object : KeyValueEditor {
                     override fun putString(key: String, value: String?): KeyValueEditor {
-                        if (keychainAvailable && key in secretKeys) {
+                        if (key in secretKeys && ensureKeychainAvailability()) {
                             secretOps.add(key to value)
                             remove(key)
                         } else {
@@ -348,7 +356,7 @@ private class IosSecureKeyValueStore(
                 }
                 delegating.block()
             }
-            if (keychainAvailable) {
+            if ((cleared || secretOps.isNotEmpty()) && ensureKeychainAvailability()) {
                 if (cleared) {
                     for (k in secretKeys) keychainDelete(k)
                 }

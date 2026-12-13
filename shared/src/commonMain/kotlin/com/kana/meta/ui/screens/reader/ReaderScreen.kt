@@ -75,6 +75,7 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.storage.SaveImageResult
 import com.kana.meta.platform.PlatformBackHandler
 import com.kana.meta.platform.PlatformScreenKeeper
+import com.kana.meta.platform.PlatformSystemChrome
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_arrow_back
 import com.kana.meta.resources.ic_bookmark
@@ -197,8 +198,13 @@ fun ReaderScreen(
         }
     }
 
+    LaunchedEffect(hudState.immersiveSystemBars) {
+        PlatformSystemChrome.setImmersiveStatusBar(hudState.immersiveSystemBars)
+    }
+
     DisposableEffect(Unit) {
         onDispose {
+            PlatformSystemChrome.setImmersiveStatusBar(false)
             PlatformScreenKeeper.setKeepScreenOn(false)
             container.clearActiveReaderPage()
             val d = detail
@@ -285,42 +291,54 @@ fun ReaderScreen(
     LaunchedEffect(listState, isListMode, isWebtoon, pages.size) {
         if (!isListMode || pages.isEmpty()) return@LaunchedEffect
         snapshotFlow {
-            Triple(
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset,
-                listState.isScrollInProgress
-            )
-        }.distinctUntilChanged().collect { (firstIdx, firstOffset, dragging) ->
+            val firstIdx = listState.firstVisibleItemIndex
+            val firstOffset = listState.firstVisibleItemScrollOffset
+            val dragging = listState.isScrollInProgress
+            val inSpacer = if (isWebtoon) {
+                ReaderHudScrollStateMachine.isInTopSpacerZone(
+                    firstVisibleIndex = firstIdx,
+                    firstVisibleScrollOffsetPx = firstOffset,
+                    measuredTopBarHeightPx = measuredTopBarPx
+                )
+            } else {
+                false
+            }
+            val pastThreshold = isWebtoon && dragging && firstOffset > 20
+            val flags = (if (dragging) 1L else 0L) or
+                (if (inSpacer) 2L else 0L) or
+                (if (pastThreshold) 4L else 0L)
+            (firstIdx.toLong() shl 4) or flags
+        }.distinctUntilChanged().collect { packed ->
+            val firstIdx = (packed ushr 4).toInt()
+            val dragging = (packed and 1L) != 0L
+            val inSpacer = (packed and 2L) != 0L
+            val pastThreshold = (packed and 4L) != 0L
             val pageIdx = if (isWebtoon) (firstIdx - 1).coerceAtLeast(0) else firstIdx
             currentPageZero = pageIdx.coerceIn(0, pages.lastIndex)
             if (isWebtoon) {
-                val topPx = measuredTopBarPx
-                val inSpacer = ReaderHudScrollStateMachine.isInTopSpacerZone(
-                    firstVisibleIndex = firstIdx,
-                    firstVisibleScrollOffsetPx = firstOffset,
-                    measuredTopBarHeightPx = topPx
-                )
                 hudState = hudMachine.onSpacerZoneChanged(
                     nowInSpacerZone = inSpacer,
                     isUserDragging = dragging,
                     suppressed = isScrubbing
                 )
-                if (dragging && firstOffset > 20) {
+                if (pastThreshold) {
                     hudState = hudMachine.onWebtoonDragPastThreshold(isDragging = true, suppressed = isScrubbing)
                 }
             }
         }
     }
 
-    fun jumpToPageZero(targetZero: Int) {
+    fun jumpToPageZero(targetZero: Int, animate: Boolean = true) {
         if (pages.isEmpty()) return
         val clamped = targetZero.coerceIn(0, pages.lastIndex)
         currentPageZero = clamped
         scope.launch {
             if (isListMode) {
                 listState.scrollToItem(if (isWebtoon) clamped + 1 else clamped)
-            } else {
+            } else if (animate) {
                 pagerState.animateScrollToPage(clamped)
+            } else {
+                pagerState.scrollToPage(clamped)
             }
         }
     }
@@ -582,7 +600,7 @@ fun ReaderScreen(
                             isUserScrubbing = true
                         ).nextState
                     }
-                    jumpToPageZero(targetOneBased - 1)
+                    jumpToPageZero(targetOneBased - 1, animate = false)
                 },
                 onScrubEnd = { targetOneBased ->
                     isScrubbing = false

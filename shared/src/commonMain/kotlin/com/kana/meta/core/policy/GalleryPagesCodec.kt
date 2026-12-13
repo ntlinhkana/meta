@@ -24,6 +24,15 @@ object GalleryPagesCodec {
         val needsApiRefresh: Boolean = false
     )
 
+    data class DecodedHeader(
+        val format: Format,
+        val declaredCount: Int,
+        val coverUrl: String,
+        val thumbnailUrl: String,
+        val summaryJson: String? = null,
+        val needsApiRefresh: Boolean = false
+    )
+
     fun detectFormat(raw: String?): Format {
         if (raw.isNullOrBlank()) return Format.EMPTY
         if (raw.startsWith(FAVORITE_SUMMARY_PREFIX)) return Format.FAVORITE_SUMMARY_JSON
@@ -46,6 +55,66 @@ object GalleryPagesCodec {
             sb.append(extractRelativeTail(page.imageUrl)).append(';')
         }
         return sb.toString()
+    }
+
+    fun decodeHeaderOnly(raw: String?, mediaId: Int): DecodedHeader {
+        if (raw.isNullOrBlank()) {
+            return DecodedHeader(Format.EMPTY, 0, "", "", needsApiRefresh = true)
+        }
+        if (raw.startsWith(FAVORITE_SUMMARY_PREFIX)) {
+            return DecodedHeader(
+                format = Format.FAVORITE_SUMMARY_JSON,
+                declaredCount = 0,
+                coverUrl = "",
+                thumbnailUrl = "",
+                summaryJson = raw.removePrefix(FAVORITE_SUMMARY_PREFIX),
+                needsApiRefresh = true
+            )
+        }
+        val firstSep = raw.indexOf(';')
+        if (firstSep < 0) {
+            return DecodedHeader(Format.PRE_V2_COMPACT, 0, "", "", needsApiRefresh = true)
+        }
+        val declared = raw.substring(0, firstSep).toIntOrNull() ?: 0
+        var start1 = firstSep + 1
+        while (start1 < raw.length && raw[start1] == ';') start1++
+        if (start1 >= raw.length) {
+            return DecodedHeader(Format.PRE_V2_COMPACT, declared, "", "", needsApiRefresh = true)
+        }
+        val end1 = raw.indexOf(';', start1).let { if (it < 0) raw.length else it }
+        val tok1 = raw.substring(start1, end1)
+        val isLegacyAbs = tok1.startsWith("http://") || tok1.startsWith("https://")
+        if (!isLegacyAbs && !raw.contains('/')) {
+            return DecodedHeader(Format.PRE_V2_COMPACT, 0, "", "", needsApiRefresh = true)
+        }
+        val format = if (isLegacyAbs) Format.LEGACY_ABSOLUTE_URL else Format.V2_RELATIVE
+
+        var start2 = if (end1 < raw.length) end1 + 1 else raw.length
+        while (start2 < raw.length && raw[start2] == ';') start2++
+        if (start2 >= raw.length) {
+            return DecodedHeader(format, declared, "", "", needsApiRefresh = true)
+        }
+        val end2 = raw.indexOf(';', start2).let { if (it < 0) raw.length else it }
+        val tok2 = raw.substring(start2, end2)
+
+        return if (isLegacyAbs) {
+            DecodedHeader(
+                format = Format.LEGACY_ABSOLUTE_URL,
+                declaredCount = declared,
+                coverUrl = UrlUtils.normalizeImageHost(tok1),
+                thumbnailUrl = UrlUtils.normalizeImageHost(tok2),
+                needsApiRefresh = false
+            )
+        } else {
+            val thumbBase = "https://${UrlUtils.thumbHost()}/galleries/$mediaId"
+            DecodedHeader(
+                format = Format.V2_RELATIVE,
+                declaredCount = declared,
+                coverUrl = "$thumbBase${ensureLeadingSlash(tok1)}",
+                thumbnailUrl = "$thumbBase${ensureLeadingSlash(tok2)}",
+                needsApiRefresh = false
+            )
+        }
     }
 
     fun decode(raw: String?, mediaId: Int): DecodedPages {

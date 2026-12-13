@@ -15,6 +15,9 @@ import com.kana.meta.data.prefs.SearchHistoryStore
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.platform.KeyValueStore
 import com.kana.meta.platform.MetaSqliteDb
+import com.kana.meta.platform.PlatformFs
+import com.kana.meta.platform.PlatformPaths
+import com.kana.meta.platform.PlatformTime
 import com.kana.meta.platform.PlatformZip
 import com.kana.meta.platform.SqliteColumnType
 import com.kana.meta.platform.ZipCompression
@@ -30,7 +33,10 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import okio.BufferedSink
 import okio.Path
+import okio.buffer
+import okio.use
 
 data class BackupOperationResult(
     val success: Boolean,
@@ -57,17 +63,22 @@ class BackupManager(
     )
 
     suspend fun exportToPath(targetPath: Path): BackupOperationResult = withContext(Dispatchers.IO) {
+        val fs = PlatformFs.fileSystem
+        val tempDbPath = PlatformPaths.cacheDir / "meta_backup_db_${PlatformTime.currentTimeMillis()}.json"
         runCatching {
-            val dbJsonBytes = exportDatabaseJsonString().encodeToByteArray()
+            tempDbPath.parent?.let { fs.createDirectories(it) }
+            writeDatabaseJsonToFile(tempDbPath)
             val settingsJsonBytes = exportPrefsJson(settingsStore.prefs).toString().encodeToByteArray()
             val scrapedJsonBytes = exportPrefsJson(searchHistoryStore.scrapedTagsPrefs()).toString().encodeToByteArray()
 
             PlatformZip.writeZip(targetPath) { writer ->
-                writer.writeEntryBytes("Database.json", dbJsonBytes, ZipCompression.DEFLATE)
+                writer.writeEntryFile("Database.json", tempDbPath, ZipCompression.DEFLATE)
                 writer.writeEntryBytes("Settings.json", settingsJsonBytes, ZipCompression.DEFLATE)
                 writer.writeEntryBytes("ScrapedTags.json", scrapedJsonBytes, ZipCompression.DEFLATE)
             }
             BackupOperationResult(true, "Backup exported successfully", exportedTables.size)
+        }.also {
+            runCatching { if (fs.exists(tempDbPath)) fs.delete(tempDbPath) }
         }.getOrElse {
             MetaLog.e("Backup export failed", it)
             BackupOperationResult(false, it.message ?: "Backup export failed")
@@ -111,39 +122,41 @@ class BackupManager(
         }
     }
 
-    private fun exportDatabaseJsonString(): String {
-        val sb = StringBuilder(32768)
-        sb.append('{')
+    private fun writeDatabaseJsonToFile(targetFile: Path) {
+        val fs = PlatformFs.fileSystem
         val db = database.db
-        for (tIdx in exportedTables.indices) {
-            if (tIdx > 0) sb.append(',')
-            val table = exportedTables[tIdx]
-            appendJsonString(sb, table)
-            sb.append(":[")
-            var rowCount = 0
-            db.query("SELECT * FROM `$table`") { row ->
-                if (rowCount > 0) sb.append(',')
-                rowCount++
-                sb.append('{')
-                val colCount = row.columnCount
-                for (i in 0 until colCount) {
-                    if (i > 0) sb.append(',')
-                    appendJsonString(sb, row.columnName(i))
-                    sb.append(':')
-                    when (row.columnType(i)) {
-                        SqliteColumnType.NULL -> sb.append("null")
-                        SqliteColumnType.INTEGER -> sb.append(row.getLong(i))
-                        SqliteColumnType.FLOAT -> sb.append(row.getDouble(i))
-                        SqliteColumnType.TEXT -> appendJsonString(sb, row.getString(i).orEmpty())
-                        SqliteColumnType.BLOB -> sb.append("\"\"")
+        fs.sink(targetFile).buffer().use { sink ->
+            sink.writeUtf8("{")
+            for (tIdx in exportedTables.indices) {
+                if (tIdx > 0) sink.writeUtf8(",")
+                val table = exportedTables[tIdx]
+                writeJsonString(sink, table)
+                sink.writeUtf8(":[")
+                var rowCount = 0
+                db.query("SELECT * FROM `$table`") { row ->
+                    if (rowCount > 0) sink.writeUtf8(",")
+                    rowCount++
+                    sink.writeUtf8("{")
+                    val colCount = row.columnCount
+                    for (i in 0 until colCount) {
+                        if (i > 0) sink.writeUtf8(",")
+                        writeJsonString(sink, row.columnName(i))
+                        sink.writeUtf8(":")
+                        when (row.columnType(i)) {
+                            SqliteColumnType.NULL -> sink.writeUtf8("null")
+                            SqliteColumnType.INTEGER -> sink.writeUtf8(row.getLong(i).toString())
+                            SqliteColumnType.FLOAT -> sink.writeUtf8(row.getDouble(i).toString())
+                            SqliteColumnType.TEXT -> writeJsonString(sink, row.getString(i).orEmpty())
+                            SqliteColumnType.BLOB -> sink.writeUtf8("\"\"")
+                        }
                     }
+                    sink.writeUtf8("}")
                 }
-                sb.append('}')
+                sink.writeUtf8("]")
             }
-            sb.append(']')
+            sink.writeUtf8("}")
+            sink.flush()
         }
-        sb.append('}')
-        return sb.toString()
     }
 
     private fun importDatabaseJson(db: MetaSqliteDb, root: JsonObject): Int {
@@ -266,22 +279,34 @@ class BackupManager(
         }
     }
 
-    private fun appendJsonString(sb: StringBuilder, value: String) {
-        sb.append('"')
-        for (c in value) {
-            when (c) {
-                '\\' -> sb.append("\\\\")
-                '"' -> sb.append("\\\"")
-                '\n' -> sb.append("\\n")
-                '\r' -> sb.append("\\r")
-                '\t' -> sb.append("\\t")
+    private fun writeJsonString(sink: BufferedSink, value: String) {
+        sink.writeUtf8("\"")
+        var chunkStart = 0
+        for (i in value.indices) {
+            val c = value[i]
+            val escaped: String? = when (c) {
+                '\\' -> "\\\\"
+                '"' -> "\\\""
+                '\n' -> "\\n"
+                '\r' -> "\\r"
+                '\t' -> "\\t"
                 else -> if (c.code < 0x20) {
-                    sb.append("\\u").append(c.code.toString(16).padStart(4, '0'))
+                    "\\u" + c.code.toString(16).padStart(4, '0')
                 } else {
-                    sb.append(c)
+                    null
                 }
             }
+            if (escaped != null) {
+                if (i > chunkStart) {
+                    sink.writeUtf8(value, chunkStart, i)
+                }
+                sink.writeUtf8(escaped)
+                chunkStart = i + 1
+            }
         }
-        sb.append('"')
+        if (chunkStart < value.length) {
+            sink.writeUtf8(value, chunkStart, value.length)
+        }
+        sink.writeUtf8("\"")
     }
 }

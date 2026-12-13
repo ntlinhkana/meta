@@ -10,6 +10,7 @@ import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 import okio.Buffer
 import okio.BufferedSink
+import okio.FileHandle
 import okio.FileSystem
 import okio.Path
 import okio.buffer
@@ -19,6 +20,7 @@ import platform.zlib.Z_DEFAULT_COMPRESSION
 import platform.zlib.Z_DEFAULT_STRATEGY
 import platform.zlib.Z_DEFLATED
 import platform.zlib.Z_FINISH
+import platform.zlib.Z_NO_FLUSH
 import platform.zlib.Z_OK
 import platform.zlib.Z_STREAM_END
 import platform.zlib.crc32
@@ -33,12 +35,16 @@ import platform.zlib.z_stream
 @OptIn(ExperimentalForeignApi::class)
 actual object PlatformZip {
     private const val LOCAL_HEADER_SIG: Int = 0x04034B50
+    private const val DATA_DESC_SIG: Int = 0x08074B50
     private const val CENTRAL_HEADER_SIG: Int = 0x02014B50
     private const val EOCD_SIG: Int = 0x06054B50
+    private const val FLAG_UTF8: Int = 0x0800
+    private const val FLAG_DATA_DESC_UTF8: Int = 0x0808
     private const val CHUNK_SIZE: Int = 65536
 
     private data class CentralRecord(
         val nameBytes: ByteArray,
+        val flags: Int,
         val method: Int,
         val crc: Long,
         val compSize: Long,
@@ -67,7 +73,15 @@ actual object PlatformZip {
                         payload = rawDeflate(bytes)
                     }
                     val localOffset = offset
-                    offset += writeLocalHeader(sink, nameBytes, method, crcVal, payload.size.toLong(), bytes.size.toLong())
+                    offset += writeLocalHeader(
+                        sink = sink,
+                        nameBytes = nameBytes,
+                        flags = FLAG_UTF8,
+                        method = method,
+                        crc = crcVal,
+                        compSize = payload.size.toLong(),
+                        uncompSize = bytes.size.toLong()
+                    )
                     if (payload.isNotEmpty()) {
                         sink.write(payload)
                         offset += payload.size.toLong()
@@ -75,6 +89,7 @@ actual object PlatformZip {
                     records.add(
                         CentralRecord(
                             nameBytes = nameBytes,
+                            flags = FLAG_UTF8,
                             method = method,
                             crc = crcVal,
                             compSize = payload.size.toLong(),
@@ -86,8 +101,8 @@ actual object PlatformZip {
 
                 override fun writeEntryFile(name: String, sourcePath: Path, compression: ZipCompression) {
                     if (!fs.exists(sourcePath)) return
+                    val nameBytes = name.encodeToByteArray()
                     if (compression == ZipCompression.STORE) {
-                        val nameBytes = name.encodeToByteArray()
                         var crcAcc = crc32(0uL, null, 0u)
                         var totalSize = 0L
                         val buf = ByteArray(CHUNK_SIZE)
@@ -102,7 +117,16 @@ actual object PlatformZip {
                             }
                         }
                         val localOffset = offset
-                        offset += writeLocalHeader(sink, nameBytes, 0, crcAcc.toLong() and 0xFFFFFFFFL, totalSize, totalSize)
+                        val finalCrc = crcAcc.toLong() and 0xFFFFFFFFL
+                        offset += writeLocalHeader(
+                            sink = sink,
+                            nameBytes = nameBytes,
+                            flags = FLAG_UTF8,
+                            method = 0,
+                            crc = finalCrc,
+                            compSize = totalSize,
+                            uncompSize = totalSize
+                        )
                         fs.source(sourcePath).buffer().use { src ->
                             while (true) {
                                 val read = src.read(buf, 0, buf.size)
@@ -114,16 +138,39 @@ actual object PlatformZip {
                         records.add(
                             CentralRecord(
                                 nameBytes = nameBytes,
+                                flags = FLAG_UTF8,
                                 method = 0,
-                                crc = crcAcc.toLong() and 0xFFFFFFFFL,
+                                crc = finalCrc,
                                 compSize = totalSize,
                                 uncompSize = totalSize,
                                 localOffset = localOffset
                             )
                         )
                     } else {
-                        val allBytes = fs.read(sourcePath) { readByteArray() }
-                        writeEntryBytes(name, allBytes, ZipCompression.DEFLATE)
+                        val localOffset = offset
+                        offset += writeLocalHeader(
+                            sink = sink,
+                            nameBytes = nameBytes,
+                            flags = FLAG_DATA_DESC_UTF8,
+                            method = 8,
+                            crc = 0L,
+                            compSize = 0L,
+                            uncompSize = 0L
+                        )
+                        val stats = streamDeflateFile(fs, sourcePath, sink)
+                        offset += stats.compSize
+                        offset += writeDataDescriptor(sink, stats.crc, stats.compSize, stats.uncompSize)
+                        records.add(
+                            CentralRecord(
+                                nameBytes = nameBytes,
+                                flags = FLAG_DATA_DESC_UTF8,
+                                method = 8,
+                                crc = stats.crc,
+                                compSize = stats.compSize,
+                                uncompSize = stats.uncompSize,
+                                localOffset = localOffset
+                            )
+                        )
                     }
                 }
             }
@@ -142,48 +189,155 @@ actual object PlatformZip {
 
     actual fun readZipEntries(sourcePath: Path, onEntry: (name: String, readBytes: () -> ByteArray) -> Unit) {
         val fs = FileSystem.SYSTEM
-        val data = fs.read(sourcePath) { readByteArray() }
-        if (data.size < 22) return
+        fs.openReadOnly(sourcePath).use { handle ->
+            val fileSize = handle.size()
+            if (fileSize < 22L) return
 
-        val eocdPos = findEocdOffset(data)
-        if (eocdPos < 0) return
+            val tailLen = minOf(fileSize, 65557L).toInt()
+            val tailOffset = fileSize - tailLen.toLong()
+            val tailBuf = readExact(handle, tailOffset, tailLen)
+            val eocdRel = findEocdOffset(tailBuf)
+            if (eocdRel < 0) return
 
-        val entryCount = readU16LE(data, eocdPos + 10)
-        val cdOffset = readU32LE(data, eocdPos + 16).toInt()
-        var pos = cdOffset
+            val entryCount = readU16LE(tailBuf, eocdRel + 10)
+            val cdSize = readU32LE(tailBuf, eocdRel + 12)
+            val cdOffset = readU32LE(tailBuf, eocdRel + 16)
+            if (cdOffset < 0L || cdSize < 0L || cdOffset + cdSize > fileSize) return
 
-        for (i in 0 until entryCount) {
-            if (pos + 46 > data.size) break
-            if (readU32LE(data, pos) != CENTRAL_HEADER_SIG.toLong()) break
-            val method = readU16LE(data, pos + 10)
-            val compSize = readU32LE(data, pos + 20).toInt()
-            val uncompSize = readU32LE(data, pos + 24).toInt()
-            val nameLen = readU16LE(data, pos + 28)
-            val extraLen = readU16LE(data, pos + 30)
-            val commentLen = readU16LE(data, pos + 32)
-            val localOff = readU32LE(data, pos + 42).toInt()
-            val nameStart = pos + 46
-            if (nameStart + nameLen > data.size) break
-            val name = data.copyOfRange(nameStart, nameStart + nameLen).decodeToString()
-            pos = nameStart + nameLen + extraLen + commentLen
+            val cdBuf = readExact(handle, cdOffset, cdSize.toInt())
+            val localHdr = ByteArray(30)
+            var pos = 0
 
-            if (name.endsWith("/")) continue
-            if (localOff + 30 > data.size) continue
-            if (readU32LE(data, localOff) != LOCAL_HEADER_SIG.toLong()) continue
-            val localNameLen = readU16LE(data, localOff + 26)
-            val localExtraLen = readU16LE(data, localOff + 28)
-            val dataStart = localOff + 30 + localNameLen + localExtraLen
-            val dataEnd = dataStart + compSize
-            if (dataStart < 0 || dataEnd > data.size) continue
+            for (i in 0 until entryCount) {
+                if (pos + 46 > cdBuf.size) break
+                if (readU32LE(cdBuf, pos) != CENTRAL_HEADER_SIG.toLong()) break
+                val method = readU16LE(cdBuf, pos + 10)
+                val compSize = readU32LE(cdBuf, pos + 20)
+                val uncompSize = readU32LE(cdBuf, pos + 24)
+                val nameLen = readU16LE(cdBuf, pos + 28)
+                val extraLen = readU16LE(cdBuf, pos + 30)
+                val commentLen = readU16LE(cdBuf, pos + 32)
+                val localOff = readU32LE(cdBuf, pos + 42)
+                val nameStart = pos + 46
+                if (nameStart + nameLen > cdBuf.size) break
+                val name = cdBuf.copyOfRange(nameStart, nameStart + nameLen).decodeToString()
+                pos = nameStart + nameLen + extraLen + commentLen
 
-            onEntry(name) {
-                val slice = data.copyOfRange(dataStart, dataEnd)
-                when (method) {
-                    0 -> slice
-                    8 -> rawInflate(slice, uncompSize.coerceAtLeast(slice.size * 2))
-                    else -> error("Unsupported ZIP compression method: $method")
+                if (name.endsWith("/")) continue
+                if (localOff < 0L || localOff + 30L > fileSize) continue
+                readExactInto(handle, localOff, localHdr, 30)
+                if (readU32LE(localHdr, 0) != LOCAL_HEADER_SIG.toLong()) continue
+                val localNameLen = readU16LE(localHdr, 26)
+                val localExtraLen = readU16LE(localHdr, 28)
+                val dataStart = localOff + 30L + localNameLen.toLong() + localExtraLen.toLong()
+                val dataEnd = dataStart + compSize
+                if (dataStart < 0L || dataEnd > fileSize) continue
+
+                onEntry(name) {
+                    val compressed = if (compSize == 0L) {
+                        ByteArray(0)
+                    } else {
+                        readExact(handle, dataStart, compSize.toInt())
+                    }
+                    when (method) {
+                        0 -> compressed
+                        8 -> rawInflate(compressed, uncompSize.toInt().coerceAtLeast(compressed.size * 2))
+                        else -> error("Unsupported ZIP compression method: $method")
+                    }
                 }
             }
+        }
+    }
+
+    private data class StreamDeflateStats(
+        val crc: Long,
+        val compSize: Long,
+        val uncompSize: Long
+    )
+
+    private fun streamDeflateFile(
+        fs: FileSystem,
+        sourcePath: Path,
+        sink: BufferedSink
+    ): StreamDeflateStats = memScoped {
+        val stream = alloc<z_stream>()
+        val initRc = deflateInit2(
+            stream.ptr,
+            Z_DEFAULT_COMPRESSION,
+            Z_DEFLATED,
+            -MAX_WBITS,
+            8,
+            Z_DEFAULT_STRATEGY
+        )
+        if (initRc != Z_OK) error("zlib deflateInit2 failed: $initRc")
+        try {
+            val inBuf = ByteArray(CHUNK_SIZE)
+            val outBuf = ByteArray(CHUNK_SIZE)
+            var crcAcc = crc32(0uL, null, 0u)
+            var uncompTotal = 0L
+            var compTotal = 0L
+
+            outBuf.usePinned { outPin ->
+                fs.source(sourcePath).buffer().use { src ->
+                    while (true) {
+                        val read = src.read(inBuf, 0, inBuf.size)
+                        if (read <= 0) break
+                        uncompTotal += read
+                        inBuf.usePinned { inPin ->
+                            crcAcc = crc32(crcAcc, inPin.addressOf(0).reinterpret(), read.toUInt())
+                            stream.next_in = inPin.addressOf(0).reinterpret<UByteVar>()
+                            stream.avail_in = read.toUInt()
+                            while (stream.avail_in > 0u) {
+                                stream.next_out = outPin.addressOf(0).reinterpret<UByteVar>()
+                                stream.avail_out = outBuf.size.toUInt()
+                                val rc = deflate(stream.ptr, Z_NO_FLUSH)
+                                if (rc != Z_OK) error("zlib stream deflate failed: $rc")
+                                val produced = outBuf.size - stream.avail_out.toInt()
+                                if (produced > 0) {
+                                    sink.write(outBuf, 0, produced)
+                                    compTotal += produced
+                                }
+                            }
+                        }
+                    }
+                }
+                stream.next_in = null
+                stream.avail_in = 0u
+                while (true) {
+                    stream.next_out = outPin.addressOf(0).reinterpret<UByteVar>()
+                    stream.avail_out = outBuf.size.toUInt()
+                    val rc = deflate(stream.ptr, Z_FINISH)
+                    val produced = outBuf.size - stream.avail_out.toInt()
+                    if (produced > 0) {
+                        sink.write(outBuf, 0, produced)
+                        compTotal += produced
+                    }
+                    if (rc == Z_STREAM_END) break
+                    if (rc != Z_OK) error("zlib stream deflate finish failed: $rc")
+                }
+            }
+            StreamDeflateStats(
+                crc = crcAcc.toLong() and 0xFFFFFFFFL,
+                compSize = compTotal,
+                uncompSize = uncompTotal
+            )
+        } finally {
+            deflateEnd(stream.ptr)
+        }
+    }
+
+    private fun readExact(handle: FileHandle, offset: Long, length: Int): ByteArray {
+        val buf = ByteArray(length)
+        readExactInto(handle, offset, buf, length)
+        return buf
+    }
+
+    private fun readExactInto(handle: FileHandle, offset: Long, target: ByteArray, length: Int) {
+        var done = 0
+        while (done < length) {
+            val n = handle.read(offset + done.toLong(), target, done, length - done)
+            if (n <= 0) break
+            done += n
         }
     }
 
@@ -197,7 +351,6 @@ actual object PlatformZip {
     }
 
     private fun rawDeflate(input: ByteArray): ByteArray = memScoped {
-        if (input.isEmpty()) return ByteArray(0)
         val stream = alloc<z_stream>()
         val initRc = deflateInit2(
             stream.ptr,
@@ -211,9 +364,9 @@ actual object PlatformZip {
         try {
             val outBuffer = Buffer()
             val chunk = ByteArray(CHUNK_SIZE)
-            input.usePinned { inPin ->
-                stream.next_in = inPin.addressOf(0).reinterpret<UByteVar>()
-                stream.avail_in = input.size.toUInt()
+            if (input.isEmpty()) {
+                stream.next_in = null
+                stream.avail_in = 0u
                 chunk.usePinned { outPin ->
                     while (true) {
                         stream.next_out = outPin.addressOf(0).reinterpret<UByteVar>()
@@ -225,6 +378,24 @@ actual object PlatformZip {
                         }
                         if (rc == Z_STREAM_END) break
                         if (rc != Z_OK) error("zlib deflate failed: $rc")
+                    }
+                }
+            } else {
+                input.usePinned { inPin ->
+                    stream.next_in = inPin.addressOf(0).reinterpret<UByteVar>()
+                    stream.avail_in = input.size.toUInt()
+                    chunk.usePinned { outPin ->
+                        while (true) {
+                            stream.next_out = outPin.addressOf(0).reinterpret<UByteVar>()
+                            stream.avail_out = chunk.size.toUInt()
+                            val rc = deflate(stream.ptr, Z_FINISH)
+                            val produced = chunk.size - stream.avail_out.toInt()
+                            if (produced > 0) {
+                                outBuffer.write(chunk, 0, produced)
+                            }
+                            if (rc == Z_STREAM_END) break
+                            if (rc != Z_OK) error("zlib deflate failed: $rc")
+                        }
                     }
                 }
             }
@@ -269,6 +440,7 @@ actual object PlatformZip {
     private fun writeLocalHeader(
         sink: BufferedSink,
         nameBytes: ByteArray,
+        flags: Int,
         method: Int,
         crc: Long,
         compSize: Long,
@@ -276,7 +448,7 @@ actual object PlatformZip {
     ): Long {
         sink.writeIntLe(LOCAL_HEADER_SIG)
         sink.writeShortLe(20)
-        sink.writeShortLe(0x0800)
+        sink.writeShortLe(flags)
         sink.writeShortLe(method)
         sink.writeShortLe(0)
         sink.writeShortLe(0)
@@ -289,11 +461,24 @@ actual object PlatformZip {
         return 30L + nameBytes.size.toLong()
     }
 
+    private fun writeDataDescriptor(
+        sink: BufferedSink,
+        crc: Long,
+        compSize: Long,
+        uncompSize: Long
+    ): Long {
+        sink.writeIntLe(DATA_DESC_SIG)
+        sink.writeIntLe(crc.toInt())
+        sink.writeIntLe(compSize.toInt())
+        sink.writeIntLe(uncompSize.toInt())
+        return 16L
+    }
+
     private fun writeCentralHeader(sink: BufferedSink, rec: CentralRecord): Long {
         sink.writeIntLe(CENTRAL_HEADER_SIG)
         sink.writeShortLe(20)
         sink.writeShortLe(20)
-        sink.writeShortLe(0x0800)
+        sink.writeShortLe(rec.flags)
         sink.writeShortLe(rec.method)
         sink.writeShortLe(0)
         sink.writeShortLe(0)

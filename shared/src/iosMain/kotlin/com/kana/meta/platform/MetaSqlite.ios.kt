@@ -18,7 +18,7 @@ import com.kana.meta.platform.sqlite3.sqlite3_bind_int64
 import com.kana.meta.platform.sqlite3.sqlite3_bind_null
 import com.kana.meta.platform.sqlite3.sqlite3_bind_text
 import com.kana.meta.platform.sqlite3.sqlite3_clear_bindings
-import com.kana.meta.platform.sqlite3.sqlite3_close
+import com.kana.meta.platform.sqlite3.sqlite3_close_v2
 import com.kana.meta.platform.sqlite3.sqlite3_column_count
 import com.kana.meta.platform.sqlite3.sqlite3_column_double
 import com.kana.meta.platform.sqlite3.sqlite3_column_int
@@ -67,7 +67,7 @@ actual object MetaSqliteDriver {
             val ptr = outPtr.value
             if (rc != SQLITE_OK || ptr == null) {
                 val msg = ptr?.let { sqlite3_errmsg(it)?.toKString() } ?: "rc=$rc"
-                if (ptr != null) sqlite3_close(ptr)
+                if (ptr != null) sqlite3_close_v2(ptr)
                 error("Failed to open SQLite database at $path: $msg")
             }
             ptr
@@ -204,7 +204,7 @@ private class IosSqliteDb(private val db: CPointer<sqlite3>) : MetaSqliteDb {
 
     override fun close() {
         lock.withLock {
-            sqlite3_close(db)
+            sqlite3_close_v2(db)
         }
     }
 

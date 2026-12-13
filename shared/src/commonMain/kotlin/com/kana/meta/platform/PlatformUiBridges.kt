@@ -6,6 +6,7 @@ import com.kana.meta.core.model.ThemeMode
 
 expect object PlatformSystemChrome {
     fun syncAppearance(themeMode: ThemeMode, canvasArgb: Int)
+    fun setImmersiveStatusBar(hidden: Boolean)
 }
 
 expect object PlatformIme {

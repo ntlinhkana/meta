@@ -383,7 +383,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
     suspend fun getFilteredTags(includeAvoided: Boolean = true): List<Tag> = withContext(Dispatchers.IO) {
         val sql = if (includeAvoided) {
-            "SELECT * FROM Tags WHERE status != 0 ORDER BY count DESC"
+            "SELECT * FROM Tags WHERE status IN (1, 2) ORDER BY count DESC"
         } else {
             "SELECT * FROM Tags WHERE status = ${TagStatus.ACCEPTED.ordinal} ORDER BY count DESC"
         }
@@ -406,7 +406,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     suspend fun getFilteredTagCounts(): Pair<Int, Int> = withContext(Dispatchers.IO) {
         var accepted = 0
         var avoided = 0
-        db.query("SELECT status, COUNT(*) FROM Tags WHERE status != 0 GROUP BY status") { row ->
+        db.query("SELECT status, COUNT(*) FROM Tags WHERE status IN (1, 2) GROUP BY status") { row ->
             when (row.getInt(0)) {
                 TagStatus.ACCEPTED.ordinal -> accepted = row.getInt(1)
                 TagStatus.AVOIDED.ordinal -> avoided = row.getInt(1)
@@ -429,12 +429,12 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     }
 
     suspend fun resetAllTagStatuses() = runWrite { d ->
-        d.exec("UPDATE Tags SET status = ?", listOf(TagStatus.DEFAULT.ordinal))
+        d.exec("UPDATE Tags SET status = ? WHERE status IN (1, 2)", listOf(TagStatus.DEFAULT.ordinal))
     }
 
     suspend fun setOnlineBlacklistedTags(tagIds: Set<Int>) = runWrite { d ->
         d.transaction { tx ->
-            tx.exec("UPDATE Tags SET online = 0")
+            tx.exec("UPDATE Tags SET online = 0 WHERE online = 1")
             if (tagIds.isNotEmpty()) {
                 tx.prepareBatch("UPDATE Tags SET online = 1 WHERE idTag = ?") { stmt ->
                     for (id in tagIds) {
@@ -453,7 +453,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         if (tags.isEmpty()) return
         val existingStatuses = withContext(Dispatchers.IO) {
             val map = HashMap<Int, Pair<Int, Int>>()
-            db.query("SELECT idTag, status, online FROM Tags WHERE status != 0 OR online = 1") { row ->
+            db.query("SELECT idTag, status, online FROM Tags WHERE status IN (1, 2) OR online = 1") { row ->
                 map[row.getInt(0)] = row.getInt(1) to row.getInt(2)
             }
             map
@@ -502,27 +502,29 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         userExplicitlyLowered: Boolean = false
     ): Int = runWrite { d ->
         if (summary.id <= 0) return@runWrite countHistoryInternal(d)
-        val existingCount = countHistoryInternal(d)
-        d.exec(
-            "INSERT OR REPLACE INTO History(id, mediaId, title, thumbType, time) VALUES(?, ?, ?, ?, ?)",
-            listOf(
-                summary.id,
-                summary.mediaId,
-                summary.title,
-                summary.thumbnailUrl,
-                PlatformTime.currentTimeMillis()
+        d.transaction { tx ->
+            val existingCount = countHistoryInternal(tx)
+            tx.exec(
+                "INSERT OR REPLACE INTO History(id, mediaId, title, thumbType, time) VALUES(?, ?, ?, ?, ?)",
+                listOf(
+                    summary.id,
+                    summary.mediaId,
+                    summary.title,
+                    summary.thumbnailUrl,
+                    PlatformTime.currentTimeMillis()
+                )
             )
-        )
-        val newCount = countHistoryInternal(d)
-        val effectiveCap = HistoryPruningPolicy.computeEffectiveCap(configuredCap, existingCount, userExplicitlyLowered)
-        val excess = HistoryPruningPolicy.rowsToPrune(newCount, effectiveCap)
-        if (excess > 0) {
-            d.exec(
-                "DELETE FROM History WHERE id IN (SELECT id FROM History ORDER BY time ASC LIMIT ?)",
-                listOf(excess)
-            )
+            val newCount = countHistoryInternal(tx)
+            val effectiveCap = HistoryPruningPolicy.computeEffectiveCap(configuredCap, existingCount, userExplicitlyLowered)
+            val excess = HistoryPruningPolicy.rowsToPrune(newCount, effectiveCap)
+            if (excess > 0) {
+                tx.exec(
+                    "DELETE FROM History WHERE id IN (SELECT id FROM History ORDER BY time ASC LIMIT ?)",
+                    listOf(excess)
+                )
+            }
+            countHistoryInternal(tx)
         }
-        countHistoryInternal(d)
     }
 
     suspend fun pruneHistoryToCap(cap: Int) = runWrite { d ->
@@ -711,14 +713,21 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     suspend fun getAllPendingDownloads(): List<Triple<GalleryDetail, Int, Int>> = withContext(Dispatchers.IO) {
         val sql = "SELECT Gallery.*, Downloads.range_start, Downloads.range_end " +
             "FROM Downloads INNER JOIN Gallery ON Downloads.id_gallery = Gallery.idGallery"
-        val out = ArrayList<Triple<GalleryDetail, Int, Int>>()
+        val rawRows = ArrayList<Triple<GalleryDetail, Int, Int>>()
+        val ids = ArrayList<Int>()
         db.query(sql) { row ->
-            val detail = readGalleryDetailRow(row)
+            val detail = readGalleryDetailRowWithoutTags(row)
             val rs = row.getInt(row.indexOf("range_start"))
             val re = row.getInt(row.indexOf("range_end"))
-            out.add(Triple(detail, rs, re))
+            ids.add(detail.id)
+            rawRows.add(Triple(detail, rs, re))
         }
-        out
+        if (rawRows.isEmpty()) return@withContext emptyList()
+        val tagsByGallery = readTagsForGalleriesSync(ids)
+        rawRows.map { (detail, rs, re) ->
+            val tags = tagsByGallery[detail.id] ?: TagList()
+            Triple(detail.copy(tags = tags, language = tags.language()), rs, re)
+        }
     }
 
     private data class RawGallerySummaryRow(
@@ -759,10 +768,12 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
         val extraTagIds = HashSet<Int>()
         val parsedSummaries = HashMap<Int, JsonObject>()
+        val decodedHeaders = ArrayList<GalleryPagesCodec.DecodedHeader>(rows.size)
         for (r in rows) {
+            val decoded = GalleryPagesCodec.decodeHeaderOnly(r.rawPages, r.mediaId)
+            decodedHeaders.add(decoded)
             val existingTags = tagsByGallery[r.id]
             if (existingTags == null || existingTags.isEmpty()) {
-                val decoded = GalleryPagesCodec.decode(r.rawPages, r.mediaId)
                 if (decoded.format == GalleryPagesCodec.Format.FAVORITE_SUMMARY_JSON && !decoded.summaryJson.isNullOrBlank()) {
                     val obj = MetaJson.parseObjectOrNull(decoded.summaryJson)
                     if (obj != null) {
@@ -780,8 +791,8 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
         val extraTagMap = if (extraTagIds.isNotEmpty()) getTagsByIdsSync(extraTagIds) else emptyMap()
 
-        return rows.map { r ->
-            val decoded = GalleryPagesCodec.decode(r.rawPages, r.mediaId)
+        return rows.mapIndexed { idx, r ->
+            val decoded = decodedHeaders[idx]
             var thumb = decoded.thumbnailUrl.ifBlank { decoded.coverUrl }
             var pageCount = decoded.declaredCount
             var tags = tagsByGallery[r.id] ?: TagList()
@@ -858,6 +869,12 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     )
 
     private fun readGalleryDetailRow(row: MetaSqliteRow): GalleryDetail {
+        val base = readGalleryDetailRowWithoutTags(row)
+        val tags = readTagsForGallerySync(base.id)
+        return base.copy(tags = tags, language = tags.language())
+    }
+
+    private fun readGalleryDetailRowWithoutTags(row: MetaSqliteRow): GalleryDetail {
         val id = row.getInt(row.indexOf("idGallery"))
         val mediaId = row.getInt(row.indexOf("mediaId"))
         val eng = row.getString(row.indexOf("title_eng")).orEmpty()
@@ -871,7 +888,6 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         val minW = row.getInt(row.indexOf("minW"))
         val minH = row.getInt(row.indexOf("minH"))
         val decoded = GalleryPagesCodec.decode(rawPages, mediaId)
-        val tags = readTagsForGallerySync(id)
         return GalleryDetail(
             id = id,
             mediaId = mediaId,
@@ -884,8 +900,8 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             coverUrl = decoded.coverUrl,
             thumbnailUrl = decoded.thumbnailUrl,
             pages = decoded.pages,
-            tags = tags,
-            language = tags.language(),
+            tags = TagList(),
+            language = Language.UNKNOWN,
             maxSize = Size(maxW, maxH),
             minSize = Size(minW, minH)
         )
@@ -953,7 +969,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                 val gid = row.getInt(0)
                 val mediaId = row.getInt(1)
                 val raw = row.getString(2).orEmpty()
-                val decoded = GalleryPagesCodec.decode(raw, mediaId)
+                val decoded = GalleryPagesCodec.decodeHeaderOnly(raw, mediaId)
                 var count = decoded.declaredCount
                 if (count <= 0 &&
                     decoded.format == GalleryPagesCodec.Format.FAVORITE_SUMMARY_JSON &&

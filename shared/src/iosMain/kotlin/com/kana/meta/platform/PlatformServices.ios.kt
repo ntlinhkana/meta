@@ -436,49 +436,50 @@ actual object PlatformTallStripDecoder {
                 val colorSpace = CGColorSpaceCreateDeviceRGB() ?: return null
                 try {
                     for (slice in slices) {
-                        val rect = CGRectMake(
-                            slice.left.toDouble(),
-                            slice.top.toDouble(),
-                            slice.width.toDouble(),
-                            slice.height.toDouble()
-                        )
-                        val cropped = CGImageCreateWithImageInRect(cgImage, rect) ?: continue
-                        try {
-                            val sw = slice.width
-                            val sh = slice.height
-                            val bytesPerRow = sw * 4
-                            val pixels = ByteArray(bytesPerRow * sh)
-                            val bitmapInfo = CGImageAlphaInfo.kCGImageAlphaPremultipliedLast.value or kCGBitmapByteOrder32Big
-                            pixels.usePinned { pinned ->
-                                val ctx = CGBitmapContextCreate(
-                                    data = pinned.addressOf(0),
-                                    width = sw.toULong(),
-                                    height = sh.toULong(),
-                                    bitsPerComponent = 8uL,
-                                    bytesPerRow = bytesPerRow.toULong(),
-                                    space = colorSpace,
-                                    bitmapInfo = bitmapInfo
-                                )
-                                if (ctx != null) {
-                                    try {
-                                        CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, sw.toDouble(), sh.toDouble()), cropped)
-                                    } finally {
-                                        CGContextRelease(ctx)
+                        autoreleasepool {
+                            val rect = CGRectMake(
+                                slice.left.toDouble(),
+                                slice.top.toDouble(),
+                                slice.width.toDouble(),
+                                slice.height.toDouble()
+                            )
+                            val cropped = CGImageCreateWithImageInRect(cgImage, rect) ?: return@autoreleasepool
+                            try {
+                                val sw = slice.width
+                                val sh = slice.height
+                                val bytesPerRow = sw * 4
+                                val pixels = ByteArray(bytesPerRow * sh)
+                                val bitmapInfo = CGImageAlphaInfo.kCGImageAlphaPremultipliedLast.value or kCGBitmapByteOrder32Big
+                                pixels.usePinned { pinned ->
+                                    val ctx = CGBitmapContextCreate(
+                                        data = pinned.addressOf(0),
+                                        width = sw.toULong(),
+                                        height = sh.toULong(),
+                                        bitsPerComponent = 8uL,
+                                        bytesPerRow = bytesPerRow.toULong(),
+                                        space = colorSpace,
+                                        bitmapInfo = bitmapInfo
+                                    )
+                                    if (ctx != null) {
+                                        try {
+                                            CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, sw.toDouble(), sh.toDouble()), cropped)
+                                        } finally {
+                                            CGContextRelease(ctx)
+                                        }
                                     }
                                 }
+                                val skiaBitmap = Bitmap()
+                                val info = ImageInfo(
+                                    width = sw,
+                                    height = sh,
+                                    colorType = ColorType.RGBA_8888,
+                                    alphaType = ColorAlphaType.PREMUL
+                                )
+                                skiaBitmap.installPixels(info, pixels, bytesPerRow)
+                                tiles.add(skiaBitmap.asComposeImageBitmap())
+                            } finally {
+                                CGImageRelease(cropped)
                             }
-                            val skiaBitmap = Bitmap()
-                            val info = ImageInfo(
-                                width = sw,
-                                height = sh,
-                                colorType = ColorType.RGBA_8888,
-                                alphaType = ColorAlphaType.PREMUL
-                            )
-                            skiaBitmap.allocPixels(info)
-                            skiaBitmap.installPixels(info, pixels, bytesPerRow)
-                            tiles.add(skiaBitmap.asComposeImageBitmap())
-                        } finally {
-                            CGImageRelease(cropped)
                         }
                     }
                 } finally {

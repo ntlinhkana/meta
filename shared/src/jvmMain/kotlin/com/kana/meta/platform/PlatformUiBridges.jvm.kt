@@ -8,6 +8,9 @@ import com.kana.meta.core.model.ThemeMode
 actual object PlatformSystemChrome {
     actual fun syncAppearance(themeMode: ThemeMode, canvasArgb: Int) {
     }
+
+    actual fun setImmersiveStatusBar(hidden: Boolean) {
+    }
 }
 
 actual object PlatformIme {

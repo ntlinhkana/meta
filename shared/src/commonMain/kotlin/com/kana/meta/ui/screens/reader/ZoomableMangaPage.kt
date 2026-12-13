@@ -81,6 +81,15 @@ fun ZoomableMangaPage(
     var decodedTallStrip by remember(galleryId, page.index, retryNonce) {
         mutableStateOf<DecodedTallStrip?>(null)
     }
+    val knownTall = remember(webtoonMode, page.width, page.height) {
+        webtoonMode && TallStripTilingPolicy.shouldTile(page.width, page.height)
+    }
+    var tallTileAttempted by remember(galleryId, page.index, retryNonce) {
+        mutableStateOf(false)
+    }
+    var tallTileLoading by remember(galleryId, page.index, retryNonce) {
+        mutableStateOf(knownTall)
+    }
     var resolvedRatio by remember(galleryId, page.index, page.width, page.height) {
         val initial = if (page.width > 0 && page.height > 0) {
             (page.width.toFloat() / page.height.toFloat()).coerceIn(0.25f, 3.0f)
@@ -117,16 +126,36 @@ fun ZoomableMangaPage(
         ReaderImageRequestFactory.resolveDiskCacheKey(page, overrideUrl)
     }
 
-    LaunchedEffect(webtoonMode, galleryId, page.index, page.localPath, cacheKey, imageState) {
+    LaunchedEffect(webtoonMode, galleryId, page.index, page.localPath, cacheKey, knownTall, imageState, retryNonce) {
         if (!webtoonMode) return@LaunchedEffect
         if (decodedTallStrip != null) return@LaunchedEffect
-        val readyToInspect = !page.localPath.isNullOrBlank() || imageState is AsyncImagePainter.State.Success
-        if (!readyToInspect) return@LaunchedEffect
+        if (tallTileAttempted && imageState !is AsyncImagePainter.State.Success) return@LaunchedEffect
+
+        val hasLocal = !page.localPath.isNullOrBlank()
+        val isError = imageState is AsyncImagePainter.State.Error
+        val isSuccess = imageState is AsyncImagePainter.State.Success
+        val shouldRun = hasLocal || knownTall || isSuccess || isError
+        if (!shouldRun) return@LaunchedEffect
+
+        if (!hasLocal && (knownTall || isError)) {
+            tallTileLoading = true
+            val warmReq = ReaderImageRequestFactory.buildRequest(
+                galleryId = galleryId,
+                page = page,
+                overrideUrl = overrideUrl,
+                memoryCachePolicy = CachePolicy.DISABLED,
+                diskOnlyPreload = true
+            )
+            runCatching { imageLoader.execute(warmReq) }
+        }
+
         val maybeTall = WebtoonTileDecoder.decodeTilesIfTall(
             localPath = page.localPath,
             diskCacheKey = cacheKey,
             imageLoader = imageLoader
         )
+        tallTileAttempted = true
+        tallTileLoading = false
         if (maybeTall != null) {
             decodedTallStrip = maybeTall
             if (maybeTall.sourceWidth > 0 && maybeTall.sourceHeight > 0) {
@@ -280,7 +309,7 @@ fun ZoomableMangaPage(
                     )
                 }
             }
-        } else {
+        } else if (!knownTall || tallTileAttempted) {
             AsyncImage(
                 model = request,
                 imageLoader = imageLoader,
@@ -309,7 +338,7 @@ fun ZoomableMangaPage(
             )
         }
 
-        if (activeStrip == null && (imageState is AsyncImagePainter.State.Loading || imageState is AsyncImagePainter.State.Empty)) {
+        if (activeStrip == null && (tallTileLoading || imageState is AsyncImagePainter.State.Loading || imageState is AsyncImagePainter.State.Empty)) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)

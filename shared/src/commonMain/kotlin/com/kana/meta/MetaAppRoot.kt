@@ -25,7 +25,9 @@ object MetaIosRuntimeBridge {
     private val stateLock = PlatformLock()
     private var activeSystemModalCount: Int = 0
     private var themeObserver: ((Boolean) -> Unit)? = null
+    private var statusBarObserver: ((Boolean) -> Unit)? = null
     private var lastKnownDark: Boolean = true
+    private var lastKnownStatusBarHidden: Boolean = false
 
     fun beginSystemModalOrAuth() {
         stateLock.withLock {
@@ -50,6 +52,10 @@ object MetaIosRuntimeBridge {
             ?: stateLock.withLock { lastKnownDark }
     }
 
+    fun isStatusBarHidden(): Boolean {
+        return stateLock.withLock { lastKnownStatusBarHidden }
+    }
+
     fun registerThemeObserver(observer: (Boolean) -> Unit) {
         val currentDark = isDarkTheme()
         stateLock.withLock {
@@ -65,6 +71,22 @@ object MetaIosRuntimeBridge {
             themeObserver
         }
         obs?.invoke(isDark)
+    }
+
+    fun registerStatusBarObserver(observer: (Boolean) -> Unit) {
+        val currentHidden = stateLock.withLock {
+            statusBarObserver = observer
+            lastKnownStatusBarHidden
+        }
+        observer(currentHidden)
+    }
+
+    fun notifyStatusBarHiddenChanged(hidden: Boolean) {
+        val obs = stateLock.withLock {
+            lastKnownStatusBarHidden = hidden
+            statusBarObserver
+        }
+        obs?.invoke(hidden)
     }
 
     fun onMemoryWarning() {

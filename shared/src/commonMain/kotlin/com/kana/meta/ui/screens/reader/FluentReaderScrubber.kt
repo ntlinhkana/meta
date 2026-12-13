@@ -63,8 +63,6 @@ fun FluentReaderScrubber(
     } else {
         (clampedPage - 1).toFloat() / (safeTotal - 1).toFloat()
     }
-    val displayFraction = (if (dragging) dragFraction else externalFraction).coerceIn(0f, 1f)
-    val visualXFraction = if (useRtl) 1f - displayFraction else displayFraction
 
     val horizontalPadPx = with(density) { 12.dp.toPx() }
     val trackHeightPx = with(density) { 4.dp.toPx() }
@@ -141,6 +139,8 @@ fun FluentReaderScrubber(
                 cornerRadius = corner
             )
 
+            val displayFraction = (if (dragging) dragFraction else externalFraction).coerceIn(0f, 1f)
+            val visualXFraction = if (useRtl) 1f - displayFraction else displayFraction
             val thumbX = startX + trackW * visualXFraction
             val activeLeft = if (useRtl) thumbX else startX
             val activeWidth = if (useRtl) (endX - thumbX) else (thumbX - startX)

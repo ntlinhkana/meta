@@ -7,6 +7,7 @@ import coil3.request.ImageRequest
 import com.kana.meta.core.model.Page
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.util.MetaLog
+import com.kana.meta.data.cache.DISK_ONLY_PRELOAD_EXTRA
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.platform.PlatformCoilSupport
 import com.kana.meta.platform.PlatformFs
@@ -96,8 +97,12 @@ class PageImageSaver(
 
         val req = ImageRequest.Builder(PlatformCoilSupport.platformContext())
             .data(url)
+            .diskCacheKey(url)
             .memoryCachePolicy(CachePolicy.DISABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
+            .apply {
+                extras[DISK_ONLY_PRELOAD_EXTRA] = true
+            }
             .build()
         runCatching { imageLoader.execute(req) }
 

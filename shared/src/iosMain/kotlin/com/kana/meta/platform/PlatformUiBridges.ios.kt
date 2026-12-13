@@ -77,6 +77,12 @@ actual object PlatformSystemChrome {
             }
         }
     }
+
+    actual fun setImmersiveStatusBar(hidden: Boolean) {
+        dispatch_async(dispatch_get_main_queue()) {
+            MetaIosRuntimeBridge.notifyStatusBarHiddenChanged(hidden)
+        }
+    }
 }
 
 actual object PlatformIme {

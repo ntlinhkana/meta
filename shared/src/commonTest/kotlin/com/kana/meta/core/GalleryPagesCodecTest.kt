@@ -83,4 +83,41 @@ class GalleryPagesCodecTest {
         assertEquals(GalleryPagesCodec.Format.EMPTY, empty.format)
         assertTrue(empty.needsApiRefresh)
     }
+
+    @Test
+    fun decodeHeaderOnly_matchesFullDecodeAcrossAllFourFormatsWithoutPageAllocation() {
+        val v2 = GalleryPagesCodec.decodeHeaderOnly(
+            "3;/cover.webp.webp;/thumb.jpg.webp;/1.webp;/2.jpg;/3.png;",
+            mediaId = 4126329
+        )
+        assertEquals(GalleryPagesCodec.Format.V2_RELATIVE, v2.format)
+        assertEquals(3, v2.declaredCount)
+        assertFalse(v2.needsApiRefresh)
+        assertEquals("https://t.nhentai.net/galleries/4126329/cover.webp.webp", v2.coverUrl)
+        assertEquals("https://t.nhentai.net/galleries/4126329/thumb.jpg.webp", v2.thumbnailUrl)
+
+        val abs = GalleryPagesCodec.decodeHeaderOnly(
+            "2;https://t2.nhentai.net/galleries/10/cover.jpg;https://t4.nhentai.net/galleries/10/thumb.jpg;https://i3.nhentai.net/galleries/10/1.jpg;",
+            mediaId = 10
+        )
+        assertEquals(GalleryPagesCodec.Format.LEGACY_ABSOLUTE_URL, abs.format)
+        assertEquals(2, abs.declaredCount)
+        assertFalse(abs.needsApiRefresh)
+        assertEquals("https://t.nhentai.net/galleries/10/cover.jpg", abs.coverUrl)
+        assertEquals("https://t.nhentai.net/galleries/10/thumb.jpg", abs.thumbnailUrl)
+
+        val favJson = """{"id":702542,"media_id":"4374103"}"""
+        val fav = GalleryPagesCodec.decodeHeaderOnly(GalleryPagesCodec.FAVORITE_SUMMARY_PREFIX + favJson, 4374103)
+        assertEquals(GalleryPagesCodec.Format.FAVORITE_SUMMARY_JSON, fav.format)
+        assertTrue(fav.needsApiRefresh)
+        assertEquals(favJson, fav.summaryJson)
+
+        val compact = GalleryPagesCodec.decodeHeaderOnly("26;jjjppp;", 55)
+        assertEquals(GalleryPagesCodec.Format.PRE_V2_COMPACT, compact.format)
+        assertTrue(compact.needsApiRefresh)
+
+        val empty = GalleryPagesCodec.decodeHeaderOnly("", 55)
+        assertEquals(GalleryPagesCodec.Format.EMPTY, empty.format)
+        assertTrue(empty.needsApiRefresh)
+    }
 }
