@@ -23,3 +23,5 @@ build/
 CODEBASE_ARCHITECTURE.md
 META_CHANGELOG_AND_IMPROVEMENTS.md
 LEGACY_DATA_AUDIT.md
+iosApp/build/
+iosApp/*.xcodeproj/
