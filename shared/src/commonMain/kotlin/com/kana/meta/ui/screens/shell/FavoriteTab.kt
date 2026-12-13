@@ -14,10 +14,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -140,8 +143,8 @@ fun FavoriteTab(
 
     LaunchedEffect(gridState) {
         val controller = ScrollFabVisibilityController(thresholdPx = 28)
-        var prevIndex = 0
-        var prevOffset = 0
+        var prevIndex = viewModel.savedFavoriteScrollIndex
+        var prevOffset = viewModel.savedFavoriteScrollOffset
         snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
             .distinctUntilChanged()
             .collect { (idx, off) ->
@@ -155,6 +158,31 @@ fun FavoriteTab(
                 prevOffset = off
                 viewModel.setSearchFabVisible(controller.isVisible)
             }
+    }
+
+    LaunchedEffect(
+        gridState,
+        settings.infiniteScrollFavorite,
+        state.page,
+        state.totalPages,
+        state.loading,
+        state.loadingMore
+    ) {
+        if (!settings.infiniteScrollFavorite) return@LaunchedEffect
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible to info.totalItemsCount
+        }.distinctUntilChanged().collect { (last, total) ->
+            if (total > 0 && last >= total - 4 && !state.loading && !state.loadingMore && state.page < state.totalPages) {
+                viewModel.loadFavorites(
+                    page = state.page + 1,
+                    query = state.query,
+                    append = true,
+                    scrollToTop = false
+                )
+            }
+        }
     }
 
     Column(
@@ -287,7 +315,7 @@ fun FavoriteTab(
                         extra = if (showFloatingPager) FloatingPagerListClearance else 8.dp
                     )
                     BookPageTurnStage(
-                        pageKey = "${state.query}_${state.page}",
+                        pageKey = if (settings.infiniteScrollFavorite) "${state.query}_inf" else "${state.query}_${state.page}",
                         pageDirection = state.pageDirection,
                         isLoadingPage = false,
                         loadingLabel = "Loading...",
@@ -313,6 +341,26 @@ fun FavoriteTab(
                                         showTitles = settings.showTitles,
                                         onClick = { onOpenGallery(gallery) }
                                     )
+                                }
+                                if (state.loadingMore) {
+                                    item(
+                                        key = "favorite_loading_more",
+                                        span = { GridItemSpan(maxLineSpan) },
+                                        contentType = "loading_more"
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 16.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            CircularProgressIndicator(
+                                                color = fluent.accent,
+                                                strokeWidth = 2.5.dp,
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             FluentGridFastScroller(

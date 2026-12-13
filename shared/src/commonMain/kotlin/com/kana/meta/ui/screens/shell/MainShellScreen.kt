@@ -129,9 +129,7 @@ fun MainShellScreen(
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        if (activeTab == MainShellTab.HOME) {
-            viewModel.syncHomeWithTagFilterRevisionIfNeeded()
-        }
+        viewModel.syncRevisionsOnResume(activeTab)
     }
 
     val mountedTabs = remember {

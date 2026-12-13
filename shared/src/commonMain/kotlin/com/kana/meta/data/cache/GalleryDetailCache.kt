@@ -60,6 +60,7 @@ class GalleryDetailCache(
         lock.withLock {
             val cur = map[galleryId] ?: return
             map[galleryId] = cur.copy(
+                detail = if (isFavorite != null) cur.detail.copy(onlineFavorite = isFavorite) else cur.detail,
                 isFavorite = isFavorite ?: cur.isFavorite,
                 readingStatus = if (updateStatus) readingStatus else cur.readingStatus,
                 resumePage = resumePage ?: cur.resumePage,

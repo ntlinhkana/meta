@@ -45,18 +45,25 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import okio.Path
 import kotlin.concurrent.Volatile
 
-class MetaContainer private constructor() {
+class MetaContainer internal constructor(
+    runStartupTasks: Boolean = true,
+    databasePath: Path = PlatformPaths.databasePath,
+    cacheDir: Path = PlatformPaths.cacheDir,
+    val settingsStore: SettingsStore = SettingsStore(),
+    val authStore: MetaAuthStore = MetaAuthStore(),
+    httpProviderOverride: HttpClientProvider? = null
+) {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    val settingsStore: SettingsStore = SettingsStore()
-    val authStore: MetaAuthStore = MetaAuthStore()
     val searchHistoryStore: SearchHistoryStore = SearchHistoryStore()
     val randomHistoryStore: RandomHistoryStore = RandomHistoryStore()
     val storageTree: StorageTree = StorageTree(settingsStore)
@@ -64,12 +71,26 @@ class MetaContainer private constructor() {
     private val _tagFilterRevision = MutableStateFlow(0L)
     val tagFilterRevision: StateFlow<Long> = _tagFilterRevision.asStateFlow()
 
+    private val _favoritesRevision = MutableStateFlow(0L)
+    val favoritesRevision: StateFlow<Long> = _favoritesRevision.asStateFlow()
+
+    private val _statusRevision = MutableStateFlow(0L)
+    val statusRevision: StateFlow<Long> = _statusRevision.asStateFlow()
+
     private val _incomingDeepLink = MutableStateFlow<String?>(null)
     val incomingDeepLink: StateFlow<String?> = _incomingDeepLink.asStateFlow()
 
     fun notifyTagFiltersChanged() {
         apiCache.invalidateAllFeeds()
         _tagFilterRevision.update { it + 1L }
+    }
+
+    fun notifyFavoritesChanged() {
+        _favoritesRevision.update { it + 1L }
+    }
+
+    fun notifyStatusChanged() {
+        _statusRevision.update { it + 1L }
     }
 
     fun submitDeepLink(url: String) {
@@ -83,14 +104,14 @@ class MetaContainer private constructor() {
         }
     }
 
-    val databaseHelper: EntriesDatabaseHelper = EntriesDatabaseHelper()
+    val databaseHelper: EntriesDatabaseHelper = EntriesDatabaseHelper(databasePath)
     val database: MetaDatabase = MetaDatabase(databaseHelper)
     val tagSearchIndex: PascalTagSearchIndex = PascalTagSearchIndex(
         loadCorpus = { database.loadAllTagsCompact() },
         hydrateTagsByIds = { ids -> database.getTagsByIds(ids) }
     )
     val networkMonitor: NetworkMonitor = NetworkMonitor(settingsStore)
-    val cloudflareBridge: CloudflareChallengeBridge = CloudflareChallengeBridge()
+    val cloudflareBridge: CloudflareChallengeBridge = httpProviderOverride?.cloudflareBridge ?: CloudflareChallengeBridge()
     val statusFeedback: StatusFeedbackController = StatusFeedbackController()
     val powSolver: PoWSolver = PascalPoWSolver(fallback = DefaultPoWSolver())
     val notifications: MetaNotificationHelper = MetaNotificationHelper()
@@ -98,14 +119,14 @@ class MetaContainer private constructor() {
     lateinit var loginManager: LoginManager
         private set
 
-    val httpProvider: HttpClientProvider = HttpClientProvider(
+    val httpProvider: HttpClientProvider = httpProviderOverride ?: HttpClientProvider(
         authStore = authStore,
         cloudflareBridge = cloudflareBridge
     )
 
     val imageLoader: ImageLoader = MetaImageLoaderFactory.build(
         imageHttpClient = httpProvider.imageClient,
-        cacheRoot = PlatformPaths.cacheDir
+        cacheRoot = cacheDir
     )
 
     val api: NhentaiApi = NhentaiApi(
@@ -129,10 +150,15 @@ class MetaContainer private constructor() {
         settingsStore = settingsStore,
         notifications = notifications
     )
-    val favoriteSyncEngine: FavoriteSyncEngine = FavoriteSyncEngine(database, api, settingsStore)
+    val favoriteSyncEngine: FavoriteSyncEngine = FavoriteSyncEngine(
+        database = database,
+        api = api,
+        settingsStore = settingsStore,
+        onFavoritesMutated = { notifyFavoritesChanged() }
+    )
     val randomGalleryPool: RandomGalleryPool = RandomGalleryPool(api)
     val galleryDetailCache: GalleryDetailCache = GalleryDetailCache()
-    val apiCache: MetaApiCache = MetaApiCache(PlatformPaths.cacheDir / "meta_api_cache")
+    val apiCache: MetaApiCache = MetaApiCache(cacheDir / "meta_api_cache")
     val feedThumbnailPrefetcher: FeedThumbnailPrefetcher = FeedThumbnailPrefetcher(
         imageLoader = imageLoader,
         networkMonitor = networkMonitor
@@ -244,7 +270,14 @@ class MetaContainer private constructor() {
         httpProvider.onSessionRefreshed = { session ->
             loginManager.onSessionRefreshedFromInterceptor(session)
         }
-        runStartupChecks()
+        if (runStartupTasks) {
+            runStartupChecks()
+        }
+    }
+
+    internal fun closeForTest() {
+        appScope.cancel()
+        databaseHelper.close()
     }
 
     private fun runStartupChecks() {

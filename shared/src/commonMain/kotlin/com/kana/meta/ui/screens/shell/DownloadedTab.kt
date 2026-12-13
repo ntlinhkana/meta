@@ -145,8 +145,8 @@ fun DownloadedTab(
 
     LaunchedEffect(gridState) {
         val controller = ScrollFabVisibilityController(thresholdPx = 28)
-        var prevIndex = 0
-        var prevOffset = 0
+        var prevIndex = viewModel.savedDownloadedScrollIndex
+        var prevOffset = viewModel.savedDownloadedScrollOffset
         snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
             .distinctUntilChanged()
             .collect { (idx, off) ->

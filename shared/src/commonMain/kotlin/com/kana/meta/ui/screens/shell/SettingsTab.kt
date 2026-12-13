@@ -246,7 +246,11 @@ fun SettingsTab(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (account.canSyncFavorites) (account.identity?.username ?: "Signed in") else "Not signed in",
+                                    text = when {
+                                        account.isSignedIn -> account.identity?.username?.takeIf { it.isNotBlank() } ?: "Signed in"
+                                        account.hasValidApiKey -> account.identity?.username?.takeIf { it.isNotBlank() } ?: "API key active"
+                                        else -> "Not signed in"
+                                    },
                                     style = MaterialTheme.typography.titleMedium,
                                     color = fluent.textPrimary
                                 )
@@ -266,15 +270,12 @@ fun SettingsTab(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (account.canSyncFavorites) {
+                            val identity = account.identity
+                            if (identity != null && identity.id > 0) {
                                 Button(
                                     onClick = {
-                                        val identity = account.identity
-                                        if (identity != null && identity.id > 0 && identity.slug.isNotBlank()) {
-                                            onOpenUserProfile(identity.id, identity.slug, identity.username)
-                                        } else {
-                                            onOpenLogin()
-                                        }
+                                        val slug = identity.slug.ifBlank { identity.username }
+                                        onOpenUserProfile(identity.id, slug, identity.username)
                                     },
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(10.dp),
@@ -285,6 +286,8 @@ fun SettingsTab(
                                 ) {
                                     Text("Profile")
                                 }
+                            }
+                            if (account.isSignedIn) {
                                 OutlinedButton(
                                     onClick = { showLogoutConfirm = true },
                                     modifier = Modifier.weight(1f),
@@ -980,7 +983,7 @@ fun SettingsTab(
     if (showLogoutConfirm) {
         ConfirmActionSheet(
             title = "Sign Out",
-            message = "Clear your nhentai session tokens and API key from Meta?",
+            message = "Sign out of your nhentai account session? (Your saved API key, if any, can be managed separately under API Key.)",
             confirmLabel = "Sign Out",
             destructive = true,
             onDismiss = { showLogoutConfirm = false },

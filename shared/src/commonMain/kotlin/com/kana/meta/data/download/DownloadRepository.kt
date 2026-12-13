@@ -102,6 +102,10 @@ class DownloadRepository(
     private val _completedLibraryVersion = MutableStateFlow(0)
     val completedLibraryVersion: StateFlow<Int> = _completedLibraryVersion.asStateFlow()
 
+    internal fun notifyLibraryCompletedForTest() {
+        _completedLibraryVersion.update { it + 1 }
+    }
+
     fun restorePendingFromDatabase() {
         scope.launch {
             val pending = runCatching { database.getAllPendingDownloads() }.getOrDefault(emptyList())

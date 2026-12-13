@@ -57,7 +57,12 @@ class GalleryDetailViewModel(
     val uiState: StateFlow<GalleryDetailUiState>
 
     private var loadJob: Job? = null
+    private var badgeRefreshJob: Job? = null
     private var lastRecordedHistoryId: Int = -1
+    private var favoriteExplicitlyToggled: Boolean = false
+    private var favoriteMutationVersion: Long = 0L
+    private var statusMutationVersion: Long = 0L
+    private var downloadMutationVersion: Long = 0L
 
     init {
         val cleanLocal = initialLocalPath?.takeIf { it.isNotBlank() }
@@ -106,9 +111,23 @@ class GalleryDetailViewModel(
         } else {
             loadGallery(initialGalleryId, cleanLocal, onlineOverride = false)
         }
+
+        viewModelScope.launch {
+            container.downloadRepository.completedLibraryVersion.collect { version ->
+                if (version > 0) {
+                    val currentDetail = _uiState.value.detail
+                    if (currentDetail != null) {
+                        refreshBadgesSilently(currentDetail)
+                    }
+                }
+            }
+        }
     }
 
     fun loadGallery(targetId: Int, localPath: String?, onlineOverride: Boolean) {
+        if (targetId != _uiState.value.activeId) {
+            favoriteExplicitlyToggled = false
+        }
         val cached = if (!onlineOverride && targetId > 0) {
             container.galleryDetailCache.get(targetId)?.takeIf {
                 localPath.isNullOrBlank() || it.detail.localFolderPath == localPath
@@ -186,7 +205,8 @@ class GalleryDetailViewModel(
             }
 
             resolved.onSuccess { loaded ->
-                val isFav = container.database.isFavorite(loaded.id) || loaded.onlineFavorite
+                val dbFav = container.database.isFavorite(loaded.id)
+                val isFav = if (favoriteExplicitlyToggled) dbFav else (dbFav || loaded.onlineFavorite)
                 val resume = container.database.getResumePage(loaded.id)
                 val status = container.database.getStatusForGallery(loaded.id)
                 val statuses = container.database.getAllStatuses()
@@ -256,31 +276,38 @@ class GalleryDetailViewModel(
     }
 
     private fun refreshBadgesSilently(loaded: GalleryDetail) {
-        viewModelScope.launch {
-            val isFav = container.database.isFavorite(loaded.id) || loaded.onlineFavorite
+        badgeRefreshJob?.cancel()
+        val favVer = favoriteMutationVersion
+        val statusVer = statusMutationVersion
+        val dlVer = downloadMutationVersion
+        badgeRefreshJob = viewModelScope.launch {
+            val isFav = container.database.isFavorite(loaded.id)
             val resume = container.database.getResumePage(loaded.id)
             val status = container.database.getStatusForGallery(loaded.id)
             val statuses = container.database.getAllStatuses()
             val pendingDl = container.database.isPendingDownload(loaded.id)
             val diskCount = resolveDiskPageCount(loaded)
 
+            val applyFav = favoriteMutationVersion == favVer
+            val applyStatus = statusMutationVersion == statusVer
+            val applyDl = downloadMutationVersion == dlVer
             container.galleryDetailCache.updateBadges(
                 galleryId = loaded.id,
-                isFavorite = isFav,
+                isFavorite = if (applyFav) isFav else null,
                 readingStatus = status,
-                updateStatus = true,
+                updateStatus = applyStatus,
                 resumePage = resume,
                 onDiskPageCount = diskCount,
-                hasPendingDbDownload = pendingDl
+                hasPendingDbDownload = if (applyDl) pendingDl else null
             )
             _uiState.update { prev ->
                 if (prev.detail?.id != loaded.id) return@update prev
                 prev.copy(
-                    isFavorite = isFav,
+                    isFavorite = if (applyFav) isFav else prev.isFavorite,
                     resumePage = resume,
-                    currentStatus = status,
+                    currentStatus = if (applyStatus) status else prev.currentStatus,
                     allStatuses = statuses.toImmutableList(),
-                    hasPendingDbDownload = pendingDl,
+                    hasPendingDbDownload = if (applyDl) pendingDl else prev.hasPendingDbDownload,
                     onDiskPageCount = diskCount
                 )
             }
@@ -321,10 +348,20 @@ class GalleryDetailViewModel(
     fun toggleFavorite(onToast: (String) -> Unit) {
         val d = _uiState.value.detail ?: return
         val next = !_uiState.value.isFavorite
-        _uiState.update { it.copy(isFavorite = next) }
+        val updatedDetail = d.copy(onlineFavorite = next)
+        favoriteExplicitlyToggled = true
+        favoriteMutationVersion++
+        badgeRefreshJob?.cancel()
+        _uiState.update { it.copy(isFavorite = next, detail = updatedDetail) }
         container.galleryDetailCache.updateBadges(galleryId = d.id, isFavorite = next)
         viewModelScope.launch {
-            if (next) container.database.addFavorite(d) else container.database.removeFavorite(d.id)
+            if (next) container.database.addFavorite(updatedDetail) else container.database.removeFavorite(d.id)
+            if (!updatedDetail.isLocal) {
+                withContext(Dispatchers.IO) {
+                    container.apiCache.putDetail(updatedDetail)
+                }
+            }
+            container.notifyFavoritesChanged()
             if (container.loginManager.accountState.value.canSyncFavorites && d.id > 0) {
                 runCatching { container.api.setOnlineFavorite(d.id, next) }
             }
@@ -334,12 +371,16 @@ class GalleryDetailViewModel(
 
     fun markDownloadPending() {
         val id = _uiState.value.detail?.id ?: return
+        downloadMutationVersion++
+        badgeRefreshJob?.cancel()
         _uiState.update { it.copy(hasPendingDbDownload = true) }
         container.galleryDetailCache.updateBadges(galleryId = id, hasPendingDbDownload = true)
     }
 
     fun updateStatus(picked: ReadingStatus?) {
         val d = _uiState.value.detail ?: return
+        statusMutationVersion++
+        badgeRefreshJob?.cancel()
         viewModelScope.launch {
             container.database.setGalleryStatus(d, picked)
             container.galleryDetailCache.updateBadges(
@@ -347,6 +388,7 @@ class GalleryDetailViewModel(
                 readingStatus = picked,
                 updateStatus = true
             )
+            container.notifyStatusChanged()
             _uiState.update { it.copy(currentStatus = picked) }
         }
     }
@@ -355,6 +397,7 @@ class GalleryDetailViewModel(
         viewModelScope.launch {
             val created = ReadingStatus(name, colorArgb)
             container.database.upsertStatus(created)
+            container.notifyStatusChanged()
             val all = container.database.getAllStatuses()
             _uiState.update { it.copy(allStatuses = all.toImmutableList()) }
         }
@@ -386,6 +429,7 @@ class GalleryDetailViewModel(
                     }
                     container.database.upsertGallery(next)
                     container.randomHistoryStore.record(next, titleType)
+                    favoriteExplicitlyToggled = false
                     val isFav = container.database.isFavorite(next.id) || next.onlineFavorite
                     val resume = container.database.getResumePage(next.id)
                     val status = container.database.getStatusForGallery(next.id)

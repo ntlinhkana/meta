@@ -295,6 +295,7 @@ fun StatusManagerScreen(
             onCreateStatus = { name, colorArgb ->
                 scope.launch {
                     container.database.upsertStatus(ReadingStatus(name, colorArgb))
+                    container.notifyStatusChanged()
                     reload()
                 }
             }
@@ -311,6 +312,7 @@ fun StatusManagerScreen(
             onConfirm = {
                 scope.launch {
                     container.database.deleteStatus(target.name)
+                    container.notifyStatusChanged()
                     reload()
                 }
             }

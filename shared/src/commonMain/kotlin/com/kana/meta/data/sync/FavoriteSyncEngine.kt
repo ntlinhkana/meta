@@ -45,7 +45,8 @@ data class FavoriteSyncUiState(
 class FavoriteSyncEngine(
     private val database: MetaDatabase,
     private val api: NhentaiApi,
-    private val settingsStore: SettingsStore
+    private val settingsStore: SettingsStore,
+    private val onFavoritesMutated: (() -> Unit)? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val runLock = PlatformLock()
@@ -66,6 +67,7 @@ class FavoriteSyncEngine(
             try {
                 val result = runSyncInternal()
                 _state.value = FavoriteSyncUiState(running = false, lastResult = result)
+                onFavoritesMutated?.invoke()
                 onCompleted?.invoke()
             } catch (e: CancellationException) {
                 throw e

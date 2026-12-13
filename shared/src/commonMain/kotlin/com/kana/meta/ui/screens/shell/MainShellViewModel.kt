@@ -44,6 +44,7 @@ data class HomeTabUiState(
     val turningPage: Boolean = false,
     val totalPages: Int = 1,
     val loading: Boolean = false,
+    val loadingMore: Boolean = false,
     val refreshing: Boolean = false,
     val errorMessage: String? = null,
     val loadedOnce: Boolean = false,
@@ -62,6 +63,7 @@ data class FavoriteTabUiState(
     val totalCount: Int = 0,
     val query: String = "",
     val loading: Boolean = false,
+    val loadingMore: Boolean = false,
     val loadedOnce: Boolean = false
 )
 
@@ -139,6 +141,8 @@ class MainShellViewModel(
     private var favLoadJob: Job? = null
     private var localLoadJob: Job? = null
     private var lastAppliedTagRevision: Long = container.tagFilterRevision.value
+    private var lastAppliedFavoritesRevision: Long = container.favoritesRevision.value
+    private var lastAppliedStatusRevision: Long = container.statusRevision.value
     private var userManuallySelectedSort: Boolean = false
 
     init {
@@ -172,6 +176,29 @@ class MainShellViewModel(
                     }
                 } else if (langChanged && _homeState.value.loadedOnce) {
                     loadHome(page = 1, forceNetwork = false)
+                }
+            }
+        }
+        viewModelScope.launch {
+            container.favoritesRevision.collect { rev ->
+                if (rev != lastAppliedFavoritesRevision) {
+                    lastAppliedFavoritesRevision = rev
+                    if (_favoriteState.value.loadedOnce) {
+                        loadFavorites(
+                            page = _favoriteState.value.page,
+                            query = _favoriteState.value.query,
+                            append = false,
+                            scrollToTop = false
+                        )
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            container.statusRevision.collect { rev ->
+                if (rev != lastAppliedStatusRevision) {
+                    lastAppliedStatusRevision = rev
+                    refreshVisibleStatusBadgesSilently()
                 }
             }
         }
@@ -284,6 +311,60 @@ class MainShellViewModel(
         }
     }
 
+    fun syncRevisionsOnResume(activeTab: MainShellTab) {
+        if (activeTab == MainShellTab.HOME) {
+            syncHomeWithTagFilterRevisionIfNeeded()
+        }
+        val favRev = container.favoritesRevision.value
+        if (favRev != lastAppliedFavoritesRevision) {
+            lastAppliedFavoritesRevision = favRev
+            if (activeTab == MainShellTab.FAVORITE || _favoriteState.value.loadedOnce) {
+                loadFavorites(
+                    page = _favoriteState.value.page,
+                    query = _favoriteState.value.query,
+                    append = false,
+                    scrollToTop = false
+                )
+            }
+        }
+        val statusRev = container.statusRevision.value
+        if (statusRev != lastAppliedStatusRevision) {
+            lastAppliedStatusRevision = statusRev
+            refreshVisibleStatusBadgesSilently()
+        }
+    }
+
+    private fun refreshVisibleStatusBadgesSilently() {
+        viewModelScope.launch {
+            val homeItems = _homeState.value.galleries
+            if (homeItems.isNotEmpty()) {
+                val refreshedHome = enrichStatusColors(homeItems)
+                _homeState.update { prev ->
+                    if (prev.galleries.size == refreshedHome.size &&
+                        prev.galleries.map { it.id } == refreshedHome.map { it.id }
+                    ) {
+                        prev.copy(galleries = refreshedHome.toImmutableList())
+                    } else {
+                        prev
+                    }
+                }
+            }
+            val favItems = _favoriteState.value.galleries
+            if (favItems.isNotEmpty()) {
+                val refreshedFav = enrichStatusColors(favItems)
+                _favoriteState.update { prev ->
+                    if (prev.galleries.size == refreshedFav.size &&
+                        prev.galleries.map { it.id } == refreshedFav.map { it.id }
+                    ) {
+                        prev.copy(galleries = refreshedFav.toImmutableList())
+                    } else {
+                        prev
+                    }
+                }
+            }
+        }
+    }
+
     fun selectHomeSort(sort: SortType) {
         userManuallySelectedSort = true
         if (_homeState.value.sort == sort && _homeState.value.loadedOnce) return
@@ -301,6 +382,9 @@ class MainShellViewModel(
         val current = _homeState.value
         val snapNow = container.settingsStore.current
         val revNow = container.tagFilterRevision.value
+        if (append && (current.loadingMore || current.loading || page <= current.page || page > current.totalPages)) {
+            return
+        }
         if (!forceNetwork && !append && current.loadedOnce &&
             page == current.loadedPage &&
             current.sort == current.loadedSort &&
@@ -309,7 +393,17 @@ class MainShellViewModel(
         ) {
             return
         }
-        homeLoadJob?.cancel()
+        if (append) {
+            _homeState.update {
+                it.copy(
+                    requestedPage = page,
+                    loadingMore = true,
+                    errorMessage = null
+                )
+            }
+        } else {
+            homeLoadJob?.cancel()
+        }
         homeLoadJob = viewModelScope.launch {
             val snap = container.settingsStore.current
             val activeSort = _homeState.value.sort
@@ -357,6 +451,7 @@ class MainShellViewModel(
                     pageDirection = direction,
                     turningPage = isPageTurn,
                     loading = !isPullRefresh && !append,
+                    loadingMore = append,
                     refreshing = isPullRefresh,
                     errorMessage = null
                 )
@@ -399,6 +494,7 @@ class MainShellViewModel(
                     _homeState.update { prev ->
                         prev.copy(
                             loading = false,
+                            loadingMore = false,
                             turningPage = false,
                             refreshing = false,
                             errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to connect to the site")
@@ -440,6 +536,7 @@ class MainShellViewModel(
                 turningPage = false,
                 totalPages = feedPage.totalPages.coerceAtLeast(1),
                 loading = false,
+                loadingMore = false,
                 refreshing = false,
                 errorMessage = null,
                 loadedOnce = true,
@@ -462,10 +559,25 @@ class MainShellViewModel(
         append: Boolean = false,
         scrollToTop: Boolean = true
     ) {
-        val direction = if (page >= _favoriteState.value.page) 1 else -1
-        favLoadJob?.cancel()
+        val current = _favoriteState.value
+        if (append && (current.loadingMore || current.loading || page <= current.page || page > current.totalPages)) {
+            return
+        }
+        val direction = if (page >= current.page) 1 else -1
+        if (append) {
+            _favoriteState.update { it.copy(loadingMore = true, pageDirection = direction) }
+        } else {
+            favLoadJob?.cancel()
+        }
         favLoadJob = viewModelScope.launch {
-            _favoriteState.update { it.copy(loading = !append, query = query, pageDirection = direction) }
+            _favoriteState.update {
+                it.copy(
+                    loading = !append,
+                    loadingMore = append,
+                    query = query,
+                    pageDirection = direction
+                )
+            }
             val pageSize = 25
             val totalCount = runCatching { container.database.getFavoriteCount(query) }.getOrDefault(0)
             val totalPages = ((totalCount + pageSize - 1) / pageSize).coerceAtLeast(1)
@@ -495,6 +607,7 @@ class MainShellViewModel(
                     totalCount = totalCount,
                     query = query,
                     loading = false,
+                    loadingMore = false,
                     loadedOnce = true
                 )
             }
@@ -694,11 +807,16 @@ class MainShellViewModel(
         if (items.isEmpty()) return items
         val ids = items.map { it.id }.distinct()
         val statuses = runCatching { container.database.getStatusesForGalleries(ids) }.getOrDefault(emptyMap())
-        if (statuses.isEmpty()) return items
         return items.map { summary ->
             val st = statuses[summary.id]
             if (st != null) {
-                summary.copy(statusName = st.name, statusColorArgb = st.colorArgb)
+                if (summary.statusName == st.name && summary.statusColorArgb == st.colorArgb) {
+                    summary
+                } else {
+                    summary.copy(statusName = st.name, statusColorArgb = st.colorArgb)
+                }
+            } else if (summary.statusName != null || summary.statusColorArgb != null) {
+                summary.copy(statusName = null, statusColorArgb = null)
             } else {
                 summary
             }

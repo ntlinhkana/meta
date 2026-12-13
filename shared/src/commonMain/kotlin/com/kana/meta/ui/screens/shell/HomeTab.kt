@@ -11,13 +11,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -112,14 +115,21 @@ fun HomeTab(
         }
     }
 
-    LaunchedEffect(gridState, settings.infiniteScrollHome, state.page, state.totalPages, state.loading) {
+    LaunchedEffect(
+        gridState,
+        settings.infiniteScrollHome,
+        state.page,
+        state.totalPages,
+        state.loading,
+        state.loadingMore
+    ) {
         if (!settings.infiniteScrollHome) return@LaunchedEffect
         snapshotFlow {
             val info = gridState.layoutInfo
             val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
             lastVisible to info.totalItemsCount
         }.distinctUntilChanged().collect { (last, total) ->
-            if (total > 0 && last >= total - 4 && !state.loading && state.page < state.totalPages) {
+            if (total > 0 && last >= total - 4 && !state.loading && !state.loadingMore && state.page < state.totalPages) {
                 viewModel.loadHome(page = state.page + 1, forceNetwork = false, append = true)
             }
         }
@@ -196,7 +206,11 @@ fun HomeTab(
             (state.galleries.isNotEmpty() || state.turningPage)
 
         val isFetchingPage = (state.loading && state.galleries.isEmpty()) || state.turningPage
-        val settledPageKey = "${state.sort.prefValue}_${state.loadedPage}"
+        val settledPageKey = if (settings.infiniteScrollHome) {
+            "${state.sort.prefValue}_inf"
+        } else {
+            "${state.sort.prefValue}_${state.loadedPage}"
+        }
 
         Box(modifier = Modifier.weight(1f)) {
             PullToRefreshBox(
@@ -267,6 +281,26 @@ fun HomeTab(
                                         onRevealAvoided = { viewModel.revealAvoidedGallery(gallery.id) },
                                         onClick = { onOpenGallery(gallery) }
                                     )
+                                }
+                                if (state.loadingMore) {
+                                    item(
+                                        key = "home_loading_more",
+                                        span = { GridItemSpan(maxLineSpan) },
+                                        contentType = "loading_more"
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 16.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            CircularProgressIndicator(
+                                                color = fluent.accent,
+                                                strokeWidth = 2.5.dp,
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
