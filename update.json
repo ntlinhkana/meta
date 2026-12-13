@@ -8,22 +8,22 @@
     "versionCode": 100013,
     "displayVersion": "1.0(13)",
     "channel": "beta",
-    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/beta-1.0-13/Meta_1.0_13.apk",
-    "sha256": "",
-    "sizeBytes": 0,
-    "publishedAt": "",
+    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/1.0.13/Meta_1.0_13.apk",
+    "sha256": "67a03104d3baa34c4ee69ebd696fb2e1a45f36f0ab07c68f32fb4ac8fb1efa83",
+    "sizeBytes": 11126345,
+    "publishedAt": "2026-12-13T10:50:36Z",
     "changelog": "Meta 1.0(13) beta — 6-pillar cross-layer optimization (Free Pascal SHA-256 & 3.22x fuzzy tag search, 55x header-only page codec, SQLite batching, streaming backup, async API cache, parallel PoW, 120Hz Compose frame-pacing) and 8-step Onboarding with Light/Dark/AMOLED theme picker."
   },
   "stable": {
     "versionName": "1.0",
-    "buildNumber": 10,
-    "versionCode": 100010,
-    "displayVersion": "1.0(10)",
+    "buildNumber": 11,
+    "versionCode": 100011,
+    "displayVersion": "1.0(11)",
     "channel": "stable",
-    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/v1.0-10/Meta_1.0_10.apk",
-    "sha256": "",
-    "sizeBytes": 0,
-    "publishedAt": "",
-    "changelog": "Meta 1.0(10) baseline."
+    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/1.0/Meta_1.0_11.apk",
+    "sha256": "a96576a261861ea4bc86a1dad24a65ea3c1996e45fa5670b802316740c27ff74",
+    "sizeBytes": 10991341,
+    "publishedAt": "2026-12-12T07:44:01Z",
+    "changelog": "Meta 1.0(11) baseline release."
   }
 }

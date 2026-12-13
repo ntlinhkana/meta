@@ -74,6 +74,22 @@ class OtaAndDatabaseSchemaGuardTest {
         assertEquals("1.0(11)", OtaUpdatePolicy.formatDisplayVersion("1.0(11)-debug", 100011))
         assertEquals("1.0(12)", OtaUpdatePolicy.formatDisplayVersion("1.0", 100012))
         assertEquals("Meta_1.0_12.apk", OtaUpdatePolicy.formatApkFileName("1.0(12)", 100012))
+        assertEquals("Meta_1.0_13.apk", OtaUpdatePolicy.formatApkFileName("1.0 (beta)", 100013))
+        assertTrue(OtaUpdatePolicy.isSafeApkDownloadUrl("https://github.com/ntlinhkana/meta/releases/download/1.0.13/Meta_1.0_13.apk"))
+        assertFalse(OtaUpdatePolicy.isSafeApkDownloadUrl("https://github.com/ntlinhkana/meta/releases/download/1.0.13/Meta_1.0(13).apk"))
+        assertFalse(OtaUpdatePolicy.isSafeApkDownloadUrl("http://github.com/ntlinhkana/meta/releases/download/1.0.13/Meta_1.0_13.apk"))
+        assertFalse(OtaUpdatePolicy.isSafeApkDownloadUrl("https://evil.example/Meta_1.0_13.apk"))
+        assertTrue(OtaUpdatePolicy.isAcceptableApkContentType("application/vnd.android.package-archive"))
+        assertTrue(OtaUpdatePolicy.isAcceptableApkContentType("application/octet-stream"))
+        assertTrue(OtaUpdatePolicy.isAcceptableApkContentType(null))
+        assertFalse(OtaUpdatePolicy.isAcceptableApkContentType("text/html; charset=utf-8"))
+        assertFalse(OtaUpdatePolicy.isAcceptableApkContentType("application/json"))
+        assertFalse(OtaUpdatePolicy.isAcceptableApkContentType("text/plain; charset=utf-8"))
+        assertTrue(OtaUpdatePolicy.hasApkZipMagic(byteArrayOf(0x50, 0x4B, 0x03, 0x04), 4))
+        assertFalse(OtaUpdatePolicy.hasApkZipMagic("<!DO".toByteArray(), 4))
+        assertEquals("Update APK not found on server (HTTP 404)", OtaUpdatePolicy.formatHttpErrorMessage(404, isManifest = false))
+        assertEquals("Update manifest not found (HTTP 404)", OtaUpdatePolicy.formatHttpErrorMessage(404, isManifest = true))
+        assertEquals("Download failed (HTTP 502)", OtaUpdatePolicy.formatHttpErrorMessage(502, isManifest = false))
         assertTrue(OtaUpdatePolicy.isStaleCachedApk("Meta_1.0_11.apk", 100011))
         assertFalse(OtaUpdatePolicy.isStaleCachedApk("Meta_1.0_12.apk", 100011))
 
@@ -136,19 +152,46 @@ class OtaAndDatabaseSchemaGuardTest {
             File("update.json")
         ).firstOrNull { it.isFile } ?: error("update.json not found")
         val root = JSONObject(updateJsonFile.readText())
-        val betaObj = root.getJSONObject("beta")
-        val stableObj = root.getJSONObject("stable")
-        val betaBuild = betaObj.getInt("buildNumber")
-        val betaCode = betaObj.getInt("versionCode")
-        val betaVer = betaObj.getString("versionName")
-        assertTrue(
-            "beta.versionCode must exceed 100000 to avoid downgrade over 1.0.0",
-            betaCode >= OtaUpdatePolicy.VERSION_CODE_BASE + 12
+        val hex64 = Regex("^[0-9a-f]{64}$")
+        for (channel in listOf("beta", "stable")) {
+            val obj = root.getJSONObject(channel)
+            val build = obj.getInt("buildNumber")
+            val code = obj.getInt("versionCode")
+            val ver = obj.getString("versionName")
+            val apkUrl = obj.getString("apkUrl")
+            val sha = obj.getString("sha256")
+            val sizeBytes = obj.getLong("sizeBytes")
+            assertTrue(
+                "$channel.versionCode must exceed 100000 to avoid downgrade over 1.0.0",
+                code >= OtaUpdatePolicy.VERSION_CODE_BASE + 11
+            )
+            assertEquals(OtaUpdatePolicy.VERSION_CODE_BASE + build, code)
+            assertEquals("$ver($build)", obj.getString("displayVersion"))
+            assertTrue("$channel.apkUrl must be a safe GitHub HTTPS APK URL without parens: $apkUrl", OtaUpdatePolicy.isSafeApkDownloadUrl(apkUrl))
+            assertTrue("$channel.sha256 must be a valid 64-char hex digest: $sha", hex64.matches(sha))
+            assertTrue("$channel.sizeBytes must be > 100KB", sizeBytes > 100_000L)
+        }
+        assertTrue(root.getJSONObject("beta").getInt("versionCode") >= OtaUpdatePolicy.VERSION_CODE_BASE + 13)
+
+        val updateManagerFile = listOf(
+            File("src/main/java/com/kana/meta/data/update/AppUpdateManager.kt"),
+            File("app/src/main/java/com/kana/meta/data/update/AppUpdateManager.kt")
+        ).firstOrNull { it.isFile } ?: error("AppUpdateManager.kt not found")
+        val updateManagerSrc = updateManagerFile.readText()
+        assertTrue("AppUpdateManager must use CookieJar.NO_COOKIES", updateManagerSrc.contains("CookieJar.NO_COOKIES"))
+        assertTrue("AppUpdateManager must follow redirects", updateManagerSrc.contains("followRedirects(true)"))
+        assertTrue("AppUpdateManager must follow SSL redirects", updateManagerSrc.contains("followSslRedirects(true)"))
+        assertTrue("AppUpdateManager must validate APK content type", updateManagerSrc.contains("isAcceptableApkContentType"))
+
+        val containerFile = listOf(
+            File("src/main/java/com/kana/meta/data/MetaContainer.kt"),
+            File("app/src/main/java/com/kana/meta/data/MetaContainer.kt")
+        ).firstOrNull { it.isFile } ?: error("MetaContainer.kt not found")
+        val containerSrc = containerFile.readText()
+        assertFalse(
+            "MetaContainer must NOT share nhentai authRefreshClient with AppUpdateManager",
+            containerSrc.contains("baseHttpClientProvider = { httpProvider.authRefreshClient }")
         )
-        assertEquals(OtaUpdatePolicy.VERSION_CODE_BASE + betaBuild, betaCode)
-        assertEquals("$betaVer($betaBuild)", betaObj.getString("displayVersion"))
-        assertEquals(100010, stableObj.getInt("versionCode"))
-        assertEquals("1.0(10)", stableObj.getString("displayVersion"))
 
         assertFalse(
             "Clear Image Cache must never wipe ota_updates/",
@@ -179,5 +222,11 @@ class OtaAndDatabaseSchemaGuardTest {
         assertTrue("ota-release.yml must verify APK signature", otaText.contains("apksigner"))
         assertTrue("ota-release.yml must upload signed APK artifact", otaText.contains("Meta-Release-APK"))
         assertTrue("ota-release.yml must keep [skip ci] loop guard", otaText.contains("[skip ci]"))
+        assertTrue("ota-release.yml must enforce curl -fsIL HTTP 200 reachability gate", otaText.contains("curl -fsIL --retry 5"))
+        assertTrue("ota-release.yml must publish non-draft releases", otaText.contains("--draft=false"))
+        assertTrue("ota-release.yml must sync manual GitHub releases", otaText.contains("sync-manual-release:"))
+        val verifyIdx = otaText.indexOf("Verify published APK URL returns HTTP 200")
+        val updateManifestIdx = otaText.indexOf("Update update.json on main")
+        assertTrue("HTTP 200 verification gate must execute strictly before updating update.json", verifyIdx in 1 until updateManifestIdx)
     }
 }

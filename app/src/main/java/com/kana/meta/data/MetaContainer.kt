@@ -157,8 +157,7 @@ class MetaContainer private constructor(val appContext: Context) {
     val appUpdateManager: AppUpdateManager by lazy {
         AppUpdateManager(
             appContext = appContext,
-            settingsStore = settingsStore,
-            baseHttpClientProvider = { httpProvider.authRefreshClient }
+            settingsStore = settingsStore
         )
     }
 

@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -73,16 +74,19 @@ class AppUpdateManager(
     private val appContext: Context,
     private val settingsStore: SettingsStore,
     private val manifestUrl: String = OtaUpdatePolicy.DEFAULT_MANIFEST_URL,
-    private val baseHttpClientProvider: (() -> OkHttpClient)? = null
+    private val customHttpClient: OkHttpClient? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val otaUserAgent: String = "Meta/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.SDK_INT})"
     private val httpClient: OkHttpClient by lazy {
-        val builder = baseHttpClientProvider?.invoke()?.newBuilder() ?: OkHttpClient.Builder()
-        builder
+        customHttpClient ?: OkHttpClient.Builder()
+            .cookieJar(CookieJar.NO_COOKIES)
             .followRedirects(true)
             .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
             .build()
     }
     private val activeDownloadCall = AtomicReference<Call?>(null)
@@ -270,9 +274,13 @@ class AppUpdateManager(
             val partFile = File(updatesDir, "$fileName.part")
 
             try {
+                if (!OtaUpdatePolicy.isSafeApkDownloadUrl(candidate.apkUrl)) {
+                    throw IOException("Invalid or untrusted APK download URL")
+                }
                 val req = Request.Builder()
                     .url(candidate.apkUrl)
-                    .header("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
+                    .header("User-Agent", otaUserAgent)
+                    .header("Accept", "application/octet-stream")
                     .get()
                     .build()
 
@@ -281,7 +289,11 @@ class AppUpdateManager(
                 try {
                     call.execute().use { resp ->
                         if (!resp.isSuccessful) {
-                            throw IOException("Download failed (HTTP ${resp.code})")
+                            throw IOException(OtaUpdatePolicy.formatHttpErrorMessage(resp.code, isManifest = false))
+                        }
+                        val contentType = resp.header("Content-Type")
+                        if (!OtaUpdatePolicy.isAcceptableApkContentType(contentType)) {
+                            throw IOException("Unexpected response type (${contentType.orEmpty().ifBlank { "unknown" }})")
                         }
                         val body = resp.body
                         val contentLength = body.contentLength().takeIf { it > 0L } ?: candidate.sizeBytes
@@ -289,6 +301,8 @@ class AppUpdateManager(
 
                         val digest = MessageDigest.getInstance("SHA-256")
                         val buffer = ByteArray(IO_BUFFER_BYTES)
+                        val magicHeader = ByteArray(4)
+                        var magicCaptured = 0
                         var written = 0L
                         var lastEmit = 0L
 
@@ -298,6 +312,14 @@ class AppUpdateManager(
                                     currentCoroutineContext().ensureActive()
                                     val read = input.read(buffer)
                                     if (read < 0) break
+                                    if (magicCaptured < 4) {
+                                        val take = minOf(read, 4 - magicCaptured)
+                                        System.arraycopy(buffer, 0, magicHeader, magicCaptured, take)
+                                        magicCaptured += take
+                                        if (magicCaptured == 4 && !OtaUpdatePolicy.hasApkZipMagic(magicHeader, 4)) {
+                                            throw IOException("Downloaded file is not a valid APK package")
+                                        }
+                                    }
                                     output.write(buffer, 0, read)
                                     digest.update(buffer, 0, read)
                                     written += read
@@ -446,12 +468,14 @@ class AppUpdateManager(
         val url = "${manifestUrl}${sep}t=${System.currentTimeMillis() / 30_000L}"
         val req = Request.Builder()
             .url(url)
+            .header("User-Agent", otaUserAgent)
+            .header("Accept", "application/json")
             .header("Cache-Control", "no-cache")
             .get()
             .build()
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
-                throw IOException("Manifest request failed (HTTP ${resp.code})")
+                throw IOException(OtaUpdatePolicy.formatHttpErrorMessage(resp.code, isManifest = true))
             }
             val text = resp.body.string()
             val root = JSONObject(text)

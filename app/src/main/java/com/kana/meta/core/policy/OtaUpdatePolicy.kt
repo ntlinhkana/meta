@@ -29,6 +29,21 @@ object OtaUpdatePolicy {
         "https://raw.githubusercontent.com/ntlinhkana/meta/main/update.json"
     const val VERSION_CODE_BASE: Int = 100_000
     private val APK_BUILD_REGEX = Regex("_(\\d+)\\.apk$")
+    private val UNSAFE_VERSION_CHARS_REGEX = Regex("[^A-Za-z0-9._-]")
+    private val ALLOWED_OTA_HOSTS = setOf(
+        "github.com",
+        "raw.githubusercontent.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com"
+    )
+    private val REJECTED_APK_CONTENT_TYPES = listOf(
+        "text/html",
+        "text/plain",
+        "text/xml",
+        "application/json",
+        "application/xml",
+        "application/xhtml+xml"
+    )
 
     fun extractBuildNumber(versionCode: Int): Int {
         return if (versionCode >= VERSION_CODE_BASE) {
@@ -53,9 +68,55 @@ object OtaUpdatePolicy {
     }
 
     fun formatApkFileName(versionName: String, versionCode: Int): String {
-        val cleanBase = versionName.substringBefore('(').substringBefore('-').trim().ifEmpty { "1.0" }
+        val rawBase = versionName.substringBefore('(').substringBefore('-').trim()
+        val cleanBase = UNSAFE_VERSION_CHARS_REGEX.replace(rawBase, "").ifEmpty { "1.0" }
         val displayBuild = extractBuildNumber(versionCode)
         return "Meta_${cleanBase}_${displayBuild}.apk"
+    }
+
+    fun isSafeApkDownloadUrl(rawUrl: String?): Boolean {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (!trimmed.startsWith("https://")) return false
+        for (i in trimmed.indices) {
+            val c = trimmed[i]
+            if (c.isWhitespace() || c == '(' || c == ')') return false
+        }
+        val afterScheme = trimmed.substring(8)
+        val slashIdx = afterScheme.indexOf('/')
+        if (slashIdx <= 0 || slashIdx >= afterScheme.length - 1) return false
+        val host = afterScheme.substring(0, slashIdx).lowercase()
+        val path = afterScheme.substring(slashIdx)
+        if (host !in ALLOWED_OTA_HOSTS) return false
+        val cleanPath = path.substringBefore('?').substringBefore('#')
+        return cleanPath.endsWith(".apk", ignoreCase = true)
+    }
+
+    fun isAcceptableApkContentType(rawContentType: String?): Boolean {
+        val normalized = rawContentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        if (normalized.isEmpty()) return true
+        for (rejected in REJECTED_APK_CONTENT_TYPES) {
+            if (normalized == rejected || normalized.startsWith("$rejected+")) {
+                return false
+            }
+        }
+        return true
+    }
+
+    fun hasApkZipMagic(bytes: ByteArray, length: Int): Boolean {
+        if (length < 4) return false
+        return bytes[0] == 0x50.toByte() &&
+            bytes[1] == 0x4B.toByte() &&
+            bytes[2] == 0x03.toByte() &&
+            bytes[3] == 0x04.toByte()
+    }
+
+    fun formatHttpErrorMessage(httpCode: Int, isManifest: Boolean): String {
+        return when {
+            isManifest && httpCode == 404 -> "Update manifest not found (HTTP 404)"
+            isManifest -> "Manifest request failed (HTTP $httpCode)"
+            httpCode == 404 -> "Update APK not found on server (HTTP 404)"
+            else -> "Download failed (HTTP $httpCode)"
+        }
     }
 
     fun isStaleCachedApk(fileName: String, currentVersionCode: Int): Boolean {
@@ -90,7 +151,7 @@ object OtaUpdatePolicy {
     ): Boolean {
         if (candidate == null) return false
         if (candidate.versionCode <= currentVersionCode) return false
-        if (candidate.apkUrl.isBlank()) return false
+        if (!isSafeApkDownloadUrl(candidate.apkUrl)) return false
         if (manifest.minSdk > 0 && deviceSdkInt < manifest.minSdk) return false
         return true
     }
