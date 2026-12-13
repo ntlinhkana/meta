@@ -23,7 +23,10 @@ kotlin {
         iosSimulatorArm64()
     ).forEach { iosTarget ->
         iosTarget.compilations.getByName("main") {
-            cinterops.create("sqlite3")
+            cinterops.create("sqlite3") {
+                definitionFile.set(project.file("src/iosMain/nativeInterop/cinterop/sqlite3.def"))
+                packageName("com.kana.meta.platform.sqlite3")
+            }
         }
         iosTarget.binaries.framework {
             baseName = "ComposeApp"
