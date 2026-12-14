@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+FPC_VERSION="3.2.4"
+FPC_TAG="release_3_2_4"
+FPC_SOURCE_URL="https://gitlab.com/freepascal.org/fpc/source/-/archive/${FPC_TAG}/source-${FPC_TAG}.tar.gz"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 SRC_DIR="${SCRIPT_DIR}/src"
@@ -8,10 +12,11 @@ TESTS_DIR="${SCRIPT_DIR}/tests"
 TOOLS_DIR="${SCRIPT_DIR}/tools"
 BUILD_DIR="${SCRIPT_DIR}/build"
 TOOLCHAIN_DIR="${SCRIPT_DIR}/toolchain"
+FPC_TOOLCHAIN_DIR="${TOOLCHAIN_DIR}/fpc-${FPC_VERSION}"
 BINUTILS_DIR="${TOOLCHAIN_DIR}/binutils"
-INSTALL_DIR="${TOOLCHAIN_DIR}/install"
+INSTALL_DIR="${FPC_TOOLCHAIN_DIR}/install"
 JNILIBS_ROOT="${REPO_ROOT}/app/src/main/jniLibs"
-RTL_PATCH_STAMP="${INSTALL_DIR}/android_seccomp_v2.stamp"
+RTL_PATCH_STAMP="${INSTALL_DIR}/android_fpc324_seccomp_v3.stamp"
 
 resolve_ndk() {
   for cand in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}" "${NDK_HOME:-}"; do
@@ -207,13 +212,13 @@ ARM64_RTL="${INSTALL_DIR}/units/aarch64-android/rtl/system.ppu"
 ARM32_RTL="${INSTALL_DIR}/units/arm-android/rtl/system.ppu"
 
 if [[ ! -f "${RTL_PATCH_STAMP}" || ! -x "${PPCA64}" || ! -x "${PPCARM}" || ! -f "${ARM64_RTL}" || ! -f "${ARM32_RTL}" ]]; then
-  SRC_ROOT="${TOOLCHAIN_DIR}/source-release_3_2_2"
+  SRC_ROOT="${FPC_TOOLCHAIN_DIR}/source-${FPC_TAG}"
   if [[ ! -f "${SRC_ROOT}/compiler/pp.pas" ]]; then
-    mkdir -p "${TOOLCHAIN_DIR}"
-    TAR_PATH="${TOOLCHAIN_DIR}/fpc-3.2.2.tar.gz"
-    echo "Downloading official FPC 3.2.2 source archive..."
-    curl -fsSL -o "${TAR_PATH}" "https://gitlab.com/freepascal.org/fpc/source/-/archive/release_3_2_2/source-release_3_2_2.tar.gz"
-    tar -xzf "${TAR_PATH}" -C "${TOOLCHAIN_DIR}"
+    mkdir -p "${FPC_TOOLCHAIN_DIR}"
+    TAR_PATH="${FPC_TOOLCHAIN_DIR}/fpc-${FPC_VERSION}.tar.gz"
+    echo "Downloading official FPC ${FPC_VERSION} source archive..."
+    curl -fsSL -o "${TAR_PATH}" "${FPC_SOURCE_URL}"
+    tar -xzf "${TAR_PATH}" -C "${FPC_TOOLCHAIN_DIR}"
   fi
 
   python3 "${TOOLS_DIR}/patch_fpc_android_rtl.py" "${SRC_ROOT}"
@@ -222,14 +227,14 @@ if [[ ! -f "${RTL_PATCH_STAMP}" || ! -x "${PPCA64}" || ! -x "${PPCARM}" || ! -f 
   export PATH="${BINUTILS_DIR}:${PATH}"
 
   if [[ ! -x "${PPCA64}" ]]; then
-    echo "Bootstrapping FPC 3.2.2 aarch64-android cross-compiler..."
-    make -C "${SRC_ROOT}/compiler" aarch64 FPC="${HOST_PPC}" OPT="-O2"
+    echo "Bootstrapping FPC ${FPC_VERSION} aarch64-android cross-compiler..."
+    make -C "${SRC_ROOT}/compiler" aarch64 FPC="${HOST_PPC}" OVERRIDEVERSIONCHECK=1 OPT="-O2"
     cp -f "${SRC_ROOT}/compiler/ppca64" "${PPCA64}"
     chmod +x "${PPCA64}"
   fi
 
   if [[ ! -f "${RTL_PATCH_STAMP}" || ! -f "${ARM64_RTL}" ]]; then
-    echo "Building seccomp-safe FPC 3.2.2 aarch64-android RTL..."
+    echo "Building seccomp-safe FPC ${FPC_VERSION} aarch64-android RTL..."
     make -C "${SRC_ROOT}/rtl" clean OS_TARGET=android CPU_TARGET=aarch64 FPC="${PPCA64}" || true
     make -C "${SRC_ROOT}/rtl" all OS_TARGET=android CPU_TARGET=aarch64 FPC="${PPCA64}" \
       BINUTILSPREFIX=aarch64-linux-android- CROSSBINDIR="${BINUTILS_DIR}" \
@@ -238,14 +243,14 @@ if [[ ! -f "${RTL_PATCH_STAMP}" || ! -x "${PPCA64}" || ! -x "${PPCARM}" || ! -f 
   fi
 
   if [[ ! -x "${PPCARM}" ]]; then
-    echo "Bootstrapping FPC 3.2.2 arm-android cross-compiler..."
-    make -C "${SRC_ROOT}/compiler" arm FPC="${HOST_PPC}" OPT="-O2"
+    echo "Bootstrapping FPC ${FPC_VERSION} arm-android cross-compiler..."
+    make -C "${SRC_ROOT}/compiler" arm FPC="${HOST_PPC}" OVERRIDEVERSIONCHECK=1 OPT="-O2"
     cp -f "${SRC_ROOT}/compiler/ppcarm" "${PPCARM}"
     chmod +x "${PPCARM}"
   fi
 
   if [[ ! -f "${RTL_PATCH_STAMP}" || ! -f "${ARM32_RTL}" ]]; then
-    echo "Building seccomp-safe FPC 3.2.2 arm-android RTL..."
+    echo "Building seccomp-safe FPC ${FPC_VERSION} arm-android RTL..."
     make -C "${SRC_ROOT}/rtl" clean OS_TARGET=android CPU_TARGET=arm FPC="${PPCARM}" || true
     make -C "${SRC_ROOT}/rtl" all OS_TARGET=android CPU_TARGET=arm FPC="${PPCARM}" \
       BINUTILSPREFIX=arm-linux-androideabi- CROSSBINDIR="${BINUTILS_DIR}" \
@@ -253,8 +258,11 @@ if [[ ! -f "${RTL_PATCH_STAMP}" || ! -x "${PPCA64}" || ! -x "${PPCARM}" || ! -f 
     cp -f "${SRC_ROOT}/rtl/units/arm-android/"* "${INSTALL_DIR}/units/arm-android/rtl/"
   fi
 
-  printf 'v2-seccomp-libsigchain-mte-safe' > "${RTL_PATCH_STAMP}"
+  printf 'v3-fpc324-seccomp-libsigchain-mte-safe' > "${RTL_PATCH_STAMP}"
 fi
+
+echo "Cross aarch64 FPC: $("${PPCA64}" -iV)"
+echo "Cross arm FPC: $("${PPCARM}" -iV)"
 
 echo "=== Compiling & running host Pascal tests ==="
 mkdir -p "${BUILD_DIR}/host"
@@ -295,6 +303,7 @@ python3 "${TESTS_DIR}/verify_jni_vtable.py" \
   --jni-pas "${SRC_DIR}/jni_minimal.pas" \
   --readobj "${READOBJ}" \
   --objdump "${OBJDUMP}" \
+  --expect-fpc-version "${FPC_VERSION}" \
   --so "arm64-v8a:16384:${ARM64_SO}" \
   --so "armeabi-v7a:4096:${ARM32_SO}"
-echo "=== Dual-ABI Pascal native build completed successfully ==="
+echo "=== Dual-ABI FPC ${FPC_VERSION} Pascal native build completed successfully ==="

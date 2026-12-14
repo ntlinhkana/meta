@@ -40,11 +40,11 @@ jobs:
                     fi
                     echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
 
-            -   name: Cache FPC 3.2.2 dual-ABI Android toolchain
+            -   name: Cache FPC 3.2.4 dual-ABI Android toolchain
                 uses: actions/cache@v4
                 with:
-                    path: native/pascal/toolchain/install
-                    key: fpc-3.2.2-android-dualabi-ndk27-v2-${{ runner.os }}
+                    path: native/pascal/toolchain/fpc-3.2.4/install
+                    key: fpc-3.2.4-android-dualabi-ndk27-v3-${{ runner.os }}
 
             -   name: Build & test Free Pascal dual-ABI native core
                 run: bash native/pascal/build_android_native.sh

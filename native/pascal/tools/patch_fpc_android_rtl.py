@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply minimal deterministic Android API 26-36 safety patches to isolated FPC 3.2.2 source tree."""
+"""Apply minimal deterministic Android API 26-36 safety patches to isolated FPC 3.2.4 source tree."""
 
 import pathlib
 import sys

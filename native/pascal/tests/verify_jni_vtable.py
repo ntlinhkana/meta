@@ -98,7 +98,7 @@ def verify_pascal_jni_header(jni_h_path: str, jni_pas_path: str):
     )
 
 
-def audit_android_elf(readobj: str, objdump: str, so_path: str, abi: str, min_align: int):
+def audit_android_elf(readobj: str, objdump: str, so_path: str, abi: str, min_align: int, expect_fpc_version: str = ""):
     if not os.path.isfile(so_path):
         raise RuntimeError(f"Missing shared library: {so_path}")
 
@@ -140,9 +140,17 @@ def audit_android_elf(readobj: str, objdump: str, so_path: str, abi: str, min_al
     if "pthread_key_create" in syms:
         raise RuntimeError(f"{abi}: cthreads/pthread_key_create linked into JNI library; keep JNI exports foreign-thread-safe without FPC TLS")
 
+    if expect_fpc_version:
+        with open(so_path, "rb") as raw_f:
+            raw_bytes = raw_f.read()
+        needle = f"FPC {expect_fpc_version}".encode("ascii")
+        if needle not in raw_bytes:
+            raise RuntimeError(f"{abi}: expected embedded '{needle.decode('ascii')}' banner in {so_path}")
+
     size_kb = os.path.getsize(so_path) / 1024.0
+    ver_note = f", FPC {expect_fpc_version}" if expect_fpc_version else ""
     print(
-        f"[OK] {abi}: {so_path} ({size_kb:.1f} KB, PT_LOADs={len(aligns)}, minAlign>={min_align}, "
+        f"[OK] {abi}: {so_path} ({size_kb:.1f} KB{ver_note}, PT_LOADs={len(aligns)}, minAlign>={min_align}, "
         f"symbols={len(REQUIRED_EXPORTS)}, zero TEXTREL, zero banned seccomp syscalls, zero FPC TLS)"
     )
 
@@ -154,6 +162,7 @@ def main():
     parser.add_argument("--readobj", help="Path to llvm-readobj")
     parser.add_argument("--objdump", help="Path to llvm-objdump")
     parser.add_argument("--so", action="append", default=[], help="Audit spec: abi:min_align:path")
+    parser.add_argument("--expect-fpc-version", default="", help="Assert embedded FPC version string in ELF")
     args = parser.parse_args()
 
     verify_pascal_jni_header(args.jni_h, args.jni_pas)
@@ -161,7 +170,7 @@ def main():
         abi, min_align_s, so_path = spec.split(":", 2)
         if not args.readobj or not args.objdump:
             raise RuntimeError("--readobj and --objdump are required when using --so")
-        audit_android_elf(args.readobj, args.objdump, so_path, abi, int(min_align_s))
+        audit_android_elf(args.readobj, args.objdump, so_path, abi, int(min_align_s), args.expect_fpc_version)
 
 
 if __name__ == "__main__":

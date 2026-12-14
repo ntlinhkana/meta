@@ -5,6 +5,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+$FpcVersion = '3.2.4'
+$FpcTag = 'release_3_2_4'
+$FpcSourceUrl = "https://gitlab.com/freepascal.org/fpc/source/-/archive/$FpcTag/source-$FpcTag.tar.gz"
+
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = (Resolve-Path (Join-Path $ScriptDir '..\..')).Path
 $SrcDir = Join-Path $ScriptDir 'src'
@@ -12,24 +16,50 @@ $TestsDir = Join-Path $ScriptDir 'tests'
 $ToolsDir = Join-Path $ScriptDir 'tools'
 $BuildDir = Join-Path $ScriptDir 'build'
 $ToolchainDir = Join-Path $ScriptDir 'toolchain'
+$FpcToolchainDir = Join-Path $ToolchainDir "fpc-$FpcVersion"
 $BinutilsDir = Join-Path $ToolchainDir 'binutils'
-$InstallDir = Join-Path $ToolchainDir 'install'
+$InstallDir = Join-Path $FpcToolchainDir 'install'
 $JniLibsRoot = Join-Path $RepoRoot 'app\src\main\jniLibs'
-$RtlPatchStamp = Join-Path $InstallDir 'android_seccomp_v2.stamp'
+$RtlPatchStamp = Join-Path $InstallDir 'android_fpc324_seccomp_v3.stamp'
 
 function Resolve-HostFpcBin {
     if ($env:META_FPC_BIN -and (Test-Path (Join-Path $env:META_FPC_BIN 'fpc.exe'))) {
         return $env:META_FPC_BIN
     }
-    $lazarusDefault = 'C:\lazarus\fpc\3.2.2\bin\x86_64-win64'
-    if (Test-Path (Join-Path $lazarusDefault 'fpc.exe')) {
-        return $lazarusDefault
+    if ($env:FPC_DIR) {
+        foreach ($sub in @('bin\x86_64-win64', 'bin\i386-win32', '')) {
+            $cand = if ($sub) { Join-Path $env:FPC_DIR $sub } else { $env:FPC_DIR }
+            if (Test-Path (Join-Path $cand 'fpc.exe')) {
+                return $cand
+            }
+        }
+    }
+    foreach ($preferred in @(
+        'C:\FPC\3.2.4\bin\x86_64-win64',
+        'C:\FPC\3.2.4\bin\i386-win32',
+        'C:\lazarus\fpc\3.2.4\bin\x86_64-win64',
+        'C:\lazarus\fpc\3.2.2\bin\x86_64-win64'
+    )) {
+        if (Test-Path (Join-Path $preferred 'fpc.exe')) {
+            return $preferred
+        }
     }
     $cmd = Get-Command fpc.exe -ErrorAction SilentlyContinue
     if ($cmd) {
         return (Split-Path -Parent $cmd.Source)
     }
-    throw 'Host Free Pascal compiler (fpc.exe) not found. Install Lazarus/FPC 3.2.2 or set META_FPC_BIN.'
+    throw 'Host Free Pascal compiler (fpc.exe) not found. Install FPC 3.2.4 at C:\FPC\3.2.4 or set FPC_DIR / META_FPC_BIN.'
+}
+
+function Resolve-HostPpc {
+    param([string]$HostFpcBin)
+    foreach ($name in @('ppcx64.exe', 'ppc386.exe')) {
+        $cand = Join-Path $HostFpcBin $name
+        if (Test-Path $cand) {
+            return $cand
+        }
+    }
+    throw "No host compiler binary (ppcx64.exe or ppc386.exe) found in $HostFpcBin"
 }
 
 function Resolve-AndroidNdk {
@@ -93,69 +123,71 @@ function Ensure-CrossToolchains {
         return
     }
     if (-not $BootstrapIfMissing) {
-        throw "Cross-compilers missing or outdated under $InstallDir. Re-run without -BootstrapIfMissing:`$false."
+        throw "FPC $FpcVersion cross-compilers missing or outdated under $InstallDir. Re-run without -BootstrapIfMissing:`$false."
     }
 
-    $srcRoot = Join-Path $ToolchainDir 'source-release_3_2_2'
+    $srcRoot = Join-Path $FpcToolchainDir "source-$FpcTag"
     if (-not (Test-Path (Join-Path $srcRoot 'compiler\pp.pas'))) {
-        New-Item -ItemType Directory -Force -Path $ToolchainDir | Out-Null
-        $tarPath = Join-Path $ToolchainDir 'fpc-3.2.2.tar.gz'
-        Write-Host 'Downloading official FPC 3.2.2 source archive...'
-        curl.exe -fsSL -o $tarPath 'https://gitlab.com/freepascal.org/fpc/source/-/archive/release_3_2_2/source-release_3_2_2.tar.gz'
+        New-Item -ItemType Directory -Force -Path $FpcToolchainDir | Out-Null
+        $tarPath = Join-Path $FpcToolchainDir "fpc-$FpcVersion.tar.gz"
+        Write-Host "Downloading official FPC $FpcVersion source archive..."
+        curl.exe -fsSL -o $tarPath $FpcSourceUrl
         if ($LASTEXITCODE -ne 0) {
-            throw "Failed to download FPC 3.2.2 source archive (exit $LASTEXITCODE)"
+            throw "Failed to download FPC $FpcVersion source archive (exit $LASTEXITCODE)"
         }
-        tar.exe -xzf $tarPath -C $ToolchainDir
+        tar.exe -xzf $tarPath -C $FpcToolchainDir
         if ($LASTEXITCODE -ne 0) {
-            throw "Failed to extract FPC 3.2.2 source archive (exit $LASTEXITCODE)"
+            throw "Failed to extract FPC $FpcVersion source archive (exit $LASTEXITCODE)"
         }
     }
 
     python (Join-Path $ToolsDir 'patch_fpc_android_rtl.py') "$srcRoot"
     if ($LASTEXITCODE -ne 0) {
-        throw "Failed to patch FPC Android RTL sources (exit $LASTEXITCODE)"
+        throw "Failed to patch FPC $FpcVersion Android RTL sources (exit $LASTEXITCODE)"
     }
 
     $makeExe = Join-Path $HostFpcBin 'make.exe'
-    $hostPpc = Join-Path $HostFpcBin 'ppcx64.exe'
+    $hostPpc = Resolve-HostPpc -HostFpcBin $HostFpcBin
     New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir 'bin'), (Join-Path $InstallDir 'units\aarch64-android\rtl'), (Join-Path $InstallDir 'units\arm-android\rtl') | Out-Null
 
     $origPath = $env:PATH
     $env:PATH = "$BinutilsDir;$HostFpcBin;$origPath"
     try {
         if (-not (Test-Path $ppca64)) {
-            Write-Host 'Bootstrapping FPC 3.2.2 aarch64-android cross-compiler...'
-            & $makeExe -C (Join-Path $srcRoot 'compiler') aarch64 "FPC=$hostPpc" 'OPT=-O2'
+            Write-Host "Bootstrapping FPC $FpcVersion aarch64-android cross-compiler..."
+            & $makeExe -C (Join-Path $srcRoot 'compiler') aarch64 "FPC=$hostPpc" 'OVERRIDEVERSIONCHECK=1' 'OPT=-O2'
             if ($LASTEXITCODE -ne 0) { throw "make compiler aarch64 failed ($LASTEXITCODE)" }
             Copy-Item -Force (Join-Path $srcRoot 'compiler\ppca64.exe') $ppca64
         }
         if (-not ($hasStamp -and (Test-Path $arm64Rtl))) {
-            Write-Host 'Building seccomp-safe FPC 3.2.2 aarch64-android RTL...'
+            Write-Host "Building seccomp-safe FPC $FpcVersion aarch64-android RTL..."
             & $makeExe -C (Join-Path $srcRoot 'rtl') clean 'OS_TARGET=android' 'CPU_TARGET=aarch64' "FPC=$ppca64"
             & $makeExe -C (Join-Path $srcRoot 'rtl') all 'OS_TARGET=android' 'CPU_TARGET=aarch64' "FPC=$ppca64" 'BINUTILSPREFIX=aarch64-linux-android-' "CROSSBINDIR=$BinutilsDir" "OPT=-n -O2 -Cg -FD$BinutilsDir -Fl$NdkSysrootLib\aarch64-linux-android\26"
             if ($LASTEXITCODE -ne 0) { throw "make rtl aarch64-android failed ($LASTEXITCODE)" }
             Copy-Item -Force (Join-Path $srcRoot 'rtl\units\aarch64-android\*') (Join-Path $InstallDir 'units\aarch64-android\rtl\')
         }
         if (-not (Test-Path $ppcarm)) {
-            Write-Host 'Bootstrapping FPC 3.2.2 arm-android cross-compiler...'
-            & $makeExe -C (Join-Path $srcRoot 'compiler') arm "FPC=$hostPpc" 'OPT=-O2'
+            Write-Host "Bootstrapping FPC $FpcVersion arm-android cross-compiler..."
+            & $makeExe -C (Join-Path $srcRoot 'compiler') arm "FPC=$hostPpc" 'OVERRIDEVERSIONCHECK=1' 'OPT=-O2'
             if ($LASTEXITCODE -ne 0) { throw "make compiler arm failed ($LASTEXITCODE)" }
             Copy-Item -Force (Join-Path $srcRoot 'compiler\ppcarm.exe') $ppcarm
         }
         if (-not ($hasStamp -and (Test-Path $arm32Rtl))) {
-            Write-Host 'Building seccomp-safe FPC 3.2.2 arm-android RTL...'
+            Write-Host "Building seccomp-safe FPC $FpcVersion arm-android RTL..."
             & $makeExe -C (Join-Path $srcRoot 'rtl') clean 'OS_TARGET=android' 'CPU_TARGET=arm' "FPC=$ppcarm"
             & $makeExe -C (Join-Path $srcRoot 'rtl') all 'OS_TARGET=android' 'CPU_TARGET=arm' "FPC=$ppcarm" 'BINUTILSPREFIX=arm-linux-androideabi-' "CROSSBINDIR=$BinutilsDir" "OPT=-n -O2 -Cg -CpARMv7A -CfVFPV3_D16 -FD$BinutilsDir -Fl$NdkSysrootLib\arm-linux-androideabi\26"
             if ($LASTEXITCODE -ne 0) { throw "make rtl arm-android failed ($LASTEXITCODE)" }
             Copy-Item -Force (Join-Path $srcRoot 'rtl\units\arm-android\*') (Join-Path $InstallDir 'units\arm-android\rtl\')
         }
-        Set-Content -Path $RtlPatchStamp -Value 'v2-seccomp-libsigchain-mte-safe' -NoNewline
+        Set-Content -Path $RtlPatchStamp -Value 'v3-fpc324-seccomp-libsigchain-mte-safe' -NoNewline
     } finally {
         $env:PATH = $origPath
     }
 }
 
 $hostFpcBin = Resolve-HostFpcBin
+$fpcExe = Join-Path $hostFpcBin 'fpc.exe'
+$hostVersion = (& $fpcExe -iV).Trim()
 $ndkRoot = Resolve-AndroidNdk
 $ndkPrebuilt = Join-Path $ndkRoot 'toolchains\llvm\prebuilt\windows-x86_64'
 $ndkBinDir = Join-Path $ndkPrebuilt 'bin'
@@ -164,30 +196,59 @@ $ndkJniH = Join-Path $ndkPrebuilt 'sysroot\usr\include\jni.h'
 $readObjExe = Join-Path $ndkBinDir 'llvm-readobj.exe'
 $objDumpExe = Join-Path $ndkBinDir 'llvm-objdump.exe'
 
-Write-Host "Host FPC: $hostFpcBin"
+Write-Host "Host FPC: $hostFpcBin (v$hostVersion)"
 Write-Host "Android NDK: $ndkRoot"
 
 $env:META_NDK_BIN = $ndkBinDir
 Build-NdkBinutilsShims -HostFpcBin $hostFpcBin -NdkBinDir $ndkBinDir
 Ensure-CrossToolchains -HostFpcBin $hostFpcBin -NdkSysrootLib $ndkSysrootLib
 
+$ppca64Exe = Join-Path $InstallDir 'bin\ppcrossa64.exe'
+$ppcarmExe = Join-Path $InstallDir 'bin\ppcrossarm.exe'
+Write-Host "Cross aarch64 FPC: $(& $ppca64Exe -iV)"
+Write-Host "Cross arm FPC: $(& $ppcarmExe -iV)"
+
 if (-not $SkipHostTests) {
     $hostBuildDir = Join-Path $BuildDir 'host'
     New-Item -ItemType Directory -Force -Path $hostBuildDir | Out-Null
     $testExe = Join-Path $hostBuildDir 'test_meta_core.exe'
-    Write-Host '=== Compiling & running host Pascal tests ==='
-    & (Join-Path $hostFpcBin 'fpc.exe') -O3 -Fu"$SrcDir" -FU"$hostBuildDir" -o"$testExe" (Join-Path $TestsDir 'test_meta_core.lpr')
-    if ($LASTEXITCODE -ne 0) { throw "Host test compilation failed ($LASTEXITCODE)" }
-    & $testExe
-    if ($LASTEXITCODE -ne 0) { throw "Host Pascal tests failed ($LASTEXITCODE)" }
+    $has64 = (Test-Path (Join-Path $hostFpcBin 'ppcx64.exe')) -or (Test-Path (Join-Path $hostFpcBin 'ppcrossx64.exe'))
+    $has32 = Test-Path (Join-Path $hostFpcBin 'ppc386.exe')
+
+    if ($has64) {
+        Write-Host '=== Compiling & running host Pascal tests (x86_64-win64) ==='
+        $host64Dir = Join-Path $BuildDir 'host-x64'
+        New-Item -ItemType Directory -Force -Path $host64Dir | Out-Null
+        & $fpcExe -Px86_64 -O3 -Fu"$SrcDir" -FU"$host64Dir" -o"$testExe" (Join-Path $TestsDir 'test_meta_core.lpr')
+        if ($LASTEXITCODE -ne 0) { throw "Host x64 test compilation failed ($LASTEXITCODE)" }
+        & $testExe
+        if ($LASTEXITCODE -ne 0) { throw "Host x64 Pascal tests failed ($LASTEXITCODE)" }
+    }
+    if ($has32) {
+        Write-Host '=== Compiling & running host Pascal tests (i386-win32 32-bit UInt64 safety) ==='
+        $host32Dir = Join-Path $BuildDir 'host-x86'
+        New-Item -ItemType Directory -Force -Path $host32Dir | Out-Null
+        $test32Exe = Join-Path $host32Dir 'test_meta_core_32.exe'
+        & $fpcExe -Pi386 -O3 -Fu"$SrcDir" -FU"$host32Dir" -o"$test32Exe" (Join-Path $TestsDir 'test_meta_core.lpr')
+        if ($LASTEXITCODE -ne 0) { throw "Host x86 test compilation failed ($LASTEXITCODE)" }
+        & $test32Exe
+        if ($LASTEXITCODE -ne 0) { throw "Host x86 Pascal tests failed ($LASTEXITCODE)" }
+    }
+    if (-not $has64 -and -not $has32) {
+        Write-Host '=== Compiling & running host Pascal tests ==='
+        & $fpcExe -O3 -Fu"$SrcDir" -FU"$hostBuildDir" -o"$testExe" (Join-Path $TestsDir 'test_meta_core.lpr')
+        if ($LASTEXITCODE -ne 0) { throw "Host test compilation failed ($LASTEXITCODE)" }
+        & $testExe
+        if ($LASTEXITCODE -ne 0) { throw "Host Pascal tests failed ($LASTEXITCODE)" }
+    }
 }
 
 $arm64BuildDir = Join-Path $BuildDir 'arm64-v8a'
 $arm64OutDir = Join-Path $JniLibsRoot 'arm64-v8a'
 New-Item -ItemType Directory -Force -Path $arm64BuildDir, $arm64OutDir | Out-Null
 $arm64So = Join-Path $arm64OutDir 'libmeta_pascal.so'
-Write-Host '=== Building arm64-v8a libmeta_pascal.so (API 26, 16KB aligned) ==='
-& (Join-Path $InstallDir 'bin\ppcrossa64.exe') `
+Write-Host "=== Building arm64-v8a libmeta_pascal.so (FPC $FpcVersion, API 26, 16KB aligned) ==="
+& $ppca64Exe `
     -n -Tandroid -Paarch64 -O3 -Cg -CX -XX -Xs `
     -XPaarch64-linux-android- `
     -FD"$BinutilsDir" `
@@ -204,8 +265,8 @@ $arm32BuildDir = Join-Path $BuildDir 'armeabi-v7a'
 $arm32OutDir = Join-Path $JniLibsRoot 'armeabi-v7a'
 New-Item -ItemType Directory -Force -Path $arm32BuildDir, $arm32OutDir | Out-Null
 $arm32So = Join-Path $arm32OutDir 'libmeta_pascal.so'
-Write-Host '=== Building armeabi-v7a libmeta_pascal.so (API 26, ARMv7-A VFPv3-D16) ==='
-& (Join-Path $InstallDir 'bin\ppcrossarm.exe') `
+Write-Host "=== Building armeabi-v7a libmeta_pascal.so (FPC $FpcVersion, API 26, ARMv7-A VFPv3-D16) ==="
+& $ppcarmExe `
     -n -Tandroid -Parm -CpARMv7A -CfVFPV3_D16 -O3 -Cg -CX -XX -Xs `
     -XParm-linux-androideabi- `
     -FD"$BinutilsDir" `
@@ -224,7 +285,8 @@ python (Join-Path $TestsDir 'verify_jni_vtable.py') `
     --jni-pas (Join-Path $SrcDir 'jni_minimal.pas') `
     --readobj "$readObjExe" `
     --objdump "$objDumpExe" `
+    --expect-fpc-version "$FpcVersion" `
     --so "arm64-v8a:16384:$arm64So" `
     --so "armeabi-v7a:4096:$arm32So"
 if ($LASTEXITCODE -ne 0) { throw "JNI vtable / ELF security verification failed ($LASTEXITCODE)" }
-Write-Host '=== Dual-ABI Pascal native build completed successfully ==='
+Write-Host "=== Dual-ABI FPC $FpcVersion Pascal native build completed successfully ==="
