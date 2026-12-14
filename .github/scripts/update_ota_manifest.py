@@ -26,15 +26,23 @@ def main() -> int:
         manifest = json.load(f)
 
     channel = os.environ["CHANNEL"].strip()
+    new_vcode = int(os.environ["VERSION_CODE"])
     targets = ("stable", "beta") if channel == "both" else (channel,)
+    updated = []
     for target in targets:
+        existing_vc = int((manifest.get(target) or {}).get("versionCode", 0))
+        if new_vcode < existing_vc:
+            print(f"Skipping monotonic downgrade on {target}: {new_vcode} < {existing_vc}")
+            continue
         manifest[target] = build_entry(target)
+        updated.append(target)
 
-    with open("update.json", "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=2, ensure_ascii=False)
-        f.write("\n")
+    if updated:
+        with open("update.json", "w", encoding="utf-8") as f:
+            json.dump(manifest, f, indent=2, ensure_ascii=False)
+            f.write("\n")
 
-    print(f"Updated update.json channels={list(targets)} -> {os.environ['DISPLAY_VERSION']} ({os.environ['SHORT_SHA']})")
+    print(f"Updated update.json channels={updated} -> {os.environ['DISPLAY_VERSION']} ({os.environ['SHORT_SHA']})")
     return 0
 
 

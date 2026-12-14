@@ -39,7 +39,10 @@ object OtaUpdatePolicy {
     const val DEFAULT_MANIFEST_URL: String =
         "https://raw.githubusercontent.com/ntlinhkana/meta/main/update.json"
     const val VERSION_CODE_BASE: Int = 100_000
-    private val APK_BUILD_AND_SHA_REGEX = Regex("(?:^|_)(\\d+)(?:_([0-9a-fA-F]{6,12}))?\\.apk$")
+    const val VERSION_CODE_MINOR_STEP: Int = 10_000
+    private val SEMVER_BASE_REGEX = Regex("^(\\d+)\\.(\\d+)")
+    private val APK_VERSION_AND_SHA_REGEX =
+        Regex("^Meta_(\\d+\\.\\d+(?:\\.\\d+)?|beta)(?:_(\\d+))?(?:_([0-9a-fA-F]{6,12}))?\\.apk$")
     private val VALID_COMMIT_SHA_REGEX = Regex("^[0-9a-fA-F]{7,40}$")
     private val UNSAFE_VERSION_CHARS_REGEX = Regex("[^A-Za-z0-9._-]")
     private val ALLOWED_OTA_HOSTS = setOf(
@@ -64,19 +67,27 @@ object OtaUpdatePolicy {
         "application/xhtml+xml"
     )
 
+    fun baseCodeForVersion(versionName: String): Int {
+        val clean = versionName.substringBefore('(').substringBefore('-').trim()
+        val match = SEMVER_BASE_REGEX.find(clean) ?: return VERSION_CODE_BASE
+        val major = match.groupValues[1].toIntOrNull() ?: 1
+        val minor = match.groupValues[2].toIntOrNull() ?: 0
+        return (major * VERSION_CODE_BASE) + (minor * VERSION_CODE_MINOR_STEP)
+    }
+
     fun extractBuildNumber(versionCode: Int): Int {
         return if (versionCode >= VERSION_CODE_BASE) {
-            versionCode - VERSION_CODE_BASE
+            versionCode % VERSION_CODE_MINOR_STEP
         } else {
             versionCode
         }
     }
 
-    fun versionCodeForBuild(buildNumber: Int): Int {
+    fun versionCodeForBuild(buildNumber: Int, versionName: String = "1.0"): Int {
         return if (buildNumber >= VERSION_CODE_BASE) {
             buildNumber
         } else {
-            VERSION_CODE_BASE + buildNumber
+            baseCodeForVersion(versionName) + buildNumber
         }
     }
 
@@ -93,7 +104,7 @@ object OtaUpdatePolicy {
     fun formatDisplayVersion(versionName: String, versionCode: Int): String {
         val cleanBase = versionName.substringBefore('(').substringBefore('-').trim().ifEmpty { "1.0" }
         val displayBuild = extractBuildNumber(versionCode)
-        return "$cleanBase($displayBuild)"
+        return if (displayBuild == 0) cleanBase else "$cleanBase($displayBuild)"
     }
 
     fun formatApkFileName(
@@ -105,10 +116,11 @@ object OtaUpdatePolicy {
         val cleanBase = UNSAFE_VERSION_CHARS_REGEX.replace(rawBase, "").ifEmpty { "1.0" }
         val displayBuild = extractBuildNumber(versionCode)
         val shortSha = shortCommitSha(commitSha)
-        return if (shortSha.isNotEmpty()) {
-            "Meta_${cleanBase}_${displayBuild}_${shortSha}.apk"
-        } else {
-            "Meta_${cleanBase}_${displayBuild}.apk"
+        return when {
+            shortSha.isNotEmpty() && displayBuild == 0 -> "Meta_${cleanBase}_${shortSha}.apk"
+            shortSha.isNotEmpty() -> "Meta_${cleanBase}_${displayBuild}_${shortSha}.apk"
+            displayBuild == 0 -> "Meta_${cleanBase}.apk"
+            else -> "Meta_${cleanBase}_${displayBuild}.apk"
         }
     }
 
@@ -162,12 +174,17 @@ object OtaUpdatePolicy {
         currentVersionCode: Int,
         currentCommitSha: String = ""
     ): Boolean {
-        val match = APK_BUILD_AND_SHA_REGEX.find(fileName) ?: return false
-        val parsed = match.groupValues.getOrNull(1)?.toIntOrNull() ?: return false
-        val fileVersionCode = versionCodeForBuild(parsed)
+        val match = APK_VERSION_AND_SHA_REGEX.find(fileName) ?: return false
+        val versionPart = match.groupValues.getOrNull(1).orEmpty()
+        val buildPart = match.groupValues.getOrNull(2).orEmpty().toIntOrNull() ?: 0
+        val fileVersionCode = if (versionPart.equals("beta", ignoreCase = true)) {
+            versionCodeForBuild(buildPart, "1.0")
+        } else {
+            versionCodeForBuild(buildPart, versionPart)
+        }
         if (fileVersionCode < currentVersionCode) return true
         if (fileVersionCode > currentVersionCode) return false
-        val fileSha = match.groupValues.getOrNull(2).orEmpty().trim()
+        val fileSha = match.groupValues.getOrNull(3).orEmpty().trim()
         if (fileSha.isEmpty()) return true
         val installedShort = shortCommitSha(currentCommitSha)
         if (installedShort.isEmpty()) return true

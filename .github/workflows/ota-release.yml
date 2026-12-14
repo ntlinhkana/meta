@@ -4,10 +4,13 @@ on:
   push:
     branches:
       - 'main'
+    tags:
+      - '[0-9]*.[0-9]*'
     paths-ignore:
       - 'update.json'
       - '*.md'
       - 'docs/**'
+      - 'assets/**'
       - 'data/**'
       - '.github/workflows/dependencies.yml'
       - '.github/workflows/update_data.yml'
@@ -43,7 +46,7 @@ on:
         type: string
 
 concurrency:
-  group: ota-release-main
+  group: meta-ota-release
   cancel-in-progress: false
 
 permissions:
@@ -54,10 +57,21 @@ jobs:
     if: >-
       github.event_name != 'release' && (
         github.event_name == 'workflow_dispatch' ||
+        github.ref_type == 'tag' ||
         (github.actor != 'github-actions[bot]' && !contains(github.event.head_commit.message, '[skip ci]'))
       )
     runs-on: ubuntu-latest
     steps:
+      - name: Validate semver tag format
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if ! printf '%s' "$TAG_NAME" | grep -qE '^[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
+            echo "::error::Tag '$TAG_NAME' does not match strict semver pattern ^[0-9]+\\.[0-9]+(\\.[0-9]+)?$"
+            exit 1
+          fi
+          echo "Validated stable release tag: $TAG_NAME"
       - name: Require release signing secrets
         env:
           HAS_KS: ${{ secrets.META_KEYSTORE_BASE64 != '' }}
@@ -87,13 +101,15 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           EVENT_BEFORE: ${{ github.event.before || '' }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
           INPUT_CHANNEL: ${{ inputs.channel || 'beta' }}
           INPUT_VERSION_NAME: ${{ inputs.version_name || '' }}
           INPUT_VERSION_CODE: ${{ inputs.version_code || '' }}
           INPUT_CHANGELOG: ${{ inputs.changelog || '' }}
           REPO_NAME: ${{ github.repository }}
         run: |
-          git fetch --tags --force
+          git fetch origin main --tags --force
           python3 .github/scripts/compute_ota_version.py
 
       - name: Set up JDK 21
@@ -157,11 +173,10 @@ jobs:
       - name: Verify APK signature and checksum
         id: apk_info
         env:
-          VNAME: ${{ steps.meta_ver.outputs.version_name }}
-          BNUM: ${{ steps.meta_ver.outputs.build_number }}
+          BUILT_APK_NAME: ${{ steps.meta_ver.outputs.built_apk_name }}
           APK_NAME: ${{ steps.meta_ver.outputs.apk_name }}
         run: |
-          BUILT_APK="app/build/outputs/apk/post28/release/Meta_${VNAME}_${BNUM}.apk"
+          BUILT_APK="app/build/outputs/apk/post28/release/$BUILT_APK_NAME"
           APK_PATH="app/build/outputs/apk/post28/release/$APK_NAME"
           test -f "$BUILT_APK"
           if [ "$BUILT_APK" != "$APK_PATH" ]; then
@@ -280,6 +295,8 @@ jobs:
           PUBLISHED_AT: ${{ steps.meta_ver.outputs.published_at }}
           CHANGELOG: ${{ steps.meta_ver.outputs.changelog }}
         run: |
+          git fetch origin main
+          git checkout -B main origin/main
           python3 .github/scripts/update_ota_manifest.py
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

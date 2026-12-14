@@ -6,6 +6,16 @@ import subprocess
 import sys
 import urllib.request
 
+SEMVER_BASE_RE = re.compile(r"^(\d+)\.(\d+)")
+
+
+def base_code_for_version(version_name: str) -> int:
+    clean = version_name.split("(", 1)[0].split("-", 1)[0].strip()
+    m = SEMVER_BASE_RE.match(clean)
+    if not m:
+        return 100000
+    return (int(m.group(1)) * 100000) + (int(m.group(2)) * 10000)
+
 
 def main() -> int:
     repo = os.environ["REPO_NAME"]
@@ -27,24 +37,30 @@ def main() -> int:
         print("Release is a draft; skipping update.json sync.")
         return 0
 
-    apk_pat = re.compile(r"^Meta_([A-Za-z0-9.]+)_(\d+)\.apk$")
+    apk_pat_build = re.compile(r"^Meta_([0-9]+\.[0-9]+(?:\.[0-9]+)?)_(\d+)\.apk$")
+    apk_pat_stable = re.compile(r"^Meta_([0-9]+\.[0-9]+(?:\.[0-9]+)?)\.apk$")
     chosen = None
     for asset in release.get("assets", []):
         name = asset.get("name", "")
         if "_debug" in name.lower() or "_pre28" in name.lower():
             continue
-        m = apk_pat.match(name)
-        if m:
-            chosen = (asset, m.group(1), int(m.group(2)))
+        m_build = apk_pat_build.match(name)
+        if m_build:
+            chosen = (asset, m_build.group(1), int(m_build.group(2)))
+            break
+        m_stable = apk_pat_stable.match(name)
+        if m_stable:
+            chosen = (asset, m_stable.group(1), 0)
             break
 
     if not chosen:
-        print(f"No release Meta_<ver>_<build>.apk asset found on tag {tag}; skipping.")
+        print(f"No release Meta_<ver>[_<build>].apk asset found on tag {tag}; skipping.")
         return 0
 
     asset, version_name, build_number = chosen
-    version_code = 100000 + build_number if build_number < 100000 else build_number
-    display_version = f"{version_name}({build_number})"
+    base_code = base_code_for_version(version_name)
+    version_code = build_number if build_number >= 100000 else base_code + build_number
+    display_version = version_name if build_number == 0 else f"{version_name}({build_number})"
     apk_url = asset["browser_download_url"]
     size_bytes = int(asset["size"])
     published_at = release.get("published_at") or os.environ.get("RELEASE_PUBLISHED_AT", "")

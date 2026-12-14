@@ -27,6 +27,14 @@ val hasEnvKeystore =
     envKeystorePath != null && envKeystorePassword != null && envKeyAlias != null && envKeyPassword != null
 val hasReleaseSigning = hasEnvKeystore || hasKeystoreProperties
 
+fun baseCodeForVersion(rawVersion: String): Int {
+    val clean = rawVersion.substringBefore('(').substringBefore('-').trim()
+    val match = Regex("^(\\d+)\\.(\\d+)").find(clean) ?: return 100000
+    val major = match.groupValues[1].toIntOrNull() ?: 1
+    val minor = match.groupValues[2].toIntOrNull() ?: 0
+    return (major * 100000) + (minor * 10000)
+}
+
 val updateJsonFile: File = rootProject.file("update.json")
 val manifestRoot: Map<*, *>? = if (updateJsonFile.exists()) {
     runCatching { JsonSlurper().parse(updateJsonFile) as? Map<*, *> }.getOrNull()
@@ -37,14 +45,14 @@ val betaChannelMap: Map<*, *>? = manifestRoot?.get("beta") as? Map<*, *>
 val stableChannelMap: Map<*, *>? = manifestRoot?.get("stable") as? Map<*, *>
 val betaManifestCode: Int = (betaChannelMap?.get("versionCode") as? Number)?.toInt() ?: 0
 val stableManifestCode: Int = (stableChannelMap?.get("versionCode") as? Number)?.toInt() ?: 0
-val activeChannelMap: Map<*, *>? = if (stableManifestCode > betaManifestCode) stableChannelMap else betaChannelMap
+val activeChannelMap: Map<*, *>? = if (stableManifestCode >= betaManifestCode) stableChannelMap else betaChannelMap
 val manifestVersionName: String =
     (activeChannelMap?.get("versionName") as? String)?.trim()?.ifEmpty { null } ?: "1.0"
 val manifestVersionCode: Int =
     (activeChannelMap?.get("versionCode") as? Number)?.toInt() ?: 100011
 val manifestBuildNumber: Int =
     (activeChannelMap?.get("buildNumber") as? Number)?.toInt()
-        ?: if (manifestVersionCode >= 100000) manifestVersionCode - 100000 else manifestVersionCode
+        ?: if (manifestVersionCode >= 100000) manifestVersionCode % 10000 else manifestVersionCode
 
 val resolvedBaseVersionName: String =
     providers.gradleProperty("metaVersionName").orNull?.trim()?.ifEmpty { null } ?: manifestVersionName
@@ -54,16 +62,20 @@ val propVersionCode: Int? =
     providers.gradleProperty("metaVersionCode").orNull?.trim()?.toIntOrNull()
 val resolvedVersionCode: Int = when {
     propVersionCode != null -> propVersionCode
-    propBuildNumber != null -> if (propBuildNumber >= 100000) propBuildNumber else 100000 + propBuildNumber
+    propBuildNumber != null -> {
+        if (propBuildNumber >= 100000) propBuildNumber else baseCodeForVersion(resolvedBaseVersionName) + propBuildNumber
+    }
     else -> manifestVersionCode
 }
 val resolvedBuildNumber: Int = when {
     propBuildNumber != null -> propBuildNumber
-    propVersionCode != null -> if (propVersionCode >= 100000) propVersionCode - 100000 else propVersionCode
+    propVersionCode != null -> if (propVersionCode >= 100000) propVersionCode % 10000 else propVersionCode
     else -> manifestBuildNumber
 }
-val resolvedDisplayVersion: String = "${resolvedBaseVersionName}(${resolvedBuildNumber})"
-val resolvedApkVersionTag: String = "${resolvedBaseVersionName}_${resolvedBuildNumber}"
+val resolvedDisplayVersion: String =
+    if (resolvedBuildNumber == 0) resolvedBaseVersionName else "${resolvedBaseVersionName}(${resolvedBuildNumber})"
+val resolvedApkVersionTag: String =
+    if (resolvedBuildNumber == 0) resolvedBaseVersionName else "${resolvedBaseVersionName}_${resolvedBuildNumber}"
 
 fun resolveGitRev(vararg args: String, fallback: String): String {
     return runCatching {
@@ -374,7 +386,7 @@ abstract class CreateRenamedApk : DefaultTask() {
         val suffixStr = suffix.get()
         val newName = "Meta_${versionName.get()}$suffixStr.apk"
         val outDir = apkFolder.asFile.get()
-        val stalePattern = Regex("^Meta_[A-Za-z0-9.]+_\\d+${Regex.escape(suffixStr)}\\.apk$")
+        val stalePattern = Regex("^Meta_[A-Za-z0-9.]+(?:_\\d+)?${Regex.escape(suffixStr)}\\.apk$")
         outDir.listFiles()?.forEach { existing ->
             if (existing.isFile && existing.name != newName && stalePattern.matches(existing.name)) {
                 existing.delete()
