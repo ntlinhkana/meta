@@ -18,15 +18,18 @@
     "changelog": "• Upgrade versioning to major100000 + minor10000 + build for 1.1 and add tag-triggered stable OTA publishing\n• Write zero-emoji technical README with Meta architecture, screenshots, migration, and upstream credits\n• Restructure Kotlin sources to src/main/kotlin, move media to assets/, and prune legacy leftovers\n• Fix chained search back-stack accumulation and shared-cover top-bar overlap\n• Integrate Meta app icon, adaptive monochrome layer, and theme-aware top-bar wordmark"
   },
   "stable": {
-    "versionName": "1.0",
-    "buildNumber": 11,
-    "versionCode": 100011,
-    "displayVersion": "1.0(11)",
+    "versionName": "1.1",
+    "buildNumber": 0,
+    "versionCode": 110000,
+    "displayVersion": "1.1",
     "channel": "stable",
-    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/1.0/Meta_1.0_11.apk",
-    "sha256": "a96576a261861ea4bc86a1dad24a65ea3c1996e45fa5670b802316740c27ff74",
-    "sizeBytes": 10991341,
-    "publishedAt": "2026-12-12T07:44:01Z",
-    "changelog": "Meta 1.0(11) baseline release."
+    "commitSha": "9d018b1",
+    "commitTitle": "Upgrade versioning to major*100000 + minor*10000 + build for 1.1 and add tag-triggered stable OTA publishing",
+    "commitTimestamp": "2026-12-15T00:47:20+07:00",
+    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/1.1/Meta_1.1.apk",
+    "sha256": "b9e2efd01da820bef677d665599901894ce408ddc18d553f62822b3de0d5e9b4",
+    "sizeBytes": 12087342,
+    "publishedAt": "2026-12-14T17:52:50Z",
+    "changelog": "• Meta 1.1 Stable Release\n• New Meta launcher icon (multi-density, adaptive, and Android 13+ monochrome themed layer) and theme-aware Home top-bar wordmark switching cleanly across Light, Dark, and AMOLED themes.\n• Upgraded native Free Pascal 3.2.4 hybrid fzy + RapidFuzz search engine (arm64-v8a 16 KB aligned + armeabi-v7a) across 86,411 tags and 8-field local libraries, plus live-verified API v2 typed search, 1-tap suggested entities, direct 5/6-digit gallery code jump, and date-grouped search history with edit-to-box and long-press vertical drag multi-select.\n• Global offline-first resolution for downloaded galleries opened from Home, Search, Favorites, History, Related, or deep links (including partial/range downloads) with zero duplicate Coil disk caching.\n• Direct long-press manga page Save and Share in the reader with magic-byte MIME detection, long-press copy for tags, artists, and creators, single-swipe back from chained searches, and fixed shared-cover top-bar overlap across all feeds.\n• Reorganized Kotlin project layout (app/src/main/kotlin and root assets), publication-grade zero-emoji README with full upstream NClientV2/NClientV3 credits, and built-in Stable plus opt-in per-commit Beta OTA updates."
   }
 }
