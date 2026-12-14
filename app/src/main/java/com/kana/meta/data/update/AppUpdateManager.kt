@@ -30,7 +30,6 @@ import okhttp3.Call
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -106,13 +105,14 @@ class AppUpdateManager(
             runCatching {
                 val dir = updatesDir
                 val currentCode = BuildConfig.VERSION_CODE
+                val currentSha = BuildConfig.GIT_COMMIT_SHA
                 dir.listFiles()?.forEach { file ->
                     if (!file.isFile) return@forEach
                     if (file.name.endsWith(".part")) {
                         file.delete()
                         return@forEach
                     }
-                    if (OtaUpdatePolicy.isStaleCachedApk(file.name, currentCode)) {
+                    if (OtaUpdatePolicy.isStaleCachedApk(file.name, currentCode, currentSha)) {
                         file.delete()
                     }
                 }
@@ -147,7 +147,8 @@ class AppUpdateManager(
                     currentVersionCode = BuildConfig.VERSION_CODE,
                     deviceSdkInt = Build.VERSION.SDK_INT,
                     manifest = manifest,
-                    candidate = candidate
+                    candidate = candidate,
+                    currentCommitSha = BuildConfig.GIT_COMMIT_SHA
                 )
                 val mismatch = !OtaUpdatePolicy.isPackageCompatibleForInPlaceUpdate(
                     installedApplicationId = BuildConfig.APPLICATION_ID,
@@ -269,7 +270,11 @@ class AppUpdateManager(
                 )
             }
 
-            val fileName = OtaUpdatePolicy.formatApkFileName(candidate.versionName, candidate.versionCode)
+            val fileName = OtaUpdatePolicy.formatApkFileName(
+                versionName = candidate.versionName,
+                versionCode = candidate.versionCode,
+                commitSha = if (candidate.channel.equals("beta", ignoreCase = true)) candidate.commitSha else ""
+            )
             val targetFile = File(updatesDir, fileName)
             val partFile = File(updatesDir, "$fileName.part")
 
@@ -420,7 +425,11 @@ class AppUpdateManager(
     }
 
     private fun resolveValidCachedApk(candidate: OtaReleaseInfo): File? {
-        val fileName = OtaUpdatePolicy.formatApkFileName(candidate.versionName, candidate.versionCode)
+        val fileName = OtaUpdatePolicy.formatApkFileName(
+            versionName = candidate.versionName,
+            versionCode = candidate.versionCode,
+            commitSha = if (candidate.channel.equals("beta", ignoreCase = true)) candidate.commitSha else ""
+        )
         val file = File(updatesDir, fileName)
         if (!file.isFile || file.length() < 100_000L) return null
         if (candidate.sha256.isNotBlank()) {
@@ -478,35 +487,7 @@ class AppUpdateManager(
                 throw IOException(OtaUpdatePolicy.formatHttpErrorMessage(resp.code, isManifest = true))
             }
             val text = resp.body.string()
-            val root = JSONObject(text)
-            return OtaManifest(
-                schemaVersion = root.optInt("schemaVersion", 1),
-                applicationId = root.optString("applicationId", "com.kana.meta"),
-                minSdk = root.optInt("minSdk", 28),
-                beta = parseRelease(root.optJSONObject("beta"), "beta"),
-                stable = parseRelease(root.optJSONObject("stable"), "stable")
-            )
+            return OtaUpdatePolicy.parseManifestJson(text)
         }
-    }
-
-    private fun parseRelease(obj: JSONObject?, defaultChannel: String): OtaReleaseInfo? {
-        if (obj == null) return null
-        val code = obj.optInt("versionCode", 0)
-        val url = obj.optString("apkUrl").trim()
-        if (code <= 0 || url.isBlank()) return null
-        val name = obj.optString("versionName", "1.0").trim().ifEmpty { "1.0" }
-        val display = obj.optString("displayVersion").trim()
-            .ifEmpty { OtaUpdatePolicy.formatDisplayVersion(name, code) }
-        return OtaReleaseInfo(
-            versionName = name,
-            versionCode = code,
-            displayVersion = display,
-            channel = obj.optString("channel", defaultChannel).trim().ifEmpty { defaultChannel },
-            apkUrl = url,
-            sha256 = obj.optString("sha256").trim(),
-            sizeBytes = obj.optLong("sizeBytes", 0L).coerceAtLeast(0L),
-            publishedAt = obj.optString("publishedAt").trim(),
-            changelog = obj.optString("changelog").trim()
-        )
     }
 }

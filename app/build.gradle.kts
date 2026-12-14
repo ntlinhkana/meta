@@ -57,6 +57,33 @@ val resolvedBuildNumber: Int = when {
 val resolvedDisplayVersion: String = "${resolvedBaseVersionName}(${resolvedBuildNumber})"
 val resolvedApkVersionTag: String = "${resolvedBaseVersionName}_${resolvedBuildNumber}"
 
+fun resolveGitRev(vararg args: String, fallback: String): String {
+    return runCatching {
+        val proc = ProcessBuilder(listOf("git") + args.toList())
+            .directory(rootProject.projectDir)
+            .redirectErrorStream(true)
+            .start()
+        val text = proc.inputStream.bufferedReader().readText().trim()
+        if (proc.waitFor() == 0 && text.isNotEmpty()) text else fallback
+    }.getOrDefault(fallback)
+}
+
+fun sanitizeBuildConfigString(raw: String, fallback: String): String {
+    val clean = Regex("[^A-Za-z0-9._-]").replace(raw.trim(), "")
+    return clean.ifEmpty { fallback }
+}
+
+val resolvedCommitSha: String = sanitizeBuildConfigString(
+    providers.gradleProperty("metaCommitSha").orNull?.trim()?.ifEmpty { null }
+        ?: resolveGitRev("rev-parse", "--short=7", "HEAD", fallback = "local"),
+    fallback = "local"
+)
+val resolvedCommitFullSha: String = sanitizeBuildConfigString(
+    providers.gradleProperty("metaCommitFullSha").orNull?.trim()?.ifEmpty { null }
+        ?: resolveGitRev("rev-parse", "HEAD", fallback = "local"),
+    fallback = "local"
+)
+
 android {
     signingConfigs {
         if (hasReleaseSigning) {
@@ -82,6 +109,8 @@ android {
         applicationId = "com.kana.meta"
         versionCode = resolvedVersionCode
         versionName = resolvedDisplayVersion
+        buildConfigField("String", "GIT_COMMIT_SHA", "\"$resolvedCommitSha\"")
+        buildConfigField("String", "GIT_COMMIT_FULL_SHA", "\"$resolvedCommitFullSha\"")
         vectorDrawables.useSupportLibrary = true
         proguardFiles("proguard-rules.pro")
     }
@@ -204,7 +233,10 @@ val buildPascalNativeLib = tasks.register("buildPascalNativeLib") {
         }
         val hasFpc = if (isWindows) {
             val envFpc = System.getenv("META_FPC_BIN")?.let { File(it, "fpc.exe") }
-            (envFpc != null && envFpc.isFile) || File("C:\\lazarus\\fpc\\3.2.2\\bin\\x86_64-win64\\fpc.exe").isFile
+            (envFpc != null && envFpc.isFile) ||
+                File("C:\\FPC\\3.2.4\\bin\\x86_64-win64\\fpc.exe").isFile ||
+                File("C:\\FPC\\3.2.4\\bin\\i386-win32\\fpc.exe").isFile ||
+                File("C:\\lazarus\\fpc\\3.2.2\\bin\\x86_64-win64\\fpc.exe").isFile
         } else {
             runCatching {
                 ProcessBuilder("sh", "-c", "command -v fpc >/dev/null 2>&1").start().waitFor() == 0

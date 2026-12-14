@@ -1,6 +1,7 @@
 package com.kana.meta.core.policy
 
 import androidx.compose.runtime.Immutable
+import org.json.JSONObject
 
 @Immutable
 data class OtaReleaseInfo(
@@ -12,7 +13,10 @@ data class OtaReleaseInfo(
     val sha256: String,
     val sizeBytes: Long,
     val publishedAt: String,
-    val changelog: String
+    val changelog: String,
+    val commitSha: String = "",
+    val commitTitle: String = "",
+    val commitTimestamp: String = ""
 )
 
 @Immutable
@@ -28,7 +32,8 @@ object OtaUpdatePolicy {
     const val DEFAULT_MANIFEST_URL: String =
         "https://raw.githubusercontent.com/ntlinhkana/meta/main/update.json"
     const val VERSION_CODE_BASE: Int = 100_000
-    private val APK_BUILD_REGEX = Regex("_(\\d+)\\.apk$")
+    private val APK_BUILD_AND_SHA_REGEX = Regex("(?:^|_)(\\d+)(?:_([0-9a-fA-F]{6,12}))?\\.apk$")
+    private val VALID_COMMIT_SHA_REGEX = Regex("^[0-9a-fA-F]{7,40}$")
     private val UNSAFE_VERSION_CHARS_REGEX = Regex("[^A-Za-z0-9._-]")
     private val ALLOWED_OTA_HOSTS = setOf(
         "github.com",
@@ -61,17 +66,36 @@ object OtaUpdatePolicy {
         }
     }
 
+    fun isValidCommitSha(rawSha: String?): Boolean {
+        val trimmed = rawSha?.trim().orEmpty()
+        return VALID_COMMIT_SHA_REGEX.matches(trimmed)
+    }
+
+    fun shortCommitSha(rawSha: String?): String {
+        val trimmed = rawSha?.trim().orEmpty()
+        return if (isValidCommitSha(trimmed)) trimmed.take(7).lowercase() else ""
+    }
+
     fun formatDisplayVersion(versionName: String, versionCode: Int): String {
         val cleanBase = versionName.substringBefore('(').substringBefore('-').trim().ifEmpty { "1.0" }
         val displayBuild = extractBuildNumber(versionCode)
         return "$cleanBase($displayBuild)"
     }
 
-    fun formatApkFileName(versionName: String, versionCode: Int): String {
+    fun formatApkFileName(
+        versionName: String,
+        versionCode: Int,
+        commitSha: String = ""
+    ): String {
         val rawBase = versionName.substringBefore('(').substringBefore('-').trim()
         val cleanBase = UNSAFE_VERSION_CHARS_REGEX.replace(rawBase, "").ifEmpty { "1.0" }
         val displayBuild = extractBuildNumber(versionCode)
-        return "Meta_${cleanBase}_${displayBuild}.apk"
+        val shortSha = shortCommitSha(commitSha)
+        return if (shortSha.isNotEmpty()) {
+            "Meta_${cleanBase}_${displayBuild}_${shortSha}.apk"
+        } else {
+            "Meta_${cleanBase}_${displayBuild}.apk"
+        }
     }
 
     fun isSafeApkDownloadUrl(rawUrl: String?): Boolean {
@@ -119,11 +143,21 @@ object OtaUpdatePolicy {
         }
     }
 
-    fun isStaleCachedApk(fileName: String, currentVersionCode: Int): Boolean {
-        val parsed = APK_BUILD_REGEX.find(fileName)?.groupValues?.getOrNull(1)?.toIntOrNull()
-            ?: return false
+    fun isStaleCachedApk(
+        fileName: String,
+        currentVersionCode: Int,
+        currentCommitSha: String = ""
+    ): Boolean {
+        val match = APK_BUILD_AND_SHA_REGEX.find(fileName) ?: return false
+        val parsed = match.groupValues.getOrNull(1)?.toIntOrNull() ?: return false
         val fileVersionCode = versionCodeForBuild(parsed)
-        return fileVersionCode <= currentVersionCode
+        if (fileVersionCode < currentVersionCode) return true
+        if (fileVersionCode > currentVersionCode) return false
+        val fileSha = match.groupValues.getOrNull(2).orEmpty().trim()
+        if (fileSha.isEmpty()) return true
+        val installedShort = shortCommitSha(currentCommitSha)
+        if (installedShort.isEmpty()) return true
+        return fileSha.take(7).equals(installedShort, ignoreCase = true)
     }
 
     fun selectCandidate(
@@ -147,13 +181,23 @@ object OtaUpdatePolicy {
         currentVersionCode: Int,
         deviceSdkInt: Int,
         manifest: OtaManifest,
-        candidate: OtaReleaseInfo?
+        candidate: OtaReleaseInfo?,
+        currentCommitSha: String = ""
     ): Boolean {
         if (candidate == null) return false
-        if (candidate.versionCode <= currentVersionCode) return false
         if (!isSafeApkDownloadUrl(candidate.apkUrl)) return false
         if (manifest.minSdk > 0 && deviceSdkInt < manifest.minSdk) return false
-        return true
+        if (candidate.versionCode > currentVersionCode) return true
+        if (candidate.channel.equals("beta", ignoreCase = true) &&
+            candidate.versionCode == currentVersionCode
+        ) {
+            val candShort = shortCommitSha(candidate.commitSha)
+            val curShort = shortCommitSha(currentCommitSha)
+            if (candShort.isNotEmpty() && curShort.isNotEmpty() && candShort != curShort) {
+                return true
+            }
+        }
+        return false
     }
 
     fun isPackageCompatibleForInPlaceUpdate(
@@ -168,5 +212,40 @@ object OtaUpdatePolicy {
         val expected = expectedHex.trim()
         if (expected.isEmpty()) return true
         return expected.equals(actualHex.trim(), ignoreCase = true)
+    }
+
+    fun parseManifestJson(rawJson: String): OtaManifest {
+        val root = JSONObject(rawJson)
+        return OtaManifest(
+            schemaVersion = root.optInt("schemaVersion", 1),
+            applicationId = root.optString("applicationId", "com.kana.meta"),
+            minSdk = root.optInt("minSdk", 28),
+            beta = parseReleaseJson(root.optJSONObject("beta"), "beta"),
+            stable = parseReleaseJson(root.optJSONObject("stable"), "stable")
+        )
+    }
+
+    fun parseReleaseJson(obj: JSONObject?, defaultChannel: String): OtaReleaseInfo? {
+        if (obj == null) return null
+        val code = obj.optInt("versionCode", 0)
+        val url = obj.optString("apkUrl").trim()
+        if (code <= 0 || url.isBlank()) return null
+        val name = obj.optString("versionName", "1.0").trim().ifEmpty { "1.0" }
+        val display = obj.optString("displayVersion").trim()
+            .ifEmpty { formatDisplayVersion(name, code) }
+        return OtaReleaseInfo(
+            versionName = name,
+            versionCode = code,
+            displayVersion = display,
+            channel = obj.optString("channel", defaultChannel).trim().ifEmpty { defaultChannel },
+            apkUrl = url,
+            sha256 = obj.optString("sha256").trim(),
+            sizeBytes = obj.optLong("sizeBytes", 0L).coerceAtLeast(0L),
+            publishedAt = obj.optString("publishedAt").trim(),
+            changelog = obj.optString("changelog").trim(),
+            commitSha = obj.optString("commitSha").trim(),
+            commitTitle = obj.optString("commitTitle").trim(),
+            commitTimestamp = obj.optString("commitTimestamp").trim()
+        )
     }
 }

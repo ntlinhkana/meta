@@ -16,14 +16,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -1244,6 +1247,22 @@ fun AppUpdateSheet(
     val currentDisplay = remember {
         OtaUpdatePolicy.formatDisplayVersion(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
     }
+    val currentShortSha = remember {
+        OtaUpdatePolicy.shortCommitSha(BuildConfig.GIT_COMMIT_SHA)
+    }
+    val candidateShortSha = remember(candidate.commitSha) {
+        OtaUpdatePolicy.shortCommitSha(candidate.commitSha)
+    }
+    val currentVersionLabel = if (currentShortSha.isNotEmpty()) {
+        "$currentDisplay · $currentShortSha"
+    } else {
+        currentDisplay
+    }
+    val candidateVersionLabel = if (candidateShortSha.isNotEmpty()) {
+        "${candidate.displayVersion} · $candidateShortSha"
+    } else {
+        candidate.displayVersion
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1294,10 +1313,10 @@ fun AppUpdateSheet(
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "$currentDisplay  →  ${candidate.displayVersion}",
+                        text = "$currentVersionLabel  →  $candidateVersionLabel",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = fluent.textPrimary
@@ -1309,12 +1328,27 @@ fun AppUpdateSheet(
                             color = fluent.textSecondary
                         )
                     }
-                    if (candidate.changelog.isNotBlank()) {
+                    if (candidate.commitTitle.isNotBlank()) {
                         Text(
-                            text = candidate.changelog,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = fluent.textSecondary
+                            text = candidate.commitTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.accent
                         )
+                    }
+                    if (candidate.changelog.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            Text(
+                                text = candidate.changelog,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = fluent.textSecondary
+                            )
+                        }
                     }
                 }
             }

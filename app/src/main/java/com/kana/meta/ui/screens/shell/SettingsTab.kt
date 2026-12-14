@@ -975,7 +975,7 @@ fun SettingsTab(
                         )
                         SettingsToggleRow(
                             title = "Beta Updates (Commit Builds)",
-                            subtitle = "Receive 1.0(11)+ beta builds published on every push",
+                            subtitle = "OFF: official stable releases only. ON: automatically receive every commit pushed to main with its commit changelog.",
                             checked = settings.receiveBetaUpdates,
                             onCheckedChange = { container.settingsStore.setReceiveBetaUpdates(it) }
                         )
@@ -994,6 +994,8 @@ fun SettingsTab(
                             onClick = {
                                 val report = buildString {
                                     appendLine("Meta $currentDisplayVersion [${BuildConfig.APPLICATION_ID}]")
+                                    appendLine("Commit: ${BuildConfig.GIT_COMMIT_SHA} (${BuildConfig.GIT_COMMIT_FULL_SHA})")
+                                    appendLine("UpdateChannel: ${if (settings.receiveBetaUpdates) "beta" else "stable"}")
                                     appendLine("Android SDK: ${Build.VERSION.SDK_INT} (${Build.MANUFACTURER} ${Build.MODEL})")
                                     appendLine("Theme: ${settings.themeMode.name}, ReadingMode: ${settings.readingMode.name}, RTL: ${settings.useRtl}")
                                     appendLine("DefaultSort: ${settings.defaultSortType.prefValue}, FeedLang: ${settings.feedLanguage.name}")
@@ -1046,7 +1048,11 @@ fun SettingsTab(
                                 color = fluent.textSecondary
                             )
                             Text(
-                                text = currentDisplayVersion,
+                                text = if (BuildConfig.GIT_COMMIT_SHA.isNotBlank() && BuildConfig.GIT_COMMIT_SHA != "local") {
+                                    "$currentDisplayVersion · ${BuildConfig.GIT_COMMIT_SHA}"
+                                } else {
+                                    currentDisplayVersion
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = fluent.textPrimary

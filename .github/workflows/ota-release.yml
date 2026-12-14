@@ -36,7 +36,7 @@ on:
         default: ''
         type: string
       changelog:
-        description: 'Release notes (leave blank to use commit subject)'
+        description: 'Release notes (leave blank to use pushed commit message)'
         required: false
         default: ''
         type: string
@@ -57,69 +57,35 @@ jobs:
       )
     runs-on: ubuntu-latest
     steps:
-      - name: Check signing secrets
-        id: secrets_check
+      - name: Require release signing secrets
         env:
           HAS_KS: ${{ secrets.META_KEYSTORE_BASE64 != '' }}
           HAS_KS_PW: ${{ secrets.META_KEYSTORE_PASSWORD != '' }}
           HAS_ALIAS: ${{ secrets.META_KEY_ALIAS != '' }}
           HAS_KEY_PW: ${{ secrets.META_KEY_PASSWORD != '' }}
         run: |
-          if [ "$HAS_KS" = "true" ] && [ "$HAS_KS_PW" = "true" ] && [ "$HAS_ALIAS" = "true" ] && [ "$HAS_KEY_PW" = "true" ]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::GitHub signing secrets META_KEYSTORE_* are not configured; skipping automated release build and verifying live update.json reachability."
+          MISSING=""
+          [ "$HAS_KS" != "true" ] && MISSING="$MISSING META_KEYSTORE_BASE64"
+          [ "$HAS_KS_PW" != "true" ] && MISSING="$MISSING META_KEYSTORE_PASSWORD"
+          [ "$HAS_ALIAS" != "true" ] && MISSING="$MISSING META_KEY_ALIAS"
+          [ "$HAS_KEY_PW" != "true" ] && MISSING="$MISSING META_KEY_PASSWORD"
+          if [ -n "$MISSING" ]; then
+            echo "::error::Cannot publish signed OTA APK because required repository signing secrets are missing:$MISSING"
+            echo "::error::Configure META_KEYSTORE_BASE64, META_KEYSTORE_PASSWORD, META_KEY_ALIAS, and META_KEY_PASSWORD in GitHub Settings -> Secrets and variables -> Actions."
+            exit 1
           fi
+          echo "All 4 release signing secrets are present."
 
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - name: Verify existing update.json URLs return HTTP 200
-        if: steps.secrets_check.outputs.ready != 'true'
-        run: |
-          python3 - <<'PY'
-          import json, subprocess, sys
-
-          with open("update.json", "r", encoding="utf-8") as f:
-              manifest = json.load(f)
-
-          for channel in ("beta", "stable"):
-              entry = manifest.get(channel)
-              if not entry:
-                  continue
-              url = (entry.get("apkUrl") or "").strip()
-              if not url:
-                  raise SystemExit(f"Missing apkUrl in update.json[{channel}]")
-              if any(ch in url for ch in ("(", ")", " ")):
-                  raise SystemExit(f"Unsafe characters in update.json[{channel}].apkUrl: {url}")
-              res = subprocess.run(
-                  ["curl", "-fsIL", "--retry", "5", "--retry-delay", "3", url],
-                  capture_output=True,
-                  text=True,
-              )
-              if res.returncode != 0:
-                  print(res.stdout)
-                  print(res.stderr, file=sys.stderr)
-                  raise SystemExit(f"update.json[{channel}].apkUrl failed live HTTP 200 check: {url}")
-              headers = res.stdout.replace("\r\n", "\n").strip()
-              blocks = [b for b in headers.split("\n\n") if b.strip()]
-              final_block = blocks[-1] if blocks else ""
-              final_lower = final_block.lower()
-              status_line = final_block.splitlines()[0] if final_block else ""
-              if " 200" not in status_line:
-                  raise SystemExit(f"update.json[{channel}].apkUrl did not return HTTP 200 ({status_line}): {url}")
-              if "content-type: text/html" in final_lower:
-                  raise SystemExit(f"update.json[{channel}].apkUrl returned text/html instead of APK: {url}")
-              print(f"[OK] {channel} live HTTP 200 verified ({status_line}): {url}")
-          PY
-
-      - name: Compute next OTA version
-        if: steps.secrets_check.outputs.ready == 'true'
+      - name: Compute next OTA version and commit changelog
         id: meta_ver
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_BEFORE: ${{ github.event.before || '' }}
           INPUT_CHANNEL: ${{ inputs.channel || 'beta' }}
           INPUT_VERSION_NAME: ${{ inputs.version_name || '' }}
           INPUT_VERSION_CODE: ${{ inputs.version_code || '' }}
@@ -172,11 +138,11 @@ jobs:
 
           beta_sec = manifest.get("beta") or {}
           stable_sec = manifest.get("stable") or {}
-          current_beta_build = to_build(beta_sec, 11)
+          current_beta_build = to_build(beta_sec, 13)
           current_stable_build = to_build(stable_sec, 11)
           highest_existing_build = max([current_beta_build, current_stable_build] + all_tag_builds)
           highest_existing_vcode = max(
-              to_vcode(beta_sec, 11),
+              to_vcode(beta_sec, 13),
               to_vcode(stable_sec, 11),
               version_code_base + highest_existing_build,
           )
@@ -193,9 +159,19 @@ jobs:
               build_number = highest_existing_build + 1
               version_code = max(version_code_base + build_number, highest_existing_vcode + 1)
 
-          tag = f"{version_name}.{build_number}" if channel == "beta" else f"v{version_name}-{build_number}"
+          short_sha = subprocess.check_output(["git", "rev-parse", "--short=7", "HEAD"], text=True).strip()
+          full_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          commit_title = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], text=True).strip()
+          commit_timestamp = subprocess.check_output(["git", "log", "-1", "--pretty=%cI"], text=True).strip()
+
           display_version = f"{version_name}({build_number})"
-          apk_name = f"Meta_{version_name}_{build_number}.apk"
+          if channel == "beta":
+              tag = "beta-latest"
+              apk_name = f"Meta_beta_{build_number}_{short_sha}.apk"
+          else:
+              tag = f"v{version_name}-{build_number}"
+              apk_name = f"Meta_{version_name}_{build_number}.apk"
+
           if any(ch in apk_name for ch in ("(", ")", " ")):
               raise SystemExit(f"Invalid APK filename: {apk_name}")
           apk_url = f"https://github.com/{os.environ['REPO_NAME']}/releases/download/{tag}/{apk_name}"
@@ -203,9 +179,34 @@ jobs:
 
           changelog = os.environ.get("INPUT_CHANGELOG", "").strip()
           if not changelog:
-              commit_subject = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], text=True).strip()
-              commit_short = subprocess.check_output(["git", "log", "-1", "--pretty=%h"], text=True).strip()
-              changelog = f"{commit_subject} ({commit_short})"
+              event_name = os.environ.get("EVENT_NAME", "")
+              before_sha = os.environ.get("EVENT_BEFORE", "").strip()
+              use_range = (
+                  event_name == "push"
+                  and before_sha
+                  and not re.fullmatch(r"0+", before_sha)
+                  and subprocess.run(["git", "cat-file", "-e", f"{before_sha}^{{commit}}"]).returncode == 0
+              )
+              if use_range:
+                  raw_log = subprocess.check_output(
+                      ["git", "log", f"{before_sha}..HEAD", "--no-merges", "--pretty=format:%h%x1f%B%x1e"],
+                      text=True,
+                  )
+                  entries = []
+                  for rec in raw_log.split("\x1e"):
+                      rec = rec.strip()
+                      if not rec or "\x1f" not in rec:
+                          continue
+                      c_sha, c_msg = rec.split("\x1f", 1)
+                      c_msg = c_msg.strip()
+                      if not c_msg or "[skip ci]" in c_msg:
+                          continue
+                      entries.append(f"[{c_sha}] {c_msg}")
+                  if entries:
+                      changelog = "\n\n".join(entries)
+              if not changelog:
+                  full_msg = subprocess.check_output(["git", "log", "-1", "--pretty=format:%B"], text=True).strip()
+                  changelog = f"[{short_sha}] {full_msg}" if full_msg else f"{commit_title} ({short_sha})"
 
           out_path = os.environ["GITHUB_OUTPUT"]
           with open(out_path, "a", encoding="utf-8") as out:
@@ -214,6 +215,12 @@ jobs:
               out.write(f"build_number={build_number}\n")
               out.write(f"version_code={version_code}\n")
               out.write(f"display_version={display_version}\n")
+              out.write(f"short_sha={short_sha}\n")
+              out.write(f"full_sha={full_sha}\n")
+              out.write(f"commit_timestamp={commit_timestamp}\n")
+              out.write("commit_title<<EOF_META_COMMIT_TITLE\n")
+              out.write(f"{commit_title}\n")
+              out.write("EOF_META_COMMIT_TITLE\n")
               out.write(f"tag={tag}\n")
               out.write(f"apk_name={apk_name}\n")
               out.write(f"apk_url={apk_url}\n")
@@ -224,7 +231,6 @@ jobs:
           PY
 
       - name: Set up JDK 21
-        if: steps.secrets_check.outputs.ready == 'true'
         uses: actions/setup-java@v6.3.0
         with:
           java-version: '21'
@@ -232,13 +238,11 @@ jobs:
           cache: gradle
 
       - name: Install Free Pascal compiler
-        if: steps.secrets_check.outputs.ready == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fp-compiler fp-units-rtl fp-units-base make curl python3
 
       - name: Ensure Android NDK r27c
-        if: steps.secrets_check.outputs.ready == 'true'
         run: |
           NDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk/27.2.12479018"
           if [ ! -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/ld.lld" ]; then
@@ -247,18 +251,15 @@ jobs:
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
 
       - name: Cache FPC 3.2.4 dual-ABI Android toolchain
-        if: steps.secrets_check.outputs.ready == 'true'
         uses: actions/cache@v4
         with:
           path: native/pascal/toolchain/fpc-3.2.4/install
           key: fpc-3.2.4-android-dualabi-ndk27-v3-${{ runner.os }}
 
       - name: Build & test Free Pascal dual-ABI native core
-        if: steps.secrets_check.outputs.ready == 'true'
         run: bash native/pascal/build_android_native.sh
 
       - name: Decode release keystore
-        if: steps.secrets_check.outputs.ready == 'true'
         env:
           META_KEYSTORE_BASE64: ${{ secrets.META_KEYSTORE_BASE64 }}
         run: |
@@ -266,7 +267,6 @@ jobs:
           chmod 600 "$RUNNER_TEMP/meta-release.jks"
 
       - name: Build signed release APK
-        if: steps.secrets_check.outputs.ready == 'true'
         env:
           META_KEYSTORE_PATH: ${{ runner.temp }}/meta-release.jks
           META_KEYSTORE_PASSWORD: ${{ secrets.META_KEYSTORE_PASSWORD }}
@@ -275,22 +275,32 @@ jobs:
           VNAME: ${{ steps.meta_ver.outputs.version_name }}
           BNUM: ${{ steps.meta_ver.outputs.build_number }}
           VCODE: ${{ steps.meta_ver.outputs.version_code }}
+          SHORT_SHA: ${{ steps.meta_ver.outputs.short_sha }}
+          FULL_SHA: ${{ steps.meta_ver.outputs.full_sha }}
         run: |
           chmod +x gradlew
           ./gradlew assemblePost28Release \
             -PmetaVersionName="$VNAME" \
             -PmetaBuildNumber="$BNUM" \
             -PmetaVersionCode="$VCODE" \
+            -PmetaCommitSha="$SHORT_SHA" \
+            -PmetaCommitFullSha="$FULL_SHA" \
             -PskipPascalNative=true \
             --no-daemon
 
       - name: Verify APK signature and checksum
-        if: steps.secrets_check.outputs.ready == 'true'
         id: apk_info
         env:
+          VNAME: ${{ steps.meta_ver.outputs.version_name }}
+          BNUM: ${{ steps.meta_ver.outputs.build_number }}
           APK_NAME: ${{ steps.meta_ver.outputs.apk_name }}
         run: |
+          BUILT_APK="app/build/outputs/apk/post28/release/Meta_${VNAME}_${BNUM}.apk"
           APK_PATH="app/build/outputs/apk/post28/release/$APK_NAME"
+          test -f "$BUILT_APK"
+          if [ "$BUILT_APK" != "$APK_PATH" ]; then
+            cp -f "$BUILT_APK" "$APK_PATH"
+          fi
           case "$APK_PATH" in
             *.apk) ;;
             *) echo "::error::Refusing non-APK output: $APK_PATH"; exit 1 ;;
@@ -324,7 +334,6 @@ jobs:
           echo "size_bytes=$SIZE_BYTES" >> "$GITHUB_OUTPUT"
 
       - name: Upload Signed Release APK Artifact
-        if: steps.secrets_check.outputs.ready == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: Meta-Release-APK
@@ -333,25 +342,71 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release
-        if: steps.secrets_check.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_NAME: ${{ github.repository }}
           TAG: ${{ steps.meta_ver.outputs.tag }}
           DISPLAY_VERSION: ${{ steps.meta_ver.outputs.display_version }}
+          SHORT_SHA: ${{ steps.meta_ver.outputs.short_sha }}
           CHANNEL: ${{ steps.meta_ver.outputs.channel }}
           CHANGELOG: ${{ steps.meta_ver.outputs.changelog }}
+          APK_NAME: ${{ steps.meta_ver.outputs.apk_name }}
           APK_PATH: ${{ steps.apk_info.outputs.apk_path }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_PATH" --clobber
-            gh release edit "$TAG" --draft=false
-          else
-            if [ "$CHANNEL" = "beta" ]; then
-              gh release create "$TAG" "$APK_PATH" \
-                --title "Meta $DISPLAY_VERSION (Beta)" \
+          if [ "$CHANNEL" = "beta" ]; then
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$APK_PATH" --clobber
+              gh release edit "$TAG" \
+                --title "Meta $DISPLAY_VERSION Beta ($SHORT_SHA)" \
                 --notes "$CHANGELOG" \
                 --prerelease \
-                --draft=false
+                --draft=false \
+                --target main
+            else
+              gh release create "$TAG" "$APK_PATH" \
+                --title "Meta $DISPLAY_VERSION Beta ($SHORT_SHA)" \
+                --notes "$CHANGELOG" \
+                --prerelease \
+                --draft=false \
+                --target main
+            fi
+            python3 - <<'PY'
+            import json, os, subprocess, urllib.request
+
+            repo = os.environ["REPO_NAME"]
+            tag = os.environ["TAG"]
+            keep_name = os.environ["APK_NAME"]
+            token = os.environ["GH_TOKEN"]
+            req = urllib.request.Request(
+                f"https://api.github.com/repos/{repo}/releases/tags/{tag}",
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "Authorization": f"Bearer {token}",
+                    "User-Agent": "meta-ota-prune",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                rel = json.loads(resp.read().decode("utf-8"))
+            assets = [a for a in rel.get("assets", []) if a.get("name", "").endswith(".apk")]
+            assets.sort(key=lambda a: (a.get("name") == keep_name, a.get("updated_at", "")), reverse=True)
+            for stale in assets[3:]:
+                asset_id = stale["id"]
+                del_req = urllib.request.Request(
+                    f"https://api.github.com/repos/{repo}/releases/assets/{asset_id}",
+                    method="DELETE",
+                    headers={
+                        "Accept": "application/vnd.github+json",
+                        "Authorization": f"Bearer {token}",
+                        "User-Agent": "meta-ota-prune",
+                    },
+                )
+                with urllib.request.urlopen(del_req, timeout=20):
+                    print(f"Pruned older rolling beta asset: {stale['name']}")
+            PY
+          else
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$APK_PATH" --clobber
+              gh release edit "$TAG" --title "Meta $DISPLAY_VERSION" --notes "$CHANGELOG" --draft=false
             else
               gh release create "$TAG" "$APK_PATH" \
                 --title "Meta $DISPLAY_VERSION" \
@@ -361,7 +416,6 @@ jobs:
           fi
 
       - name: Verify published APK URL returns HTTP 200
-        if: steps.secrets_check.outputs.ready == 'true'
         env:
           APK_URL: ${{ steps.meta_ver.outputs.apk_url }}
           SIZE_BYTES: ${{ steps.apk_info.outputs.size_bytes }}
@@ -382,13 +436,15 @@ jobs:
           echo "Verified anonymous HTTP 200 download URL: $APK_URL ($SIZE_BYTES bytes)"
 
       - name: Update update.json on main
-        if: steps.secrets_check.outputs.ready == 'true'
         env:
           CHANNEL: ${{ steps.meta_ver.outputs.channel }}
           VERSION_NAME: ${{ steps.meta_ver.outputs.version_name }}
           BUILD_NUMBER: ${{ steps.meta_ver.outputs.build_number }}
           VERSION_CODE: ${{ steps.meta_ver.outputs.version_code }}
           DISPLAY_VERSION: ${{ steps.meta_ver.outputs.display_version }}
+          SHORT_SHA: ${{ steps.meta_ver.outputs.short_sha }}
+          COMMIT_TITLE: ${{ steps.meta_ver.outputs.commit_title }}
+          COMMIT_TIMESTAMP: ${{ steps.meta_ver.outputs.commit_timestamp }}
           APK_URL: ${{ steps.meta_ver.outputs.apk_url }}
           SHA256: ${{ steps.apk_info.outputs.sha256 }}
           SIZE_BYTES: ${{ steps.apk_info.outputs.size_bytes }}
@@ -409,6 +465,9 @@ jobs:
               "versionCode": int(os.environ["VERSION_CODE"]),
               "displayVersion": os.environ["DISPLAY_VERSION"],
               "channel": channel,
+              "commitSha": os.environ["SHORT_SHA"],
+              "commitTitle": os.environ["COMMIT_TITLE"],
+              "commitTimestamp": os.environ["COMMIT_TIMESTAMP"],
               "apkUrl": os.environ["APK_URL"],
               "sha256": os.environ["SHA256"],
               "sizeBytes": int(os.environ["SIZE_BYTES"]),
@@ -424,7 +483,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add update.json
           if ! git diff --cached --quiet; then
-            git commit -m "chore(ota): publish $DISPLAY_VERSION $CHANNEL [skip ci]"
+            git commit -m "chore(ota): publish $DISPLAY_VERSION $CHANNEL ($SHORT_SHA) [skip ci]"
             git pull --rebase origin main
             git push origin HEAD:main
           fi
@@ -434,7 +493,11 @@ jobs:
         run: rm -f "$RUNNER_TEMP/meta-release.jks"
 
   sync-manual-release:
-    if: github.event_name == 'release' && github.event.release.draft == false && github.actor != 'github-actions[bot]'
+    if: >-
+      github.event_name == 'release' &&
+      github.event.release.draft == false &&
+      github.event.release.tag_name != 'beta-latest' &&
+      github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout main
@@ -528,7 +591,6 @@ jobs:
           channel = "beta" if (
               os.environ.get("RELEASE_PRERELEASE", "").lower() == "true"
               or "beta" in tag.lower()
-              or version_code > int((manifest.get("stable") or {}).get("versionCode", 0))
           ) else "stable"
 
           existing_vc = int((manifest.get(channel) or {}).get("versionCode", 0))

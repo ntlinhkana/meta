@@ -586,7 +586,7 @@ class SettingsStore(private val appContext: Context) {
             lastTagsVersion = readIntFrom(all, KEY_LAST_TAGS_VERSION, -1),
             maxKnownId = readIntFrom(all, KEY_MAX_ID, 300000),
             checkUpdateOnStartup = readBooleanFrom(all, KEY_CHECK_UPDATE, true),
-            receiveBetaUpdates = readBooleanFrom(all, KEY_BETA_UPDATES, true)
+            receiveBetaUpdates = readBooleanFrom(all, KEY_BETA_UPDATES, DEFAULT_RECEIVE_BETA_UPDATES)
         )
     }
 
@@ -696,5 +696,6 @@ class SettingsStore(private val appContext: Context) {
         const val KEY_MAX_ID: String = "max_id"
         const val KEY_CHECK_UPDATE: String = "check_update"
         const val KEY_BETA_UPDATES: String = "meta_beta_updates"
+        const val DEFAULT_RECEIVE_BETA_UPDATES: Boolean = false
     }
 }
