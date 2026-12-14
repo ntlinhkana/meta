@@ -18,6 +18,11 @@ object CoverImageRequestFactory {
     const val COVER_WIDTH_PX: Int = 360
     const val COVER_HEIGHT_PX: Int = 504
 
+    fun isLocalSource(rawUrl: String): Boolean {
+        if (rawUrl.isBlank()) return false
+        return !rawUrl.startsWith("http://") && !rawUrl.startsWith("https://")
+    }
+
     fun resolveDataModel(rawUrl: String): Any? {
         if (rawUrl.isBlank()) return null
         return when {
@@ -34,13 +39,14 @@ object CoverImageRequestFactory {
 
     fun build(context: Context, rawUrl: String): ImageRequest? {
         val model = resolveDataModel(rawUrl) ?: return null
+        val localSource = isLocalSource(rawUrl)
         val key = cacheKeyFor(rawUrl)
         return ImageRequest.Builder(context)
             .data(model)
             .memoryCacheKey(key)
             .diskCacheKey(key)
             .memoryCachePolicy(CachePolicy.ENABLED)
-            .diskCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(if (localSource) CachePolicy.DISABLED else CachePolicy.ENABLED)
             .size(COVER_WIDTH_PX, COVER_HEIGHT_PX)
             .precision(Precision.INEXACT)
             .crossfade(false)
@@ -55,13 +61,15 @@ object CoverImageRequestFactory {
         diskOnlyPreload: Boolean = false
     ): ImageRequest? {
         val model = resolveDataModel(rawUrl) ?: return null
+        val localSource = isLocalSource(rawUrl)
+        if (localSource && diskOnlyPreload) return null
         val key = previewCacheKeyFor(galleryId, pageIndex, rawUrl)
         return ImageRequest.Builder(context)
             .data(model)
             .memoryCacheKey(key)
             .diskCacheKey(key)
             .memoryCachePolicy(if (diskOnlyPreload) CachePolicy.DISABLED else CachePolicy.ENABLED)
-            .diskCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(if (localSource) CachePolicy.DISABLED else CachePolicy.ENABLED)
             .size(COVER_WIDTH_PX, COVER_HEIGHT_PX)
             .precision(Precision.INEXACT)
             .crossfade(false)
@@ -77,7 +85,8 @@ object CoverImageRequestFactory {
 class FeedThumbnailPrefetcher(
     private val appContext: Context,
     private val imageLoader: ImageLoader,
-    private val networkMonitor: NetworkMonitor
+    private val networkMonitor: NetworkMonitor,
+    private val localCoverProvider: (Int) -> File? = { null }
 ) {
     private val batchLock = Any()
     private val scopeBatches = ConcurrentHashMap<String, HashMap<String, Disposable>>()
@@ -87,7 +96,7 @@ class FeedThumbnailPrefetcher(
         val remoteUrls = ArrayList<String>(summaries.size)
         val activeSet = HashSet<String>(summaries.size * 2)
         for (summary in summaries) {
-            if (summary.isLocal) continue
+            if (summary.isLocal || localCoverProvider(summary.id) != null) continue
             val raw = summary.thumbnailUrl
             if ((raw.startsWith("http://") || raw.startsWith("https://")) && activeSet.add(raw)) {
                 remoteUrls.add(raw)

@@ -103,6 +103,7 @@ import com.kana.meta.core.policy.ResumeSessionState
 import com.kana.meta.core.policy.ResumeUpdateDecision
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.storage.SaveImageResult
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FluentEmptyState
@@ -144,8 +145,16 @@ fun ReaderScreen(
     val settings by container.settingsStore.state.collectAsState()
 
     val cachedInitial = remember(galleryId, localPath) {
-        container.galleryDetailCache.get(galleryId)?.detail?.takeIf { d ->
+        val cached = container.galleryDetailCache.get(galleryId)?.detail?.takeIf { d ->
             localPath.isNullOrBlank() || d.localFolderPath == localPath
+        }
+        val knownLocal = if (galleryId > 0) container.localLibraryIndex.getRecord(galleryId) else null
+        when {
+            cached != null && knownLocal != null -> LocalLibraryIndex.mergeLocalPagesIntoDetail(cached, knownLocal)
+            cached != null && cached.isLocal && knownLocal == null && localPath.isNullOrBlank() -> null
+            cached != null -> cached
+            knownLocal != null && knownLocal.isComplete -> knownLocal.localGalleryItem?.detail
+            else -> null
         }
     }
     var detail by remember(galleryId, localPath) { mutableStateOf(cachedInitial) }
@@ -175,21 +184,63 @@ fun ReaderScreen(
         if (detail == null) loading = true
         errorMessage = null
         val loaded = runCatching {
-            detail?.takeIf { it.pages.isNotEmpty() }?.let { return@runCatching it }
+            val localRecord = if (galleryId > 0) {
+                container.localLibraryIndex.findOrProbe(galleryId)
+            } else {
+                null
+            }
+            detail?.takeIf { it.pages.isNotEmpty() }?.let { existing ->
+                val merged = if (localRecord != null) {
+                    LocalLibraryIndex.mergeLocalPagesIntoDetail(existing, localRecord)
+                } else {
+                    existing
+                }
+                return@runCatching merged
+            }
             if (!localPath.isNullOrBlank()) {
                 val local = withContext(Dispatchers.IO) {
                     container.localScanner.parseLocalFolder(File(localPath), settings.titleType)
                 }
-                if (local?.detail != null) return@runCatching local.detail
+                if (local?.detail != null) {
+                    val effectiveRecord = localRecord ?: LocalLibraryIndex.buildRecordFromItem(local)
+                    if (effectiveRecord != null && effectiveRecord.isPartial && local.id > 0) {
+                        val full = withContext(Dispatchers.IO) {
+                            container.apiCache.getDetail(local.id).value
+                        } ?: container.database.getGalleryById(local.id)?.takeIf { it.pages.isNotEmpty() }
+                            ?: runCatching {
+                                container.api.fetchGalleryDetail(local.id, includeRelatedAndFav = false)
+                            }.getOrNull()
+                            ?: local.detail
+                        return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(full, effectiveRecord)
+                    }
+                    return@runCatching local.detail
+                }
             }
             val cachedDetail = withContext(Dispatchers.IO) {
                 container.apiCache.getDetail(galleryId).value
             }
-            cachedDetail?.takeIf { it.pages.isNotEmpty() }?.let { return@runCatching it }
-            container.database.getGalleryById(galleryId)?.takeIf { it.pages.isNotEmpty() }
-                ?: container.api.fetchGalleryDetail(galleryId, includeRelatedAndFav = false).also { fetched ->
-                    withContext(Dispatchers.IO) { container.apiCache.putDetail(fetched) }
+            if (localRecord != null && localRecord.isComplete) {
+                val base = cachedDetail?.takeIf { it.pages.isNotEmpty() }
+                    ?: container.database.getGalleryById(galleryId)?.takeIf { it.pages.isNotEmpty() }
+                    ?: localRecord.localGalleryItem?.detail
+                if (base != null) {
+                    return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(base, localRecord)
                 }
+            }
+            val baseDetail = cachedDetail?.takeIf { it.pages.isNotEmpty() }
+                ?: container.database.getGalleryById(galleryId)?.takeIf { it.pages.isNotEmpty() }
+                ?: runCatching {
+                    container.api.fetchGalleryDetail(galleryId, includeRelatedAndFav = false).also { fetched ->
+                        withContext(Dispatchers.IO) { container.apiCache.putDetail(fetched) }
+                    }
+                }.getOrElse { err ->
+                    localRecord?.localGalleryItem?.detail ?: throw err
+                }
+            if (localRecord != null) {
+                LocalLibraryIndex.mergeLocalPagesIntoDetail(baseDetail, localRecord)
+            } else {
+                baseDetail
+            }
         }
         loaded.onSuccess { d ->
             detail = d
@@ -457,6 +508,7 @@ fun ReaderScreen(
                                 webtoonMode = isWebtoon,
                                 edgeTapZonesEnabled = settings.edgeTapZones,
                                 dataUsageType = dataUsageType,
+                                localLibraryIndex = container.localLibraryIndex,
                                 onTapLeftEdge = { jumpToPageZero(currentPageZero - 1) },
                                 onTapRightEdge = { jumpToPageZero(currentPageZero + 1) },
                                 onTapCenter = { hudState = hudMachine.onCenterImageTapped() },
@@ -487,6 +539,7 @@ fun ReaderScreen(
                             webtoonMode = false,
                             edgeTapZonesEnabled = settings.edgeTapZones,
                             dataUsageType = dataUsageType,
+                            localLibraryIndex = container.localLibraryIndex,
                             onTapLeftEdge = {
                                 val step = if (settings.useRtl) 1 else -1
                                 jumpToPageZero(currentPageZero + step)
@@ -718,9 +771,14 @@ fun ReaderScreen(
             SavedImageConfig.Destination.CUSTOM_SAF -> settings.savedImageTreeLabel.ifBlank { "Custom folder" }
             SavedImageConfig.Destination.APP_PRIVATE -> SavedImageConfig.PRIVATE_DISPLAY_LABEL
         }
+        val resolvedLocalFile = container.localLibraryIndex.getPageFile(
+            activeGalleryId,
+            activeTarget.page.index + 1
+        )
         ReaderPageActionSheet(
             container = container,
             target = activeTarget,
+            resolvedLocalFile = resolvedLocalFile,
             totalPages = totalPages,
             saveDestinationLabel = saveDestinationLabel,
             onDismiss = { actionSheetTarget = null },
@@ -728,7 +786,7 @@ fun ReaderScreen(
                 val pageToSave = activeTarget.page
                 actionSheetTarget = null
                 scope.launch {
-                    when (val res = container.pageImageSaver.savePage(activeGalleryId, pageToSave)) {
+                    when (val res = container.pageImageSaver.savePage(activeGalleryId, pageToSave, resolvedLocalFile)) {
                         is SaveImageResult.Success -> container.statusFeedback.show(
                             "Saved to ${res.destinationLabel}"
                         )
@@ -740,7 +798,7 @@ fun ReaderScreen(
                 val pageToShare = activeTarget.page
                 actionSheetTarget = null
                 scope.launch {
-                    val prepared = container.pageImageSaver.prepareShareFile(activeGalleryId, pageToShare)
+                    val prepared = container.pageImageSaver.prepareShareFile(activeGalleryId, pageToShare, resolvedLocalFile)
                     if (prepared != null) {
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                             type = prepared.mimeType
@@ -762,6 +820,7 @@ fun ReaderScreen(
 private fun ReaderPageActionSheet(
     container: MetaContainer,
     target: LongPressedPageTarget,
+    resolvedLocalFile: File?,
     totalPages: Int,
     saveDestinationLabel: String,
     onDismiss: () -> Unit,
@@ -770,10 +829,10 @@ private fun ReaderPageActionSheet(
 ) {
     val fluent = LocalFluentColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var sourceResolution by remember(target.page) { mutableStateOf<PageSourceResolution?>(null) }
+    var sourceResolution by remember(target.page, resolvedLocalFile) { mutableStateOf<PageSourceResolution?>(null) }
 
-    LaunchedEffect(target.page) {
-        sourceResolution = container.pageImageSaver.inspectPageSource(target.page)
+    LaunchedEffect(target.page, resolvedLocalFile) {
+        sourceResolution = container.pageImageSaver.inspectPageSource(target.page, resolvedLocalFile)
     }
 
     ModalBottomSheet(

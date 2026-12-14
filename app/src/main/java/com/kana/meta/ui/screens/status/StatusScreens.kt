@@ -65,6 +65,7 @@ fun StatusViewerScreen(
 ) {
     val fluent = LocalFluentColors.current
     val settings by container.settingsStore.state.collectAsState()
+    val localRecords by container.localLibraryIndex.records.collectAsState()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val columns = (if (isLandscape) settings.colLandStatus else settings.colPortStatus).coerceIn(1, 6)
@@ -173,9 +174,12 @@ fun StatusViewerScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                        val localRec = localRecords[gallery.id]
                         FluentGalleryCard(
                             gallery = gallery,
                             showTitles = settings.showTitles,
+                            isDownloaded = localRec != null,
+                            localCoverPath = localRec?.coverFile?.absolutePath,
                             onClick = { onOpenGallery(gallery) }
                         )
                     }

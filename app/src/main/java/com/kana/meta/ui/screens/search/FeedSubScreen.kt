@@ -322,6 +322,7 @@ fun FeedSubScreen(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
+    val localRecords by container.localLibraryIndex.records.collectAsState()
     val viewModel: FeedSubViewModel = viewModel(
         factory = FeedSubViewModel.Factory(container, query, initialSort)
     )
@@ -577,9 +578,12 @@ fun FeedSubScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                                    val localRec = localRecords[gallery.id]
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         showTitles = settings.showTitles,
+                                        isDownloaded = localRec != null,
+                                        localCoverPath = localRec?.coverFile?.absolutePath,
                                         onClick = { onOpenGallery(gallery) }
                                     )
                                 }

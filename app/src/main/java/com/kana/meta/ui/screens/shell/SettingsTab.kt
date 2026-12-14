@@ -699,6 +699,7 @@ fun SettingsTab(
                                         .clickable {
                                             container.settingsStore.setSavePath(path)
                                             container.storageTree.ensureDirectories()
+                                            container.localLibraryIndex.onSavePathChanged()
                                             viewModel.loadDownloaded(forceRescan = true)
                                         },
                                     shape = RoundedCornerShape(10.dp),
@@ -752,6 +753,7 @@ fun SettingsTab(
                                             if (target.exists() && target.canRead()) {
                                                 container.settingsStore.setSavePath(trimmed)
                                                 container.storageTree.ensureDirectories()
+                                                container.localLibraryIndex.onSavePathChanged()
                                                 viewModel.loadDownloaded(forceRescan = true)
                                                 viewModel.showToast("Storage root updated")
                                             } else {

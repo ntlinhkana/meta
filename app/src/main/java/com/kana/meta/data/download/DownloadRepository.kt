@@ -34,6 +34,7 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.db.MetaDatabase
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.prefs.SettingsStore
+import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.storage.LocalLibraryScanner
 import com.kana.meta.data.storage.StorageTree
 import kotlinx.coroutines.CancellationException
@@ -121,7 +122,8 @@ class DownloadRepository(
     private val storageTree: StorageTree,
     private val scanner: LocalLibraryScanner,
     private val settingsStore: SettingsStore,
-    private val notifications: MetaNotificationHelper
+    private val notifications: MetaNotificationHelper,
+    private val localLibraryIndex: LocalLibraryIndex? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val workerMutex = Mutex()
@@ -423,8 +425,16 @@ class DownloadRepository(
                                 if (pausedIds.contains(id) || canceledIds.contains(id)) break
                                 val idx = cursor.getAndIncrement()
                                 if (idx >= pendingPages.size) break
-                                val ok = downloadSinglePage(folder, pendingPages[idx], id)
-                                if (ok) {
+                                val pageItem = pendingPages[idx]
+                                val savedFile = downloadSinglePage(folder, pageItem, id)
+                                if (savedFile != null) {
+                                    localLibraryIndex?.onPageDownloaded(
+                                        galleryId = id,
+                                        folder = folder,
+                                        pageNumberOneBased = pageItem.index + 1,
+                                        pageFile = savedFile,
+                                        expectedTotalPages = detail.pageCount
+                                    )
                                     val done = doneCounter.incrementAndGet()
                                     publishProgress(force = done >= totalCount)
                                 } else if (!pausedIds.contains(id) && !canceledIds.contains(id)) {
@@ -459,6 +469,7 @@ class DownloadRepository(
         cachedDetails.remove(id)
         scanner.invalidateCache(folder.absolutePath)
         storageTree.invalidateDirectoryCache(folder.parentFile)
+        localLibraryIndex?.onGalleryDownloadCompleted(id, folder)
         database.removePendingDownload(id)
         _downloads.update { it - id }
         _completedLibraryVersion.update { it + 1 }
@@ -471,21 +482,21 @@ class DownloadRepository(
         notifications.notifySafe(notifications.nextId(), doneNotif)
     }
 
-    private suspend fun downloadSinglePage(folder: File, page: com.kana.meta.core.model.Page, galleryId: Int): Boolean {
+    private suspend fun downloadSinglePage(folder: File, page: com.kana.meta.core.model.Page, galleryId: Int): File? {
         val ext = SavedImageConfig.normalizeExtension(page.imageUrl)
         val finalFile = File(folder, formatPageFileName(page.index + 1, ext))
         val partFile = File(folder, "${finalFile.name}.part")
         val callSet = activeCalls.computeIfAbsent(galleryId) { ConcurrentHashMap.newKeySet() }
 
         for (attempt in 0 until DownloadConcurrencyPolicy.MAX_RETRIES_PER_PAGE) {
-            if (pausedIds.contains(galleryId) || canceledIds.contains(galleryId)) return false
+            if (pausedIds.contains(galleryId) || canceledIds.contains(galleryId)) return null
             val req = Request.Builder().url(page.imageUrl).get().build()
             val call = imageClient.newCall(req)
             callSet.add(call)
             try {
                 if (pausedIds.contains(galleryId) || canceledIds.contains(galleryId)) {
                     call.cancel()
-                    return false
+                    return null
                 }
                 call.execute().use { resp ->
                     if (!resp.isSuccessful) {
@@ -509,7 +520,7 @@ class DownloadRepository(
                 }
                 if (verifyImageFile(partFile, ext)) {
                     if (finalFile.exists()) finalFile.delete()
-                    if (partFile.renameTo(finalFile)) return true
+                    if (partFile.renameTo(finalFile)) return finalFile
                 }
                 partFile.delete()
             } catch (e: CancellationException) {
@@ -530,7 +541,7 @@ class DownloadRepository(
                 delay(DownloadConcurrencyPolicy.backoffDelayMs(attempt))
             }
         }
-        return false
+        return null
     }
 
     private fun verifyImageFile(file: File, ext: String): Boolean {

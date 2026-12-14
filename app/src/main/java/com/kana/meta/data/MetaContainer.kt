@@ -26,6 +26,7 @@ import com.kana.meta.data.prefs.RandomHistoryStore
 import com.kana.meta.data.prefs.SearchHistoryStore
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.storage.BackupManager
+import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.storage.LocalLibraryScanner
 import com.kana.meta.data.storage.PageImageSaver
 import com.kana.meta.data.storage.StorageTree
@@ -109,6 +110,13 @@ class MetaContainer private constructor(val appContext: Context) {
         )
     }
     val localScanner: LocalLibraryScanner = LocalLibraryScanner(storageTree)
+    val localLibraryIndex: LocalLibraryIndex by lazy {
+        LocalLibraryIndex(
+            storageTree = storageTree,
+            scanner = localScanner,
+            settingsStore = settingsStore
+        )
+    }
     val pageImageSaver: PageImageSaver by lazy {
         PageImageSaver(
             appContext = appContext,
@@ -130,7 +138,8 @@ class MetaContainer private constructor(val appContext: Context) {
             storageTree = storageTree,
             scanner = localScanner,
             settingsStore = settingsStore,
-            notifications = notifications
+            notifications = notifications,
+            localLibraryIndex = localLibraryIndex
         )
     }
     val favoriteSyncEngine: FavoriteSyncEngine by lazy { FavoriteSyncEngine(database, api, settingsStore) }
@@ -144,14 +153,16 @@ class MetaContainer private constructor(val appContext: Context) {
         FeedThumbnailPrefetcher(
             appContext = appContext,
             imageLoader = httpProvider.imageLoader,
-            networkMonitor = networkMonitor
+            networkMonitor = networkMonitor,
+            localCoverProvider = localLibraryIndex::getCoverFile
         )
     }
     val chapterPreloadManager: ChapterPreloadManager by lazy {
         ChapterPreloadManager(
             appContext = appContext,
             imageLoader = httpProvider.imageLoader,
-            networkMonitor = networkMonitor
+            networkMonitor = networkMonitor,
+            localPageFileProvider = localLibraryIndex::getPageFile
         )
     }
     val appUpdateManager: AppUpdateManager by lazy {
@@ -220,6 +231,7 @@ class MetaContainer private constructor(val appContext: Context) {
         appScope.launch {
             runCatching { storageTree.ensureDirectories() }
             runCatching { notifications.ensureChannels() }
+            localLibraryIndex.warmUpAsync()
 
             val hasOnboardingKey = settingsStore.hasExplicitOnboardingKey()
             val hasLastVersion = settingsStore.hasLastVersion()

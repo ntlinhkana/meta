@@ -14,8 +14,11 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
+import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.Page
+import com.kana.meta.core.policy.ChapterPreloadPlanner
 import com.kana.meta.data.cache.DISK_ONLY_PRELOAD_EXTRA
+import com.kana.meta.data.storage.LocalLibraryIndex
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
@@ -146,18 +149,68 @@ object WebtoonTileDecoder {
     }
 }
 
+@Immutable
+data class ResolvedReaderPageSource(
+    val localFile: File?,
+    val remoteUrl: String?,
+    val diskCacheKey: String
+) {
+    val isLocalFile: Boolean
+        get() = localFile != null
+}
+
+object ReaderPageSourceResolver {
+    fun resolve(
+        galleryId: Int,
+        page: Page,
+        dataUsageType: DataUsageType = DataUsageType.FULL,
+        localLibraryIndex: LocalLibraryIndex? = null
+    ): ResolvedReaderPageSource {
+        val indexedFile = localLibraryIndex?.getPageFile(galleryId, page.index + 1)
+        if (indexedFile != null && indexedFile.isFile && indexedFile.length() > 0L) {
+            return ResolvedReaderPageSource(
+                localFile = indexedFile,
+                remoteUrl = null,
+                diskCacheKey = indexedFile.absolutePath
+            )
+        }
+        val embeddedPath = page.localPath?.takeIf { it.isNotBlank() }
+        if (embeddedPath != null) {
+            val embeddedFile = File(embeddedPath)
+            if (embeddedFile.isFile && embeddedFile.length() > 0L) {
+                return ResolvedReaderPageSource(
+                    localFile = embeddedFile,
+                    remoteUrl = null,
+                    diskCacheKey = embeddedFile.absolutePath
+                )
+            }
+        }
+        val targetUrl = ChapterPreloadPlanner.resolveTargetUrl(page, dataUsageType)
+            ?: page.imageUrl.takeIf { it.isNotBlank() }
+        val key = targetUrl ?: "meta_reader_${galleryId}_${page.index}"
+        return ResolvedReaderPageSource(
+            localFile = null,
+            remoteUrl = targetUrl,
+            diskCacheKey = key
+        )
+    }
+}
+
 object ReaderImageRequestFactory {
     const val MAX_TEXTURE_WIDTH_PX: Int = 2048
     const val MAX_TEXTURE_HEIGHT_PX: Int = 3840
 
-    fun diskCacheKeyFor(page: Page, overrideUrl: String? = null): String {
+    fun diskCacheKeyFor(page: Page, overrideUrl: String? = null, resolvedLocalFile: File? = null): String {
+        if (resolvedLocalFile != null && resolvedLocalFile.isFile && resolvedLocalFile.length() > 0L) {
+            return resolvedLocalFile.absolutePath
+        }
         val local = page.localPath?.takeIf { it.isNotBlank() }
         if (local != null) return local
         return overrideUrl?.takeIf { it.isNotBlank() } ?: page.imageUrl
     }
 
-    fun cacheKeyFor(galleryId: Int, page: Page, overrideUrl: String? = null): String {
-        val canonical = diskCacheKeyFor(page, overrideUrl)
+    fun cacheKeyFor(galleryId: Int, page: Page, overrideUrl: String? = null, resolvedLocalFile: File? = null): String {
+        val canonical = diskCacheKeyFor(page, overrideUrl, resolvedLocalFile)
         return canonical.ifBlank { "meta_reader_${galleryId}_${page.index}" }
     }
 
@@ -178,29 +231,34 @@ object ReaderImageRequestFactory {
         bypassMemoryCache: Boolean = false,
         overrideUrl: String? = null,
         memoryCachePolicy: CachePolicy? = null,
-        diskOnlyPreload: Boolean = false
+        diskOnlyPreload: Boolean = false,
+        resolvedLocalFile: File? = null
     ): ImageRequest {
-        val data: Any = page.localPath?.takeIf { it.isNotBlank() }?.let(::File)
+        val localFile = resolvedLocalFile?.takeIf { it.isFile && it.length() > 0L }
+            ?: page.localPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+        val isLocal = localFile != null
+        val data: Any = localFile
             ?: overrideUrl?.takeIf { it.isNotBlank() }
             ?: page.imageUrl
-        val key = cacheKeyFor(galleryId, page, overrideUrl)
+        val key = cacheKeyFor(galleryId, page, overrideUrl, localFile)
         val (boundedW, boundedH) = resolveBoundedSize(maxWidthPx, maxHeightPx)
         val resolvedMemPolicy = when {
-            diskOnlyPreload -> CachePolicy.DISABLED
+            diskOnlyPreload && !isLocal -> CachePolicy.DISABLED
             memoryCachePolicy != null -> memoryCachePolicy
             bypassMemoryCache -> CachePolicy.WRITE_ONLY
             else -> CachePolicy.ENABLED
         }
+        val resolvedDiskPolicy = if (isLocal) CachePolicy.DISABLED else CachePolicy.ENABLED
         val builder = ImageRequest.Builder(context)
             .data(data)
             .memoryCacheKey(key)
             .diskCacheKey(key)
             .memoryCachePolicy(resolvedMemPolicy)
-            .diskCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(resolvedDiskPolicy)
             .size(boundedW, boundedH)
             .precision(Precision.INEXACT)
             .crossfade(false)
-        if (diskOnlyPreload) {
+        if (diskOnlyPreload && !isLocal) {
             builder.extras.set(DISK_ONLY_PRELOAD_EXTRA, true)
         }
         return builder.build()

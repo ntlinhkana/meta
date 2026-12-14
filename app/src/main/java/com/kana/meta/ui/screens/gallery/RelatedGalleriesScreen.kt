@@ -64,6 +64,7 @@ fun RelatedGalleriesScreen(
 ) {
     val fluent = LocalFluentColors.current
     val settings by container.settingsStore.state.collectAsState()
+    val localRecords by container.localLibraryIndex.records.collectAsState()
     val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -238,9 +239,12 @@ fun RelatedGalleriesScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(items, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                        val localRec = localRecords[gallery.id]
                         FluentGalleryCard(
                             gallery = gallery,
                             showTitles = settings.showTitles,
+                            isDownloaded = localRec != null,
+                            localCoverPath = localRec?.coverFile?.absolutePath,
                             onClick = { onOpenGallery(gallery) }
                         )
                     }

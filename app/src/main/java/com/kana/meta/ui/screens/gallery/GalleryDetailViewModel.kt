@@ -12,6 +12,8 @@ import com.kana.meta.core.policy.HistoryPruningPolicy
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.cache.CachedGallerySnapshot
 import com.kana.meta.data.network.NhentaiApi
+import com.kana.meta.data.storage.LocalGalleryRecord
+import com.kana.meta.data.storage.LocalLibraryIndex
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -62,7 +64,8 @@ class GalleryDetailViewModel(
 
     init {
         val cleanLocal = initialLocalPath?.takeIf { it.isNotBlank() }
-        val cached = if (initialGalleryId > 0 && cleanLocal == null) {
+        val knownLocal = if (initialGalleryId > 0) container.localLibraryIndex.getRecord(initialGalleryId) else null
+        val rawCached = if (initialGalleryId > 0 && cleanLocal == null) {
             container.galleryDetailCache.get(initialGalleryId)
         } else if (initialGalleryId > 0) {
             container.galleryDetailCache.get(initialGalleryId)?.takeIf {
@@ -71,9 +74,26 @@ class GalleryDetailViewModel(
         } else {
             null
         }
+        val cached = if (rawCached != null && rawCached.detail.isLocal && knownLocal == null && cleanLocal == null) {
+            null
+        } else if (rawCached != null && knownLocal != null) {
+            val mergedDetail = LocalLibraryIndex.mergeLocalPagesIntoDetail(rawCached.detail, knownLocal)
+            rawCached.copy(
+                detail = mergedDetail,
+                onDiskPageCount = maxOf(rawCached.onDiskPageCount, knownLocal.downloadedPageCount)
+            )
+        } else {
+            rawCached
+        }
 
-        val initialState = if (cached != null) {
-            GalleryDetailUiState(
+        val immediateLocalDetail = if (cached == null && knownLocal != null && knownLocal.isComplete) {
+            knownLocal.localGalleryItem?.detail
+        } else {
+            null
+        }
+
+        val initialState = when {
+            cached != null -> GalleryDetailUiState(
                 activeId = cached.detail.id,
                 activeLocalPath = cached.detail.localFolderPath ?: cleanLocal,
                 detail = cached.detail,
@@ -86,8 +106,15 @@ class GalleryDetailViewModel(
                 hasPendingDbDownload = cached.hasPendingDbDownload,
                 onDiskPageCount = cached.onDiskPageCount
             )
-        } else {
-            GalleryDetailUiState(
+            immediateLocalDetail != null && knownLocal != null -> GalleryDetailUiState(
+                activeId = immediateLocalDetail.id,
+                activeLocalPath = knownLocal.directory.absolutePath,
+                detail = immediateLocalDetail,
+                related = immediateLocalDetail.related.toImmutableList(),
+                loading = false,
+                onDiskPageCount = knownLocal.downloadedPageCount
+            )
+            else -> GalleryDetailUiState(
                 activeId = initialGalleryId,
                 activeLocalPath = cleanLocal,
                 loading = true
@@ -97,6 +124,9 @@ class GalleryDetailViewModel(
         uiState = _uiState.asStateFlow()
 
         if (cached != null) {
+            if (knownLocal != null) {
+                container.galleryDetailCache.put(cached)
+            }
             if (isRandomSession) {
                 container.randomHistoryStore.record(cached.detail, container.settingsStore.current.titleType)
             } else {
@@ -104,20 +134,96 @@ class GalleryDetailViewModel(
             }
             container.chapterPreloadManager.startFromDetail(cached.detail, cached.resumePage.coerceAtLeast(1))
             refreshBadgesSilently(cached.detail)
+        } else if (immediateLocalDetail != null && knownLocal != null) {
+            if (isRandomSession) {
+                container.randomHistoryStore.record(immediateLocalDetail, container.settingsStore.current.titleType)
+            } else {
+                recordReadingHistoryIfEligible(immediateLocalDetail)
+            }
+            container.chapterPreloadManager.startFromDetail(immediateLocalDetail, 1)
+            enrichImmediateLocalAsync(immediateLocalDetail, knownLocal)
         } else {
             loadGallery(initialGalleryId, cleanLocal, onlineOverride = false)
         }
     }
 
+    private fun enrichImmediateLocalAsync(initialLocal: GalleryDetail, record: LocalGalleryRecord) {
+        viewModelScope.launch {
+            val persistentCached = withContext(Dispatchers.IO) {
+                container.apiCache.getDetail(initialLocal.id).value
+            }
+            val dbDetail = runCatching { container.database.getGalleryById(initialLocal.id) }.getOrNull()
+            val richerBase = persistentCached?.takeIf { it.pages.isNotEmpty() }
+                ?: dbDetail?.takeIf { it.pages.isNotEmpty() }
+                ?: initialLocal
+            val merged = LocalLibraryIndex.mergeLocalPagesIntoDetail(richerBase, record)
+            val badges = container.database.loadGalleryBadges(merged.id)
+            val isFav = badges.isFavorite || merged.onlineFavorite
+            val resume = badges.resumePage
+            val status = badges.currentStatus
+            val statuses = badges.allStatuses
+            val pendingDl = badges.isPendingDownload
+            val diskCount = record.downloadedPageCount
+
+            container.galleryDetailCache.put(
+                CachedGallerySnapshot(
+                    detail = merged,
+                    isFavorite = isFav,
+                    readingStatus = status,
+                    resumePage = resume,
+                    commentCount = -1,
+                    onDiskPageCount = diskCount,
+                    hasPendingDbDownload = pendingDl
+                )
+            )
+            _uiState.update { prev ->
+                if (prev.activeId != merged.id) return@update prev
+                prev.copy(
+                    activeLocalPath = merged.localFolderPath ?: record.directory.absolutePath,
+                    detail = merged,
+                    related = if (prev.related.isNotEmpty()) prev.related else merged.related.toImmutableList(),
+                    loading = false,
+                    isFavorite = isFav,
+                    resumePage = resume,
+                    currentStatus = status,
+                    allStatuses = statuses.toImmutableList(),
+                    hasPendingDbDownload = pendingDl,
+                    onDiskPageCount = diskCount
+                )
+            }
+            container.chapterPreloadManager.startFromDetail(merged, resume.coerceAtLeast(1))
+            fetchBackgroundMeta(merged)
+        }
+    }
+
     fun loadGallery(targetId: Int, localPath: String?, onlineOverride: Boolean) {
-        val cached = if (!onlineOverride && targetId > 0) {
+        val knownLocal = if (!onlineOverride && targetId > 0) {
+            container.localLibraryIndex.getRecord(targetId)
+        } else {
+            null
+        }
+        val rawCached = if (!onlineOverride && targetId > 0) {
             container.galleryDetailCache.get(targetId)?.takeIf {
                 localPath.isNullOrBlank() || it.detail.localFolderPath == localPath
             }
         } else {
             null
         }
+        val cached = if (rawCached != null && rawCached.detail.isLocal && knownLocal == null && localPath.isNullOrBlank()) {
+            null
+        } else if (rawCached != null && knownLocal != null) {
+            val mergedDetail = LocalLibraryIndex.mergeLocalPagesIntoDetail(rawCached.detail, knownLocal)
+            rawCached.copy(
+                detail = mergedDetail,
+                onDiskPageCount = maxOf(rawCached.onDiskPageCount, knownLocal.downloadedPageCount)
+            )
+        } else {
+            rawCached
+        }
         if (cached != null) {
+            if (knownLocal != null) {
+                container.galleryDetailCache.put(cached)
+            }
             _uiState.update {
                 it.copy(
                     activeId = cached.detail.id,
@@ -157,7 +263,12 @@ class GalleryDetailViewModel(
                 )
             }
             val titleType = container.settingsStore.current.titleType
-            val persistentCached = if (!onlineOverride && targetId > 0 && localPath.isNullOrBlank()) {
+            val probedLocal = if (!onlineOverride && targetId > 0) {
+                container.localLibraryIndex.findOrProbe(targetId)
+            } else {
+                null
+            }
+            val persistentCached = if (!onlineOverride && targetId > 0) {
                 withContext(Dispatchers.IO) { container.apiCache.getDetail(targetId) }
             } else {
                 null
@@ -167,23 +278,69 @@ class GalleryDetailViewModel(
                     val parsed = withContext(Dispatchers.IO) {
                         container.localScanner.parseLocalFolder(File(localPath), titleType)
                     }
-                    if (parsed?.detail != null) {
-                        return@runCatching parsed.detail
+                    val parsedDetail = parsed?.detail
+                    if (parsed != null && parsedDetail != null) {
+                        val effectiveRecord = probedLocal ?: LocalLibraryIndex.buildRecordFromItem(parsed)
+                        if (effectiveRecord != null && effectiveRecord.isPartial && parsed.id > 0) {
+                            val remoteBase = resolveFullMetadataForPartial(parsed.id, persistentCached?.value, persistentCached?.freshness)
+                                ?: parsedDetail
+                            return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(remoteBase, effectiveRecord)
+                        }
+                        if (effectiveRecord != null) {
+                            val richerBase = persistentCached?.value?.takeIf { it.pages.isNotEmpty() }
+                                ?: runCatching { container.database.getGalleryById(parsed.id) }.getOrNull()?.takeIf { it.pages.isNotEmpty() }
+                                ?: parsedDetail
+                            return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(richerBase, effectiveRecord)
+                        }
+                        return@runCatching parsedDetail
                     }
                 }
-                if (persistentCached != null &&
+                if (!onlineOverride && probedLocal != null && probedLocal.isComplete) {
+                    val dbDetail = runCatching { container.database.getGalleryById(targetId) }.getOrNull()
+                    val base = persistentCached?.value?.takeIf { it.pages.isNotEmpty() }
+                        ?: dbDetail?.takeIf { it.pages.isNotEmpty() }
+                        ?: probedLocal.localGalleryItem?.detail
+                    if (base != null) {
+                        return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(base, probedLocal)
+                    }
+                }
+                if (!onlineOverride && probedLocal != null && probedLocal.isPartial) {
+                    val base = resolveFullMetadataForPartial(targetId, persistentCached?.value, persistentCached?.freshness)
+                        ?: probedLocal.localGalleryItem?.detail
+                    if (base != null) {
+                        return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(base, probedLocal)
+                    }
+                }
+                if (!onlineOverride &&
+                    persistentCached != null &&
                     persistentCached.freshness == CacheFreshness.FRESH &&
                     persistentCached.value != null
                 ) {
                     return@runCatching persistentCached.value
                 }
-                if (targetId <= 0 && randomMode == "RANDOM") {
+                val fetched = if (targetId <= 0 && randomMode == "RANDOM") {
                     container.randomGalleryPool.nextRandomGallery()
                 } else {
                     container.api.fetchGalleryDetail(targetId, includeRelatedAndFav = true)
                 }
+                if (!onlineOverride && fetched.id > 0) {
+                    val randomLocal = container.localLibraryIndex.findOrProbe(fetched.id)
+                    if (randomLocal != null) {
+                        withContext(Dispatchers.IO) {
+                            runCatching { container.apiCache.putDetail(fetched) }
+                        }
+                        return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(fetched, randomLocal)
+                    }
+                }
+                fetched
             }.recoverCatching { err ->
-                persistentCached?.value ?: throw err
+                val fallback = persistentCached?.value
+                    ?: probedLocal?.localGalleryItem?.detail
+                if (fallback != null && probedLocal != null && !onlineOverride) {
+                    LocalLibraryIndex.mergeLocalPagesIntoDetail(fallback, probedLocal)
+                } else {
+                    fallback ?: throw err
+                }
             }
 
             resolved.onSuccess { loaded ->
@@ -193,7 +350,12 @@ class GalleryDetailViewModel(
                 val status = badges.currentStatus
                 val statuses = badges.allStatuses
                 val pendingDl = badges.isPendingDownload
-                val diskCount = resolveDiskPageCount(loaded)
+                val activeLocalRecord = if (!onlineOverride) {
+                    probedLocal ?: container.localLibraryIndex.getRecord(loaded.id)
+                } else {
+                    container.localLibraryIndex.getRecord(loaded.id)
+                }
+                val diskCount = activeLocalRecord?.downloadedPageCount ?: resolveDiskPageCount(loaded)
 
                 container.galleryDetailCache.put(
                     CachedGallerySnapshot(
@@ -239,6 +401,31 @@ class GalleryDetailViewModel(
         }
     }
 
+    private suspend fun resolveFullMetadataForPartial(
+        galleryId: Int,
+        cachedValue: GalleryDetail?,
+        cachedFreshness: CacheFreshness?
+    ): GalleryDetail? {
+        if (cachedFreshness == CacheFreshness.FRESH && cachedValue != null && cachedValue.pages.isNotEmpty()) {
+            return cachedValue
+        }
+        val fetched = runCatching {
+            container.api.fetchGalleryDetail(galleryId, includeRelatedAndFav = true)
+        }.getOrNull()
+        if (fetched != null) {
+            withContext(Dispatchers.IO) {
+                runCatching { container.apiCache.putDetail(fetched) }
+            }
+            return fetched
+        }
+        if (cachedValue != null && cachedValue.pages.isNotEmpty()) {
+            return cachedValue
+        }
+        return runCatching { container.database.getGalleryById(galleryId) }
+            .getOrNull()
+            ?.takeIf { it.pages.isNotEmpty() }
+    }
+
     fun refreshBadgesOnResume() {
         val currentDetail = _uiState.value.detail ?: return
         refreshBadgesSilently(currentDetail)
@@ -252,20 +439,30 @@ class GalleryDetailViewModel(
             val status = badges.currentStatus
             val statuses = badges.allStatuses
             val pendingDl = badges.isPendingDownload
-            val diskCount = resolveDiskPageCount(loaded)
+            val localRec = container.localLibraryIndex.getRecord(loaded.id)
+            val diskCount = localRec?.downloadedPageCount ?: resolveDiskPageCount(loaded)
+            val effectiveDetail = if (!_uiState.value.forceOnline && localRec != null) {
+                LocalLibraryIndex.mergeLocalPagesIntoDetail(loaded, localRec)
+            } else {
+                loaded
+            }
 
-            container.galleryDetailCache.updateBadges(
-                galleryId = loaded.id,
-                isFavorite = isFav,
-                readingStatus = status,
-                updateStatus = true,
-                resumePage = resume,
-                onDiskPageCount = diskCount,
-                hasPendingDbDownload = pendingDl
+            container.galleryDetailCache.put(
+                CachedGallerySnapshot(
+                    detail = effectiveDetail,
+                    isFavorite = isFav,
+                    readingStatus = status,
+                    resumePage = resume,
+                    commentCount = _uiState.value.commentCount,
+                    onDiskPageCount = diskCount,
+                    hasPendingDbDownload = pendingDl
+                )
             )
             _uiState.update { prev ->
                 if (prev.detail?.id != loaded.id) return@update prev
                 prev.copy(
+                    detail = effectiveDetail,
+                    activeLocalPath = effectiveDetail.localFolderPath ?: prev.activeLocalPath,
                     isFavorite = isFav,
                     resumePage = resume,
                     currentStatus = status,
@@ -275,7 +472,7 @@ class GalleryDetailViewModel(
                 )
             }
             if (_uiState.value.commentCount < 0) {
-                fetchBackgroundMeta(loaded)
+                fetchBackgroundMeta(effectiveDetail)
             }
         }
     }
@@ -292,6 +489,19 @@ class GalleryDetailViewModel(
         }
         if (loaded.isLocal && loaded.related.isEmpty()) {
             viewModelScope.launch {
+                val cachedRelated = withContext(Dispatchers.IO) {
+                    container.apiCache.getRelated(loaded.id).value
+                }
+                if (!cachedRelated.isNullOrEmpty()) {
+                    _uiState.update { prev ->
+                        if (prev.detail?.id == loaded.id && prev.related.isEmpty()) {
+                            prev.copy(related = cachedRelated.toImmutableList())
+                        } else {
+                            prev
+                        }
+                    }
+                    return@launch
+                }
                 runCatching { container.api.fetchGalleryDetail(loaded.id, includeRelatedAndFav = true) }
                     .onSuccess { online ->
                         if (online.related.isNotEmpty()) {
@@ -366,14 +576,20 @@ class GalleryDetailViewModel(
                         onToast("No other favorites available")
                     }
                 } else {
-                    val next = container.randomGalleryPool.nextRandomGallery()
+                    val rawNext = container.randomGalleryPool.nextRandomGallery()
+                    val localRec = container.localLibraryIndex.findOrProbe(rawNext.id)
+                    val next = if (localRec != null) {
+                        LocalLibraryIndex.mergeLocalPagesIntoDetail(rawNext, localRec)
+                    } else {
+                        rawNext
+                    }
                     val titleType = container.settingsStore.current.titleType
                     val badges = container.database.loadGalleryBadges(next.id)
                     val isFav = badges.isFavorite || next.onlineFavorite
                     val resume = badges.resumePage
                     val status = badges.currentStatus
                     val pendingDl = badges.isPendingDownload
-                    val diskCount = resolveDiskPageCount(next)
+                    val diskCount = localRec?.downloadedPageCount ?: resolveDiskPageCount(next)
 
                     container.galleryDetailCache.put(
                         CachedGallerySnapshot(
@@ -389,7 +605,7 @@ class GalleryDetailViewModel(
                     _uiState.update {
                         it.copy(
                             activeId = next.id,
-                            activeLocalPath = null,
+                            activeLocalPath = next.localFolderPath,
                             forceOnline = false,
                             detail = next,
                             related = next.related.toImmutableList(),
@@ -432,7 +648,7 @@ class GalleryDetailViewModel(
         val settings = container.settingsStore.current
         viewModelScope.launch(Dispatchers.IO + NonCancellable) {
             runCatching {
-                if (!loaded.isLocal) {
+                if (!loaded.isLocal && loaded.pages.none { !it.localPath.isNullOrBlank() }) {
                     container.apiCache.putDetail(loaded)
                     if (loaded.related.isNotEmpty()) {
                         container.apiCache.putRelated(loaded.id, loaded.related)

@@ -63,6 +63,10 @@ data class GalleryDownloadTileState(
             if (onDiskPageCount > 0 && (expectedPageCount <= 0 || onDiskPageCount >= expectedPageCount)) {
                 return saved(onDiskPageCount)
             }
+            if (onDiskPageCount > 0 && expectedPageCount > 0) {
+                val pct = computePercent(onDiskPageCount, expectedPageCount)
+                return GalleryDownloadTileState(Phase.IDLE, pct, onDiskPageCount, expectedPageCount)
+            }
             return idle()
         }
     }

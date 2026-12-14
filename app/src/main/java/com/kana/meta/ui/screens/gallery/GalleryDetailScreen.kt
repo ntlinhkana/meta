@@ -169,6 +169,7 @@ fun GalleryDetailScreen(
     )
     val uiState by viewModel.uiState.collectAsState()
     val settings by container.settingsStore.state.collectAsState()
+    val localRecords by container.localLibraryIndex.records.collectAsState()
     val currentActiveId by rememberUpdatedState(uiState.activeId)
 
     var showRangeSheet by remember { mutableStateOf(false) }
@@ -297,6 +298,7 @@ fun GalleryDetailScreen(
                         HeroLoadingPreviewLayout(
                             galleryId = initialGalleryId,
                             preview = previewSummary,
+                            localCoverPath = localRecords[initialGalleryId]?.coverFile?.absolutePath,
                             modifier = Modifier.weight(1f)
                         )
                     } else {
@@ -380,7 +382,7 @@ fun GalleryDetailScreen(
                                         container.statusFeedback.show("Copied #${shownDetail.id}")
                                     },
                                     onOpenStatusSheet = { showStatusSheet = true },
-                                    onGoOnline = if (shownDetail.isLocal && shownDetail.id > 0) {
+                                    onGoOnline = if (!uiState.forceOnline && shownDetail.isLocal && shownDetail.id > 0) {
                                         {
                                             viewModel.loadGallery(shownDetail.id, localPath = null, onlineOverride = true)
                                         }
@@ -484,7 +486,8 @@ fun GalleryDetailScreen(
                                         PreloadReadyBadge(
                                             container = container,
                                             galleryId = shownDetail.id,
-                                            isLocal = shownDetail.isLocal
+                                            isLocal = shownDetail.isLocal,
+                                            totalPagesFallback = shownDetail.pages.size
                                         )
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -551,8 +554,10 @@ fun GalleryDetailScreen(
                                             items(distinctRelated, key = { "rel_${it.id}" }, contentType = { "related_card" }) { rel ->
                                                 FluentGalleryCard(
                                                     gallery = rel,
-                                                    showTitles = true,
                                                     enableSharedCover = false,
+                                                    showTitles = true,
+                                                    isDownloaded = localRecords[rel.id] != null,
+                                                    localCoverPath = localRecords[rel.id]?.coverFile?.absolutePath,
                                                     onClick = { onOpenGallery(rel) },
                                                     modifier = Modifier.width(148.dp)
                                                 )
@@ -706,13 +711,34 @@ private fun RandomHistoryBadgeButton(
 private fun PreloadReadyBadge(
     container: MetaContainer,
     galleryId: Int,
-    isLocal: Boolean
+    isLocal: Boolean,
+    totalPagesFallback: Int = 0
 ) {
-    if (isLocal) return
     val fluent = LocalFluentColors.current
     val preloadStatus by container.chapterPreloadManager.status.collectAsState()
-    val showReadyBadge = preloadStatus.galleryId == galleryId &&
-        preloadStatus.totalPages > 0 &&
+    val matchesGallery = preloadStatus.galleryId == galleryId && preloadStatus.totalPages > 0
+    val isAllOffline = (matchesGallery && preloadStatus.allOffline) || (isLocal && totalPagesFallback > 0)
+    if (isAllOffline) {
+        val total = if (matchesGallery) preloadStatus.totalPages else totalPagesFallback
+        Surface(
+            shape = CircleShape,
+            color = fluent.success.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, fluent.success.copy(alpha = 0.55f))
+        ) {
+            Text(
+                text = "$total/$total offline",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFeatureSettings = "tnum"
+                ),
+                color = fluent.success,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            )
+        }
+        return
+    }
+    val showReadyBadge = matchesGallery &&
         (preloadStatus.cachedPagesCount > 0 || preloadStatus.isActive)
     if (!showReadyBadge) return
     val allReady = preloadStatus.cachedPagesCount >= preloadStatus.totalPages
@@ -741,12 +767,13 @@ private fun PreloadReadyBadge(
 private fun HeroLoadingPreviewLayout(
     galleryId: Int,
     preview: GallerySummary?,
+    localCoverPath: String? = null,
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
-    val coverRequest = remember(context, preview?.thumbnailUrl) {
-        val url = preview?.thumbnailUrl.orEmpty()
+    val coverRequest = remember(context, localCoverPath, preview?.thumbnailUrl) {
+        val url = localCoverPath?.takeIf { it.isNotBlank() } ?: preview?.thumbnailUrl.orEmpty()
         if (url.isNotBlank()) CoverImageRequestFactory.build(context, url) else null
     }
     Column(
@@ -1244,7 +1271,13 @@ private fun DownloadActionTile(
             }
             Text(
                 text = when (downloadState.phase) {
-                    GalleryDownloadTileState.Phase.IDLE -> "Download"
+                    GalleryDownloadTileState.Phase.IDLE -> {
+                        if (downloadState.downloadedPages > 0 && downloadState.totalPages > 0) {
+                            "${downloadState.downloadedPages}/${downloadState.totalPages}"
+                        } else {
+                            "Download"
+                        }
+                    }
                     GalleryDownloadTileState.Phase.QUEUED -> "Queued"
                     GalleryDownloadTileState.Phase.DOWNLOADING -> "${downloadState.progressPercent}%"
                     GalleryDownloadTileState.Phase.PAUSED -> "Paused"

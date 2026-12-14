@@ -550,6 +550,9 @@ class MainShellViewModel(
                 scanned.addAll(container.localScanner.scanFolder(downloadDir, titleType))
             }
             val uniqueScanned = scanned.distinctBy { it.folderPath }
+            if (selectedFolder == null) {
+                container.localLibraryIndex.replaceFromScannedItems(uniqueScanned)
+            }
             allScannedLocalItems = uniqueScanned
             val sorted = applyLocalFilterAndSort(
                 items = uniqueScanned,
@@ -653,7 +656,9 @@ class MainShellViewModel(
                 targets.forEach { item ->
                     runCatching { File(item.folderPath).deleteRecursively() }
                     container.localScanner.invalidateCache(item.folderPath)
+                    container.localLibraryIndex.onGalleryDeleted(item.id, item.folderPath)
                     if (item.id > 0) {
+                        container.galleryDetailCache.invalidate(item.id)
                         container.database.removePendingDownload(item.id)
                     }
                 }

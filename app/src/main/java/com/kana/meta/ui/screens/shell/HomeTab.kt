@@ -66,6 +66,7 @@ fun HomeTab(
     val fluent = LocalFluentColors.current
     val state by viewModel.homeState.collectAsState()
     val settings by viewModel.container.settingsStore.state.collectAsState()
+    val localRecords by viewModel.container.localLibraryIndex.records.collectAsState()
     val avoidedIds by viewModel.avoidedTagIds.collectAsState()
     val revealedIds by viewModel.revealedGalleryIds.collectAsState()
     val tagFilterRevision by viewModel.container.tagFilterRevision.collectAsState()
@@ -277,12 +278,15 @@ fun HomeTab(
                             ) {
                                 items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                                     val hasAvoided = avoidedIds.isNotEmpty() && gallery.tags.hasAnyId(avoidedIds)
+                                    val localRec = localRecords[gallery.id]
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         showTitles = settings.showTitles,
                                         isAvoided = hasAvoided,
                                         avoidedRevealed = gallery.id in revealedIds,
                                         onRevealAvoided = { viewModel.revealAvoidedGallery(gallery.id) },
+                                        isDownloaded = localRec != null,
+                                        localCoverPath = localRec?.coverFile?.absolutePath,
                                         onClick = { onOpenGallery(gallery) }
                                     )
                                 }

@@ -75,6 +75,7 @@ fun HistoryScreen(
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
+    val localRecords by container.localLibraryIndex.records.collectAsState()
     val randomItems by container.randomHistoryStore.items.collectAsState()
     val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
@@ -217,10 +218,13 @@ fun HistoryScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(displayed, key = { "${mode.name}_${it.id}" }, contentType = { "gallery_card" }) { gallery ->
+                                val localRec = localRecords[gallery.id]
                                 FluentGalleryCard(
                                     gallery = gallery,
                                     showTitles = settings.showTitles,
                                     enableSharedCover = mode == viewMode,
+                                    isDownloaded = localRec != null,
+                                    localCoverPath = localRec?.coverFile?.absolutePath,
                                     onClick = { onOpenGallery(gallery) },
                                     onLongClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)

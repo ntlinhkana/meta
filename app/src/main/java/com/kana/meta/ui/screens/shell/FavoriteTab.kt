@@ -76,6 +76,7 @@ fun FavoriteTab(
     val fluent = LocalFluentColors.current
     val state by viewModel.favoriteState.collectAsState()
     val settings by viewModel.container.settingsStore.state.collectAsState()
+    val localRecords by viewModel.container.localLibraryIndex.records.collectAsState()
     val syncState by viewModel.container.favoriteSyncEngine.state.collectAsState()
     val account by viewModel.container.loginManager.accountState.collectAsState()
     val scrollToTopNonce by viewModel.favoriteScrollToTopNonce.collectAsState()
@@ -332,9 +333,12 @@ fun FavoriteTab(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                                val localRec = localRecords[gallery.id]
                                 FluentGalleryCard(
                                     gallery = gallery,
                                     showTitles = settings.showTitles,
+                                    isDownloaded = localRec != null,
+                                    localCoverPath = localRec?.coverFile?.absolutePath,
                                     onClick = { onOpenGallery(gallery) }
                                 )
                             }
