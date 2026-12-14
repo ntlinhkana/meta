@@ -8,7 +8,8 @@ uses
   meta_pow,
   meta_fuzzy_core,
   meta_fuzzy_tags,
-  meta_fuzzy_galleries;
+  meta_fuzzy_galleries,
+  meta_local_scanner;
 
 const
 {$ifdef CPUAARCH64}
@@ -298,6 +299,82 @@ begin
   MetaGalleryClearCorpus(CorpusId);
 end;
 
+function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeListDownloadRootDirs(
+  Env: PJNIEnv;
+  Obj: jobject;
+  RootPathUtf8: jbyteArray
+): jbyteArray; cdecl;
+var
+  PathBuf: array[0..4095] of Byte;
+  PathLen: jsize;
+  OutBuf: TMetaScanBuffer;
+  ResArr: jbyteArray;
+begin
+  if (Env = nil) or (Obj = nil) or (RootPathUtf8 = nil) then
+    Exit(nil);
+  PathLen := JniGetArrayLength(Env, RootPathUtf8);
+  if (PathLen <= 0) or (PathLen > 4095) then
+    Exit(nil);
+  JniGetByteArrayRegion(Env, RootPathUtf8, 0, PathLen, @PathBuf[0]);
+  if not MetaListDownloadRootDirs(@PathBuf[0], PathLen, OutBuf) then
+    Exit(nil);
+  ResArr := JniNewByteArray(Env, OutBuf.Len);
+  if (ResArr <> nil) and (OutBuf.Len > 0) then
+    JniSetByteArrayRegion(Env, ResArr, 0, OutBuf.Len, OutBuf.Data);
+  MetaScanBufFree(OutBuf);
+  Result := ResArr;
+end;
+
+function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeScanGalleryDirsBatch(
+  Env: PJNIEnv;
+  Obj: jobject;
+  PathsConcatUtf8: jbyteArray;
+  PathOffsets: jintArray
+): jbyteArray; cdecl;
+var
+  OffsetsLen, BatchCount, BytesLen: jsize;
+  LocalOffsets: PLongInt;
+  LocalPaths: PByte;
+  OutBuf: TMetaScanBuffer;
+  ResArr: jbyteArray;
+begin
+  if (Env = nil) or (Obj = nil) or (PathsConcatUtf8 = nil) or (PathOffsets = nil) then
+    Exit(nil);
+  OffsetsLen := JniGetArrayLength(Env, PathOffsets);
+  if OffsetsLen < 2 then
+    Exit(nil);
+  BatchCount := OffsetsLen - 1;
+  BytesLen := JniGetArrayLength(Env, PathsConcatUtf8);
+  if BytesLen <= 0 then
+    Exit(nil);
+
+  LocalOffsets := PLongInt(MetaScanAlloc(PtrUInt(OffsetsLen) * SizeOf(LongInt)));
+  if LocalOffsets = nil then
+    Exit(nil);
+  LocalPaths := PByte(MetaScanAlloc(PtrUInt(BytesLen)));
+  if LocalPaths = nil then
+  begin
+    MetaScanFree(LocalOffsets);
+    Exit(nil);
+  end;
+
+  JniGetIntArrayRegion(Env, PathOffsets, 0, OffsetsLen, LocalOffsets);
+  JniGetByteArrayRegion(Env, PathsConcatUtf8, 0, BytesLen, LocalPaths);
+
+  ResArr := nil;
+  if MetaScanGalleryDirsBatch(LocalPaths, BytesLen, LocalOffsets, BatchCount, OutBuf) then
+  begin
+    ResArr := JniNewByteArray(Env, OutBuf.Len);
+    if (ResArr <> nil) and (OutBuf.Len > 0) then
+      JniSetByteArrayRegion(Env, ResArr, 0, OutBuf.Len, OutBuf.Data);
+    MetaScanBufFree(OutBuf);
+  end;
+
+  MetaScanFree(LocalPaths);
+  MetaScanFree(LocalOffsets);
+  Result := ResArr;
+end;
+
 exports
   JNI_OnLoad name 'JNI_OnLoad',
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetEngineInfo,
@@ -309,7 +386,9 @@ exports
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchTags,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLoadGalleryCorpus,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchGalleryCorpus,
-  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeClearGalleryCorpus;
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeClearGalleryCorpus,
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeListDownloadRootDirs,
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeScanGalleryDirsBatch;
 
 begin
 end.

@@ -213,6 +213,35 @@ object PascalEngine {
         }
     }
 
+    fun listDownloadRootDirs(rootPathUtf8: ByteArray): ByteArray? {
+        if (!isAvailable || rootPathUtf8.isEmpty()) {
+            return null
+        }
+        return try {
+            nativeListDownloadRootDirs(rootPathUtf8)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun scanGalleryDirsBatch(
+        pathsConcatUtf8: ByteArray,
+        pathOffsets: IntArray
+    ): ByteArray? {
+        if (!isAvailable || pathsConcatUtf8.isEmpty() || pathOffsets.size < 2) {
+            return null
+        }
+        return try {
+            nativeScanGalleryDirsBatch(pathsConcatUtf8, pathOffsets)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     @JvmStatic
     private external fun nativeGetEngineInfo(): String
 
@@ -268,4 +297,13 @@ object PascalEngine {
 
     @JvmStatic
     private external fun nativeClearGalleryCorpus(corpusId: Int)
+
+    @JvmStatic
+    private external fun nativeListDownloadRootDirs(rootPathUtf8: ByteArray): ByteArray?
+
+    @JvmStatic
+    private external fun nativeScanGalleryDirsBatch(
+        pathsConcatUtf8: ByteArray,
+        pathOffsets: IntArray
+    ): ByteArray?
 }

@@ -28,6 +28,7 @@ import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.storage.BackupManager
 import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.storage.LocalLibraryScanner
+import com.kana.meta.data.storage.LocalLibrarySnapshotStore
 import com.kana.meta.data.storage.PageImageSaver
 import com.kana.meta.data.storage.StorageTree
 import com.kana.meta.data.sync.FavoriteSyncEngine
@@ -112,11 +113,13 @@ class MetaContainer private constructor(val appContext: Context) {
         )
     }
     val localScanner: LocalLibraryScanner = LocalLibraryScanner(storageTree)
+    val localSnapshotStore: LocalLibrarySnapshotStore = LocalLibrarySnapshotStore(appContext)
     val localLibraryIndex: LocalLibraryIndex by lazy {
         LocalLibraryIndex(
             storageTree = storageTree,
             scanner = localScanner,
             settingsStore = settingsStore,
+            snapshotStore = localSnapshotStore,
             onItemsChanged = { items -> gallerySearchIndex.indexLocalGalleries(items) }
         )
     }

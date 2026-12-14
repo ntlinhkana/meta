@@ -193,6 +193,7 @@ $ndkSysrootLib = Join-Path $ndkPrebuilt 'sysroot\usr\lib'
 $ndkJniH = Join-Path $ndkPrebuilt 'sysroot\usr\include\jni.h'
 $readObjExe = Join-Path $ndkBinDir 'llvm-readobj.exe'
 $objDumpExe = Join-Path $ndkBinDir 'llvm-objdump.exe'
+$clangExe = Join-Path $ndkBinDir 'clang.exe'
 
 Write-Host "Host FPC: $hostFpcBin (v$hostVersion)"
 Write-Host "Android NDK: $ndkRoot"
@@ -246,6 +247,8 @@ Write-Host '=== Verifying NDK jni.h vtable & Android ELF seccomp/alignment invar
 python (Join-Path $ToolsDir 'verify_jni_vtable.py') `
     --jni-h "$ndkJniH" `
     --jni-pas (Join-Path $SrcDir 'jni_minimal.pas') `
+    --clang "$clangExe" `
+    --scanner-pas (Join-Path $SrcDir 'meta_local_scanner.pas') `
     --readobj "$readObjExe" `
     --objdump "$objDumpExe" `
     --expect-fpc-version "$FpcVersion" `

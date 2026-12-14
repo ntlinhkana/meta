@@ -44,6 +44,7 @@ NDK_SYSROOT_LIB="${NDK_PREBUILT}/sysroot/usr/lib"
 NDK_JNI_H="${NDK_PREBUILT}/sysroot/usr/include/jni.h"
 READOBJ="${NDK_BIN}/llvm-readobj"
 OBJDUMP="${NDK_BIN}/llvm-objdump"
+CLANG="${NDK_BIN}/clang"
 
 if ! command -v fpc >/dev/null 2>&1; then
   echo "Host Free Pascal compiler (fpc) not found on PATH." >&2
@@ -295,6 +296,8 @@ echo "=== Verifying NDK jni.h vtable & Android ELF seccomp/alignment invariants 
 python3 "${TOOLS_DIR}/verify_jni_vtable.py" \
   --jni-h "${NDK_JNI_H}" \
   --jni-pas "${SRC_DIR}/jni_minimal.pas" \
+  --clang "${CLANG}" \
+  --scanner-pas "${SRC_DIR}/meta_local_scanner.pas" \
   --readobj "${READOBJ}" \
   --objdump "${OBJDUMP}" \
   --expect-fpc-version "${FPC_VERSION}" \

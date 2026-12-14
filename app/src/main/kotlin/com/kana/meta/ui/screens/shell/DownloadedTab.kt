@@ -144,10 +144,11 @@ fun DownloadedTab(
             }
     }
 
-    LaunchedEffect(state.loading, state.loadedOnce) {
-        if (!state.loadedOnce && state.loading) {
+    LaunchedEffect(state.loading, state.backgroundSyncing, state.loadedOnce, state.items.isEmpty()) {
+        val coldScanning = !state.loadedOnce && (state.loading || state.backgroundSyncing) && state.items.isEmpty()
+        if (coldScanning) {
             delay(160L)
-            showColdShimmer = !state.loadedOnce && state.loading
+            showColdShimmer = !state.loadedOnce && (state.loading || state.backgroundSyncing) && state.items.isEmpty()
         } else {
             showColdShimmer = false
         }
@@ -236,9 +237,14 @@ fun DownloadedTab(
                         }
                     )
                 } else {
+                    val subtitleText = if (!state.loadedOnce && state.items.isEmpty() && (state.loading || state.backgroundSyncing)) {
+                        "Scanning library..."
+                    } else {
+                        "${state.items.size} offline${if (activeDownloads.isNotEmpty()) " · ${activeDownloads.size} active" else ""}"
+                    }
                     FluentTopBar(
                         title = "Downloaded",
-                        subtitle = "${state.items.size} offline${if (activeDownloads.isNotEmpty()) " · ${activeDownloads.size} active" else ""}",
+                        subtitle = subtitleText,
                         actions = {
                             FluentIconButton(
                                 iconRes = R.drawable.ic_sort,
@@ -246,7 +252,7 @@ fun DownloadedTab(
                                 onClick = { showSortSheet = true }
                             )
                             SpinningRefreshIconButton(
-                                refreshing = state.loading,
+                                refreshing = state.loading || state.backgroundSyncing,
                                 contentDescription = "Rescan library",
                                 onClick = { viewModel.loadDownloaded(forceRescan = true, userInitiated = true) }
                             )
@@ -299,7 +305,7 @@ fun DownloadedTab(
                     )
                 )
             }
-            !state.loadedOnce && state.loading && state.items.isEmpty() && activeDownloads.isEmpty() -> {
+            !state.loadedOnce && (state.loading || state.backgroundSyncing) && state.items.isEmpty() && activeDownloads.isEmpty() -> {
                 Box(modifier = Modifier.fillMaxSize())
             }
             state.items.isEmpty() && activeDownloads.isEmpty() -> {

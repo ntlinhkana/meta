@@ -32,6 +32,8 @@ REQUIRED_EXPORTS = (
     "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLoadGalleryCorpus",
     "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchGalleryCorpus",
     "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeClearGalleryCorpus",
+    "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeListDownloadRootDirs",
+    "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeScanGalleryDirsBatch",
 )
 
 FORBIDDEN_ARM64_SYSCALLS = {
@@ -101,6 +103,77 @@ def verify_pascal_jni_header(jni_h_path: str, jni_pas_path: str):
     )
 
 
+def _extract_pascal_const_block(pas_text: str, marker: str) -> dict:
+    pattern = re.escape(marker) + r"(.*?)(?:\{\$else\}|\{\$endif\})"
+    m = re.search(pattern, pas_text, re.S)
+    if not m:
+        raise RuntimeError(f"Could not find Pascal ABI constant block for {marker}")
+    return {k: int(v) for k, v in re.findall(r"\b(META_ANDROID_[A-Z0-9_]+)\s*=\s*(\d+)\s*;", m.group(1))}
+
+
+def verify_posix_abi_layouts(clang_path: str, scanner_pas_path: str):
+    with open(scanner_pas_path, "r", encoding="utf-8") as f:
+        pas_text = f.read()
+
+    a64 = _extract_pascal_const_block(pas_text, "{$ifdef CPUAARCH64}")
+    arm = _extract_pascal_const_block(pas_text, "{$ifdef CPUARM}")
+    required_keys = (
+        "META_ANDROID_DIRENT_SIZE",
+        "META_ANDROID_DIRENT_DTYPE_OFFSET",
+        "META_ANDROID_DIRENT_DNAME_OFFSET",
+        "META_ANDROID_STAT_SIZE",
+        "META_ANDROID_STAT_MODE_OFFSET",
+        "META_ANDROID_STAT_SIZE_OFFSET",
+        "META_ANDROID_STAT_MTIME_SEC_OFFSET",
+        "META_ANDROID_STAT_MTIME_SEC_SIZE",
+    )
+    for label, tbl in (("aarch64", a64), ("arm", arm)):
+        for k in required_keys:
+            if k not in tbl:
+                raise RuntimeError(f"Missing {k} in {scanner_pas_path} ({label} block)")
+
+    for target, label, tbl in (
+        ("aarch64-linux-android26", "aarch64", a64),
+        ("armv7a-linux-androideabi26", "arm", arm),
+    ):
+        probe_c = f"""
+#include <dirent.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <stddef.h>
+_Static_assert(sizeof(struct dirent) == {tbl['META_ANDROID_DIRENT_SIZE']}, "dirent size");
+_Static_assert(offsetof(struct dirent, d_ino) == 0, "d_ino");
+_Static_assert(offsetof(struct dirent, d_off) == 8, "d_off");
+_Static_assert(offsetof(struct dirent, d_reclen) == 16, "d_reclen");
+_Static_assert(offsetof(struct dirent, d_type) == {tbl['META_ANDROID_DIRENT_DTYPE_OFFSET']}, "d_type");
+_Static_assert(offsetof(struct dirent, d_name) == {tbl['META_ANDROID_DIRENT_DNAME_OFFSET']}, "d_name");
+_Static_assert(sizeof(struct stat) == {tbl['META_ANDROID_STAT_SIZE']}, "stat size");
+_Static_assert(offsetof(struct stat, st_mode) == {tbl['META_ANDROID_STAT_MODE_OFFSET']}, "st_mode");
+_Static_assert(offsetof(struct stat, st_size) == {tbl['META_ANDROID_STAT_SIZE_OFFSET']}, "st_size");
+_Static_assert(sizeof(((struct stat*)0)->st_size) == 8, "st_size width");
+_Static_assert(offsetof(struct stat, st_mtim.tv_sec) == {tbl['META_ANDROID_STAT_MTIME_SEC_OFFSET']}, "st_mtim.tv_sec");
+_Static_assert(sizeof(((struct stat*)0)->st_mtim.tv_sec) == {tbl['META_ANDROID_STAT_MTIME_SEC_SIZE']}, "tv_sec width");
+_Static_assert(O_RDONLY == 0 && DT_UNKNOWN == 0 && DT_DIR == 4 && DT_REG == 8 && DT_LNK == 10, "constants");
+_Static_assert(S_IFMT == 0170000 && S_IFDIR == 0040000 && S_IFREG == 0100000, "S_IF*");
+int meta_posix_abi_ok(void) {{ return 0; }}
+"""
+        proc = subprocess.run(
+            [clang_path, f"--target={target}", "-fsyntax-only", "-x", "c", "-"],
+            input=probe_c,
+            text=True,
+            capture_output=True,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"NDK POSIX ABI verification failed for {target} ({label}):\n{proc.stderr.strip()}"
+            )
+    print(
+        f"[OK] Android Bionic dirent/stat ABI verified against NDK clang: "
+        f"aarch64(stat={a64['META_ANDROID_STAT_SIZE']}B, mtime@{a64['META_ANDROID_STAT_MTIME_SEC_OFFSET']}/{a64['META_ANDROID_STAT_MTIME_SEC_SIZE']}B) & "
+        f"armv7a(stat={arm['META_ANDROID_STAT_SIZE']}B, mtime@{arm['META_ANDROID_STAT_MTIME_SEC_OFFSET']}/{arm['META_ANDROID_STAT_MTIME_SEC_SIZE']}B)"
+    )
+
+
 def audit_android_elf(readobj: str, objdump: str, so_path: str, abi: str, min_align: int, expect_fpc_version: str = ""):
     if not os.path.isfile(so_path):
         raise RuntimeError(f"Missing shared library: {so_path}")
@@ -162,6 +235,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--jni-h", required=True, help="Path to Android NDK <jni.h>")
     parser.add_argument("--jni-pas", required=True, help="Path to native/pascal/src/jni_minimal.pas")
+    parser.add_argument("--clang", help="Path to Android NDK clang for Bionic dirent/stat ABI checks")
+    parser.add_argument("--scanner-pas", help="Path to native/pascal/src/meta_local_scanner.pas")
     parser.add_argument("--readobj", help="Path to llvm-readobj")
     parser.add_argument("--objdump", help="Path to llvm-objdump")
     parser.add_argument("--so", action="append", default=[], help="Audit spec: abi:min_align:path")
@@ -169,6 +244,8 @@ def main():
     args = parser.parse_args()
 
     verify_pascal_jni_header(args.jni_h, args.jni_pas)
+    if args.clang and args.scanner_pas:
+        verify_posix_abi_layouts(args.clang, args.scanner_pas)
     for spec in args.so:
         abi, min_align_s, so_path = spec.split(":", 2)
         if not args.readobj or not args.objdump:
