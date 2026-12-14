@@ -1,0 +1,42 @@
+import json
+import os
+import sys
+
+
+def build_entry(channel_name: str) -> dict:
+    return {
+        "versionName": os.environ["VERSION_NAME"],
+        "buildNumber": int(os.environ["BUILD_NUMBER"]),
+        "versionCode": int(os.environ["VERSION_CODE"]),
+        "displayVersion": os.environ["DISPLAY_VERSION"],
+        "channel": channel_name,
+        "commitSha": os.environ["SHORT_SHA"],
+        "commitTitle": os.environ["COMMIT_TITLE"],
+        "commitTimestamp": os.environ["COMMIT_TIMESTAMP"],
+        "apkUrl": os.environ["APK_URL"],
+        "sha256": os.environ["SHA256"],
+        "sizeBytes": int(os.environ["SIZE_BYTES"]),
+        "publishedAt": os.environ["PUBLISHED_AT"],
+        "changelog": os.environ["CHANGELOG"],
+    }
+
+
+def main() -> int:
+    with open("update.json", "r", encoding="utf-8") as f:
+        manifest = json.load(f)
+
+    channel = os.environ["CHANNEL"].strip()
+    targets = ("stable", "beta") if channel == "both" else (channel,)
+    for target in targets:
+        manifest[target] = build_entry(target)
+
+    with open("update.json", "w", encoding="utf-8") as f:
+        json.dump(manifest, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+
+    print(f"Updated update.json channels={list(targets)} -> {os.environ['DISPLAY_VERSION']} ({os.environ['SHORT_SHA']})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

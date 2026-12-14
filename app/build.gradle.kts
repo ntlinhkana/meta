@@ -1,5 +1,6 @@
 import com.android.build.api.artifact.SingleArtifact
 import com.android.build.api.variant.BuiltArtifactsLoader
+import groovy.json.JsonSlurper
 import org.gradle.internal.extensions.stdlib.capitalized
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.io.FileInputStream
@@ -27,15 +28,22 @@ val hasEnvKeystore =
 val hasReleaseSigning = hasEnvKeystore || hasKeystoreProperties
 
 val updateJsonFile: File = rootProject.file("update.json")
-val updateJsonText: String = if (updateJsonFile.exists()) updateJsonFile.readText() else ""
-val betaBlock: String =
-    Regex("\"beta\"\\s*:\\s*\\{([^}]*)\\}").find(updateJsonText)?.groupValues?.getOrNull(1).orEmpty()
+val manifestRoot: Map<*, *>? = if (updateJsonFile.exists()) {
+    runCatching { JsonSlurper().parse(updateJsonFile) as? Map<*, *> }.getOrNull()
+} else {
+    null
+}
+val betaChannelMap: Map<*, *>? = manifestRoot?.get("beta") as? Map<*, *>
+val stableChannelMap: Map<*, *>? = manifestRoot?.get("stable") as? Map<*, *>
+val betaManifestCode: Int = (betaChannelMap?.get("versionCode") as? Number)?.toInt() ?: 0
+val stableManifestCode: Int = (stableChannelMap?.get("versionCode") as? Number)?.toInt() ?: 0
+val activeChannelMap: Map<*, *>? = if (stableManifestCode > betaManifestCode) stableChannelMap else betaChannelMap
 val manifestVersionName: String =
-    Regex("\"versionName\"\\s*:\\s*\"([^\"]+)\"").find(betaBlock)?.groupValues?.getOrNull(1) ?: "1.0"
+    (activeChannelMap?.get("versionName") as? String)?.trim()?.ifEmpty { null } ?: "1.0"
 val manifestVersionCode: Int =
-    Regex("\"versionCode\"\\s*:\\s*(\\d+)").find(betaBlock)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 100011
+    (activeChannelMap?.get("versionCode") as? Number)?.toInt() ?: 100011
 val manifestBuildNumber: Int =
-    Regex("\"buildNumber\"\\s*:\\s*(\\d+)").find(betaBlock)?.groupValues?.getOrNull(1)?.toIntOrNull()
+    (activeChannelMap?.get("buildNumber") as? Number)?.toInt()
         ?: if (manifestVersionCode >= 100000) manifestVersionCode - 100000 else manifestVersionCode
 
 val resolvedBaseVersionName: String =
@@ -374,13 +382,26 @@ abstract class CreateRenamedApk : DefaultTask() {
     fun taskAction() {
         val builtArtifacts = builtArtifactsLoader.get().load(apkFolder.get())
             ?: throw RuntimeException("Cannot load APKs")
-        val newName = "Meta_${versionName.get()}${suffix.get()}.apk"
-        val newFile = apkFolder.asFile.get().resolve(newName)
+        val suffixStr = suffix.get()
+        val newName = "Meta_${versionName.get()}$suffixStr.apk"
+        val outDir = apkFolder.asFile.get()
+        val stalePattern = Regex("^Meta_[A-Za-z0-9.]+_\\d+${Regex.escape(suffixStr)}\\.apk$")
+        outDir.listFiles()?.forEach { existing ->
+            if (existing.isFile && existing.name != newName && stalePattern.matches(existing.name)) {
+                existing.delete()
+            }
+        }
+        val newFile = outDir.resolve(newName)
         File(builtArtifacts.elements.single().outputFile).copyTo(newFile, overwrite = true)
-        if (!suffix.get().contains("_debug")) {
-            val releaseFolder =
-                apkFolder.get().asFile.parentFile.parentFile.resolve("release").resolve(newName)
-            releaseFolder.parentFile?.mkdirs()
+        if (!suffixStr.contains("_debug")) {
+            val releaseDir = apkFolder.get().asFile.parentFile.parentFile.resolve("release")
+            releaseDir.mkdirs()
+            releaseDir.listFiles()?.forEach { existing ->
+                if (existing.isFile && existing.name != newName && stalePattern.matches(existing.name)) {
+                    existing.delete()
+                }
+            }
+            val releaseFolder = releaseDir.resolve(newName)
             newFile.copyTo(releaseFolder, overwrite = true)
         }
     }

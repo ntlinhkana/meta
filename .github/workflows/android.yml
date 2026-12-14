@@ -69,31 +69,15 @@ jobs:
             -   name: Verify Debug APKs
                 run: |
                     APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)"
-                    POST28_APK="$(ls -1 app/build/outputs/apk/post28/debug/Meta_*_debug.apk | head -n 1)"
-                    PRE28_APK="$(ls -1 app/build/outputs/apk/pre28/debug/Meta_*_pre28_debug.apk | head -n 1)"
+                    POST28_APK="$(ls -1t app/build/outputs/apk/post28/debug/Meta_*_debug.apk | head -n 1)"
+                    PRE28_APK="$(ls -1t app/build/outputs/apk/pre28/debug/Meta_*_pre28_debug.apk | head -n 1)"
                     test -f "$POST28_APK"
                     test -f "$PRE28_APK"
                     if [ -n "$APKSIGNER" ]; then
                         "$APKSIGNER" verify --verbose "$POST28_APK"
                         "$APKSIGNER" verify --verbose "$PRE28_APK"
                     fi
-                    python3 - "$POST28_APK" "$PRE28_APK" <<'PYEOF'
-                    import struct, sys, zipfile
-                    for apk_path in sys.argv[1:]:
-                        assert apk_path.endswith('.apk'), f'Not an APK: {apk_path}'
-                        with open(apk_path, 'rb') as raw, zipfile.ZipFile(raw) as z:
-                            libs = {i.filename: i for i in z.infolist() if 'libmeta_pascal.so' in i.filename}
-                            for req in ('lib/arm64-v8a/libmeta_pascal.so', 'lib/armeabi-v7a/libmeta_pascal.so'):
-                                assert req in libs, f'Missing {req} in {apk_path}'
-                                assert libs[req].compress_type == 0, f'{req} must be stored uncompressed'
-                                raw.seek(libs[req].header_offset)
-                                sig, _, _, _, _, _, _, _, _, flen, elen = struct.unpack('<IHHHHHIIIHH', raw.read(30))
-                                assert sig == 0x04034b50
-                                data_off = libs[req].header_offset + 30 + flen + elen
-                                if 'arm64-v8a' in req:
-                                    assert data_off % 16384 == 0, f'arm64-v8a offset not 16KB aligned: {data_off}'
-                        print('Verified installable debug APK:', apk_path)
-                    PYEOF
+                    python3 .github/scripts/verify_apk_elfs.py "$POST28_APK" "$PRE28_APK"
 
             -   name: Upload Installable Debug APKs
                 uses: actions/upload-artifact@v7

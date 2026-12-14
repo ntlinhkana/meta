@@ -25,6 +25,7 @@ on:
         options:
           - beta
           - stable
+          - both
       version_name:
         description: 'Base version name (leave blank to reuse update.json)'
         required: false
@@ -93,142 +94,7 @@ jobs:
           REPO_NAME: ${{ github.repository }}
         run: |
           git fetch --tags --force
-          python3 - <<'PY'
-          import datetime
-          import json
-          import os
-          import re
-          import subprocess
-
-          with open("update.json", "r", encoding="utf-8") as f:
-              manifest = json.load(f)
-
-          channel = os.environ.get("INPUT_CHANNEL", "beta").strip() or "beta"
-          section = manifest.get(channel) or manifest.get("beta") or {}
-
-          raw_vname = os.environ.get("INPUT_VERSION_NAME", "").strip() or section.get("versionName", "1.0")
-          version_name = re.sub(r"[^A-Za-z0-9._-]", "", raw_vname) or "1.0"
-          explicit_code = os.environ.get("INPUT_VERSION_CODE", "").strip()
-
-          tags_raw = subprocess.check_output(["git", "tag", "-l"], text=True)
-          existing_tags = {line.strip() for line in tags_raw.splitlines() if line.strip()}
-          all_tag_builds = []
-          pat_dash = re.compile(r"^(?:beta-|v)[^-]+-(\d+)$")
-          pat_dotted = re.compile(r"^\d+\.\d+\.(\d+)$")
-          for t in existing_tags:
-              m = pat_dash.match(t) or pat_dotted.match(t)
-              if m:
-                  all_tag_builds.append(int(m.group(1)))
-
-          version_code_base = 100000
-
-          def to_build(sec, default_build):
-              if not sec:
-                  return default_build
-              if "buildNumber" in sec and int(sec["buildNumber"]) > 0:
-                  return int(sec["buildNumber"])
-              vc = int(sec.get("versionCode", default_build))
-              return vc - version_code_base if vc >= version_code_base else vc
-
-          def to_vcode(sec, default_build):
-              if not sec:
-                  return version_code_base + default_build
-              vc = int(sec.get("versionCode", default_build))
-              return vc if vc >= version_code_base else version_code_base + vc
-
-          beta_sec = manifest.get("beta") or {}
-          stable_sec = manifest.get("stable") or {}
-          current_beta_build = to_build(beta_sec, 13)
-          current_stable_build = to_build(stable_sec, 11)
-          highest_existing_build = max([current_beta_build, current_stable_build] + all_tag_builds)
-          highest_existing_vcode = max(
-              to_vcode(beta_sec, 13),
-              to_vcode(stable_sec, 11),
-              version_code_base + highest_existing_build,
-          )
-
-          if explicit_code:
-              raw_num = int(explicit_code)
-              if raw_num >= version_code_base:
-                  version_code = raw_num
-                  build_number = raw_num - version_code_base
-              else:
-                  build_number = raw_num
-                  version_code = version_code_base + raw_num
-          else:
-              build_number = highest_existing_build + 1
-              version_code = max(version_code_base + build_number, highest_existing_vcode + 1)
-
-          short_sha = subprocess.check_output(["git", "rev-parse", "--short=7", "HEAD"], text=True).strip()
-          full_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-          commit_title = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], text=True).strip()
-          commit_timestamp = subprocess.check_output(["git", "log", "-1", "--pretty=%cI"], text=True).strip()
-
-          display_version = f"{version_name}({build_number})"
-          if channel == "beta":
-              tag = "beta-latest"
-              apk_name = f"Meta_beta_{build_number}_{short_sha}.apk"
-          else:
-              tag = f"v{version_name}-{build_number}"
-              apk_name = f"Meta_{version_name}_{build_number}.apk"
-
-          if any(ch in apk_name for ch in ("(", ")", " ")):
-              raise SystemExit(f"Invalid APK filename: {apk_name}")
-          apk_url = f"https://github.com/{os.environ['REPO_NAME']}/releases/download/{tag}/{apk_name}"
-          published_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-          changelog = os.environ.get("INPUT_CHANGELOG", "").strip()
-          if not changelog:
-              event_name = os.environ.get("EVENT_NAME", "")
-              before_sha = os.environ.get("EVENT_BEFORE", "").strip()
-              use_range = (
-                  event_name == "push"
-                  and before_sha
-                  and not re.fullmatch(r"0+", before_sha)
-                  and subprocess.run(["git", "cat-file", "-e", f"{before_sha}^{{commit}}"]).returncode == 0
-              )
-              if use_range:
-                  raw_log = subprocess.check_output(
-                      ["git", "log", f"{before_sha}..HEAD", "--no-merges", "--pretty=format:%h%x1f%B%x1e"],
-                      text=True,
-                  )
-                  entries = []
-                  for rec in raw_log.split("\x1e"):
-                      rec = rec.strip()
-                      if not rec or "\x1f" not in rec:
-                          continue
-                      c_sha, c_msg = rec.split("\x1f", 1)
-                      c_msg = c_msg.strip()
-                      if not c_msg or "[skip ci]" in c_msg:
-                          continue
-                      entries.append(f"[{c_sha}] {c_msg}")
-                  if entries:
-                      changelog = "\n\n".join(entries)
-              if not changelog:
-                  full_msg = subprocess.check_output(["git", "log", "-1", "--pretty=format:%B"], text=True).strip()
-                  changelog = f"[{short_sha}] {full_msg}" if full_msg else f"{commit_title} ({short_sha})"
-
-          out_path = os.environ["GITHUB_OUTPUT"]
-          with open(out_path, "a", encoding="utf-8") as out:
-              out.write(f"channel={channel}\n")
-              out.write(f"version_name={version_name}\n")
-              out.write(f"build_number={build_number}\n")
-              out.write(f"version_code={version_code}\n")
-              out.write(f"display_version={display_version}\n")
-              out.write(f"short_sha={short_sha}\n")
-              out.write(f"full_sha={full_sha}\n")
-              out.write(f"commit_timestamp={commit_timestamp}\n")
-              out.write("commit_title<<EOF_META_COMMIT_TITLE\n")
-              out.write(f"{commit_title}\n")
-              out.write("EOF_META_COMMIT_TITLE\n")
-              out.write(f"tag={tag}\n")
-              out.write(f"apk_name={apk_name}\n")
-              out.write(f"apk_url={apk_url}\n")
-              out.write(f"published_at={published_at}\n")
-              out.write("changelog<<EOF_META_CHANGELOG\n")
-              out.write(f"{changelog}\n")
-              out.write("EOF_META_CHANGELOG\n")
-          PY
+          python3 .github/scripts/compute_ota_version.py
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6.3.0
@@ -312,21 +178,7 @@ jobs:
             exit 1
           fi
           "$APKSIGNER" verify --verbose "$APK_PATH"
-          python3 - "$APK_PATH" <<'PYEOF'
-          import struct, sys, zipfile
-          with open(sys.argv[1], 'rb') as raw, zipfile.ZipFile(raw) as z:
-              libs = {i.filename: i for i in z.infolist() if 'libmeta_pascal.so' in i.filename}
-              for req in ('lib/arm64-v8a/libmeta_pascal.so', 'lib/armeabi-v7a/libmeta_pascal.so'):
-                  assert req in libs, f'Missing {req} in APK'
-                  assert libs[req].compress_type == 0, f'{req} must be stored uncompressed'
-                  raw.seek(libs[req].header_offset)
-                  sig, _, _, _, _, _, _, _, _, flen, elen = struct.unpack('<IHHHHHIIIHH', raw.read(30))
-                  assert sig == 0x04034b50
-                  data_off = libs[req].header_offset + 30 + flen + elen
-                  if 'arm64-v8a' in req:
-                      assert data_off % 16384 == 0, f'arm64-v8a offset not 16KB aligned: {data_off}'
-              print('Verified dual-ABI uncompressed 16KB-aligned libmeta_pascal.so in APK:', sorted(libs.keys()))
-          PYEOF
+          python3 .github/scripts/verify_apk_elfs.py "$APK_PATH"
           SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
           SIZE_BYTES="$(stat -c%s "$APK_PATH")"
           echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
@@ -353,67 +205,44 @@ jobs:
           APK_NAME: ${{ steps.meta_ver.outputs.apk_name }}
           APK_PATH: ${{ steps.apk_info.outputs.apk_path }}
         run: |
+          NOTES_FILE="$RUNNER_TEMP/release_notes.md"
+          printf '%s\n' "$CHANGELOG" > "$NOTES_FILE"
           if [ "$CHANNEL" = "beta" ]; then
             if gh release view "$TAG" >/dev/null 2>&1; then
               gh release upload "$TAG" "$APK_PATH" --clobber
               gh release edit "$TAG" \
                 --title "Meta $DISPLAY_VERSION Beta ($SHORT_SHA)" \
-                --notes "$CHANGELOG" \
+                --notes-file "$NOTES_FILE" \
                 --prerelease \
                 --draft=false \
                 --target main
             else
               gh release create "$TAG" "$APK_PATH" \
                 --title "Meta $DISPLAY_VERSION Beta ($SHORT_SHA)" \
-                --notes "$CHANGELOG" \
+                --notes-file "$NOTES_FILE" \
                 --prerelease \
                 --draft=false \
                 --target main
             fi
-            python3 - <<'PY'
-            import json, os, subprocess, urllib.request
-
-            repo = os.environ["REPO_NAME"]
-            tag = os.environ["TAG"]
-            keep_name = os.environ["APK_NAME"]
-            token = os.environ["GH_TOKEN"]
-            req = urllib.request.Request(
-                f"https://api.github.com/repos/{repo}/releases/tags/{tag}",
-                headers={
-                    "Accept": "application/vnd.github+json",
-                    "Authorization": f"Bearer {token}",
-                    "User-Agent": "meta-ota-prune",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                rel = json.loads(resp.read().decode("utf-8"))
-            assets = [a for a in rel.get("assets", []) if a.get("name", "").endswith(".apk")]
-            assets.sort(key=lambda a: (a.get("name") == keep_name, a.get("updated_at", "")), reverse=True)
-            for stale in assets[3:]:
-                asset_id = stale["id"]
-                del_req = urllib.request.Request(
-                    f"https://api.github.com/repos/{repo}/releases/assets/{asset_id}",
-                    method="DELETE",
-                    headers={
-                        "Accept": "application/vnd.github+json",
-                        "Authorization": f"Bearer {token}",
-                        "User-Agent": "meta-ota-prune",
-                    },
-                )
-                with urllib.request.urlopen(del_req, timeout=20):
-                    print(f"Pruned older rolling beta asset: {stale['name']}")
-            PY
+            python3 .github/scripts/prune_beta_assets.py
           else
             if gh release view "$TAG" >/dev/null 2>&1; then
               gh release upload "$TAG" "$APK_PATH" --clobber
-              gh release edit "$TAG" --title "Meta $DISPLAY_VERSION" --notes "$CHANGELOG" --draft=false
+              gh release edit "$TAG" \
+                --title "Meta $DISPLAY_VERSION" \
+                --notes-file "$NOTES_FILE" \
+                --prerelease=false \
+                --draft=false \
+                --target main
             else
               gh release create "$TAG" "$APK_PATH" \
                 --title "Meta $DISPLAY_VERSION" \
-                --notes "$CHANGELOG" \
-                --draft=false
+                --notes-file "$NOTES_FILE" \
+                --draft=false \
+                --target main
             fi
           fi
+          rm -f "$NOTES_FILE"
 
       - name: Verify published APK URL returns HTTP 200
         env:
@@ -451,34 +280,7 @@ jobs:
           PUBLISHED_AT: ${{ steps.meta_ver.outputs.published_at }}
           CHANGELOG: ${{ steps.meta_ver.outputs.changelog }}
         run: |
-          python3 - <<'PY'
-          import json
-          import os
-
-          with open("update.json", "r", encoding="utf-8") as f:
-              manifest = json.load(f)
-
-          channel = os.environ["CHANNEL"]
-          manifest[channel] = {
-              "versionName": os.environ["VERSION_NAME"],
-              "buildNumber": int(os.environ["BUILD_NUMBER"]),
-              "versionCode": int(os.environ["VERSION_CODE"]),
-              "displayVersion": os.environ["DISPLAY_VERSION"],
-              "channel": channel,
-              "commitSha": os.environ["SHORT_SHA"],
-              "commitTitle": os.environ["COMMIT_TITLE"],
-              "commitTimestamp": os.environ["COMMIT_TIMESTAMP"],
-              "apkUrl": os.environ["APK_URL"],
-              "sha256": os.environ["SHA256"],
-              "sizeBytes": int(os.environ["SIZE_BYTES"]),
-              "publishedAt": os.environ["PUBLISHED_AT"],
-              "changelog": os.environ["CHANGELOG"],
-          }
-
-          with open("update.json", "w", encoding="utf-8") as f:
-              json.dump(manifest, f, indent=2, ensure_ascii=False)
-              f.write("\n")
-          PY
+          python3 .github/scripts/update_ota_manifest.py
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add update.json
@@ -515,112 +317,7 @@ jobs:
           RELEASE_PUBLISHED_AT: ${{ github.event.release.published_at }}
           RELEASE_BODY: ${{ github.event.release.body }}
         run: |
-          python3 - <<'PY'
-          import hashlib
-          import json
-          import os
-          import re
-          import subprocess
-          import urllib.request
-
-          repo = os.environ["REPO_NAME"]
-          tag = os.environ["RELEASE_TAG"]
-          token = os.environ["GH_TOKEN"]
-          req = urllib.request.Request(
-              f"https://api.github.com/repos/{repo}/releases/tags/{tag}",
-              headers={
-                  "Accept": "application/vnd.github+json",
-                  "Authorization": f"Bearer {token}",
-                  "User-Agent": "meta-ota-sync",
-              },
-          )
-          with urllib.request.urlopen(req, timeout=20) as resp:
-              release = json.loads(resp.read().decode("utf-8"))
-
-          if release.get("draft"):
-              print("Release is a draft; skipping update.json sync.")
-              raise SystemExit(0)
-
-          apk_pat = re.compile(r"^Meta_([A-Za-z0-9.]+)_(\d+)\.apk$")
-          chosen = None
-          for asset in release.get("assets", []):
-              name = asset.get("name", "")
-              if "_debug" in name.lower() or "_pre28" in name.lower():
-                  continue
-              m = apk_pat.match(name)
-              if m:
-                  chosen = (asset, m.group(1), int(m.group(2)))
-                  break
-
-          if not chosen:
-              print(f"No release Meta_<ver>_<build>.apk asset found on tag {tag}; skipping.")
-              raise SystemExit(0)
-
-          asset, version_name, build_number = chosen
-          version_code = 100000 + build_number if build_number < 100000 else build_number
-          display_version = f"{version_name}({build_number})"
-          apk_url = asset["browser_download_url"]
-          size_bytes = int(asset["size"])
-          published_at = release.get("published_at") or os.environ.get("RELEASE_PUBLISHED_AT", "")
-
-          head = subprocess.run(
-              ["curl", "-fsIL", "--retry", "5", "--retry-delay", "3", apk_url],
-              capture_output=True,
-              text=True,
-          )
-          if head.returncode != 0:
-              raise SystemExit(f"Release asset URL failed live HTTP 200 check: {apk_url}\n{head.stderr}")
-
-          digest_raw = (asset.get("digest") or "").strip()
-          if digest_raw.startswith("sha256:") and len(digest_raw) == 71:
-              sha256_hex = digest_raw.split(":", 1)[1].lower()
-          else:
-              h = hashlib.sha256()
-              dl_req = urllib.request.Request(apk_url, headers={"User-Agent": "meta-ota-sync"})
-              with urllib.request.urlopen(dl_req, timeout=120) as dl_resp:
-                  while True:
-                      chunk = dl_resp.read(65536)
-                      if not chunk:
-                          break
-                      h.update(chunk)
-              sha256_hex = h.hexdigest()
-
-          with open("update.json", "r", encoding="utf-8") as f:
-              manifest = json.load(f)
-
-          channel = "beta" if (
-              os.environ.get("RELEASE_PRERELEASE", "").lower() == "true"
-              or "beta" in tag.lower()
-          ) else "stable"
-
-          existing_vc = int((manifest.get(channel) or {}).get("versionCode", 0))
-          if version_code < existing_vc:
-              print(f"Skipping older release {display_version} (< existing {existing_vc}) for channel {channel}.")
-              raise SystemExit(0)
-
-          notes = (os.environ.get("RELEASE_BODY") or "").strip()
-          if not notes:
-              notes = (manifest.get(channel) or {}).get("changelog") or f"Meta {display_version} ({channel})."
-
-          manifest[channel] = {
-              "versionName": version_name,
-              "buildNumber": build_number,
-              "versionCode": version_code,
-              "displayVersion": display_version,
-              "channel": channel,
-              "apkUrl": apk_url,
-              "sha256": sha256_hex,
-              "sizeBytes": size_bytes,
-              "publishedAt": published_at,
-              "changelog": notes,
-          }
-
-          with open("update.json", "w", encoding="utf-8") as f:
-              json.dump(manifest, f, indent=2, ensure_ascii=False)
-              f.write("\n")
-
-          print(f"[OK] Synced update.json[{channel}] -> {display_version} ({apk_url}, sha256={sha256_hex[:12]}...)")
-          PY
+          python3 .github/scripts/sync_manual_release.py
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add update.json
