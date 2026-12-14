@@ -95,6 +95,12 @@ class StorageTree(
         return resolveDownloadDirsForRoots(roots)
     }
 
+    fun resolveExistingReadableDownloadDirs(): List<File> {
+        return resolveDownloadDirs().filter { dir ->
+            runCatching { dir.isDirectory && dir.canRead() }.getOrDefault(false)
+        }
+    }
+
     fun isExternalStorageManager(): Boolean {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
     }
@@ -247,15 +253,41 @@ class StorageTree(
             return File(mainFolderForRoot(root), "Download")
         }
 
-        fun resolveDownloadDirsForRoots(roots: List<File>): List<File> {
+        fun resolveDownloadDirsForRoots(
+            roots: List<File>,
+            extraCandidateDirs: List<File> = emptyList()
+        ): List<File> {
             val seen = LinkedHashSet<String>()
-            val out = ArrayList<File>(roots.size)
-            for (root in roots) {
-                val candidate = downloadDirForRoot(root)
-                val key = candidate.absolutePath.trimEnd('/', '\\')
-                if (seen.add(key)) {
-                    out.add(candidate)
+            val out = ArrayList<File>(roots.size * 2)
+            fun addUnique(dir: File, requireReadableDir: Boolean) {
+                if (requireReadableDir) {
+                    val ok = runCatching { dir.isDirectory && dir.canRead() }.getOrDefault(false)
+                    if (!ok) return
                 }
+                val normalized = runCatching { dir.canonicalPath }
+                    .getOrElse { dir.absolutePath }
+                    .trimEnd('/', '\\')
+                if (normalized.isNotEmpty() && seen.add(normalized)) {
+                    out.add(dir)
+                }
+            }
+            for (root in roots) {
+                addUnique(downloadDirForRoot(root), requireReadableDir = false)
+                if (root.name.equals("Download", ignoreCase = true)) {
+                    addUnique(root, requireReadableDir = true)
+                }
+                val flatDownload = File(root, "Download")
+                addUnique(flatDownload, requireReadableDir = true)
+                if (root.name.equals("files", ignoreCase = true)) {
+                    val pkgDir = root.parentFile
+                    if (pkgDir != null) {
+                        addUnique(File(File(pkgDir, MAIN_FOLDER_NAME), "Download"), requireReadableDir = true)
+                        addUnique(File(pkgDir, "Download"), requireReadableDir = true)
+                    }
+                }
+            }
+            for (extra in extraCandidateDirs) {
+                addUnique(extra, requireReadableDir = true)
             }
             return out
         }

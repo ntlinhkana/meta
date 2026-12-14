@@ -102,10 +102,27 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
     ): List<LocalGalleryItem> = withContext(Dispatchers.IO) {
         val seenPaths = LinkedHashSet<String>()
         val results = ArrayList<LocalGalleryItem>()
+        val idToResultIndex = HashMap<Int, Int>()
         for (dir in downloadDirs) {
-            if (!dir.isDirectory) continue
+            val readable = runCatching { dir.isDirectory && dir.canRead() }.getOrDefault(false)
+            if (!readable) continue
             for (item in scanFolder(dir, preferredTitle)) {
-                if (seenPaths.add(item.folderPath)) {
+                val canonicalPath = runCatching { File(item.folderPath).canonicalPath }.getOrElse { item.folderPath }
+                if (!seenPaths.add(canonicalPath)) continue
+                if (item.id > 0) {
+                    val existingIdx = idToResultIndex[item.id]
+                    if (existingIdx != null) {
+                        val existing = results[existingIdx]
+                        if (item.pageFiles.size > existing.pageFiles.size ||
+                            (item.pageFiles.size == existing.pageFiles.size && item.hasNomediaMetadata && !existing.hasNomediaMetadata)
+                        ) {
+                            results[existingIdx] = item
+                        }
+                    } else {
+                        idToResultIndex[item.id] = results.size
+                        results.add(item)
+                    }
+                } else {
                     results.add(item)
                 }
             }

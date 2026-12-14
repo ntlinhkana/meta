@@ -143,6 +143,7 @@ fun SettingsTab(
     val container = viewModel.container
     val settings by container.settingsStore.state.collectAsState()
     val account by container.loginManager.accountState.collectAsState()
+    val offlineGalleryIds by container.localLibraryIndex.downloadedIds.collectAsState()
     val currentDisplayVersion = remember {
         OtaUpdatePolicy.formatDisplayVersion(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
     }
@@ -165,6 +166,7 @@ fun SettingsTab(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         allFilesGranted = container.storageTree.isExternalStorageManager()
+        container.localLibraryIndex.onSavePathChanged()
         viewModel.loadDownloaded(forceRescan = true)
     }
 
@@ -806,6 +808,39 @@ fun SettingsTab(
                             )
                         }
                         SettingsDivider()
+                        SettingsSubheading("Offline Library Diagnostics")
+                        val scannedDownloadDirs = remember(settings.savePath, allFilesGranted) {
+                            container.storageTree.resolveDownloadDirs().map { it.absolutePath }
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = fluent.sunken,
+                            border = BorderStroke(1.dp, fluent.border)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Package: ${BuildConfig.APPLICATION_ID} · ${offlineGalleryIds.size} offline galleries indexed",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.textPrimary
+                                )
+                                Text(
+                                    text = "Write folder: ${container.storageTree.downloadFolder.absolutePath}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = fluent.textSecondary
+                                )
+                                Text(
+                                    text = "Scanned download folders:\n${scannedDownloadDirs.joinToString("\n")}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = fluent.textTertiary
+                                )
+                            }
+                        }
+                        SettingsDivider()
                         SettingsActionRow(
                             iconRes = R.drawable.ic_archive,
                             title = "Backup & Restore (ZIP)",
@@ -963,6 +998,9 @@ fun SettingsTab(
                                     appendLine("Theme: ${settings.themeMode.name}, ReadingMode: ${settings.readingMode.name}, RTL: ${settings.useRtl}")
                                     appendLine("DefaultSort: ${settings.defaultSortType.prefValue}, FeedLang: ${settings.feedLanguage.name}")
                                     appendLine("StorageRoot: ${settings.savePath}")
+                                    appendLine("WriteDownloadDir: ${container.storageTree.downloadFolder.absolutePath}")
+                                    appendLine("OfflineGalleriesIndexed: ${offlineGalleryIds.size}")
+                                    appendLine("ScannedDownloadDirs: ${container.storageTree.resolveDownloadDirs().joinToString(" | ") { it.absolutePath }}")
                                     appendLine("CacheSize: ${FormattingUtils.formatByteSize(cacheSizeBytes)}")
                                     appendLine("Auth: signedIn=${account.isSignedIn}, apiKeyValid=${account.hasValidApiKey}")
                                     appendLine("NativeEngine: $nativeDiagnosticSummary")
