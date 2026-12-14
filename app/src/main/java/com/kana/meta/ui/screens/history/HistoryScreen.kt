@@ -50,9 +50,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.ui.components.ConfirmActionSheet
+import com.kana.meta.ui.components.DirectGalleryCodeBanner
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
@@ -77,7 +79,8 @@ private enum class HistoryViewMode {
 fun HistoryScreen(
     container: MetaContainer,
     onBack: () -> Unit,
-    onOpenGallery: (GallerySummary) -> Unit
+    onOpenGallery: (GallerySummary) -> Unit,
+    onOpenGalleryById: (Int) -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
@@ -283,6 +286,14 @@ fun HistoryScreen(
                 searchQuery = ""
             },
             focusRequestNonce = searchFocusNonce
+        )
+
+        val directCodeId = remember(searchOpen, searchQuery) {
+            if (searchOpen) GalleryCodeJumpPolicy.parseDirectGalleryCode(searchQuery) else null
+        }
+        DirectGalleryCodeBanner(
+            galleryId = directCodeId,
+            onOpenGalleryById = onOpenGalleryById
         )
 
         AnimatedContent(

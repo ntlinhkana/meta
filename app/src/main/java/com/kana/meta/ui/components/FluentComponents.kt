@@ -68,6 +68,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -625,6 +626,70 @@ fun FluentInlineSearchBar(
                 .focusRequester(focusRequester)
                 .registerFocusedTextFieldBounds()
         )
+    }
+}
+
+@Composable
+fun DirectGalleryCodeBanner(
+    galleryId: Int?,
+    onOpenGalleryById: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var lastValidId by remember { mutableIntStateOf(0) }
+    if (galleryId != null && galleryId > 0) {
+        lastValidId = galleryId
+    }
+    AnimatedVisibility(
+        visible = galleryId != null && galleryId > 0,
+        enter = fadeIn(tween(140)) + expandVertically(tween(170)),
+        exit = fadeOut(tween(110)) + shrinkVertically(tween(140)),
+        modifier = modifier
+    ) {
+        val targetId = if (galleryId != null && galleryId > 0) galleryId else lastValidId
+        if (targetId <= 0) return@AnimatedVisibility
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    onOpenGalleryById(targetId)
+                },
+            shape = RoundedCornerShape(12.dp),
+            color = fluent.accentContainer,
+            border = BorderStroke(1.dp, fluent.accent)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_hashtag),
+                    contentDescription = null,
+                    tint = fluent.accent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Open #$targetId directly",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    painter = painterResource(R.drawable.ic_arrow_forward),
+                    contentDescription = null,
+                    tint = fluent.accent,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
     }
 }
 

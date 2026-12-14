@@ -219,6 +219,7 @@ fun MainShellScreen(
                                 searchFocusNonce = favSearchFocusNonce,
                                 onCloseSearch = { favSearchOpen = false },
                                 onOpenGallery = onOpenGallery,
+                                onOpenGalleryById = onOpenGalleryById,
                                 onOpenRandomFavorite = onOpenRandomFavorite
                             )
                             MainShellTab.DOWNLOADED -> DownloadedTab(

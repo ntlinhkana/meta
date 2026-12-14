@@ -493,6 +493,9 @@ fun MetaNavHost(
                     onOpenGallery = { g ->
                         container.rememberGalleryPreview(g)
                         navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
+                    },
+                    onOpenGalleryById = { id ->
+                        navigateToDetailWithSharedCover(id, enableShared = false)
                     }
                 )
             }

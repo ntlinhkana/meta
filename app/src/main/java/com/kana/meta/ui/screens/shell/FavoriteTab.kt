@@ -44,8 +44,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.ui.components.BookPageTurnStage
+import com.kana.meta.ui.components.DirectGalleryCodeBanner
 import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.FavoriteSyncSheet
 import com.kana.meta.ui.components.FluentCard
@@ -70,6 +72,7 @@ fun FavoriteTab(
     searchOpen: Boolean,
     onCloseSearch: () -> Unit,
     onOpenGallery: (GallerySummary) -> Unit,
+    onOpenGalleryById: (Int) -> Unit,
     onOpenRandomFavorite: (Int) -> Unit,
     searchFocusNonce: Int = 0
 ) {
@@ -225,6 +228,14 @@ fun FavoriteTab(
             placeholder = "Search favorites...",
             onClose = onCloseSearch,
             focusRequestNonce = searchFocusNonce
+        )
+
+        val directCodeId = remember(searchOpen, filterText) {
+            if (searchOpen) GalleryCodeJumpPolicy.parseDirectGalleryCode(filterText) else null
+        }
+        DirectGalleryCodeBanner(
+            galleryId = directCodeId,
+            onOpenGalleryById = onOpenGalleryById
         )
 
         AnimatedVisibility(
