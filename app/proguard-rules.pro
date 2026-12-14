@@ -23,12 +23,11 @@
 -keep class com.kana.meta.data.sync.MetaScrapeTagsWorker { *; }
 -keep class com.kana.meta.components.launcher.** { *; }
 
-# Coil 3 / Lottie / OkHttp / Jsoup
+# Coil 3 / Lottie / OkHttp
 -keep class com.airbnb.lottie.** { *; }
 -keep class coil3.** { *; }
 -dontwarn okhttp3.**
 -dontwarn okio.**
--dontwarn org.jsoup.**
 -dontwarn javax.annotation.**
 
 # Free Pascal JNI bridge

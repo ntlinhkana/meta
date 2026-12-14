@@ -348,9 +348,8 @@ dependencies {
     implementation("androidx.core:core-splashscreen:1.2.0")
     implementation("androidx.biometric:biometric:1.1.0")
 
-    implementation("com.squareup.okhttp3:okhttp-urlconnection:5.4.0")
+    implementation("com.squareup.okhttp3:okhttp:5.4.0")
     implementation("com.github.franmontiel:PersistentCookieJar:v1.0.1")
-    implementation("org.jsoup:jsoup:1.24.1")
 }
 
 
