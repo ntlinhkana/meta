@@ -1,0 +1,59 @@
+# Changelog
+
+This file is a permanent, **append-only** engineering and behavioral history of **Meta** (`com.kana.meta`) starting from commit `8fa2927`. Historical entries are never trimmed, collapsed, or rewritten; every new commit appends a dated behavioral section at the bottom describing what problem was solved, which part of the app or delivery pipeline was affected, and how behavior changed from before to after.
+
+---
+
+## 2026-12-13 — `8fa2927` — Trigger CI Pipeline Verification
+
+- **What was built or fixed:** Re-triggered the continuous integration pipeline on `main` without altering application runtime behavior.
+- **Affected part of the app or pipeline:** Automated build and pure-JVM unit test verification pipeline on GitHub Actions.
+- **How it works (before vs. after):** No functional change to the Android application or test assertions; a trailing newline in the API error parser test suite kicked off a clean CI run after the native Free Pascal JNI stability fixes landed.
+
+---
+
+## 2026-12-13 — `8f7692d` — Cross-Layer Performance & 120Hz Optimization Pass, Onboarding Theme Picker, and `1.0(13)` Beta Bump
+
+- **What was built or fixed:** Eliminated frame drops, cold-start stalls, redundant parsing/database queries, and excessive memory churn across the native Free Pascal core, SQLite storage, multi-tier caching, networking/downloads, and Jetpack Compose UI—while adding a live Light / Dark / AMOLED theme selection step directly into the first-launch Onboarding wizard.
+- **Affected parts of the app and pipeline:** Native SHA-256 and 86,411-tag fuzzy search engine, page-list decoding and URL normalization, SQLite database startup and badge hydration, offline folder scanning, ZIP backup/restore, multi-tier API caching, chapter preloading, Cloudflare challenge handling, downloads/exports, proof-of-work solving, 120Hz reader/shell/detail/tag UI rendering, and the Onboarding setup wizard.
+- **How it works (before vs. after):**
+  - *Native Free Pascal core:* Previously expanded full 64-word SHA-256 schedules with per-block zeroing and scanned all 86,411 tags linearly using insertion sorting and per-call heap allocations. Now runs with `-O3`, a sliding 16-word SHA-256 schedule (1.60× faster on 64 MB), a 32-bit ASCII character-bitmask prefilter, category-bucketed scans, a binary min-heap top-K selector, and reusable buffers—cutting 86,411-tag fuzzy search latency by 3.22× down to ~0.80 ms/query while keeping dual-ABI (`arm64-v8a` 16 KB aligned + `armeabi-v7a`) safety intact.
+  - *Core codecs, database, and startup:* Previously decoded full page lists just to compute gallery counts, executed regexes on every image URL, ran synchronous orphan gallery cleanup during database open, issued five separate database queries when opening a gallery detail screen, and queried reading statuses one card at a time. Now decodes only gallery headers for feed summaries (55× faster), normalizes URLs without regex allocation, defers orphan cleanup cleanly under the serialized write lock, fetches all gallery detail badges in a single I/O hop, fuses gallery upsert + reading history into one transaction, batches status lookups for entire feeds, and uses an index-seeking query (`status IN (1, 2)`) for the Applied tags tab.
+  - *Storage, backup, caching, and preloading:* Previously built entire backup archives as giant strings in RAM, called `listFiles()` and `setLastModified()` on every API cache access, and delayed Tier-1 reader page preloading behind upfront disk checks. Now streams ZIP backup export/import directly with constant memory, caches directory indices and mtime-validated offline folder parses with explicit invalidation on write/delete, uses a sequence-fenced asynchronous disk writer for the API cache so UI threads never block while keeping read-your-writes and invalidation consistency, starts Tier-1 reader pages immediately on fixed worker pools, and prunes temporary shared page files.
+  - *Networking, downloads, sync, and Proof-of-Work:* Previously constructed OkHttp and Coil clients eagerly at startup, allowed concurrent Cloudflare requests to open duplicate challenge prompts, ran unbounded per-page file checks during downloads, and solved fallback Proof-of-Work on a single thread. Now initializes HTTP/image clients lazily with shared connection pooling, coalesces concurrent Cloudflare challenges into a single-flight session with a 5-second post-solve grace window, throttles download progress notifications with immediate cancellation of in-flight calls, streams 5,000-tag chunks during remote tag updates, and parallelizes the Kotlin fallback PoW solver across bounded background workers so the UI stays responsive.
+  - *120Hz Compose rendering:* Previously launched coroutines on every pinch-zoom frame, allocated `Pair` objects inside scroll listeners, rebuilt Canvas paths and strokes on every animation frame, and let preload/download/OTA progress updates recompose entire screens and adjacent pager tabs. Now uses direct float state for pinch zoom, primitive packed scroll signals, `drawWithCache` and draw-phase state reads across custom loaders/scrubber/bottom bar/shimmer, active-ID shared-element gating, isolated sub-composables for download/preload/OTA indicators, and independent per-tab state flows in Manage Tags.
+  - *Onboarding wizard:* Expanded the first-launch wizard from 7 to 8 steps by inserting an Appearance & Theme step immediately after Gallery Detail Preview Density (step 5 of 8) with flat Fluent mini-palette cards for Light, Dark, and True OLED Black that preview live in a single frame without recreating the activity, and upgraded Onboarding's tag search step to use the fuzzy tag index.
+
+---
+
+## 2026-12-13 — `657cf6d` — Repair OTA `HTTP 404` Manifest URLs, Enforce CI HTTP 200 Gate, and Isolate OTA HTTP Client
+
+- **What was built or fixed:** Resolved the on-device `Download failed (HTTP 404)` error when tapping **Download & Install** for `1.0(11) -> 1.0(12)` and `1.0(12) -> 1.0(13)`, eliminated the silent CI gap that allowed unreachable OTA URLs to sit in `update.json`, and decoupled OTA downloading from the nhentai networking client.
+- **Affected parts of the app and pipeline:** In-app OTA update checker and downloader, OTA security/validation policy, root `update.json` manifest, and the GitHub Actions OTA release workflow.
+- **How it works (before vs. after):**
+  - *Before:* Actual signed APKs were manually published under GitHub Release tags `1.0.13`, `1.0.12`, and `1.0`, while `update.json` pointed to nonexistent `beta-1.0-13`, `beta-1.0-12`, and `v1.0-10` URLs with empty SHA-256 checksums. Because repository signing secrets were not configured on GitHub, the OTA workflow skipped steps 3–15 and reported green without verifying `update.json`. On the client side, the updater also inherited the nhentai auth-refresh OkHttp client and did not reject HTML error bodies or non-ZIP payloads.
+  - *After:* Both `beta` (`1.0(13)` -> `1.0.13/Meta_1.0_13.apk`) and `stable` (`1.0(11)` -> `1.0/Meta_1.0_11.apk`) in `update.json` now point exclusively to live `HTTP 200` GitHub Release assets with verified SHA-256 digests and exact byte sizes. The OTA workflow enforces an anonymous `curl -fsIL` HTTP 200 + non-HTML + `Content-Length` reachability gate strictly before modifying `update.json`, validates existing `update.json` URLs even when CI signing secrets are absent, publishes non-draft releases, recognizes dotted tags alongside `beta-`/`v-` tags, and automatically syncs `update.json` whenever a manual release is published or edited on GitHub. On Android, the updater now uses its own dedicated cookie-free OkHttp client (`CookieJar.NO_COOKIES`, redirects enabled, explicit `User-Agent` and `Accept: application/octet-stream`), validates trusted HTTPS URLs and ASCII filenames, rejects non-APK content types, and verifies ZIP `PK\x03\x04` magic bytes before installing.
+
+---
+
+## 2026-12-13 — `9004e14` — Refresh Bundled Tag Dataset to Version 45
+
+- **What was built or fixed:** Brought the repository's bundled nhentai tag dataset (`data/tags.json`, `data/tagsPretty.json`, and `data/tagsVersion`) up to date with upstream version 45.
+- **Affected parts of the app and pipeline:** Offline tag corpus metadata hosted in the repository and consumed by tag database sync/reference scripts.
+- **How it works (before vs. after):** Upgraded the repository tag index from version 34 (`85,051` tags) to version 45 (`86,411` tags, adding `1,360` newer tags with refreshed counts) while keeping compact and pretty-printed JSON representations strictly equivalent.
+
+---
+
+## 2026-12-13 — `88f15eb` — Fix Redirect Header Line-Ending Normalization in OTA Reachability Gate
+
+- **What was built or fixed:** Fixed a false-positive failure in the GitHub Actions live `update.json` HTTP 200 reachability check on Ubuntu runners.
+- **Affected part of the app or pipeline:** GitHub Actions `Meta OTA Release` workflow (`Verify existing update.json URLs return HTTP 200` step).
+- **How it works (before vs. after):** GitHub Release downloads redirect (`302 Found`, whose redirect response carries `content-type: text/html; charset=utf-8`) to `release-assets.githubusercontent.com` (`200 OK`, `application/vnd.android.package-archive`). Because Python's `subprocess.run(..., text=True)` converts `\r\n` to `\n`, splitting on `\r\n\r\n` failed to separate the redirect block from the final response block and falsely triggered the HTML rejection guard. Normalizing line endings and splitting on `\n\n` inspects strictly the final `200 OK` header block, turning the live CI reachability gate green.
+
+---
+
+## 2026-12-14 — Establish Append-Only Behavioral `CHANGELOG.md` Policy
+
+- **What was built or fixed:** Created the tracked, append-only root `CHANGELOG.md` backfilling every commit from `8fa2927` onward and formalized detailed behavioral release notes as a permanent repository discipline.
+- **Affected part of the app or pipeline:** Project documentation, commit history transparency, and release communication workflow.
+- **How it works (before vs. after):** Previously, changes lived only in terse git log summaries or untracked local scratch notes, making it difficult to review user-facing behavioral changes over time. From this commit forward, every commit appends a complete behavioral entry to `CHANGELOG.md` (covering what changed, which user flow or subsystem is affected, and how behavior works before vs. after) and mirrors that narrative in the git commit body without ever trimming prior history.
