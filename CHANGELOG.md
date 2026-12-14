@@ -57,3 +57,13 @@ This file is a permanent, **append-only** engineering and behavioral history of 
 - **What was built or fixed:** Created the tracked, append-only root `CHANGELOG.md` backfilling every commit from `8fa2927` onward and formalized detailed behavioral release notes as a permanent repository discipline.
 - **Affected part of the app or pipeline:** Project documentation, commit history transparency, and release communication workflow.
 - **How it works (before vs. after):** Previously, changes lived only in terse git log summaries or untracked local scratch notes, making it difficult to review user-facing behavioral changes over time. From this commit forward, every commit appends a complete behavioral entry to `CHANGELOG.md` (covering what changed, which user flow or subsystem is affected, and how behavior works before vs. after) and mirrors that narrative in the git commit body without ever trimming prior history.
+
+---
+
+## 2026-12-14 — Long-Press Tag, Artist & Creator Copy Across All Relevant Surfaces
+
+- **What was built or fixed:** Added consistent long-press-to-copy support for tags, artists, groups, creators, and feed titles across the entire application so users can grab exact raw names into their clipboard without manually typing or triggering unintended navigation or filter toggles.
+- **Affected parts of the app:** Gallery Detail (all 7 tag categories plus standalone title and creator lines), Manga Reader (the 2-line top title and creator header), Manage Tags (2-column tag grid across every category tab), Search (active included/excluded tag filter chips and fuzzy autocomplete suggestions), Tag/Search Feed headers, and User Profile favorite tag chips.
+- **How it works (before vs. after):**
+  - *Before:* Only the Gallery Detail title supported long-press copying (showing a generic `"Title copied"` message without haptic feedback), while tapping tags or creators elsewhere offered no copy interaction at all.
+  - *After:* A shared clipboard normalization and feedback path trims whitespace, strips trailing numeric count decorations while keeping legitimate parenthetical tag names intact, refuses to copy blank values or the `"Jane Doe"` fallback creator label, triggers a subtle `LongPress` haptic pulse, writes the exact raw name (`tag.name` or artist/group/title) to the system clipboard, and shows a single-slot non-blocking `Copied "..."` confirmation pill. Replacing plain click modifiers with shape-clipped `combinedClickable` isolates long-press completely from short-tap navigation, filter removal, and Manage Tags status cycling while remaining compatible with vertical scrolling and wrapping rows.

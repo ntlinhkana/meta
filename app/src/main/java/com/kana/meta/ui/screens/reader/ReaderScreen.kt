@@ -22,8 +22,10 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -70,6 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -89,6 +92,7 @@ import com.kana.meta.core.policy.ResumeSessionState
 import com.kana.meta.core.policy.ResumeUpdateDecision
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.storage.SaveImageResult
+import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -101,6 +105,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ReaderScreen(
     container: MetaContainer,
@@ -113,6 +118,7 @@ fun ReaderScreen(
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val view = LocalView.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -503,6 +509,7 @@ fun ReaderScreen(
                     val creatorLabel = remember(detail?.tags) {
                         detail?.let { GalleryTagClassifier.resolveCreator(it.tags) }.orEmpty()
                     }
+                    val headerTitle = detail?.displayTitle(settings.titleType) ?: "Gallery #$galleryId"
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -510,7 +517,7 @@ fun ReaderScreen(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = detail?.displayTitle(settings.titleType) ?: "Gallery #$galleryId",
+                            text = headerTitle,
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontSize = 15.sp,
                                 lineHeight = 20.sp,
@@ -518,7 +525,20 @@ fun ReaderScreen(
                             ),
                             color = fluent.textPrimary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.combinedClickable(
+                                onClick = {},
+                                onLongClick = {
+                                    ClipboardFeedbackHelper.copyWithFeedback(
+                                        context = context,
+                                        haptic = haptic,
+                                        statusFeedback = container.statusFeedback,
+                                        label = "Gallery Title",
+                                        rawValue = headerTitle,
+                                        stripCountSuffix = false
+                                    )
+                                }
+                            )
                         )
                         if (creatorLabel.isNotBlank()) {
                             Text(
@@ -530,7 +550,22 @@ fun ReaderScreen(
                                 color = fluent.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(bottom = 1.dp)
+                                modifier = Modifier
+                                    .combinedClickable(
+                                        onClick = {},
+                                        onLongClick = {
+                                            ClipboardFeedbackHelper.copyWithFeedback(
+                                                context = context,
+                                                haptic = haptic,
+                                                statusFeedback = container.statusFeedback,
+                                                label = "Creator",
+                                                rawValue = creatorLabel,
+                                                stripCountSuffix = false,
+                                                rejectPlaceholderCreator = true
+                                            )
+                                        }
+                                    )
+                                    .padding(bottom = 1.dp)
                             )
                         }
                     }

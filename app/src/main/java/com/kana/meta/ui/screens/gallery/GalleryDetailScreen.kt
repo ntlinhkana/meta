@@ -74,6 +74,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,6 +101,7 @@ import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.ui.components.AnimatedFavoriteHeartButton
+import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentDetailSkeleton
@@ -160,6 +162,7 @@ fun GalleryDetailScreen(
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val viewModel: GalleryDetailViewModel = viewModel(
         factory = GalleryDetailViewModel.Factory(container, initialGalleryId, initialLocalPath, randomMode)
@@ -351,9 +354,25 @@ fun GalleryDetailScreen(
                                         openReaderSafely(shownDetail.id, resumePage, shownDetail.localFolderPath, false)
                                     },
                                     onCopyTitle = {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        cm.setPrimaryClip(ClipData.newPlainText("Gallery Title", displayTitle))
-                                        container.statusFeedback.show("Title copied")
+                                        ClipboardFeedbackHelper.copyWithFeedback(
+                                            context = context,
+                                            haptic = haptic,
+                                            statusFeedback = container.statusFeedback,
+                                            label = "Gallery Title",
+                                            rawValue = displayTitle,
+                                            stripCountSuffix = false
+                                        )
+                                    },
+                                    onCopyCreator = {
+                                        ClipboardFeedbackHelper.copyWithFeedback(
+                                            context = context,
+                                            haptic = haptic,
+                                            statusFeedback = container.statusFeedback,
+                                            label = "Creator",
+                                            rawValue = creator,
+                                            stripCountSuffix = false,
+                                            rejectPlaceholderCreator = true
+                                        )
                                     },
                                     onCopyId = {
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -426,6 +445,16 @@ fun GalleryDetailScreen(
                                         onTagClick = { tag ->
                                             val q = tag.toQueryTag()
                                             onOpenTagSearch(q, tag.name)
+                                        },
+                                        onTagLongClick = { tag ->
+                                            ClipboardFeedbackHelper.copyWithFeedback(
+                                                context = context,
+                                                haptic = haptic,
+                                                statusFeedback = container.statusFeedback,
+                                                label = "Tag",
+                                                rawValue = tag.name,
+                                                stripCountSuffix = false
+                                            )
                                         }
                                     )
                                 }
@@ -854,6 +883,7 @@ private fun HeroDetailCard(
     enableSharedCover: Boolean,
     onCoverClick: () -> Unit,
     onCopyTitle: () -> Unit,
+    onCopyCreator: () -> Unit,
     onCopyId: () -> Unit,
     onOpenStatusSheet: () -> Unit,
     onGoOnline: (() -> Unit)?
@@ -908,7 +938,11 @@ private fun HeroDetailCard(
                     style = MaterialTheme.typography.bodyMedium,
                     color = fluent.accent,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.combinedClickable(
+                        onClick = {},
+                        onLongClick = onCopyCreator
+                    )
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1263,11 +1297,12 @@ private fun ActionTile(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun GalleryTagsSection(
     detail: GalleryDetail,
-    onTagClick: (Tag) -> Unit
+    onTagClick: (Tag) -> Unit,
+    onTagLongClick: (Tag) -> Unit
 ) {
     val fluent = LocalFluentColors.current
     FluentCard {
@@ -1302,7 +1337,10 @@ private fun GalleryTagsSection(
                                 Surface(
                                     modifier = Modifier
                                         .clip(TagChipShape)
-                                        .clickable { onTagClick(tag) },
+                                        .combinedClickable(
+                                            onClick = { onTagClick(tag) },
+                                            onLongClick = { onTagLongClick(tag) }
+                                        ),
                                     shape = TagChipShape,
                                     color = bg,
                                     border = BorderStroke(1.dp, border)

@@ -1,8 +1,10 @@
 package com.kana.meta.ui.screens.profile
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,13 +50,14 @@ import com.kana.meta.core.model.UserProfileData
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
+import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun UserProfileScreen(
     container: MetaContainer,
@@ -66,6 +70,7 @@ fun UserProfileScreen(
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
     var profile by remember(userId, slug) { mutableStateOf<UserProfileData?>(null) }
@@ -222,7 +227,19 @@ fun UserProfileScreen(
                                         Surface(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .clickable { onOpenTagSearch(tag.toQueryTag(), tag.name) },
+                                                .combinedClickable(
+                                                    onClick = { onOpenTagSearch(tag.toQueryTag(), tag.name) },
+                                                    onLongClick = {
+                                                        ClipboardFeedbackHelper.copyWithFeedback(
+                                                            context = context,
+                                                            haptic = haptic,
+                                                            statusFeedback = container.statusFeedback,
+                                                            label = "Tag",
+                                                            rawValue = tag.name,
+                                                            stripCountSuffix = false
+                                                        )
+                                                    }
+                                                ),
                                             shape = RoundedCornerShape(8.dp),
                                             color = fluent.surfaceElevated,
                                             border = BorderStroke(1.dp, fluent.border)

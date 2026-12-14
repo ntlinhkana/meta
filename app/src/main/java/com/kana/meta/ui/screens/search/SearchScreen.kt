@@ -6,8 +6,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,7 +56,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextRange
@@ -72,6 +76,7 @@ import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentIconButton
@@ -90,7 +95,7 @@ private val AdvancedCategories = listOf(
     TagType.CATEGORY to "Categories"
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun SearchScreen(
     container: MetaContainer,
@@ -102,6 +107,8 @@ fun SearchScreen(
     onOpenGalleryById: (Int) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
     val recentSearches by container.searchHistoryStore.recentSearches.collectAsState()
     val uniqueRecentSearches = remember(recentSearches) {
@@ -390,7 +397,19 @@ fun SearchScreen(
                                 Surface(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(10.dp))
-                                        .clickable { selectedTags.remove(tag.id) },
+                                        .combinedClickable(
+                                            onClick = { selectedTags.remove(tag.id) },
+                                            onLongClick = {
+                                                ClipboardFeedbackHelper.copyWithFeedback(
+                                                    context = context,
+                                                    haptic = haptic,
+                                                    statusFeedback = container.statusFeedback,
+                                                    label = "Tag",
+                                                    rawValue = tag.name,
+                                                    stripCountSuffix = false
+                                                )
+                                            }
+                                        ),
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (isAvoid) fluent.danger.copy(alpha = 0.16f) else fluent.accentContainer,
                                     border = BorderStroke(1.dp, if (isAvoid) fluent.danger else fluent.accent)
@@ -464,14 +483,26 @@ fun SearchScreen(
                                     Surface(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                val next = status.nextCycle()
-                                                if (next == TagStatus.DEFAULT) {
-                                                    selectedTags.remove(tag.id)
-                                                } else {
-                                                    selectedTags[tag.id] = tag to next
+                                            .combinedClickable(
+                                                onClick = {
+                                                    val next = status.nextCycle()
+                                                    if (next == TagStatus.DEFAULT) {
+                                                        selectedTags.remove(tag.id)
+                                                    } else {
+                                                        selectedTags[tag.id] = tag to next
+                                                    }
+                                                },
+                                                onLongClick = {
+                                                    ClipboardFeedbackHelper.copyWithFeedback(
+                                                        context = context,
+                                                        haptic = haptic,
+                                                        statusFeedback = container.statusFeedback,
+                                                        label = "Tag",
+                                                        rawValue = tag.name,
+                                                        stripCountSuffix = false
+                                                    )
                                                 }
-                                            },
+                                            ),
                                         shape = RoundedCornerShape(10.dp),
                                         color = bg,
                                         border = BorderStroke(1.dp, border)
