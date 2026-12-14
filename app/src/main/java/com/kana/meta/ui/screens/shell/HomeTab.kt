@@ -1,6 +1,7 @@
 package com.kana.meta.ui.screens.shell
 
 import android.content.res.Configuration
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,8 +21,6 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -35,11 +34,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.SortType
+import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.ui.components.BookPageTurnStage
 import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.FluentChip
@@ -169,11 +171,16 @@ fun HomeTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "Meta",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = fluent.textPrimary
+                    val wordmarkRes = if (settings.themeMode == ThemeMode.LIGHT) {
+                        R.drawable.ic_meta_wordmark_on_light
+                    } else {
+                        R.drawable.ic_meta_wordmark_on_dark
+                    }
+                    Image(
+                        painter = painterResource(wordmarkRes),
+                        contentDescription = "Meta",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.height(30.dp)
                     )
                     InlineThemeModeBadge(
                         visible = showThemeBadge,
