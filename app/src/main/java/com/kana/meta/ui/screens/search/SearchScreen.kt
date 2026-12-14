@@ -1,15 +1,21 @@
 package com.kana.meta.ui.screens.search
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,25 +23,31 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.NorthWest
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -46,17 +58,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -76,9 +97,12 @@ import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.OnlineQueryCompiler
+import com.kana.meta.core.policy.SearchHistoryDateFilter
+import com.kana.meta.core.policy.SearchHistoryGroupingPolicy
 import com.kana.meta.core.policy.TypedTagSuggestion
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.prefs.SearchHistoryItem
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FluentCard
@@ -88,6 +112,10 @@ import com.kana.meta.ui.components.dismissKeyboardOnInteraction
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.delay
+import kotlin.math.abs
+
+private const val HISTORY_ROW_KEY_PREFIX = "history_row_"
+private const val HISTORY_SECTION_KEY_PREFIX = "history_section_"
 
 private val AdvancedCategories = listOf(
     TagType.TAG to "Tags",
@@ -98,6 +126,61 @@ private val AdvancedCategories = listOf(
     TagType.LANGUAGE to "Languages",
     TagType.CATEGORY to "Categories"
 )
+
+private fun resolveHistoryRowIndexAtY(
+    pointerY: Float,
+    visibleItems: List<LazyListItemInfo>,
+    keyToFlatIndex: Map<String, Int>,
+    snapToNearestWhenOutside: Boolean
+): Int? {
+    if (visibleItems.isEmpty() || keyToFlatIndex.isEmpty()) return null
+    val yInt = pointerY.toInt()
+    var firstHistoryItem: Pair<LazyListItemInfo, Int>? = null
+    var lastHistoryItem: Pair<LazyListItemInfo, Int>? = null
+    var hitSectionHeader = false
+
+    for (info in visibleItems) {
+        val k = info.key as? String ?: continue
+        if (k.startsWith(HISTORY_ROW_KEY_PREFIX)) {
+            val idx = keyToFlatIndex[k.removePrefix(HISTORY_ROW_KEY_PREFIX)] ?: continue
+            if (firstHistoryItem == null) firstHistoryItem = info to idx
+            lastHistoryItem = info to idx
+            if (yInt in info.offset..(info.offset + info.size)) {
+                return idx
+            }
+        } else if (k.startsWith(HISTORY_SECTION_KEY_PREFIX)) {
+            if (yInt in info.offset..(info.offset + info.size)) {
+                hitSectionHeader = true
+            }
+        }
+    }
+
+    if (firstHistoryItem == null || lastHistoryItem == null) return null
+    if (!snapToNearestWhenOutside && !hitSectionHeader) return null
+
+    if (hitSectionHeader) {
+        var bestIdx: Int? = null
+        var bestDist = Int.MAX_VALUE
+        for (info in visibleItems) {
+            val k = info.key as? String ?: continue
+            if (!k.startsWith(HISTORY_ROW_KEY_PREFIX)) continue
+            val idx = keyToFlatIndex[k.removePrefix(HISTORY_ROW_KEY_PREFIX)] ?: continue
+            val center = info.offset + info.size / 2
+            val dist = abs(center - yInt)
+            if (dist < bestDist) {
+                bestDist = dist
+                bestIdx = idx
+            }
+        }
+        return bestIdx
+    }
+
+    return when {
+        yInt < firstHistoryItem.first.offset -> firstHistoryItem.second
+        yInt > lastHistoryItem.first.offset + lastHistoryItem.first.size -> lastHistoryItem.second
+        else -> null
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
@@ -112,12 +195,35 @@ fun SearchScreen(
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
+    val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
     val recentSearches by container.searchHistoryStore.recentSearches.collectAsState()
-    val uniqueRecentSearches = remember(recentSearches) {
-        recentSearches.distinctBy { it.rawValue }
+
+    var selectedDateFilter by remember { mutableStateOf(SearchHistoryDateFilter.ALL) }
+    val groupedSections = remember(recentSearches, selectedDateFilter) {
+        SearchHistoryGroupingPolicy.groupByDate(recentSearches, selectedDateFilter)
     }
+    val flatFilteredItems = remember(groupedSections) {
+        groupedSections.flatMap { it.items }
+    }
+    val keyToFlatIndex = remember(flatFilteredItems) {
+        flatFilteredItems.mapIndexed { idx, item -> item.normalizedKey to idx }.toMap()
+    }
+
+    var selectionMode by remember { mutableStateOf(false) }
+    val selectedHistoryKeys = remember { mutableStateMapOf<String, Boolean>() }
+    var isDraggingSelection by remember { mutableStateOf(false) }
+    var dragAnchorIndex by remember { mutableIntStateOf(-1) }
+    var lastDraggedIndex by remember { mutableIntStateOf(-1) }
+    var dragPointerY by remember { mutableFloatStateOf(0f) }
+    var preDragSelectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    var pendingDeleteSingle by remember { mutableStateOf<SearchHistoryItem?>(null) }
+    var pendingClearAll by remember { mutableStateOf(false) }
+    var pendingDeleteSelected by remember { mutableStateOf(false) }
+
+    val listState = rememberLazyListState()
 
     var queryText by remember(initialQuery) { mutableStateOf(initialQuery) }
     var queryFieldValue by remember(initialQuery) {
@@ -127,6 +233,31 @@ fun SearchScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     var selectedSort by remember(initialSort) { mutableStateOf(initialSort) }
+
+    fun exitSelectionMode() {
+        selectionMode = false
+        selectedHistoryKeys.clear()
+        isDraggingSelection = false
+        dragAnchorIndex = -1
+        lastDraggedIndex = -1
+    }
+
+    BackHandler(enabled = selectionMode) {
+        exitSelectionMode()
+    }
+
+    LaunchedEffect(flatFilteredItems, selectionMode) {
+        if (selectionMode) {
+            val validKeys = keyToFlatIndex.keys
+            val stale = selectedHistoryKeys.keys.filterNot { it in validKeys }
+            for (k in stale) {
+                selectedHistoryKeys.remove(k)
+            }
+            if (flatFilteredItems.isEmpty()) {
+                exitSelectionMode()
+            }
+        }
+    }
 
     LaunchedEffect(queryText) {
         if (queryText != queryFieldValue.text) {
@@ -141,6 +272,7 @@ fun SearchScreen(
             keyboardController?.show()
         }
     }
+
     var advancedOpen by remember(initialAdvancedOpen) { mutableStateOf(initialAdvancedOpen) }
     var activeCategory by remember { mutableStateOf(TagType.TAG) }
     var tagFilterQuery by remember { mutableStateOf("") }
@@ -209,6 +341,62 @@ fun SearchScreen(
         autocompleteTags = hits
     }
 
+    val latestFlatItems by rememberUpdatedState(flatFilteredItems)
+    val latestKeyToIndex by rememberUpdatedState(keyToFlatIndex)
+
+    fun applyContiguousRangeSelection(anchorIdx: Int, currentIdx: Int) {
+        val items = latestFlatItems
+        if (anchorIdx !in items.indices || currentIdx !in items.indices) return
+        val lo = minOf(anchorIdx, currentIdx)
+        val hi = maxOf(anchorIdx, currentIdx)
+        val nextSet = LinkedHashSet<String>(preDragSelectedKeys.size + (hi - lo + 1))
+        nextSet.addAll(preDragSelectedKeys)
+        for (i in lo..hi) {
+            nextSet.add(items[i].normalizedKey)
+        }
+        val toRemove = selectedHistoryKeys.keys.filterNot { it in nextSet }
+        for (k in toRemove) selectedHistoryKeys.remove(k)
+        for (k in nextSet) selectedHistoryKeys[k] = true
+    }
+
+    val edgeScrollZonePx = with(density) { 64.dp.toPx() }
+    val maxAutoScrollPxPerFrame = with(density) { 16.dp.toPx() }
+
+    LaunchedEffect(isDraggingSelection) {
+        if (!isDraggingSelection) return@LaunchedEffect
+        while (isDraggingSelection) {
+            withFrameMillis { }
+            val viewportH = listState.layoutInfo.viewportSize.height.toFloat()
+            if (viewportH <= 0f) continue
+            val delta = when {
+                dragPointerY < edgeScrollZonePx -> {
+                    val ratio = ((edgeScrollZonePx - dragPointerY) / edgeScrollZonePx).coerceIn(0f, 1f)
+                    -maxAutoScrollPxPerFrame * ratio
+                }
+                dragPointerY > viewportH - edgeScrollZonePx -> {
+                    val ratio = ((dragPointerY - (viewportH - edgeScrollZonePx)) / edgeScrollZonePx).coerceIn(0f, 1f)
+                    maxAutoScrollPxPerFrame * ratio
+                }
+                else -> 0f
+            }
+            if (delta != 0f) {
+                listState.scrollBy(delta)
+                val beforePad = listState.layoutInfo.beforeContentPadding.toFloat()
+                val curIdx = resolveHistoryRowIndexAtY(
+                    pointerY = dragPointerY - beforePad,
+                    visibleItems = listState.layoutInfo.visibleItemsInfo,
+                    keyToFlatIndex = latestKeyToIndex,
+                    snapToNearestWhenOutside = true
+                )
+                if (curIdx != null && dragAnchorIndex >= 0 && curIdx != lastDraggedIndex) {
+                    lastDraggedIndex = curIdx
+                    applyContiguousRangeSelection(dragAnchorIndex, curIdx)
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+            }
+        }
+    }
+
     val activeFilterCount = selectedTags.size +
         (if (minPageText.isNotBlank() || maxPageText.isNotBlank()) 1 else 0) +
         (if (minDateText.isNotBlank() || maxDateText.isNotBlank()) 1 else 0)
@@ -220,24 +408,19 @@ fun SearchScreen(
         )
     }
 
-    fun executeSearch() {
-        val autoId = GalleryCodeJumpPolicy.shouldAutoOpenOnSubmit(
-            rawInput = queryText,
-            hasActiveAdvancedFilters = activeFilterCount > 0
-        )
-        if (autoId != null) {
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
-            onOpenGalleryById(autoId)
-            return
-        }
+    fun buildCompiledSearchQuery(
+        rawInput: String,
+        extraEntity: Pair<Tag, TagStatus>? = null
+    ): String {
         val parts = mutableListOf<String>()
-        val trimmed = FormattingUtils.cleanLegacySearchHistoryEntry(queryText)
+        val trimmed = FormattingUtils.cleanLegacySearchHistoryEntry(rawInput)
         if (trimmed.isNotEmpty()) {
             val normalized = OnlineQueryCompiler.normalizeExplicitQualifiers(trimmed)
             if (normalized.isNotEmpty()) parts.add(normalized)
         }
+        val extraTagId = extraEntity?.first?.id
         selectedTags.values.forEach { (tag, status) ->
+            if (tag.id == extraTagId) return@forEach
             if (status == TagStatus.ACCEPTED || status == TagStatus.AVOIDED) {
                 parts.add(
                     OnlineQueryCompiler.formatTagForApiV2(
@@ -246,6 +429,14 @@ fun SearchScreen(
                     )
                 )
             }
+        }
+        if (extraEntity != null && (extraEntity.second == TagStatus.ACCEPTED || extraEntity.second == TagStatus.AVOIDED)) {
+            parts.add(
+                OnlineQueryCompiler.formatTagForApiV2(
+                    tag = extraEntity.first,
+                    excluded = extraEntity.second == TagStatus.AVOIDED
+                )
+            )
         }
         val ranges = Ranges(
             fromPage = minPageText.toIntOrNull() ?: Ranges.UNDEFINED,
@@ -259,10 +450,32 @@ fun SearchScreen(
             val rq = ranges.toQuery()
             if (rq.isNotBlank()) parts.add(rq)
         }
-        val finalQuery = parts.joinToString(" ").trim()
+        return parts.joinToString(" ").trim()
+    }
+
+    fun submitCompiledQuery(finalQuery: String) {
+        val clean = finalQuery.trim()
+        if (clean.isEmpty()) return
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        container.searchHistoryStore.addSearch(clean, settings.keepSearchHistory)
+        onSubmitSearch(clean, selectedSort)
+    }
+
+    fun executeSearch() {
+        val autoId = GalleryCodeJumpPolicy.shouldAutoOpenOnSubmit(
+            rawInput = queryText,
+            hasActiveAdvancedFilters = activeFilterCount > 0
+        )
+        if (autoId != null) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+            onOpenGalleryById(autoId)
+            return
+        }
+        val finalQuery = buildCompiledSearchQuery(queryText)
         if (finalQuery.isNotEmpty()) {
-            container.searchHistoryStore.addSearch(finalQuery, settings.keepSearchHistory)
-            onSubmitSearch(finalQuery, selectedSort)
+            submitCompiledQuery(finalQuery)
         }
     }
 
@@ -283,11 +496,15 @@ fun SearchScreen(
         ) {
             FluentIconButton(
                 iconRes = R.drawable.ic_arrow_back,
-                contentDescription = "Back",
+                contentDescription = if (selectionMode) "Exit selection" else "Back",
                 onClick = {
-                    focusManager.clearFocus(force = true)
-                    keyboardController?.hide()
-                    onBack()
+                    if (selectionMode) {
+                        exitSelectionMode()
+                    } else {
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                        onBack()
+                    }
                 }
             )
             OutlinedTextField(
@@ -419,13 +636,17 @@ fun SearchScreen(
                                 .combinedClickable(
                                     onClick = {
                                         val status = if (suggestion.excluded) TagStatus.AVOIDED else TagStatus.ACCEPTED
-                                        selectedTags[tag.id] = tag to status
-                                        val updated = PascalGallerySearchIndex.removeSpanFromQuery(
+                                        val remaining = PascalGallerySearchIndex.removeSpanFromQuery(
                                             queryText,
                                             suggestion.replaceSpan
                                         )
-                                        queryText = updated
-                                        queryFieldValue = TextFieldValue(updated, TextRange(updated.length))
+                                        val finalQuery = buildCompiledSearchQuery(
+                                            rawInput = remaining,
+                                            extraEntity = tag to status
+                                        )
+                                        if (finalQuery.isNotEmpty()) {
+                                            submitCompiledQuery(finalQuery)
+                                        }
                                     },
                                     onLongClick = {
                                         ClipboardFeedbackHelper.copyWithFeedback(
@@ -482,11 +703,103 @@ fun SearchScreen(
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .weight(1f)
-                .dismissKeyboardOnInteraction(),
+                .dismissKeyboardOnInteraction()
+                .pointerInput(listState) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(
+                            requireUnconsumed = false,
+                            pass = PointerEventPass.Initial
+                        )
+                        val initialBeforePad = listState.layoutInfo.beforeContentPadding.toFloat()
+                        val initialAnchor = resolveHistoryRowIndexAtY(
+                            pointerY = down.position.y - initialBeforePad,
+                            visibleItems = listState.layoutInfo.visibleItemsInfo,
+                            keyToFlatIndex = latestKeyToIndex,
+                            snapToNearestWhenOutside = false
+                        )
+                        if (initialAnchor == null || initialAnchor !in latestFlatItems.indices) {
+                            return@awaitEachGesture
+                        }
+
+                        val touchSlop = viewConfiguration.touchSlop
+                        val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
+                        var lastPosition = down.position
+                        var stillDownWithinSlop = true
+                        val endedEarly = withTimeoutOrNull(longPressTimeoutMs) {
+                            while (true) {
+                                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null || !change.pressed) {
+                                    stillDownWithinSlop = false
+                                    return@withTimeoutOrNull true
+                                }
+                                lastPosition = change.position
+                                if ((change.position - down.position).getDistance() > touchSlop) {
+                                    stillDownWithinSlop = false
+                                    return@withTimeoutOrNull true
+                                }
+                            }
+                        }
+                        if (endedEarly == true || !stillDownWithinSlop) {
+                            return@awaitEachGesture
+                        }
+
+                        val activeBeforePad = listState.layoutInfo.beforeContentPadding.toFloat()
+                        val anchor = resolveHistoryRowIndexAtY(
+                            pointerY = lastPosition.y - activeBeforePad,
+                            visibleItems = listState.layoutInfo.visibleItemsInfo,
+                            keyToFlatIndex = latestKeyToIndex,
+                            snapToNearestWhenOutside = false
+                        ) ?: return@awaitEachGesture
+                        if (anchor !in latestFlatItems.indices) {
+                            return@awaitEachGesture
+                        }
+
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                        selectionMode = true
+                        preDragSelectedKeys = selectedHistoryKeys.keys.toSet()
+                        dragAnchorIndex = anchor
+                        lastDraggedIndex = anchor
+                        dragPointerY = lastPosition.y
+                        isDraggingSelection = true
+                        applyContiguousRangeSelection(anchor, anchor)
+
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                change.consume()
+                                if (!change.pressed) {
+                                    break
+                                }
+                                dragPointerY = change.position.y
+                                val beforePad = listState.layoutInfo.beforeContentPadding.toFloat()
+                                val curIdx = resolveHistoryRowIndexAtY(
+                                    pointerY = dragPointerY - beforePad,
+                                    visibleItems = listState.layoutInfo.visibleItemsInfo,
+                                    keyToFlatIndex = latestKeyToIndex,
+                                    snapToNearestWhenOutside = true
+                                )
+                                if (curIdx != null && curIdx != lastDraggedIndex) {
+                                    lastDraggedIndex = curIdx
+                                    applyContiguousRangeSelection(dragAnchorIndex, curIdx)
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            }
+                        } finally {
+                            isDraggingSelection = false
+                            dragAnchorIndex = -1
+                            lastDraggedIndex = -1
+                        }
+                    }
+                },
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (numericIdCandidate != null) {
                 item(key = "direct_id_jump") {
@@ -756,107 +1069,466 @@ fun SearchScreen(
                 }
             }
 
-            if (uniqueRecentSearches.isNotEmpty()) {
+            if (recentSearches.isNotEmpty()) {
                 item(key = "recent_header") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Recent Searches",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = fluent.textSecondary
-                        )
-                        TextButton(onClick = { container.searchHistoryStore.clearSearches() }) {
-                            Text("Clear all")
+                    AnimatedContent(
+                        targetState = selectionMode,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "recent_header_mode"
+                    ) { inSelection ->
+                        if (inSelection) {
+                            val selectedCount = selectedHistoryKeys.size
+                            val allVisibleSelected = flatFilteredItems.isNotEmpty() && selectedCount >= flatFilteredItems.size
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "$selectedCount selected",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.accent
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            if (allVisibleSelected) {
+                                                selectedHistoryKeys.clear()
+                                            } else {
+                                                for (it in flatFilteredItems) {
+                                                    selectedHistoryKeys[it.normalizedKey] = true
+                                                }
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(if (allVisibleSelected) "Deselect all" else "Select all")
+                                    }
+                                    TextButton(
+                                        onClick = { exitSelectionMode() },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("Cancel")
+                                    }
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Recent Searches (${flatFilteredItems.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.textSecondary
+                                )
+                                TextButton(onClick = { pendingClearAll = true }) {
+                                    Text("Clear all")
+                                }
+                            }
                         }
                     }
                 }
-                items(uniqueRecentSearches, key = { it.rawValue }, contentType = { "recent_search" }) { item ->
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                queryText = item.displayValue
-                                onSubmitSearch(item.displayValue, selectedSort)
-                            },
-                        shape = RoundedCornerShape(12.dp),
-                        color = fluent.surface,
-                        border = BorderStroke(1.dp, fluent.border)
+
+                item(key = "recent_date_filter") {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        items(
+                            items = SearchHistoryDateFilter.entries,
+                            key = { it.name },
+                            contentType = { "history_date_filter" }
+                        ) { filter ->
+                            FluentChip(
+                                label = filter.label,
+                                selected = selectedDateFilter == filter,
+                                onClick = { selectedDateFilter = filter }
+                            )
+                        }
+                    }
+                }
+
+                if (groupedSections.isEmpty()) {
+                    item(key = "recent_filter_empty") {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = fluent.surface,
+                            border = BorderStroke(1.dp, fluent.border)
                         ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_access_time),
-                                contentDescription = null,
-                                tint = fluent.textTertiary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = item.displayValue,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = fluent.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_close,
-                                contentDescription = "Remove recent search",
-                                onClick = { container.searchHistoryStore.removeSearch(item) },
-                                size = 36.dp,
-                                iconSize = 16.dp
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "No recent searches in ${selectedDateFilter.label}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = fluent.textSecondary
+                                )
+                                TextButton(onClick = { selectedDateFilter = SearchHistoryDateFilter.ALL }) {
+                                    Text("Show all")
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    groupedSections.forEach { section ->
+                        item(
+                            key = "${HISTORY_SECTION_KEY_PREFIX}${section.key}",
+                            contentType = "history_section"
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp, start = 4.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = section.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.textTertiary
+                                )
+                                Text(
+                                    text = "${section.items.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = fluent.textTertiary
+                                )
+                            }
+                        }
+
+                        items(
+                            items = section.items,
+                            key = { "${HISTORY_ROW_KEY_PREFIX}${it.normalizedKey}" },
+                            contentType = { "recent_search" }
+                        ) { item ->
+                            val isSelected = selectionMode && selectedHistoryKeys.containsKey(item.normalizedKey)
+                            val rowBg = if (isSelected) fluent.accentContainer else fluent.surface
+                            val rowBorder = if (isSelected) {
+                                BorderStroke(1.5.dp, fluent.accent)
+                            } else {
+                                BorderStroke(1.dp, fluent.border)
+                            }
+                            val relativeLabel = remember(item.timestampMs) {
+                                if (SearchHistoryGroupingPolicy.isValidTimestamp(item.timestampMs)) {
+                                    FormattingUtils.formatRelativeDate(item.timestampMs)
+                                } else {
+                                    ""
+                                }
+                            }
+
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        if (selectionMode) {
+                                            if (selectedHistoryKeys.containsKey(item.normalizedKey)) {
+                                                selectedHistoryKeys.remove(item.normalizedKey)
+                                            } else {
+                                                selectedHistoryKeys[item.normalizedKey] = true
+                                            }
+                                        } else {
+                                            queryText = item.query
+                                            submitCompiledQuery(item.query)
+                                        }
+                                    },
+                                shape = RoundedCornerShape(12.dp),
+                                color = rowBg,
+                                border = rowBorder
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (selectionMode) {
+                                        Icon(
+                                            imageVector = if (isSelected) {
+                                                Icons.Rounded.CheckCircle
+                                            } else {
+                                                Icons.Rounded.RadioButtonUnchecked
+                                            },
+                                            contentDescription = if (isSelected) "Selected" else "Not selected",
+                                            tint = if (isSelected) fluent.accent else fluent.textTertiary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_access_time),
+                                            contentDescription = null,
+                                            tint = fluent.textTertiary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                                    ) {
+                                        Text(
+                                            text = item.query,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = fluent.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (relativeLabel.isNotEmpty()) {
+                                            Text(
+                                                text = relativeLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = fluent.textTertiary,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+
+                                    if (!selectionMode) {
+                                        IconButton(
+                                            onClick = {
+                                                queryText = item.query
+                                                queryFieldValue = TextFieldValue(
+                                                    item.query,
+                                                    TextRange(item.query.length)
+                                                )
+                                                runCatching { searchFocusRequester.requestFocus() }
+                                                keyboardController?.show()
+                                            },
+                                            modifier = Modifier.size(36.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.NorthWest,
+                                                contentDescription = "Edit search query",
+                                                tint = fluent.textSecondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        FluentIconButton(
+                                            iconRes = R.drawable.ic_close,
+                                            contentDescription = "Remove recent search",
+                                            onClick = { pendingDeleteSingle = item },
+                                            size = 36.dp,
+                                            iconSize = 16.dp
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (activeFilterCount > 0 || queryText.isNotBlank()) {
-                OutlinedButton(
-                    onClick = {
-                        queryText = ""
-                        selectedTags.clear()
-                        minPageText = ""
-                        maxPageText = ""
-                        minDateText = ""
-                        maxDateText = ""
-                    },
-                    shape = RoundedCornerShape(12.dp)
+        AnimatedContent(
+            targetState = selectionMode,
+            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            label = "search_bottom_bar_mode"
+        ) { inSelection ->
+            if (inSelection) {
+                val selectedCount = selectedHistoryKeys.size
+                val allVisibleSelected = flatFilteredItems.isNotEmpty() && selectedCount >= flatFilteredItems.size
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Reset")
+                    OutlinedButton(
+                        onClick = { exitSelectionMode() },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text("Cancel")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (allVisibleSelected) {
+                                selectedHistoryKeys.clear()
+                            } else {
+                                for (it in flatFilteredItems) {
+                                    selectedHistoryKeys[it.normalizedKey] = true
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text(if (allVisibleSelected) "None" else "All")
+                    }
+                    Button(
+                        onClick = { pendingDeleteSelected = true },
+                        enabled = selectedCount > 0,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = fluent.danger,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Text("Delete ($selectedCount)")
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (activeFilterCount > 0 || queryText.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                queryText = ""
+                                selectedTags.clear()
+                                minPageText = ""
+                                maxPageText = ""
+                                minDateText = ""
+                                maxDateText = ""
+                            },
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Reset")
+                        }
+                    }
+                    Button(
+                        onClick = { executeSearch() },
+                        enabled = queryText.isNotBlank() || activeFilterCount > 0,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = fluent.accent,
+                            contentColor = fluent.onAccent
+                        )
+                    ) {
+                        Text(
+                            text = if (directAutoOpenId != null) {
+                                "Open Gallery #$directAutoOpenId"
+                            } else {
+                                "Search Galleries"
+                            }
+                        )
+                    }
                 }
             }
-            Button(
-                onClick = { executeSearch() },
-                enabled = queryText.isNotBlank() || activeFilterCount > 0,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = fluent.accent,
-                    contentColor = fluent.onAccent
-                )
-            ) {
-                Text(
-                    text = if (directAutoOpenId != null) {
-                        "Open Gallery #$directAutoOpenId"
-                    } else {
-                        "Search Galleries"
-                    }
-                )
-            }
         }
+    }
+
+    val singleTarget = pendingDeleteSingle
+    if (singleTarget != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDeleteSingle = null },
+            containerColor = fluent.surfaceElevated,
+            titleContentColor = fluent.textPrimary,
+            textContentColor = fluent.textSecondary,
+            shape = RoundedCornerShape(18.dp),
+            title = { Text("Remove Search History") },
+            text = { Text("Delete \"${singleTarget.query}\" from search history?") },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteSingle = null }) {
+                    Text("Cancel")
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        container.searchHistoryStore.removeSearch(singleTarget)
+                        pendingDeleteSingle = null
+                        container.statusFeedback.show("Removed from search history")
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = fluent.danger,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Delete")
+                }
+            }
+        )
+    }
+
+    if (pendingClearAll) {
+        val totalCount = recentSearches.size
+        AlertDialog(
+            onDismissRequest = { pendingClearAll = false },
+            containerColor = fluent.surfaceElevated,
+            titleContentColor = fluent.textPrimary,
+            textContentColor = fluent.textSecondary,
+            shape = RoundedCornerShape(18.dp),
+            title = { Text("Clear Search History") },
+            text = { Text("Clear all $totalCount search history ${if (totalCount == 1) "item" else "items"}?") },
+            dismissButton = {
+                TextButton(onClick = { pendingClearAll = false }) {
+                    Text("Cancel")
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        container.searchHistoryStore.clearSearches()
+                        exitSelectionMode()
+                        pendingClearAll = false
+                        container.statusFeedback.show("Cleared search history")
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = fluent.danger,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Clear All")
+                }
+            }
+        )
+    }
+
+    if (pendingDeleteSelected) {
+        val itemsToDelete = flatFilteredItems.filter { selectedHistoryKeys.containsKey(it.normalizedKey) }
+        val deleteCount = itemsToDelete.size
+        AlertDialog(
+            onDismissRequest = { pendingDeleteSelected = false },
+            containerColor = fluent.surfaceElevated,
+            titleContentColor = fluent.textPrimary,
+            textContentColor = fluent.textSecondary,
+            shape = RoundedCornerShape(18.dp),
+            title = { Text("Delete Selected History") },
+            text = { Text("Delete $deleteCount selected search history ${if (deleteCount == 1) "item" else "items"}?") },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteSelected = false }) {
+                    Text("Cancel")
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val removed = container.searchHistoryStore.removeSearches(itemsToDelete)
+                        pendingDeleteSelected = false
+                        exitSelectionMode()
+                        container.statusFeedback.show(
+                            "Deleted $removed search history ${if (removed == 1) "item" else "items"}"
+                        )
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = fluent.danger,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Delete")
+                }
+            }
+        )
     }
 }
