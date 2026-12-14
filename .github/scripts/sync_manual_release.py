@@ -6,6 +6,8 @@ import subprocess
 import sys
 import urllib.request
 
+from ota_changelog_sanitizer import build_concise_manifest_bullets
+
 SEMVER_BASE_RE = re.compile(r"^(\d+)\.(\d+)")
 
 
@@ -101,8 +103,16 @@ def main() -> int:
         print(f"Skipping older release {display_version} (< existing {existing_vc}) for channel {channel}.")
         return 0
 
-    notes = (os.environ.get("RELEASE_BODY") or "").strip()
-    if not notes:
+    raw_notes = (os.environ.get("RELEASE_BODY") or "").strip()
+    if raw_notes:
+        raw_lines = [ln.strip() for ln in raw_notes.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+        notes = build_concise_manifest_bullets(
+            raw_lines,
+            f"Meta {display_version} ({channel}).",
+            max_bullets=8,
+            filter_maintenance=False,
+        )
+    else:
         notes = (manifest.get(channel) or {}).get("changelog") or f"Meta {display_version} ({channel})."
 
     manifest[channel] = {

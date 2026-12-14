@@ -54,6 +54,8 @@ object OtaUpdatePolicy {
     private val COMMIT_SHA_PREFIX_REGEX = Regex("^\\[[0-9a-fA-F]{6,12}]\\s*")
     private val HEADING_PREFIX_REGEX = Regex("^#{1,6}\\s*")
     private val BULLET_PREFIX_REGEX = Regex("^(?:[•\\-*+]\\s+)+")
+    private val CONVENTIONAL_PREFIX_REGEX =
+        Regex("^(?:feat|fix|perf|refactor|docs|chore|ci|build|style|test)(?:\\([^)]*\\))?!?:\\s*", RegexOption.IGNORE_CASE)
     private val MULTI_SPACE_REGEX = Regex("\\s+")
     private val TECHNICAL_DETAIL_PREFIX_REGEX = Regex("^(?:Before|After)\\s*:", RegexOption.IGNORE_CASE)
     private val MAX_SUMMARY_BULLETS: Int = 5
@@ -218,12 +220,19 @@ object OtaUpdatePolicy {
         if (candidate == null) return false
         if (!isSafeApkDownloadUrl(candidate.apkUrl)) return false
         if (manifest.minSdk > 0 && deviceSdkInt < manifest.minSdk) return false
+        val candShort = shortCommitSha(candidate.commitSha)
+        val curShort = shortCommitSha(currentCommitSha)
+        if (candidate.channel.equals("beta", ignoreCase = true) &&
+            candShort.isNotEmpty() &&
+            curShort.isNotEmpty() &&
+            candShort == curShort
+        ) {
+            return false
+        }
         if (candidate.versionCode > currentVersionCode) return true
         if (candidate.channel.equals("beta", ignoreCase = true) &&
             candidate.versionCode == currentVersionCode
         ) {
-            val candShort = shortCommitSha(candidate.commitSha)
-            val curShort = shortCommitSha(currentCommitSha)
             if (candShort.isNotEmpty() && curShort.isNotEmpty() && candShort != curShort) {
                 return true
             }
@@ -286,6 +295,7 @@ object OtaUpdatePolicy {
         text = COMMIT_SHA_PREFIX_REGEX.replaceFirst(text, "")
         text = HEADING_PREFIX_REGEX.replaceFirst(text, "")
         text = BULLET_PREFIX_REGEX.replaceFirst(text, "")
+        text = CONVENTIONAL_PREFIX_REGEX.replaceFirst(text, "")
         text = text.replace("`", "")
             .replace("**", "")
             .replace("__", "")

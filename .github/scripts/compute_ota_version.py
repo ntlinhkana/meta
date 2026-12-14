@@ -5,6 +5,8 @@ import re
 import subprocess
 import sys
 
+from ota_changelog_sanitizer import build_concise_manifest_bullets
+
 SEMVER_TAG_RE = re.compile(r"^[0-9]+\.[0-9]+(?:\.[0-9]+)?$")
 SEMVER_BASE_RE = re.compile(r"^(\d+)\.(\d+)")
 
@@ -26,38 +28,6 @@ def load_latest_manifest() -> dict:
     except Exception:
         with open("update.json", "r", encoding="utf-8") as f:
             return json.load(f)
-
-
-def clean_summary_line(raw: str) -> str:
-    text = raw.strip()
-    text = re.sub(r"^\[[0-9a-fA-F]{6,12}\]\s*", "", text)
-    text = re.sub(r"^#{1,6}\s*", "", text)
-    text = re.sub(r"^(?:[•\-*+]\s+)+", "", text)
-    text = text.replace("`", "").replace("**", "").replace("__", "").replace("*", "")
-    text = re.sub(r"\s*\[skip ci\]\s*", " ", text, flags=re.IGNORECASE)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text
-
-
-def build_concise_manifest_bullets(subjects: list[str], fallback: str, max_bullets: int = 6) -> str:
-    bullets = []
-    seen = set()
-    for raw_subj in subjects:
-        cleaned = clean_summary_line(raw_subj)
-        if not cleaned:
-            continue
-        low = cleaned.lower()
-        if low.startswith("chore(ota):") or low in seen:
-            continue
-        seen.add(low)
-        bullets.append(f"• {cleaned}")
-        if len(bullets) >= max_bullets:
-            break
-    if not bullets:
-        cleaned_fb = clean_summary_line(fallback)
-        if cleaned_fb:
-            bullets.append(f"• {cleaned_fb}")
-    return "\n".join(bullets)
 
 
 def main() -> int:
@@ -177,11 +147,21 @@ def main() -> int:
         if tag_notes:
             release_notes = tag_notes
             raw_lines = [ln.strip() for ln in tag_notes.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-            manifest_changelog = build_concise_manifest_bullets(raw_lines, f"Meta {display_version}", max_bullets=8)
+            manifest_changelog = build_concise_manifest_bullets(
+                raw_lines,
+                f"Meta {display_version}",
+                max_bullets=8,
+                filter_maintenance=False,
+            )
 
     if explicit_changelog:
         raw_lines = [ln.strip() for ln in explicit_changelog.splitlines() if ln.strip()]
-        manifest_changelog = build_concise_manifest_bullets(raw_lines, commit_title, max_bullets=8)
+        manifest_changelog = build_concise_manifest_bullets(
+            raw_lines,
+            commit_title,
+            max_bullets=8,
+            filter_maintenance=False,
+        )
     elif not release_notes:
         before_sha = os.environ.get("EVENT_BEFORE", "").strip()
         use_range = (
