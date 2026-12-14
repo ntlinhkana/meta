@@ -211,7 +211,7 @@ end;
 procedure TestFuzzyRankingAndBenchmark;
 const
   BENCH_COUNT = 86411;
-  SAMPLE_NAMES: array[0..16] of AnsiString = (
+  SAMPLE_NAMES: array[0..17] of AnsiString = (
     'sole female',
     'sole male',
     'big breasts',
@@ -228,18 +228,23 @@ const
     'shindol',
     'blue archive',
     'loli',
-    'witch hat'
+    'witch hat',
+    'miku hatsune'
   );
-  SAMPLE_TYPES: array[0..16] of Byte = (
-    4, 4, 4, 4, 4, 4, 3, 4, 4, 4, 4, 4, 4, 1, 3, 4, 4
+  SAMPLE_TYPES: array[0..17] of Byte = (
+    4, 4, 4, 4, 4, 4, 3, 4, 4, 4, 4, 4, 4, 1, 3, 4, 4, 2
   );
-  SAMPLE_COUNTS: array[0..16] of LongInt = (
+  SAMPLE_COUNTS: array[0..17] of LongInt = (
     125000, 110000, 140000, 82000, 68000, 12000, 54000, 49000, 31000, 15000,
-    95000, 200000, 200000, 2500, 18000, 160000, 4200
+    95000, 200000, 200000, 2500, 18000, 160000, 4200, 620
   );
   REALISTIC_WORDS: array[0..15] of AnsiString = (
-    'sole', 'female', 'male', 'big', 'breasts', 'stockings', 'schoolgirl', 'uniform',
-    'glasses', 'maid', 'dark', 'skin', 'anal', 'lingerie', 'catgirl', 'ears'
+    'crimson', 'velvet', 'midnight', 'harbor', 'lantern', 'autumn', 'ribbon', 'garden',
+    'pastel', 'silver', 'cottage', 'summer', 'winter', 'blossom', 'cobalt', 'amber'
+  );
+  REALISTIC_WORDS_B: array[0..15] of AnsiString = (
+    'kimono', 'apron', 'sweater', 'umbrella', 'balcony', 'library', 'festival', 'meadow',
+    'teacup', 'notebook', 'bicycle', 'rooftop', 'horizon', 'mirage', 'atelier', 'sonata'
   );
 var
   Ids, Counts, Offsets: array of LongInt;
@@ -249,7 +254,8 @@ var
   S, Q: AnsiString;
   T0, T1: QWord;
   AvgMs: Double;
-  BenchQueries: array[0..4] of AnsiString;
+  BenchQueries: array[0..6] of AnsiString;
+  BenchExpectedIds: array[0..6] of LongInt;
   PQCore: TMetaPreparedQuery;
   CandStr, SwappedQ, Long45, QTok40: AnsiString;
   S1, S2: LongInt;
@@ -403,7 +409,7 @@ begin
     else if I = 80000 then
       S := 'tag_80000_meta'
     else
-      S := REALISTIC_WORDS[I and 15] + ' ' + REALISTIC_WORDS[(I shr 4) and 15] + ' ' + IntToStr(I mod 97);
+      S := REALISTIC_WORDS[I and 15] + ' ' + REALISTIC_WORDS_B[(I shr 4) and 15] + ' ' + IntToStr(I);
     if Offset + Length(S) > Length(NameBytes) then
       SetLength(NameBytes, Length(NameBytes) * 2);
     Move(S[1], NameBytes[Offset], Length(S));
@@ -416,30 +422,32 @@ begin
   T1 := GetTickCount64;
   WriteLn('Loaded ', BENCH_COUNT, ' tags in ', (T1 - T0), ' ms');
 
-  BenchQueries[0] := 'loli';
-  BenchQueries[1] := 'fc';
-  BenchQueries[2] := 'shindlo';
-  BenchQueries[3] := 'color full';
-  BenchQueries[4] := 'full collor';
+  BenchQueries[0] := 'loli';        BenchExpectedIds[0] := 16;
+  BenchQueries[1] := 'fc';          BenchExpectedIds[1] := 11;
+  BenchQueries[2] := 'sf';          BenchExpectedIds[2] := 1;
+  BenchQueries[3] := 'shindlo';     BenchExpectedIds[3] := 14;
+  BenchQueries[4] := 'color full';  BenchExpectedIds[4] := 11;
+  BenchQueries[5] := 'full collor'; BenchExpectedIds[5] := 11;
+  BenchQueries[6] := 'hatsune miku';BenchExpectedIds[6] := 18;
 
-  for QIdx := 0 to 4 do
+  for QIdx := 0 to 6 do
   begin
     Q := BenchQueries[QIdx];
     Found := MetaFuzzySearch(@Q[1], Length(Q), -1, 0, 36, @OutIds[0]);
-    AssertTrue('86k worst-case query finds hit: ' + Q, Found > 0);
+    AssertTrue('86k non-repetitive Rank #1 exact for ' + Q, (Found > 0) and (OutIds[0] = BenchExpectedIds[QIdx]));
   end;
 
   T0 := GetTickCount64;
-  for QIdx := 0 to 49 do
+  for QIdx := 0 to 69 do
   begin
-    Q := BenchQueries[QIdx mod 5];
+    Q := BenchQueries[QIdx mod 7];
     Found := MetaFuzzySearch(@Q[1], Length(Q), -1, 0, 36, @OutIds[0]);
-    if Found <= 0 then
-      AssertTrue('86k benchmark hit', False);
+    if (Found <= 0) or (OutIds[0] <> BenchExpectedIds[QIdx mod 7]) then
+      AssertTrue('86k benchmark Rank #1 hit', False);
   end;
   T1 := GetTickCount64;
-  AvgMs := (T1 - T0) / 50.0;
-  WriteLn('86,411-tag hybrid fzy+RapidFuzz avg latency (loli/fc/shindlo/color full/full collor): ', FormatFloat('0.00', AvgMs), ' ms/query');
+  AvgMs := (T1 - T0) / 70.0;
+  WriteLn('86,411-tag non-repetitive Rank #1 avg latency (7 queries): ', FormatFloat('0.00', AvgMs), ' ms/query');
   AssertTrue('86,411-tag hybrid search < 3.0 ms/query on host', AvgMs < 3.0);
 
   MetaFuzzyClear;
