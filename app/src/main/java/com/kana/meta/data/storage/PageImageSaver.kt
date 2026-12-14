@@ -13,6 +13,8 @@ import coil3.annotation.ExperimentalCoilApi
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import com.kana.meta.core.model.Page
+import com.kana.meta.core.policy.PageSourceResolution
+import com.kana.meta.core.policy.ReaderLongPressPolicy
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.data.cache.DISK_ONLY_PRELOAD_EXTRA
@@ -22,16 +24,24 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.SequenceInputStream
 
 sealed interface SaveImageResult {
     data class Success(val destinationLabel: String, val fellBackFromSaf: Boolean = false) : SaveImageResult
     data class Failure(val message: String) : SaveImageResult
 }
+
+data class PreparedShareFile(
+    val uri: Uri,
+    val mimeType: String,
+    val fileName: String
+)
 
 class PageImageSaver(
     private val appContext: Context,
@@ -41,26 +51,70 @@ class PageImageSaver(
     private val imageHttpClient: OkHttpClient
 ) {
 
+    suspend fun inspectPageSource(page: Page, resolvedLocalFile: File? = null): PageSourceResolution =
+        withContext(Dispatchers.IO) {
+            val localCandidate = resolveExistingLocalFile(page, resolvedLocalFile)
+            val remoteUrl = page.imageUrl.takeIf { it.isNotBlank() }
+            val inDiskCache = if (localCandidate == null && remoteUrl != null) {
+                runCatching {
+                    imageLoader.diskCache?.openSnapshot(remoteUrl)?.use { snap ->
+                        snap.data.toFile().let { it.isFile && it.length() > 0L }
+                    } ?: false
+                }.getOrDefault(false)
+            } else {
+                false
+            }
+            ReaderLongPressPolicy.resolveSourcePriority(
+                localFileExists = localCandidate != null,
+                localPath = localCandidate?.absolutePath,
+                inDiskCache = inDiskCache,
+                remoteUrl = remoteUrl
+            )
+        }
+
     @OptIn(ExperimentalCoilApi::class)
-    suspend fun savePage(galleryId: Int, page: Page): SaveImageResult = withContext(Dispatchers.IO) {
-        val ext = SavedImageConfig.normalizeExtension(page.localPath ?: page.imageUrl)
-        val mime = SavedImageConfig.mimeTypeForExtension(ext)
-        val fileName = SavedImageConfig.buildFileName("${galleryId}_${page.index + 1}", ext)
+    suspend fun savePage(
+        galleryId: Int,
+        page: Page,
+        resolvedLocalFile: File? = null
+    ): SaveImageResult = withContext(Dispatchers.IO) {
+        val effectiveLocal = resolveExistingLocalFile(page, resolvedLocalFile)
         val settings = settingsStore.current
 
-        withPageSourceStream(page) { source ->
+        withPageSourceStream(page, effectiveLocal) { source ->
+            val header = ByteArray(12)
+            val headerRead = readHeaderBytes(source, header)
+            val fullStream = if (headerRead > 0) {
+                SequenceInputStream(ByteArrayInputStream(header, 0, headerRead), source)
+            } else {
+                source
+            }
+            val (ext, mime) = ReaderLongPressPolicy.resolveExtensionAndMime(
+                localPath = effectiveLocal?.absolutePath ?: page.localPath,
+                remoteUrl = page.imageUrl,
+                headerBytes = header,
+                headerLength = headerRead
+            )
+            val fileName = SavedImageConfig.buildFileName("${galleryId}_${page.index + 1}", ext)
             when (settings.savedImageMode) {
                 SavedImageConfig.Destination.CUSTOM_SAF -> {
                     val treeStr = settings.savedImageTreeUri
                     val safResult = if (!treeStr.isNullOrBlank()) {
-                        writeStreamToSaf(Uri.parse(treeStr), fileName, mime, source, settings.savedImageTreeLabel)
+                        writeStreamToSaf(Uri.parse(treeStr), fileName, mime, fullStream, settings.savedImageTreeLabel)
                     } else {
                         null
                     }
                     if (safResult != null) {
                         safResult
                     } else {
-                        val fallback = reopenOrCopyFallback(page, fileName, mime, source, safAttempted = !treeStr.isNullOrBlank())
+                        val fallback = reopenOrCopyFallback(
+                            page = page,
+                            resolvedLocalFile = effectiveLocal,
+                            fileName = fileName,
+                            mime = mime,
+                            initialSource = fullStream,
+                            safAttempted = !treeStr.isNullOrBlank()
+                        )
                         when (fallback) {
                             is SaveImageResult.Success -> fallback.copy(fellBackFromSaf = true)
                             is SaveImageResult.Failure -> fallback
@@ -68,42 +122,98 @@ class PageImageSaver(
                     }
                 }
                 SavedImageConfig.Destination.PUBLIC_GALLERY -> {
-                    val primary = writeStreamToPublicOrPrivate(fileName, mime, source)
+                    val primary = writeStreamToPublicOrPrivate(fileName, mime, fullStream)
                     if (primary is SaveImageResult.Success || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                         primary
                     } else {
-                        withPageSourceStream(page) { fresh ->
+                        withPageSourceStream(page, effectiveLocal) { fresh ->
                             writeStreamToAppPrivate(fileName, fresh)
                         } ?: primary
                     }
                 }
-                SavedImageConfig.Destination.APP_PRIVATE -> writeStreamToAppPrivate(fileName, source)
+                SavedImageConfig.Destination.APP_PRIVATE -> writeStreamToAppPrivate(fileName, fullStream)
             }
         } ?: SaveImageResult.Failure("Unable to read image bytes")
     }
 
-    suspend fun prepareShareUri(galleryId: Int, page: Page): Uri? = withContext(Dispatchers.IO) {
-        val ext = SavedImageConfig.normalizeExtension(page.localPath ?: page.imageUrl)
+    suspend fun prepareShareFile(
+        galleryId: Int,
+        page: Page,
+        resolvedLocalFile: File? = null
+    ): PreparedShareFile? = withContext(Dispatchers.IO) {
+        val effectiveLocal = resolveExistingLocalFile(page, resolvedLocalFile)
         val shareDir = File(appContext.cacheDir, "shared_pages").apply { mkdirs() }
         pruneShareDir(shareDir)
-        val file = File(shareDir, "meta_${galleryId}_${page.index + 1}.$ext")
-        val copied = withPageSourceStream(page) { source ->
-            runCatching {
+
+        val result = withPageSourceStream(page, effectiveLocal) { source ->
+            val header = ByteArray(12)
+            val headerRead = readHeaderBytes(source, header)
+            val (ext, mime) = ReaderLongPressPolicy.resolveExtensionAndMime(
+                localPath = effectiveLocal?.absolutePath ?: page.localPath,
+                remoteUrl = page.imageUrl,
+                headerBytes = header,
+                headerLength = headerRead
+            )
+            val fileName = "meta_${galleryId}_${page.index + 1}.$ext"
+            val file = File(shareDir, fileName)
+            val fullStream = if (headerRead > 0) {
+                SequenceInputStream(ByteArrayInputStream(header, 0, headerRead), source)
+            } else {
+                source
+            }
+            val written = runCatching {
                 BufferedOutputStream(FileOutputStream(file), COPY_BUFFER_BYTES).use { out ->
-                    copyStream(source, out)
+                    val bytes = copyStream(fullStream, out)
                     out.flush()
+                    bytes
                 }
-                true
-            }.getOrDefault(false)
-        } ?: false
-        if (!copied) return@withContext null
-        runCatching {
+            }.getOrDefault(0L)
+            if (written <= 0L) {
+                runCatching { file.delete() }
+                null
+            } else {
+                Triple(file, mime, fileName)
+            }
+        } ?: return@withContext null
+
+        val (file, mime, fileName) = result
+        val uri = runCatching {
             FileProvider.getUriForFile(appContext, "${appContext.packageName}.provider", file)
-        }.getOrNull()
+        }.getOrNull() ?: return@withContext null
+        PreparedShareFile(uri = uri, mimeType = mime, fileName = fileName)
+    }
+
+    suspend fun prepareShareUri(galleryId: Int, page: Page): Uri? {
+        return prepareShareFile(galleryId, page)?.uri
+    }
+
+    private fun resolveExistingLocalFile(page: Page, overrideFile: File?): File? {
+        if (overrideFile != null && overrideFile.isFile && overrideFile.length() > 0L) {
+            return overrideFile
+        }
+        val localPath = page.localPath
+        if (!localPath.isNullOrBlank()) {
+            val f = File(localPath)
+            if (f.isFile && f.length() > 0L) {
+                return f
+            }
+        }
+        return null
+    }
+
+    private fun readHeaderBytes(source: InputStream, dest: ByteArray): Int {
+        var offset = 0
+        while (offset < dest.size) {
+            val r = source.read(dest, offset, dest.size - offset)
+            if (r <= 0) break
+            offset += r
+        }
+        return offset
     }
 
     private suspend fun reopenOrCopyFallback(
         page: Page,
+        resolvedLocalFile: File?,
         fileName: String,
         mime: String,
         initialSource: InputStream,
@@ -112,21 +222,22 @@ class PageImageSaver(
         if (!safAttempted) {
             return writeStreamToPublicOrPrivate(fileName, mime, initialSource)
         }
-        return withPageSourceStream(page) { freshSource ->
+        return withPageSourceStream(page, resolvedLocalFile) { freshSource ->
             writeStreamToPublicOrPrivate(fileName, mime, freshSource)
         } ?: SaveImageResult.Failure("Unable to read image bytes")
     }
 
     @OptIn(ExperimentalCoilApi::class)
-    private suspend fun <R> withPageSourceStream(page: Page, consumer: suspend (InputStream) -> R): R? {
-        val localPath = page.localPath
-        if (!localPath.isNullOrBlank()) {
-            val f = File(localPath)
-            if (f.isFile && f.length() > 0L) {
-                return runCatching {
-                    FileInputStream(f).use { input -> consumer(input) }
-                }.getOrNull()
-            }
+    private suspend fun <R> withPageSourceStream(
+        page: Page,
+        resolvedLocalFile: File? = null,
+        consumer: suspend (InputStream) -> R
+    ): R? {
+        val localFile = resolveExistingLocalFile(page, resolvedLocalFile)
+        if (localFile != null) {
+            return runCatching {
+                FileInputStream(localFile).use { input -> consumer(input) }
+            }.getOrNull()
         }
         val url = page.imageUrl
         if (url.isBlank()) return null
@@ -249,13 +360,16 @@ class PageImageSaver(
         }
     }
 
-    private fun copyStream(source: InputStream, dest: OutputStream) {
+    private fun copyStream(source: InputStream, dest: OutputStream): Long {
         val buf = ByteArray(COPY_BUFFER_BYTES)
+        var total = 0L
         while (true) {
             val read = source.read(buf)
             if (read <= 0) break
             dest.write(buf, 0, read)
+            total += read
         }
+        return total
     }
 
     private fun pruneShareDir(shareDir: File) {

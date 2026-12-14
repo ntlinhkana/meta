@@ -3,6 +3,9 @@
     <cache-path
         name="ota_updates"
         path="ota_updates/" />
+    <cache-path
+        name="shared_pages"
+        path="shared_pages/" />
     <external-path
         name="external"
         path="." />

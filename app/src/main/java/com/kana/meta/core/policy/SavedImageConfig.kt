@@ -43,7 +43,7 @@ object SavedImageConfig {
 
     fun normalizeExtension(fileNameOrExt: String?): String {
         if (fileNameOrExt.isNullOrBlank()) return "jpg"
-        val value = fileNameOrExt.trim()
+        val value = fileNameOrExt.trim().substringBefore('?').substringBefore('#')
         val dot = value.lastIndexOf('.')
         val candidate = if (dot >= 0 && dot < value.length - 1) value.substring(dot + 1) else value
         return when (val lower = candidate.lowercase(Locale.ROOT)) {

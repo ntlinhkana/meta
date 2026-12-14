@@ -50,9 +50,11 @@ import coil3.compose.AsyncImagePainter
 import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.Page
 import com.kana.meta.core.policy.ChapterPreloadPlanner
+import com.kana.meta.core.policy.ReaderLongPressPolicy
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 private const val FALLBACK_PAGE_ASPECT_RATIO: Float = 100f / 141f
@@ -69,6 +71,7 @@ fun ZoomableMangaPage(
     onTapLeftEdge: () -> Unit,
     onTapRightEdge: () -> Unit,
     onTapCenter: () -> Unit,
+    onLongPressPage: (isReady: Boolean, isFailed: Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
@@ -77,6 +80,7 @@ fun ZoomableMangaPage(
     val currentOnTapLeft by rememberUpdatedState(onTapLeftEdge)
     val currentOnTapRight by rememberUpdatedState(onTapRightEdge)
     val currentOnTapCenter by rememberUpdatedState(onTapCenter)
+    val currentOnLongPressPage by rememberUpdatedState(onLongPressPage)
 
     val minAspectRatio = if (webtoonMode) 0.05f else 0.25f
     val hasLocalPath = !page.localPath.isNullOrBlank()
@@ -105,6 +109,7 @@ fun ZoomableMangaPage(
     var offsetX by remember(galleryId, page.index) { mutableFloatStateOf(0f) }
     var offsetY by remember(galleryId, page.index) { mutableFloatStateOf(0f) }
     val zoomAnimJobHolder = remember(galleryId, page.index) { arrayOfNulls<Job>(1) }
+    val longPressDisqualified = remember(galleryId, page.index) { AtomicBoolean(false) }
 
     LaunchedEffect(initialScale) {
         val target = initialScale.coerceIn(1f, 4f)
@@ -178,6 +183,83 @@ fun ZoomableMangaPage(
             .onSizeChanged { newSize ->
                 if (newSize != viewportSize) viewportSize = newSize
             }
+            .pointerInput(galleryId, page.index, inVerticalList) {
+                awaitEachGesture {
+                    val firstDown = awaitFirstDown(requireUnconsumed = false)
+                    val downPosition = firstDown.position
+                    val primaryPointerId = firstDown.id
+                    longPressDisqualified.set(false)
+                    do {
+                        val event = awaitPointerEvent()
+                        var pointerCount = 0
+                        var displacement = 0f
+                        for (i in event.changes.indices) {
+                            val change = event.changes[i]
+                            if (change.pressed) {
+                                pointerCount++
+                                if (change.id == primaryPointerId) {
+                                    displacement = (change.position - downPosition).getDistance()
+                                }
+                            }
+                        }
+                        val zoomChange = event.calculateZoom()
+                        val panChange = event.calculatePan()
+                        val transformActive = pointerCount >= 2 ||
+                            zoomChange != 1f ||
+                            (currentScale > 1.02f && panChange != Offset.Zero)
+
+                        if (ReaderLongPressPolicy.shouldCancelLongPress(
+                                pointerCount = pointerCount,
+                                displacementPx = displacement,
+                                touchSlopPx = viewConfiguration.touchSlop,
+                                isTransformActive = transformActive
+                            )
+                        ) {
+                            longPressDisqualified.set(true)
+                        }
+
+                        if (pointerCount >= 2 || zoomChange != 1f) {
+                            zoomAnimJobHolder[0]?.cancel()
+                            val prevScale = currentScale
+                            val nextScale = (prevScale * zoomChange).coerceIn(1f, 8f)
+                            val centroid = event.calculateCentroid(useCurrent = true)
+                            val cx = viewportSize.width / 2f
+                            val cy = viewportSize.height / 2f
+                            val scaleRatio = nextScale / prevScale.coerceAtLeast(0.01f)
+                            val targetX = (offsetX + panChange.x) * scaleRatio + (cx - centroid.x) * (scaleRatio - 1f)
+                            val targetY = (offsetY + panChange.y) * scaleRatio + (cy - centroid.y) * (scaleRatio - 1f)
+                            offsetX = if (nextScale <= 1.02f) 0f else clampX(targetX, nextScale)
+                            offsetY = if (nextScale <= 1.02f) 0f else clampY(targetY, nextScale)
+                            currentScale = nextScale
+                            for (i in event.changes.indices) {
+                                val c = event.changes[i]
+                                if (pointerCount >= 2 || c.positionChanged()) c.consume()
+                            }
+                        } else if (currentScale > 1.02f && panChange != Offset.Zero) {
+                            val s = currentScale
+                            val maxX = ((viewportSize.width * (s - 1f)) / 2f).coerceAtLeast(0f)
+                            val maxY = ((viewportSize.height * (s - 1f)) / 2f).coerceAtLeast(0f)
+                            val atLeftEdge = offsetX >= maxX - 1f && panChange.x > 0f
+                            val atRightEdge = offsetX <= -maxX + 1f && panChange.x < 0f
+                            val atTopEdge = offsetY >= maxY - 1f && panChange.y > 0f
+                            val atBottomEdge = offsetY <= -maxY + 1f && panChange.y < 0f
+                            val shouldReleaseToParent = if (inVerticalList) {
+                                abs(panChange.y) > abs(panChange.x) && (atTopEdge || atBottomEdge)
+                            } else {
+                                abs(panChange.x) > abs(panChange.y) && (atLeftEdge || atRightEdge)
+                            }
+                            if (!shouldReleaseToParent) {
+                                offsetX = clampX(offsetX + panChange.x, s)
+                                offsetY = clampY(offsetY + panChange.y, s)
+                                for (i in event.changes.indices) {
+                                    val c = event.changes[i]
+                                    if (c.positionChanged()) c.consume()
+                                }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            }
             .pointerInput(galleryId, page.index, edgeTapZonesEnabled, inVerticalList) {
                 detectTapGestures(
                     onDoubleTap = { tapOffset ->
@@ -212,6 +294,13 @@ fun ZoomableMangaPage(
                             }
                         }
                     },
+                    onLongPress = {
+                        if (!longPressDisqualified.get()) {
+                            val isReady = decodedTallStrip != null || imageState is AsyncImagePainter.State.Success
+                            val isFailed = decodedTallStrip == null && imageState is AsyncImagePainter.State.Error
+                            currentOnLongPressPage(isReady, isFailed)
+                        }
+                    },
                     onTap = { tapOffset ->
                         val w = viewportSize.width.toFloat().coerceAtLeast(1f)
                         val relX = tapOffset.x / w
@@ -226,60 +315,6 @@ fun ZoomableMangaPage(
                         }
                     }
                 )
-            }
-            .pointerInput(galleryId, page.index, inVerticalList) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    do {
-                        val event = awaitPointerEvent()
-                        var pointerCount = 0
-                        for (i in event.changes.indices) {
-                            if (event.changes[i].pressed) pointerCount++
-                        }
-                        val zoomChange = event.calculateZoom()
-                        val panChange = event.calculatePan()
-
-                        if (pointerCount >= 2 || zoomChange != 1f) {
-                            zoomAnimJobHolder[0]?.cancel()
-                            val prevScale = currentScale
-                            val nextScale = (prevScale * zoomChange).coerceIn(1f, 8f)
-                            val centroid = event.calculateCentroid(useCurrent = true)
-                            val cx = viewportSize.width / 2f
-                            val cy = viewportSize.height / 2f
-                            val scaleRatio = nextScale / prevScale.coerceAtLeast(0.01f)
-                            val targetX = (offsetX + panChange.x) * scaleRatio + (cx - centroid.x) * (scaleRatio - 1f)
-                            val targetY = (offsetY + panChange.y) * scaleRatio + (cy - centroid.y) * (scaleRatio - 1f)
-                            offsetX = if (nextScale <= 1.02f) 0f else clampX(targetX, nextScale)
-                            offsetY = if (nextScale <= 1.02f) 0f else clampY(targetY, nextScale)
-                            currentScale = nextScale
-                            for (i in event.changes.indices) {
-                                val c = event.changes[i]
-                                if (c.positionChanged()) c.consume()
-                            }
-                        } else if (currentScale > 1.02f && panChange != Offset.Zero) {
-                            val s = currentScale
-                            val maxX = ((viewportSize.width * (s - 1f)) / 2f).coerceAtLeast(0f)
-                            val maxY = ((viewportSize.height * (s - 1f)) / 2f).coerceAtLeast(0f)
-                            val atLeftEdge = offsetX >= maxX - 1f && panChange.x > 0f
-                            val atRightEdge = offsetX <= -maxX + 1f && panChange.x < 0f
-                            val atTopEdge = offsetY >= maxY - 1f && panChange.y > 0f
-                            val atBottomEdge = offsetY <= -maxY + 1f && panChange.y < 0f
-                            val shouldReleaseToParent = if (inVerticalList) {
-                                abs(panChange.y) > abs(panChange.x) && (atTopEdge || atBottomEdge)
-                            } else {
-                                abs(panChange.x) > abs(panChange.y) && (atLeftEdge || atRightEdge)
-                            }
-                            if (!shouldReleaseToParent) {
-                                offsetX = clampX(offsetX + panChange.x, s)
-                                offsetY = clampY(offsetY + panChange.y, s)
-                                for (i in event.changes.indices) {
-                                    val c = event.changes[i]
-                                    if (c.positionChanged()) c.consume()
-                                }
-                            }
-                        }
-                    } while (event.changes.any { it.pressed })
-                }
             },
         contentAlignment = Alignment.Center
     ) {
