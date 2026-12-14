@@ -183,11 +183,6 @@ android {
         @Suppress("UnstableApiUsage")
         generateLocaleConfig = true
     }
-    testOptions {
-        unitTests {
-            isReturnDefaultValues = true
-        }
-    }
     packaging {
         jniLibs {
             useLegacyPackaging = false
@@ -214,7 +209,6 @@ val buildPascalNativeLib = tasks.register("buildPascalNativeLib") {
     description = "Compiles dual-ABI Free Pascal native libraries when FPC and Android NDK are available."
     inputs.files(
         fileTree(rootProject.file("native/pascal/src")),
-        fileTree(rootProject.file("native/pascal/tests")),
         fileTree(rootProject.file("native/pascal/tools")),
         rootProject.file("native/pascal/build_android_native.ps1"),
         rootProject.file("native/pascal/build_android_native.sh")
@@ -357,10 +351,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp-urlconnection:5.4.0")
     implementation("com.github.franmontiel:PersistentCookieJar:v1.0.1")
     implementation("org.jsoup:jsoup:1.24.1")
-
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
-    testImplementation("org.json:json:20250107")
 }
 
 

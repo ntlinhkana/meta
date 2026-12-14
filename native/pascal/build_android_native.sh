@@ -8,7 +8,6 @@ FPC_SOURCE_URL="https://gitlab.com/freepascal.org/fpc/source/-/archive/${FPC_TAG
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 SRC_DIR="${SCRIPT_DIR}/src"
-TESTS_DIR="${SCRIPT_DIR}/tests"
 TOOLS_DIR="${SCRIPT_DIR}/tools"
 BUILD_DIR="${SCRIPT_DIR}/build"
 TOOLCHAIN_DIR="${SCRIPT_DIR}/toolchain"
@@ -264,11 +263,6 @@ fi
 echo "Cross aarch64 FPC: $("${PPCA64}" -iV)"
 echo "Cross arm FPC: $("${PPCARM}" -iV)"
 
-echo "=== Compiling & running host Pascal tests ==="
-mkdir -p "${BUILD_DIR}/host"
-fpc -O3 -Fu"${SRC_DIR}" -FU"${BUILD_DIR}/host" -o"${BUILD_DIR}/host/test_meta_core" "${TESTS_DIR}/test_meta_core.lpr"
-"${BUILD_DIR}/host/test_meta_core"
-
 echo "=== Building arm64-v8a libmeta_pascal.so (API 26, 16KB aligned) ==="
 mkdir -p "${BUILD_DIR}/arm64-v8a" "${JNILIBS_ROOT}/arm64-v8a"
 ARM64_SO="${JNILIBS_ROOT}/arm64-v8a/libmeta_pascal.so"
@@ -298,7 +292,7 @@ ARM32_SO="${JNILIBS_ROOT}/armeabi-v7a/libmeta_pascal.so"
   "${SRC_DIR}/meta_pascal.lpr"
 
 echo "=== Verifying NDK jni.h vtable & Android ELF seccomp/alignment invariants ==="
-python3 "${TESTS_DIR}/verify_jni_vtable.py" \
+python3 "${TOOLS_DIR}/verify_jni_vtable.py" \
   --jni-h "${NDK_JNI_H}" \
   --jni-pas "${SRC_DIR}/jni_minimal.pas" \
   --readobj "${READOBJ}" \

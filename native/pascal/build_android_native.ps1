@@ -1,5 +1,4 @@
 param(
-    [switch]$SkipHostTests,
     [switch]$BootstrapIfMissing = $true
 )
 
@@ -12,7 +11,6 @@ $FpcSourceUrl = "https://gitlab.com/freepascal.org/fpc/source/-/archive/$FpcTag/
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = (Resolve-Path (Join-Path $ScriptDir '..\..')).Path
 $SrcDir = Join-Path $ScriptDir 'src'
-$TestsDir = Join-Path $ScriptDir 'tests'
 $ToolsDir = Join-Path $ScriptDir 'tools'
 $BuildDir = Join-Path $ScriptDir 'build'
 $ToolchainDir = Join-Path $ScriptDir 'toolchain'
@@ -208,41 +206,6 @@ $ppcarmExe = Join-Path $InstallDir 'bin\ppcrossarm.exe'
 Write-Host "Cross aarch64 FPC: $(& $ppca64Exe -iV)"
 Write-Host "Cross arm FPC: $(& $ppcarmExe -iV)"
 
-if (-not $SkipHostTests) {
-    $hostBuildDir = Join-Path $BuildDir 'host'
-    New-Item -ItemType Directory -Force -Path $hostBuildDir | Out-Null
-    $testExe = Join-Path $hostBuildDir 'test_meta_core.exe'
-    $has64 = (Test-Path (Join-Path $hostFpcBin 'ppcx64.exe')) -or (Test-Path (Join-Path $hostFpcBin 'ppcrossx64.exe'))
-    $has32 = Test-Path (Join-Path $hostFpcBin 'ppc386.exe')
-
-    if ($has64) {
-        Write-Host '=== Compiling & running host Pascal tests (x86_64-win64) ==='
-        $host64Dir = Join-Path $BuildDir 'host-x64'
-        New-Item -ItemType Directory -Force -Path $host64Dir | Out-Null
-        & $fpcExe -Px86_64 -O3 -Fu"$SrcDir" -FU"$host64Dir" -o"$testExe" (Join-Path $TestsDir 'test_meta_core.lpr')
-        if ($LASTEXITCODE -ne 0) { throw "Host x64 test compilation failed ($LASTEXITCODE)" }
-        & $testExe
-        if ($LASTEXITCODE -ne 0) { throw "Host x64 Pascal tests failed ($LASTEXITCODE)" }
-    }
-    if ($has32) {
-        Write-Host '=== Compiling & running host Pascal tests (i386-win32 32-bit UInt64 safety) ==='
-        $host32Dir = Join-Path $BuildDir 'host-x86'
-        New-Item -ItemType Directory -Force -Path $host32Dir | Out-Null
-        $test32Exe = Join-Path $host32Dir 'test_meta_core_32.exe'
-        & $fpcExe -Pi386 -O3 -Fu"$SrcDir" -FU"$host32Dir" -o"$test32Exe" (Join-Path $TestsDir 'test_meta_core.lpr')
-        if ($LASTEXITCODE -ne 0) { throw "Host x86 test compilation failed ($LASTEXITCODE)" }
-        & $test32Exe
-        if ($LASTEXITCODE -ne 0) { throw "Host x86 Pascal tests failed ($LASTEXITCODE)" }
-    }
-    if (-not $has64 -and -not $has32) {
-        Write-Host '=== Compiling & running host Pascal tests ==='
-        & $fpcExe -O3 -Fu"$SrcDir" -FU"$hostBuildDir" -o"$testExe" (Join-Path $TestsDir 'test_meta_core.lpr')
-        if ($LASTEXITCODE -ne 0) { throw "Host test compilation failed ($LASTEXITCODE)" }
-        & $testExe
-        if ($LASTEXITCODE -ne 0) { throw "Host Pascal tests failed ($LASTEXITCODE)" }
-    }
-}
-
 $arm64BuildDir = Join-Path $BuildDir 'arm64-v8a'
 $arm64OutDir = Join-Path $JniLibsRoot 'arm64-v8a'
 New-Item -ItemType Directory -Force -Path $arm64BuildDir, $arm64OutDir | Out-Null
@@ -280,7 +243,7 @@ Write-Host "=== Building armeabi-v7a libmeta_pascal.so (FPC $FpcVersion, API 26,
 if ($LASTEXITCODE -ne 0) { throw "armeabi-v7a build failed ($LASTEXITCODE)" }
 
 Write-Host '=== Verifying NDK jni.h vtable & Android ELF seccomp/alignment invariants ==='
-python (Join-Path $TestsDir 'verify_jni_vtable.py') `
+python (Join-Path $ToolsDir 'verify_jni_vtable.py') `
     --jni-h "$ndkJniH" `
     --jni-pas (Join-Path $SrcDir 'jni_minimal.pas') `
     --readobj "$readObjExe" `

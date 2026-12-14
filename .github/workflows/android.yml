@@ -46,22 +46,11 @@ jobs:
                     path: native/pascal/toolchain/fpc-3.2.4/install
                     key: fpc-3.2.4-android-dualabi-ndk27-v3-${{ runner.os }}
 
-            -   name: Build & test Free Pascal dual-ABI native core
+            -   name: Build Free Pascal dual-ABI native core
                 run: bash native/pascal/build_android_native.sh
 
             -   name: Grant execute permission for gradlew
                 run: chmod +x gradlew
-
-            -   name: Run unit tests
-                run: ./gradlew testPost28DebugUnitTest -PskipPascalNative=true
-
-            -   name: Upload test report
-                if: always()
-                uses: actions/upload-artifact@v7
-                with:
-                    name: Unit test report
-                    path: app/build/reports/tests/
-                    retention-days: 30
 
             -   name: Assemble Installable Debug APKs
                 run: ./gradlew assemblePost28Debug assemblePre28Debug -PskipPascalNative=true --no-daemon

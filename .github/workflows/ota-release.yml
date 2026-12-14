@@ -122,7 +122,7 @@ jobs:
           path: native/pascal/toolchain/fpc-3.2.4/install
           key: fpc-3.2.4-android-dualabi-ndk27-v3-${{ runner.os }}
 
-      - name: Build & test Free Pascal dual-ABI native core
+      - name: Build Free Pascal dual-ABI native core
         run: bash native/pascal/build_android_native.sh
 
       - name: Decode release keystore
