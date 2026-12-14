@@ -145,6 +145,40 @@ class PascalTagSearchIndexTest {
     }
 
     @Test
+    fun hybridFzyAndRapidFuzz_handlesAcronymsVsCoincidencesTranspositionsAndSwappedTokens() = runBlocking {
+        val richTags = sampleTags + listOf(
+            Tag(id = 200, name = "full color", count = 95_000, type = TagType.TAG),
+            Tag(id = 201, name = "face", count = 300_000, type = TagType.TAG),
+            Tag(id = 202, name = "safe", count = 300_000, type = TagType.TAG),
+            Tag(id = 203, name = "shindol", count = 3_200, type = TagType.ARTIST),
+            Tag(id = 204, name = "blue archive", count = 18_000, type = TagType.PARODY),
+            Tag(id = 205, name = "female", count = 15_000, type = TagType.TAG)
+        )
+        val index = buildIndex { richTags }
+
+        val fcHits = index.searchTags("fc", limit = 5)
+        assertEquals("full color", fcHits.first().name)
+
+        val sfHits = index.searchTags("sf", limit = 5)
+        assertEquals("sole female", sfHits.first().name)
+
+        val shindloHits = index.searchTags("shindlo", limit = 5)
+        assertEquals("shindol", shindloHits.first().name)
+
+        val fmealeHits = index.searchTags("fmeale", limit = 5)
+        assertEquals("female", fmealeHits.first().name)
+
+        val swappedColorHits = index.searchTags("color full", limit = 5)
+        assertEquals("full color", swappedColorHits.first().name)
+
+        val swappedSoleHits = index.searchTags("female sole", limit = 5)
+        assertEquals("sole female", swappedSoleHits.first().name)
+
+        val extraLetterHits = index.searchTags("full collor", limit = 5)
+        assertEquals("full color", extraLetterHits.first().name)
+    }
+
+    @Test
     fun concurrentInvalidateDuringLoadIsNotLost() = runBlocking {
         var version = 0
         lateinit var index: PascalTagSearchIndex

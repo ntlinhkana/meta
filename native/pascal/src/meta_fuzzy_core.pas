@@ -1,0 +1,1445 @@
+unit meta_fuzzy_core;
+
+{$mode objfpc}{$H+}
+
+interface
+
+const
+  META_CORE_MAX_QUERY_LEN = 128;
+  META_CORE_MAX_TOKENS = 8;
+  META_CORE_MAX_CAND_TOKENS = 32;
+  META_CORE_FZY_MAX_LEN = 512;
+  META_CORE_SEAWEED_MAX_CAND = 512;
+  META_CORE_FZY_SCORE_MIN = -1.0e30;
+  META_CORE_FZY_SCORE_MAX = 1.0e30;
+
+  META_FZY_GAP_LEADING = -0.005;
+  META_FZY_GAP_TRAILING = -0.005;
+  META_FZY_GAP_INNER = -0.01;
+  META_FZY_MATCH_CONSECUTIVE = 1.0;
+  META_FZY_MATCH_SLASH = 0.9;
+  META_FZY_MATCH_WORD = 0.8;
+  META_FZY_MATCH_CAPITAL = 0.7;
+  META_FZY_MATCH_DOT = 0.6;
+
+  META_PROFILE_SHORT_TAG = 0;
+  META_PROFILE_LONG_GALLERY = 1;
+
+  META_TIER_EXACT = 950000;
+  META_TIER_PREFIX_MAX = 920000;
+  META_TIER_WORD_BOUNDARY_MAX = 850000;
+  META_TIER_ACRONYM_MAX = 775000;
+  META_TIER_TOKEN_SET_MAX = 715000;
+  META_TIER_OSA_TYPO_MAX = 655000;
+  META_TIER_FZY_MAX = 555000;
+  META_TIER_PARTIAL_MAX = 520000;
+  META_MAX_TIE_BOOST = 25000;
+
+type
+  TMetaOsaPattern = record
+    Len: LongInt;
+    InitVP: QWord;
+    EndMask: QWord;
+    Block: array[0..255] of QWord;
+  end;
+  PMetaOsaPattern = ^TMetaOsaPattern;
+
+  TMetaTokenSpan = record
+    Off: SmallInt;
+    Len: SmallInt;
+    Mask: QWord;
+    FirstChar: Byte;
+    OsaReady: Boolean;
+    OsaPat: TMetaOsaPattern;
+  end;
+
+  TMetaPreparedQuery = record
+    RawLen: LongInt;
+    Len: LongInt;
+    Buf: array[0..META_CORE_MAX_QUERY_LEN - 1] of Byte;
+    Mask: QWord;
+    DistinctChars: LongInt;
+    FirstChar: Byte;
+    SecondChar: Byte;
+    TokenCount: LongInt;
+    Tokens: array[0..META_CORE_MAX_TOKENS - 1] of TMetaTokenSpan;
+    FullOsaReady: Boolean;
+    FullOsaPat: TMetaOsaPattern;
+    IsAsciiAlphaNumOnly: Boolean;
+    NumericId: LongInt;
+  end;
+  PMetaPreparedQuery = ^TMetaPreparedQuery;
+
+  TMetaTopHeapEntry = record
+    Score: LongInt;
+    TieA: LongInt;
+    TieB: LongInt;
+    Id: LongInt;
+  end;
+  PMetaTopHeapEntry = ^TMetaTopHeapEntry;
+
+procedure MetaFuzzyCoreEnsureLuts;
+function MetaFuzzyLowerByte(B: Byte): Byte; inline;
+function MetaFuzzyIsWordSep(B: Byte): Boolean; inline;
+function MetaFuzzyPopCnt64(V: QWord): LongInt; inline;
+function MetaFuzzyComputeMask(Buf: PByte; Len: LongInt): QWord; inline;
+function MetaFuzzyLogPopBoost(CountVal: LongInt): LongInt; inline;
+
+function MetaFuzzyPrepareQuery(
+  QueryUtf8: PByte;
+  QueryLen: LongInt;
+  out PQ: TMetaPreparedQuery
+): Boolean;
+
+function MetaFuzzyPrefilterPass(
+  const PQ: TMetaPreparedQuery;
+  CandMask: QWord;
+  CandLen: LongInt;
+  Profile: LongInt
+): Boolean; inline;
+
+function MetaFzyHasMatch(
+  LowerNeedle: PByte;
+  NLen: LongInt;
+  LowerHaystack: PByte;
+  HLen: LongInt
+): Boolean;
+
+function MetaFzyScore(
+  LowerNeedle: PByte;
+  NLen: LongInt;
+  LowerHaystack: PByte;
+  HLen: LongInt;
+  RawHaystack: PByte
+): Double;
+
+procedure MetaOsaBuildPattern(
+  Pattern: PByte;
+  PatLen: LongInt;
+  out OsaPat: TMetaOsaPattern
+);
+
+function MetaOsaDistancePrepared(
+  const OsaPat: TMetaOsaPattern;
+  Candidate: PByte;
+  CandLen: LongInt
+): LongInt;
+
+function MetaOsaDistance(
+  S1: PByte;
+  Len1: LongInt;
+  S2: PByte;
+  Len2: LongInt;
+  MaxDist: LongInt
+): LongInt;
+
+function MetaPartialRatioPercent(
+  Shorter: PByte;
+  ShorterLen: LongInt;
+  Longer: PByte;
+  LongerLen: LongInt
+): Double;
+
+function MetaHybridScoreCandidate(
+  const PQ: TMetaPreparedQuery;
+  CandLower: PByte;
+  CandLen: LongInt;
+  CandRaw: PByte;
+  Profile: LongInt;
+  MinScoreExclusive: LongInt
+): LongInt;
+
+function MetaHeapEntryIsBetter(const A, B: TMetaTopHeapEntry): Boolean; inline;
+procedure MetaHeapPushTopK(
+  Heap: PMetaTopHeapEntry;
+  var HeapSize: LongInt;
+  MaxK: LongInt;
+  const Candidate: TMetaTopHeapEntry
+);
+procedure MetaHeapSortDesc(Heap: PMetaTopHeapEntry; HeapSize: LongInt);
+
+implementation
+
+var
+  FCoreLutsReady: Boolean = False;
+  FAsciiLower: array[0..255] of Byte;
+  FWordSep: array[0..255] of Byte;
+  FCharMask: array[0..255] of QWord;
+  FFzyBonusIndex: array[0..255] of Byte;
+  FFzyBonusStates: array[0..2, 0..255] of Single;
+
+procedure MetaFuzzyCoreEnsureLuts;
+var
+  I: LongInt;
+  B: Byte;
+begin
+  if FCoreLutsReady then
+    Exit;
+
+  for I := 0 to 255 do
+  begin
+    B := Byte(I);
+    if (B >= Ord('A')) and (B <= Ord('Z')) then
+      FAsciiLower[I] := B + 32
+    else
+      FAsciiLower[I] := B;
+
+    if (B = Ord(' ')) or (B = Ord('-')) or (B = Ord('_')) or
+       (B = Ord('/')) or (B = Ord('.')) or (B = Ord('(')) or
+       (B = Ord(')')) or (B = Ord('[')) or (B = Ord(']')) or
+       (B = Ord(':')) or (B = Ord(',')) or (B = Ord('|')) or
+       (B = 9) or (B = 10) or (B = 13) then
+      FWordSep[I] := 1
+    else
+      FWordSep[I] := 0;
+
+    if (B >= Ord('a')) and (B <= Ord('z')) then
+      FCharMask[I] := QWord(1) shl (B - Ord('a'))
+    else if (B >= Ord('A')) and (B <= Ord('Z')) then
+      FCharMask[I] := QWord(1) shl (B - Ord('A'))
+    else if (B >= Ord('0')) and (B <= Ord('9')) then
+      FCharMask[I] := QWord(1) shl (26 + (B - Ord('0')))
+    else if (B > 32) and (FWordSep[I] = 0) then
+      FCharMask[I] := QWord(1) shl (36 + ((LongInt(B) * 17) mod 28))
+    else
+      FCharMask[I] := 0;
+
+    if (B >= Ord('A')) and (B <= Ord('Z')) then
+      FFzyBonusIndex[I] := 2
+    else if ((B >= Ord('a')) and (B <= Ord('z'))) or ((B >= Ord('0')) and (B <= Ord('9'))) or (B >= 128) then
+      FFzyBonusIndex[I] := 1
+    else
+      FFzyBonusIndex[I] := 0;
+
+    FFzyBonusStates[0, I] := 0.0;
+    FFzyBonusStates[1, I] := 0.0;
+    FFzyBonusStates[2, I] := 0.0;
+  end;
+
+  FFzyBonusStates[1, Ord('/')] := META_FZY_MATCH_SLASH;
+  FFzyBonusStates[1, Ord('-')] := META_FZY_MATCH_WORD;
+  FFzyBonusStates[1, Ord('_')] := META_FZY_MATCH_WORD;
+  FFzyBonusStates[1, Ord(' ')] := META_FZY_MATCH_WORD;
+  FFzyBonusStates[1, Ord('[')] := META_FZY_MATCH_WORD;
+  FFzyBonusStates[1, Ord('(')] := META_FZY_MATCH_WORD;
+  FFzyBonusStates[1, Ord(':')] := META_FZY_MATCH_WORD;
+  FFzyBonusStates[1, Ord('|')] := META_FZY_MATCH_SLASH;
+  FFzyBonusStates[1, Ord('.')] := META_FZY_MATCH_DOT;
+
+  FFzyBonusStates[2, Ord('/')] := META_FZY_MATCH_SLASH;
+  FFzyBonusStates[2, Ord('-')] := META_FZY_MATCH_WORD;
+  FFzyBonusStates[2, Ord('_')] := META_FZY_MATCH_WORD;
+  FFzyBonusStates[2, Ord(' ')] := META_FZY_MATCH_WORD;
+  FFzyBonusStates[2, Ord('[')] := META_FZY_MATCH_WORD;
+  FFzyBonusStates[2, Ord('(')] := META_FZY_MATCH_WORD;
+  FFzyBonusStates[2, Ord(':')] := META_FZY_MATCH_WORD;
+  FFzyBonusStates[2, Ord('|')] := META_FZY_MATCH_SLASH;
+  FFzyBonusStates[2, Ord('.')] := META_FZY_MATCH_DOT;
+  for I := Ord('a') to Ord('z') do
+    FFzyBonusStates[2, I] := META_FZY_MATCH_CAPITAL;
+
+  FCoreLutsReady := True;
+end;
+
+function MetaFuzzyLowerByte(B: Byte): Byte; inline;
+begin
+  Result := FAsciiLower[B];
+end;
+
+function MetaFuzzyIsWordSep(B: Byte): Boolean; inline;
+begin
+  Result := FWordSep[B] <> 0;
+end;
+
+function MetaFuzzyPopCnt64(V: QWord): LongInt; inline;
+begin
+  V := V - ((V shr 1) and QWord($5555555555555555));
+  V := (V and QWord($3333333333333333)) + ((V shr 2) and QWord($3333333333333333));
+  V := (V + (V shr 4)) and QWord($0F0F0F0F0F0F0F0F);
+  Result := LongInt((V * QWord($0101010101010101)) shr 56);
+end;
+
+function MetaFuzzyComputeMask(Buf: PByte; Len: LongInt): QWord; inline;
+var
+  I: LongInt;
+  M: QWord;
+begin
+  M := 0;
+  for I := 0 to Len - 1 do
+    M := M or FCharMask[Buf[I]];
+  Result := M;
+end;
+
+function MetaFuzzyLogPopBoost(CountVal: LongInt): LongInt; inline;
+var
+  V, Bits: LongInt;
+begin
+  if CountVal <= 0 then
+    Exit(0);
+  V := CountVal;
+  Bits := 0;
+  while V > 1 do
+  begin
+    V := V shr 1;
+    Inc(Bits);
+  end;
+  Result := Bits * 1100;
+  if Result > META_MAX_TIE_BOOST then
+    Result := META_MAX_TIE_BOOST;
+end;
+
+procedure MetaOsaBuildPattern(
+  Pattern: PByte;
+  PatLen: LongInt;
+  out OsaPat: TMetaOsaPattern
+);
+var
+  I: LongInt;
+begin
+  FillChar(OsaPat, SizeOf(OsaPat), 0);
+  if PatLen <= 0 then
+    Exit;
+  if PatLen > 64 then
+    PatLen := 64;
+  OsaPat.Len := PatLen;
+  if PatLen = 64 then
+    OsaPat.InitVP := not QWord(0)
+  else
+    OsaPat.InitVP := (QWord(1) shl PatLen) - QWord(1);
+  OsaPat.EndMask := QWord(1) shl (PatLen - 1);
+  for I := 0 to PatLen - 1 do
+    OsaPat.Block[Pattern[I]] := OsaPat.Block[Pattern[I]] or (QWord(1) shl I);
+end;
+
+function MetaOsaDistancePrepared(
+  const OsaPat: TMetaOsaPattern;
+  Candidate: PByte;
+  CandLen: LongInt
+): LongInt;
+var
+  VP, VN, D0, PMj, PMjOld, TR, HP, HN, EndMask: QWord;
+  J, CurrDist: LongInt;
+begin
+  if OsaPat.Len <= 0 then
+    Exit(CandLen);
+  if CandLen <= 0 then
+    Exit(OsaPat.Len);
+
+  VP := OsaPat.InitVP;
+  VN := 0;
+  D0 := 0;
+  PMjOld := 0;
+  CurrDist := OsaPat.Len;
+  EndMask := OsaPat.EndMask;
+
+  for J := 0 to CandLen - 1 do
+  begin
+    PMj := OsaPat.Block[Candidate[J]];
+    TR := (((not D0) and PMj) shl 1) and PMjOld;
+    D0 := (((PMj and VP) + VP) xor VP) or PMj or VN or TR;
+
+    HP := VN or (not (D0 or VP));
+    HN := D0 and VP;
+
+    if (HP and EndMask) <> 0 then
+      Inc(CurrDist)
+    else if (HN and EndMask) <> 0 then
+      Dec(CurrDist);
+
+    HP := (HP shl 1) or QWord(1);
+    HN := HN shl 1;
+    VP := HN or (not (D0 or HP));
+    VN := HP and D0;
+    PMjOld := PMj;
+  end;
+
+  Result := CurrDist;
+end;
+
+function MetaOsaDistanceBanded(
+  S1: PByte;
+  Len1: LongInt;
+  S2: PByte;
+  Len2: LongInt;
+  MaxDist: LongInt
+): LongInt;
+var
+  Prev2, Prev1, Curr: array[0..META_CORE_FZY_MAX_LEN] of SmallInt;
+  I, J, Lo, Hi, Cost, SubVal, DelVal, InsVal, BestVal, RowMin: LongInt;
+begin
+  if Len1 > META_CORE_FZY_MAX_LEN then
+    Len1 := META_CORE_FZY_MAX_LEN;
+  if Len2 > META_CORE_FZY_MAX_LEN then
+    Len2 := META_CORE_FZY_MAX_LEN;
+  if MaxDist < 0 then
+    MaxDist := Len1 + Len2;
+  if Abs(Len1 - Len2) > MaxDist then
+    Exit(MaxDist + 1);
+
+  for J := 0 to Len2 do
+  begin
+    Prev1[J] := SmallInt(J);
+    Prev2[J] := SmallInt(MaxDist + 2);
+  end;
+
+  for I := 1 to Len1 do
+  begin
+    Lo := I - MaxDist;
+    if Lo < 1 then Lo := 1;
+    Hi := I + MaxDist;
+    if Hi > Len2 then Hi := Len2;
+
+    Curr[0] := SmallInt(I);
+    if Lo > 1 then
+      Curr[Lo - 1] := SmallInt(MaxDist + 2);
+    if Hi < Len2 then
+      Curr[Hi + 1] := SmallInt(MaxDist + 2);
+
+    RowMin := MaxDist + 2;
+    for J := Lo to Hi do
+    begin
+      if S1[I - 1] = S2[J - 1] then
+        Cost := 0
+      else
+        Cost := 1;
+      SubVal := Prev1[J - 1] + Cost;
+      DelVal := Prev1[J] + 1;
+      InsVal := Curr[J - 1] + 1;
+      BestVal := SubVal;
+      if DelVal < BestVal then BestVal := DelVal;
+      if InsVal < BestVal then BestVal := InsVal;
+
+      if (I > 1) and (J > 1) and
+         (S1[I - 1] = S2[J - 2]) and (S1[I - 2] = S2[J - 1]) then
+      begin
+        if Prev2[J - 2] + 1 < BestVal then
+          BestVal := Prev2[J - 2] + 1;
+      end;
+
+      Curr[J] := SmallInt(BestVal);
+      if BestVal < RowMin then
+        RowMin := BestVal;
+    end;
+
+    if RowMin > MaxDist then
+      Exit(MaxDist + 1);
+
+    Move(Prev1[0], Prev2[0], (Len2 + 1) * SizeOf(SmallInt));
+    Move(Curr[0], Prev1[0], (Len2 + 1) * SizeOf(SmallInt));
+  end;
+
+  Result := Prev1[Len2];
+end;
+
+function MetaOsaDistance(
+  S1: PByte;
+  Len1: LongInt;
+  S2: PByte;
+  Len2: LongInt;
+  MaxDist: LongInt
+): LongInt;
+var
+  Pat: TMetaOsaPattern;
+  Dist: LongInt;
+begin
+  if Len1 <= 0 then
+    Exit(Len2);
+  if Len2 <= 0 then
+    Exit(Len1);
+  if (MaxDist >= 0) and (Abs(Len1 - Len2) > MaxDist) then
+    Exit(MaxDist + 1);
+
+  if Len1 <= 64 then
+  begin
+    MetaOsaBuildPattern(S1, Len1, Pat);
+    Dist := MetaOsaDistancePrepared(Pat, S2, Len2);
+  end
+  else if Len2 <= 64 then
+  begin
+    MetaOsaBuildPattern(S2, Len2, Pat);
+    Dist := MetaOsaDistancePrepared(Pat, S1, Len1);
+  end
+  else
+    Dist := MetaOsaDistanceBanded(S1, Len1, S2, Len2, MaxDist);
+
+  if (MaxDist >= 0) and (Dist > MaxDist) then
+    Result := MaxDist + 1
+  else
+    Result := Dist;
+end;
+
+function MetaFzyHasMatch(
+  LowerNeedle: PByte;
+  NLen: LongInt;
+  LowerHaystack: PByte;
+  HLen: LongInt
+): Boolean;
+var
+  NI, HI: LongInt;
+  Target: Byte;
+begin
+  if (NLen <= 0) or (NLen > HLen) then
+    Exit(False);
+  NI := 0;
+  HI := 0;
+  while NI < NLen do
+  begin
+    Target := LowerNeedle[NI];
+    while (HI < HLen) and (LowerHaystack[HI] <> Target) do
+      Inc(HI);
+    if HI >= HLen then
+      Exit(False);
+    Inc(HI);
+    Inc(NI);
+  end;
+  Result := True;
+end;
+
+function MetaFzyScore(
+  LowerNeedle: PByte;
+  NLen: LongInt;
+  LowerHaystack: PByte;
+  HLen: LongInt;
+  RawHaystack: PByte
+): Double;
+var
+  D, M: array[0..META_CORE_FZY_MAX_LEN - 1] of Double;
+  Bonus: array[0..META_CORE_FZY_MAX_LEN - 1] of Double;
+  I, J: LongInt;
+  LastCh, RawCh: Byte;
+  PrevScore, GapScore, PrevD, PrevM, Score, AltScore, GapCand: Double;
+begin
+  if (NLen <= 0) or (HLen <= 0) or (NLen > HLen) or (HLen > META_CORE_FZY_MAX_LEN) then
+    Exit(META_CORE_FZY_SCORE_MIN);
+
+  if NLen = HLen then
+  begin
+    for I := 0 to NLen - 1 do
+      if LowerNeedle[I] <> LowerHaystack[I] then
+        Exit(META_CORE_FZY_SCORE_MIN);
+    Exit(META_CORE_FZY_SCORE_MAX);
+  end;
+
+  LastCh := Ord('/');
+  if RawHaystack <> nil then
+  begin
+    for J := 0 to HLen - 1 do
+    begin
+      RawCh := RawHaystack[J];
+      Bonus[J] := FFzyBonusStates[FFzyBonusIndex[RawCh], LastCh];
+      LastCh := RawCh;
+    end;
+  end
+  else
+  begin
+    for J := 0 to HLen - 1 do
+    begin
+      RawCh := LowerHaystack[J];
+      Bonus[J] := FFzyBonusStates[FFzyBonusIndex[RawCh], LastCh];
+      LastCh := RawCh;
+    end;
+  end;
+
+  for J := 0 to HLen - 1 do
+  begin
+    D[J] := META_CORE_FZY_SCORE_MIN;
+    M[J] := META_CORE_FZY_SCORE_MIN;
+  end;
+
+  for I := 0 to NLen - 1 do
+  begin
+    PrevScore := META_CORE_FZY_SCORE_MIN;
+    if I = NLen - 1 then
+      GapScore := META_FZY_GAP_TRAILING
+    else
+      GapScore := META_FZY_GAP_INNER;
+    PrevD := META_CORE_FZY_SCORE_MIN;
+    PrevM := META_CORE_FZY_SCORE_MIN;
+
+    for J := 0 to HLen - 1 do
+    begin
+      if LowerNeedle[I] = LowerHaystack[J] then
+      begin
+        Score := META_CORE_FZY_SCORE_MIN;
+        if I = 0 then
+          Score := (J * META_FZY_GAP_LEADING) + Bonus[J]
+        else if J > 0 then
+        begin
+          Score := PrevM + Bonus[J];
+          AltScore := PrevD + META_FZY_MATCH_CONSECUTIVE;
+          if AltScore > Score then
+            Score := AltScore;
+        end;
+        PrevD := D[J];
+        PrevM := M[J];
+        D[J] := Score;
+        GapCand := PrevScore + GapScore;
+        if Score > GapCand then
+          PrevScore := Score
+        else
+          PrevScore := GapCand;
+        M[J] := PrevScore;
+      end
+      else
+      begin
+        PrevD := D[J];
+        PrevM := M[J];
+        D[J] := META_CORE_FZY_SCORE_MIN;
+        PrevScore := PrevScore + GapScore;
+        M[J] := PrevScore;
+      end;
+    end;
+  end;
+
+  Result := M[HLen - 1];
+end;
+
+function MetaPartialRatioPercent(
+  Shorter: PByte;
+  ShorterLen: LongInt;
+  Longer: PByte;
+  LongerLen: LongInt
+): Double;
+var
+  HStrand: array[0..META_CORE_MAX_QUERY_LEN - 1] of SmallInt;
+  VStrand: array[0..META_CORE_SEAWEED_MAX_CAND - 1] of SmallInt;
+  EndCol, StartCol: array[0..META_CORE_SEAWEED_MAX_CAND - 1] of SmallInt;
+  I, J, K, HS, VS, Strand, Inside: LongInt;
+  E, B, BestLcs, BestLen, CurLcs, CurLen: LongInt;
+  Ch1: Byte;
+begin
+  if (ShorterLen <= 0) or (LongerLen <= 0) then
+    Exit(0.0);
+  if ShorterLen > META_CORE_MAX_QUERY_LEN then
+    ShorterLen := META_CORE_MAX_QUERY_LEN;
+  if LongerLen > META_CORE_SEAWEED_MAX_CAND then
+    LongerLen := META_CORE_SEAWEED_MAX_CAND;
+  if ShorterLen > LongerLen then
+    Exit(0.0);
+
+  for I := 0 to ShorterLen - 1 do
+    HStrand[I] := SmallInt(I);
+  for J := 0 to LongerLen - 1 do
+    VStrand[J] := SmallInt(ShorterLen + J);
+
+  for I := 0 to ShorterLen - 1 do
+  begin
+    Ch1 := Shorter[I];
+    HS := HStrand[ShorterLen - 1 - I];
+    for J := 0 to LongerLen - 1 do
+    begin
+      VS := VStrand[J];
+      if (Ch1 = Longer[J]) or (HS > VS) then
+      begin
+        VStrand[J] := SmallInt(HS);
+        HS := VS;
+      end;
+    end;
+    HStrand[ShorterLen - 1 - I] := SmallInt(HS);
+  end;
+
+  for J := 0 to LongerLen - 1 do
+  begin
+    EndCol[J] := -1;
+    StartCol[J] := -1;
+  end;
+
+  for J := 0 to LongerLen - 1 do
+  begin
+    Strand := VStrand[J];
+    if Strand >= ShorterLen then
+    begin
+      StartCol[J] := SmallInt(Strand - ShorterLen);
+      EndCol[Strand - ShorterLen] := SmallInt(J);
+    end;
+  end;
+
+  BestLcs := 0;
+  BestLen := ShorterLen;
+  Inside := 0;
+
+  for K := 0 to ShorterLen - 1 do
+  begin
+    E := EndCol[K];
+    B := StartCol[K];
+    if (E >= 0) and (E <= K) then Inc(Inside);
+    if (B >= 0) and (B <= K) then Inc(Inside);
+    if E = K then Dec(Inside);
+    CurLen := K + 1;
+    CurLcs := CurLen - Inside;
+    if CurLcs * (ShorterLen + BestLen) > BestLcs * (ShorterLen + CurLen) then
+    begin
+      BestLcs := CurLcs;
+      BestLen := CurLen;
+    end;
+  end;
+
+  for I := 0 to LongerLen - ShorterLen - 1 do
+  begin
+    J := I + ShorterLen;
+    E := EndCol[I];
+    B := StartCol[I];
+    if (E >= I) and (E < J) then Dec(Inside);
+    if (B >= I) and (B < J) then Dec(Inside);
+    if E = I then Inc(Inside);
+
+    E := EndCol[J];
+    B := StartCol[J];
+    if (E > I) and (E <= J) then Inc(Inside);
+    if (B > I) and (B <= J) then Inc(Inside);
+    if E = J then Dec(Inside);
+
+    CurLcs := ShorterLen - Inside;
+    if CurLcs * (ShorterLen + BestLen) > BestLcs * (ShorterLen + ShorterLen) then
+    begin
+      BestLcs := CurLcs;
+      BestLen := ShorterLen;
+    end;
+  end;
+
+  for K := LongerLen - ShorterLen to LongerLen - 2 do
+  begin
+    E := EndCol[K];
+    B := StartCol[K];
+    if (E >= K) and (E < LongerLen) then Dec(Inside);
+    if (B >= K) and (B < LongerLen) then Dec(Inside);
+    if E = K then Inc(Inside);
+    CurLen := LongerLen - K - 1;
+    CurLcs := CurLen - Inside;
+    if CurLcs * (ShorterLen + BestLen) > BestLcs * (ShorterLen + CurLen) then
+    begin
+      BestLcs := CurLcs;
+      BestLen := CurLen;
+    end;
+  end;
+
+  if BestLcs <= 0 then
+    Exit(0.0);
+  Result := (200.0 * BestLcs) / Double(ShorterLen + BestLen);
+end;
+
+function MetaFuzzyPrepareQuery(
+  QueryUtf8: PByte;
+  QueryLen: LongInt;
+  out PQ: TMetaPreparedQuery
+): Boolean;
+var
+  I, StartIdx, EndIdx, OutLen, TStart, TLen, NumIdx: LongInt;
+  B, PrevB: Byte;
+  NumVal: Int64;
+  AllDigits: Boolean;
+begin
+  MetaFuzzyCoreEnsureLuts;
+  FillChar(PQ, SizeOf(PQ), 0);
+  PQ.NumericId := -1;
+
+  if (QueryUtf8 = nil) or (QueryLen <= 0) then
+    Exit(False);
+
+  StartIdx := 0;
+  while (StartIdx < QueryLen) and (QueryUtf8[StartIdx] <= 32) do
+    Inc(StartIdx);
+  EndIdx := QueryLen - 1;
+  while (EndIdx >= StartIdx) and (QueryUtf8[EndIdx] <= 32) do
+    Dec(EndIdx);
+
+  if EndIdx < StartIdx then
+    Exit(False);
+
+  PQ.RawLen := EndIdx - StartIdx + 1;
+  OutLen := 0;
+  PrevB := 0;
+  PQ.IsAsciiAlphaNumOnly := True;
+
+  for I := StartIdx to EndIdx do
+  begin
+    if OutLen >= META_CORE_MAX_QUERY_LEN then
+      Break;
+    B := FAsciiLower[QueryUtf8[I]];
+    if B <= 32 then
+    begin
+      if (OutLen > 0) and (PrevB <> 32) then
+      begin
+        PQ.Buf[OutLen] := 32;
+        Inc(OutLen);
+        PrevB := 32;
+      end;
+    end
+    else
+    begin
+      PQ.Buf[OutLen] := B;
+      Inc(OutLen);
+      PrevB := B;
+      if not (((B >= Ord('a')) and (B <= Ord('z'))) or ((B >= Ord('0')) and (B <= Ord('9')))) then
+        PQ.IsAsciiAlphaNumOnly := False;
+    end;
+  end;
+
+  if OutLen <= 0 then
+    Exit(False);
+
+  PQ.Len := OutLen;
+  PQ.FirstChar := PQ.Buf[0];
+  if OutLen >= 2 then
+    PQ.SecondChar := PQ.Buf[1]
+  else
+    PQ.SecondChar := 0;
+  PQ.Mask := MetaFuzzyComputeMask(@PQ.Buf[0], OutLen);
+  PQ.DistinctChars := MetaFuzzyPopCnt64(PQ.Mask);
+
+  if OutLen <= 64 then
+  begin
+    MetaOsaBuildPattern(@PQ.Buf[0], OutLen, PQ.FullOsaPat);
+    PQ.FullOsaReady := True;
+  end;
+
+  NumIdx := 0;
+  if (OutLen >= 2) and (PQ.Buf[0] = Ord('#')) then
+    NumIdx := 1;
+  AllDigits := (OutLen - NumIdx >= 1) and (OutLen - NumIdx <= 8);
+  NumVal := 0;
+  if AllDigits then
+  begin
+    for I := NumIdx to OutLen - 1 do
+    begin
+      if (PQ.Buf[I] < Ord('0')) or (PQ.Buf[I] > Ord('9')) then
+      begin
+        AllDigits := False;
+        Break;
+      end;
+      NumVal := NumVal * 10 + (PQ.Buf[I] - Ord('0'));
+    end;
+    if AllDigits and (NumVal > 0) and (NumVal <= 99999999) then
+      PQ.NumericId := LongInt(NumVal);
+  end;
+
+  I := 0;
+  PQ.TokenCount := 0;
+  while (I < OutLen) and (PQ.TokenCount < META_CORE_MAX_TOKENS) do
+  begin
+    while (I < OutLen) and (FWordSep[PQ.Buf[I]] <> 0) do
+      Inc(I);
+    if I >= OutLen then
+      Break;
+    TStart := I;
+    while (I < OutLen) and (FWordSep[PQ.Buf[I]] = 0) do
+      Inc(I);
+    TLen := I - TStart;
+    if TLen > 0 then
+    begin
+      PQ.Tokens[PQ.TokenCount].Off := SmallInt(TStart);
+      PQ.Tokens[PQ.TokenCount].Len := SmallInt(TLen);
+      PQ.Tokens[PQ.TokenCount].Mask := MetaFuzzyComputeMask(@PQ.Buf[TStart], TLen);
+      PQ.Tokens[PQ.TokenCount].FirstChar := PQ.Buf[TStart];
+      if TLen <= 64 then
+      begin
+        MetaOsaBuildPattern(@PQ.Buf[TStart], TLen, PQ.Tokens[PQ.TokenCount].OsaPat);
+        PQ.Tokens[PQ.TokenCount].OsaReady := True;
+      end;
+      Inc(PQ.TokenCount);
+    end;
+  end;
+
+  Result := True;
+end;
+
+function MetaFuzzyPrefilterPass(
+  const PQ: TMetaPreparedQuery;
+  CandMask: QWord;
+  CandLen: LongInt;
+  Profile: LongInt
+): Boolean; inline;
+var
+  Missing: LongInt;
+begin
+  if CandLen <= 0 then
+    Exit(False);
+
+  if (Profile = META_PROFILE_SHORT_TAG) and (PQ.Len >= 4) and (CandLen + 2 < PQ.Len) then
+    Exit(False);
+
+  Missing := MetaFuzzyPopCnt64(PQ.Mask and (not CandMask));
+  if PQ.DistinctChars <= 3 then
+  begin
+    if Missing = 0 then
+      Exit(True);
+    if Profile = META_PROFILE_SHORT_TAG then
+      Exit((Missing = 1) and (PQ.Len >= 3) and (Abs(CandLen - PQ.Len) <= 1))
+    else
+      Exit((Missing = 1) and (PQ.Len >= 3));
+  end;
+
+  if PQ.DistinctChars <= 6 then
+    Exit(Missing <= 1);
+
+  Result := Missing <= 2;
+end;
+
+function FindSubstringPos(
+  Needle: PByte;
+  NLen: LongInt;
+  Haystack: PByte;
+  HLen: LongInt;
+  out AtWordBoundary: Boolean
+): LongInt;
+var
+  I, J, LastStart: LongInt;
+  FirstB: Byte;
+  Matched, Boundary: Boolean;
+  FirstAny: LongInt;
+begin
+  AtWordBoundary := False;
+  if (NLen <= 0) or (NLen > HLen) then
+    Exit(-1);
+
+  FirstB := Needle[0];
+  LastStart := HLen - NLen;
+  FirstAny := -1;
+
+  for I := 0 to LastStart do
+  begin
+    if Haystack[I] = FirstB then
+    begin
+      Matched := True;
+      for J := 1 to NLen - 1 do
+      begin
+        if Haystack[I + J] <> Needle[J] then
+        begin
+          Matched := False;
+          Break;
+        end;
+      end;
+      if Matched then
+      begin
+        Boundary := (I = 0) or (FWordSep[Haystack[I - 1]] <> 0);
+        if Boundary then
+        begin
+          AtWordBoundary := True;
+          Exit(I);
+        end;
+        if FirstAny < 0 then
+          FirstAny := I;
+      end;
+    end;
+  end;
+
+  Result := FirstAny;
+end;
+
+function CheckExactAcronym(
+  QueryBuf: PByte;
+  QLen: LongInt;
+  CandLower: PByte;
+  CandLen: LongInt;
+  out ExactWordCountMatch: Boolean
+): Boolean;
+var
+  Initials: array[0..META_CORE_MAX_CAND_TOKENS - 1] of Byte;
+  InitCount, I, QI, CI: LongInt;
+  InWord: Boolean;
+begin
+  ExactWordCountMatch := False;
+  if (QLen < 2) or (QLen > 6) then
+    Exit(False);
+
+  InitCount := 0;
+  InWord := False;
+  for I := 0 to CandLen - 1 do
+  begin
+    if FWordSep[CandLower[I]] <> 0 then
+      InWord := False
+    else if not InWord then
+    begin
+      InWord := True;
+      if InitCount < META_CORE_MAX_CAND_TOKENS then
+      begin
+        Initials[InitCount] := CandLower[I];
+        Inc(InitCount);
+      end;
+    end;
+  end;
+
+  if InitCount < QLen then
+    Exit(False);
+
+  QI := 0;
+  for CI := 0 to InitCount - 1 do
+  begin
+    if Initials[CI] = QueryBuf[QI] then
+    begin
+      Inc(QI);
+      if QI = QLen then
+      begin
+        ExactWordCountMatch := (InitCount = QLen);
+        Exit(True);
+      end;
+    end;
+  end;
+
+  Result := False;
+end;
+
+function ScoreMultiTokenSet(
+  const PQ: TMetaPreparedQuery;
+  CandLower: PByte;
+  CandLen: LongInt;
+  Profile: LongInt
+): LongInt;
+var
+  CandTokOff, CandTokLen: array[0..META_CORE_MAX_CAND_TOKENS - 1] of SmallInt;
+  CandTokMask: array[0..META_CORE_MAX_CAND_TOKENS - 1] of QWord;
+  CandTokUsed: array[0..META_CORE_MAX_CAND_TOKENS - 1] of Boolean;
+  CandTokCount, I, TStart, TLen, QI, CI, BestIdx: LongInt;
+  BestSim, CurSim, SumSim, AvgSim, OrderScale: Double;
+  QPtr, CPtr: PByte;
+  QLen, CLen, MaxLen, Dist, MaxAllowedDist, PrevMatchIdx, ExactTokens, MatchedTokens: LongInt;
+  InOrder, AllExact, AllMatched: Boolean;
+  Missing: LongInt;
+begin
+  if PQ.TokenCount <= 0 then
+    Exit(0);
+
+  CandTokCount := 0;
+  I := 0;
+  while (I < CandLen) and (CandTokCount < META_CORE_MAX_CAND_TOKENS) do
+  begin
+    while (I < CandLen) and (FWordSep[CandLower[I]] <> 0) do
+      Inc(I);
+    if I >= CandLen then
+      Break;
+    TStart := I;
+    while (I < CandLen) and (FWordSep[CandLower[I]] = 0) do
+      Inc(I);
+    TLen := I - TStart;
+    if TLen > 0 then
+    begin
+      CandTokOff[CandTokCount] := SmallInt(TStart);
+      CandTokLen[CandTokCount] := SmallInt(TLen);
+      CandTokMask[CandTokCount] := MetaFuzzyComputeMask(@CandLower[TStart], TLen);
+      CandTokUsed[CandTokCount] := False;
+      Inc(CandTokCount);
+    end;
+  end;
+
+  if CandTokCount = 0 then
+    Exit(0);
+
+  SumSim := 0.0;
+  PrevMatchIdx := -1;
+  InOrder := True;
+  AllExact := True;
+  AllMatched := True;
+  ExactTokens := 0;
+  MatchedTokens := 0;
+
+  for QI := 0 to PQ.TokenCount - 1 do
+  begin
+    QPtr := @PQ.Buf[PQ.Tokens[QI].Off];
+    QLen := PQ.Tokens[QI].Len;
+    BestSim := 0.0;
+    BestIdx := -1;
+
+    if QLen <= 2 then
+      MaxAllowedDist := 0
+    else if QLen <= 5 then
+      MaxAllowedDist := 1
+    else
+      MaxAllowedDist := 2;
+
+    for CI := 0 to CandTokCount - 1 do
+    begin
+      if CandTokUsed[CI] then
+        Continue;
+      CLen := CandTokLen[CI];
+      CPtr := @CandLower[CandTokOff[CI]];
+
+      CurSim := 0.0;
+      if (QLen = CLen) and (CompareByte(QPtr^, CPtr^, QLen) = 0) then
+      begin
+        CurSim := 1.0;
+      end
+      else if (QLen < CLen) and (CompareByte(QPtr^, CPtr^, QLen) = 0) then
+      begin
+        CurSim := 0.92 + 0.06 * (Double(QLen) / Double(CLen));
+      end
+      else if MaxAllowedDist > 0 then
+      begin
+        if Abs(QLen - CLen) <= MaxAllowedDist then
+        begin
+          Missing := MetaFuzzyPopCnt64(PQ.Tokens[QI].Mask and (not CandTokMask[CI]));
+          if Missing <= MaxAllowedDist then
+          begin
+            if PQ.Tokens[QI].OsaReady then
+              Dist := MetaOsaDistancePrepared(PQ.Tokens[QI].OsaPat, CPtr, CLen)
+            else
+              Dist := MetaOsaDistance(QPtr, QLen, CPtr, CLen, MaxAllowedDist);
+            if Dist <= MaxAllowedDist then
+            begin
+              MaxLen := QLen;
+              if CLen > MaxLen then MaxLen := CLen;
+              CurSim := 1.0 - (Double(Dist) / Double(MaxLen));
+              if CurSim > 0.94 then
+                CurSim := 0.94;
+            end;
+          end;
+        end
+        else if (QLen >= 4) and (CLen > QLen) and (CLen <= QLen + 8) then
+        begin
+          Missing := MetaFuzzyPopCnt64(PQ.Tokens[QI].Mask and (not CandTokMask[CI]));
+          if Missing <= 1 then
+          begin
+            if PQ.Tokens[QI].OsaReady then
+              Dist := MetaOsaDistancePrepared(PQ.Tokens[QI].OsaPat, CPtr, QLen)
+            else
+              Dist := MetaOsaDistance(QPtr, QLen, CPtr, QLen, 1);
+            if Dist <= 1 then
+              CurSim := 0.84 - (0.04 * Dist);
+          end;
+        end;
+      end;
+
+      if CurSim > BestSim then
+      begin
+        BestSim := CurSim;
+        BestIdx := CI;
+        if BestSim >= 0.999 then
+          Break;
+      end;
+    end;
+
+    if (BestIdx >= 0) and (BestSim >= 0.65) then
+    begin
+      CandTokUsed[BestIdx] := True;
+      Inc(MatchedTokens);
+      if BestSim >= 0.999 then
+        Inc(ExactTokens)
+      else
+        AllExact := False;
+      if BestIdx < PrevMatchIdx then
+        InOrder := False;
+      PrevMatchIdx := BestIdx;
+      SumSim := SumSim + BestSim;
+    end
+    else
+    begin
+      AllMatched := False;
+      AllExact := False;
+      if Profile = META_PROFILE_SHORT_TAG then
+        Exit(0);
+    end;
+  end;
+
+  if MatchedTokens = 0 then
+    Exit(0);
+
+  if (Profile = META_PROFILE_LONG_GALLERY) and (not AllMatched) then
+  begin
+    if (PQ.TokenCount >= 2) and (MatchedTokens * 2 < PQ.TokenCount) then
+      Exit(0);
+  end;
+
+  AvgSim := SumSim / Double(PQ.TokenCount);
+  if InOrder then
+    OrderScale := 1.0
+  else
+    OrderScale := 0.95;
+
+  if AllMatched and AllExact then
+  begin
+    if InOrder then
+      Result := 712000
+    else
+      Result := 705000;
+    if CandTokCount = PQ.TokenCount then
+      Inc(Result, 3000)
+    else
+      Dec(Result, (CandTokCount - PQ.TokenCount) * 400);
+    Exit;
+  end;
+
+  if AllMatched then
+  begin
+    Result := 660000 + Round(46000.0 * AvgSim * OrderScale);
+    if Result > META_TIER_TOKEN_SET_MAX - 5000 then
+      Result := META_TIER_TOKEN_SET_MAX - 5000;
+    Exit;
+  end;
+
+  Result := 460000 + Round(160000.0 * AvgSim * OrderScale);
+  if Result > 625000 then
+    Result := 625000;
+end;
+
+function MetaHybridScoreCandidate(
+  const PQ: TMetaPreparedQuery;
+  CandLower: PByte;
+  CandLen: LongInt;
+  CandRaw: PByte;
+  Profile: LongInt;
+  MinScoreExclusive: LongInt
+): LongInt;
+var
+  QLen, SubPos, MaxLen, Dist, MaxEdit, BestScore, ScoreVal: LongInt;
+  AtBoundary, ExactAcronymWords, HasFzy: Boolean;
+  FzyRaw, FzyNorm, OsaSim, PartialPct, LenRatio: Double;
+  PrefixRatio: Double;
+begin
+  BestScore := 0;
+  QLen := PQ.Len;
+  if (QLen <= 0) or (CandLen <= 0) then
+    Exit(0);
+
+  if (QLen = CandLen) and (CompareByte(PQ.Buf[0], CandLower[0], QLen) = 0) then
+    Exit(META_TIER_EXACT);
+
+  if (QLen < CandLen) and (CompareByte(PQ.Buf[0], CandLower[0], QLen) = 0) then
+  begin
+    PrefixRatio := Double(QLen) / Double(CandLen);
+    BestScore := 860000 + Round(60000.0 * PrefixRatio);
+    if BestScore > META_TIER_PREFIX_MAX then
+      BestScore := META_TIER_PREFIX_MAX;
+    Exit(BestScore);
+  end;
+
+  if MinScoreExclusive < META_TIER_WORD_BOUNDARY_MAX then
+  begin
+    SubPos := FindSubstringPos(@PQ.Buf[0], QLen, CandLower, CandLen, AtBoundary);
+    if SubPos >= 0 then
+    begin
+      if AtBoundary then
+      begin
+        ScoreVal := 790000 + Round(55000.0 * (Double(QLen) / Double(CandLen)));
+        if SubPos < 40 then
+          Inc(ScoreVal, (40 - SubPos) * 120);
+        if ScoreVal > META_TIER_WORD_BOUNDARY_MAX then
+          ScoreVal := META_TIER_WORD_BOUNDARY_MAX;
+        Exit(ScoreVal);
+      end
+      else
+      begin
+        ScoreVal := 490000 + Round(50000.0 * (Double(QLen) / Double(CandLen)));
+        if ScoreVal > BestScore then
+          BestScore := ScoreVal;
+      end;
+    end;
+  end;
+
+  if (BestScore < META_TIER_ACRONYM_MAX) and (MinScoreExclusive < META_TIER_ACRONYM_MAX) and
+     PQ.IsAsciiAlphaNumOnly and (QLen >= 2) and (QLen <= 6) then
+  begin
+    if CheckExactAcronym(@PQ.Buf[0], QLen, CandLower, CandLen, ExactAcronymWords) then
+    begin
+      ScoreVal := 735000;
+      if ExactAcronymWords then
+        Inc(ScoreVal, 35000)
+      else
+        Inc(ScoreVal, Round(20000.0 * (Double(QLen) / Double(CandLen))));
+      if ScoreVal > META_TIER_ACRONYM_MAX then
+        ScoreVal := META_TIER_ACRONYM_MAX;
+      if ScoreVal > BestScore then
+        BestScore := ScoreVal;
+    end;
+  end;
+
+  if (BestScore < META_TIER_TOKEN_SET_MAX) and (MinScoreExclusive < META_TIER_TOKEN_SET_MAX) then
+  begin
+    if (PQ.TokenCount >= 2) or (Profile = META_PROFILE_LONG_GALLERY) then
+    begin
+      ScoreVal := ScoreMultiTokenSet(PQ, CandLower, CandLen, Profile);
+      if ScoreVal > BestScore then
+        BestScore := ScoreVal;
+    end;
+  end;
+
+  if (BestScore < META_TIER_OSA_TYPO_MAX) and (MinScoreExclusive < META_TIER_OSA_TYPO_MAX) and
+     (QLen >= 3) then
+  begin
+    if QLen <= 4 then
+      MaxEdit := 1
+    else if QLen <= 10 then
+      MaxEdit := 2
+    else
+      MaxEdit := 3;
+
+    if Abs(CandLen - QLen) <= MaxEdit then
+    begin
+      if PQ.FullOsaReady then
+        Dist := MetaOsaDistancePrepared(PQ.FullOsaPat, CandLower, CandLen)
+      else
+        Dist := MetaOsaDistance(@PQ.Buf[0], QLen, CandLower, CandLen, MaxEdit);
+
+      if (Dist > 0) and (Dist <= MaxEdit) then
+      begin
+        MaxLen := QLen;
+        if CandLen > MaxLen then MaxLen := CandLen;
+        OsaSim := 1.0 - (Double(Dist) / Double(MaxLen));
+        if OsaSim >= 0.62 then
+        begin
+          ScoreVal := 560000 + Round(95000.0 * OsaSim);
+          if CandLower[0] = PQ.FirstChar then
+            Inc(ScoreVal, 4000);
+          if ScoreVal > META_TIER_OSA_TYPO_MAX then
+            ScoreVal := META_TIER_OSA_TYPO_MAX;
+          if ScoreVal > BestScore then
+            BestScore := ScoreVal;
+        end;
+      end;
+    end
+    else if (Profile = META_PROFILE_SHORT_TAG) and (QLen >= 5) and (CandLen > QLen) and (CandLen <= QLen + 14) then
+    begin
+      if PQ.FullOsaReady then
+        Dist := MetaOsaDistancePrepared(PQ.FullOsaPat, CandLower, QLen)
+      else
+        Dist := MetaOsaDistance(@PQ.Buf[0], QLen, CandLower, QLen, 2);
+      if (Dist > 0) and (Dist <= 2) then
+      begin
+        OsaSim := 1.0 - (Double(Dist) / Double(QLen));
+        if OsaSim >= 0.70 then
+        begin
+          ScoreVal := 565000 + Round(70000.0 * OsaSim);
+          if CandLower[0] = PQ.FirstChar then
+            Inc(ScoreVal, 4000);
+          if ScoreVal > BestScore then
+            BestScore := ScoreVal;
+        end;
+      end;
+    end;
+  end;
+
+  if (BestScore < META_TIER_FZY_MAX) and (MinScoreExclusive < META_TIER_FZY_MAX) and
+     (CandLen >= QLen) and (CandLen <= META_CORE_FZY_MAX_LEN) then
+  begin
+    HasFzy := MetaFzyHasMatch(@PQ.Buf[0], QLen, CandLower, CandLen);
+    if HasFzy then
+    begin
+      FzyRaw := MetaFzyScore(@PQ.Buf[0], QLen, CandLower, CandLen, CandRaw);
+      if FzyRaw > META_CORE_FZY_SCORE_MIN * 0.5 then
+      begin
+        FzyNorm := (FzyRaw + Double(QLen) * 0.25) / (Double(QLen) * 1.15);
+        if FzyNorm < 0.0 then FzyNorm := 0.0;
+        if FzyNorm > 1.0 then FzyNorm := 1.0;
+        ScoreVal := 420000 + Round(135000.0 * FzyNorm);
+        if ScoreVal > META_TIER_FZY_MAX then
+          ScoreVal := META_TIER_FZY_MAX;
+        if ScoreVal > BestScore then
+          BestScore := ScoreVal;
+      end;
+    end;
+  end;
+
+  if (Profile = META_PROFILE_LONG_GALLERY) and
+     (BestScore < META_TIER_PARTIAL_MAX) and
+     (MinScoreExclusive < META_TIER_PARTIAL_MAX) and
+     (QLen >= 4) and
+     (CandLen * 2 >= QLen * 3) then
+  begin
+    PartialPct := MetaPartialRatioPercent(@PQ.Buf[0], QLen, CandLower, CandLen);
+    if PartialPct >= 72.0 then
+    begin
+      LenRatio := Double(CandLen) / Double(QLen);
+      if LenRatio > 8.0 then
+        PartialPct := PartialPct * 0.90;
+      ScoreVal := 360000 + Round(1600.0 * PartialPct);
+      if ScoreVal > META_TIER_PARTIAL_MAX then
+        ScoreVal := META_TIER_PARTIAL_MAX;
+      if ScoreVal > BestScore then
+        BestScore := ScoreVal;
+    end;
+  end;
+
+  Result := BestScore;
+end;
+
+function MetaHeapEntryIsBetter(const A, B: TMetaTopHeapEntry): Boolean; inline;
+begin
+  if A.Score <> B.Score then
+    Exit(A.Score > B.Score);
+  if A.TieA <> B.TieA then
+    Exit(A.TieA > B.TieA);
+  Result := A.TieB < B.TieB;
+end;
+
+procedure SiftDownMin(Heap: PMetaTopHeapEntry; Size, StartIdx: LongInt); inline;
+var
+  Idx, Left, Right, Worst: LongInt;
+  Tmp: TMetaTopHeapEntry;
+begin
+  Idx := StartIdx;
+  while True do
+  begin
+    Left := (Idx shl 1) + 1;
+    if Left >= Size then
+      Break;
+    Right := Left + 1;
+    Worst := Left;
+    if (Right < Size) and MetaHeapEntryIsBetter(Heap[Worst], Heap[Right]) then
+      Worst := Right;
+    if MetaHeapEntryIsBetter(Heap[Idx], Heap[Worst]) then
+    begin
+      Tmp := Heap[Idx];
+      Heap[Idx] := Heap[Worst];
+      Heap[Worst] := Tmp;
+      Idx := Worst;
+    end
+    else
+      Break;
+  end;
+end;
+
+procedure MetaHeapPushTopK(
+  Heap: PMetaTopHeapEntry;
+  var HeapSize: LongInt;
+  MaxK: LongInt;
+  const Candidate: TMetaTopHeapEntry
+);
+var
+  Idx, Parent: LongInt;
+  Tmp: TMetaTopHeapEntry;
+begin
+  if MaxK <= 0 then
+    Exit;
+  if HeapSize < MaxK then
+  begin
+    Idx := HeapSize;
+    Heap[Idx] := Candidate;
+    Inc(HeapSize);
+    while Idx > 0 do
+    begin
+      Parent := (Idx - 1) shr 1;
+      if MetaHeapEntryIsBetter(Heap[Parent], Heap[Idx]) then
+      begin
+        Tmp := Heap[Parent];
+        Heap[Parent] := Heap[Idx];
+        Heap[Idx] := Tmp;
+        Idx := Parent;
+      end
+      else
+        Break;
+    end;
+  end
+  else if MetaHeapEntryIsBetter(Candidate, Heap[0]) then
+  begin
+    Heap[0] := Candidate;
+    SiftDownMin(Heap, HeapSize, 0);
+  end;
+end;
+
+procedure MetaHeapSortDesc(Heap: PMetaTopHeapEntry; HeapSize: LongInt);
+var
+  I, J: LongInt;
+  Key: TMetaTopHeapEntry;
+begin
+  for I := 1 to HeapSize - 1 do
+  begin
+    Key := Heap[I];
+    J := I - 1;
+    while (J >= 0) and MetaHeapEntryIsBetter(Key, Heap[J]) do
+    begin
+      Heap[J + 1] := Heap[J];
+      Dec(J);
+    end;
+    Heap[J + 1] := Key;
+  end;
+end;
+
+end.

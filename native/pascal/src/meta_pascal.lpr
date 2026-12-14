@@ -6,6 +6,7 @@ uses
   jni_minimal,
   meta_sha256,
   meta_pow,
+  meta_fuzzy_core,
   meta_fuzzy_tags;
 
 const
