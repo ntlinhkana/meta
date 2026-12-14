@@ -169,13 +169,35 @@ data class GallerySummary(
     val statusColorArgb: Int? = null,
     val isLocal: Boolean = false,
     val localFolderPath: String? = null,
-    val needsHydration: Boolean = false
+    val needsHydration: Boolean = false,
+    val searchTitles: String = ""
 ) {
     val authorDisplay: String?
         get() = tags.creatorAndGroupDisplay()
 
     val parodyDisplay: String?
         get() = tags.primaryParody()
+
+    companion object {
+        fun combineSearchTitles(vararg titles: String?): String {
+            if (titles.isEmpty()) return ""
+            val seen = LinkedHashSet<String>(titles.size)
+            val sb = StringBuilder(96)
+            for (raw in titles) {
+                if (raw.isNullOrBlank()) continue
+                val parts = raw.split('|')
+                for (part in parts) {
+                    val trimmed = part.trim()
+                    if (trimmed.isEmpty()) continue
+                    if (seen.add(trimmed.lowercase(Locale.ROOT))) {
+                        if (sb.isNotEmpty()) sb.append(" | ")
+                        sb.append(trimmed)
+                    }
+                }
+            }
+            return sb.toString()
+        }
+    }
 }
 
 @Immutable
@@ -220,7 +242,8 @@ data class GalleryDetail(
         language = language,
         tags = tags,
         isLocal = isLocal,
-        localFolderPath = localFolderPath
+        localFolderPath = localFolderPath,
+        searchTitles = GallerySummary.combineSearchTitles(titlePretty, titleEnglish, titleJapanese)
     )
 }
 
@@ -262,7 +285,14 @@ data class LocalGalleryItem(
         language = language,
         tags = tags,
         isLocal = true,
-        localFolderPath = folderPath
+        localFolderPath = folderPath,
+        searchTitles = GallerySummary.combineSearchTitles(
+            detail?.titlePretty,
+            detail?.titleEnglish,
+            detail?.titleJapanese,
+            title,
+            folderName
+        )
     )
 }
 

@@ -230,7 +230,7 @@ begin
   ItemCount := JniGetArrayLength(Env, Ids);
   if (ItemCount <= 0) or
      (JniGetArrayLength(Env, Scores) <> ItemCount) or
-     (JniGetArrayLength(Env, Offsets) <> ItemCount + 1) then
+     (JniGetArrayLength(Env, Offsets) <> ItemCount * META_GALLERY_FIELD_COUNT + 1) then
   begin
     MetaGalleryClearCorpus(CorpusId);
     Exit(0);
@@ -248,7 +248,7 @@ begin
 
   JniGetIntArrayRegion(Env, Ids, 0, ItemCount, DstIds);
   JniGetIntArrayRegion(Env, Scores, 0, ItemCount, DstScores);
-  JniGetIntArrayRegion(Env, Offsets, 0, ItemCount + 1, DstOffsets);
+  JniGetIntArrayRegion(Env, Offsets, 0, ItemCount * META_GALLERY_FIELD_COUNT + 1, DstOffsets);
   if BytesLen > 0 then
     JniGetByteArrayRegion(Env, Utf8Data, 0, BytesLen, DstBytes);
 

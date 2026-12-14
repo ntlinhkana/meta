@@ -527,6 +527,7 @@ class MetaApiCache(
             put("isLocal", g.isLocal)
             if (g.localFolderPath != null) put("localPath", g.localFolderPath)
             put("needsHydration", g.needsHydration)
+            if (g.searchTitles.isNotBlank()) put("searchTitles", g.searchTitles)
         }
     }
 
@@ -545,7 +546,8 @@ class MetaApiCache(
             statusColorArgb = if (obj.has("statusColor") && !obj.isNull("statusColor")) obj.optInt("statusColor") else null,
             isLocal = obj.optBoolean("isLocal", false),
             localFolderPath = if (obj.has("localPath") && !obj.isNull("localPath")) obj.optString("localPath") else null,
-            needsHydration = obj.optBoolean("needsHydration", false)
+            needsHydration = obj.optBoolean("needsHydration", false),
+            searchTitles = obj.optString("searchTitles", "")
         )
     }
 

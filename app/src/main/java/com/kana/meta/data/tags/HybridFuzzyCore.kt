@@ -529,11 +529,7 @@ internal object HybridFuzzyCore {
         val missing = java.lang.Long.bitCount(pq.mask and candMask.inv())
         if (pq.distinctChars <= 3) {
             if (missing == 0) return true
-            return if (profile == PROFILE_SHORT_TAG) {
-                missing == 1 && pq.len >= 3 && abs(candLen - pq.len) <= 1
-            } else {
-                missing == 1 && pq.len >= 3
-            }
+            return missing == 1 && pq.len >= 3 && (pq.len >= 4 || abs(candLen - pq.len) <= 1)
         }
         if (pq.distinctChars <= 6) {
             return missing <= 1
@@ -595,7 +591,7 @@ internal object HybridFuzzyCore {
         }
 
         if (bestScore < TIER_TOKEN_SET_MAX && minScoreExclusive < TIER_TOKEN_SET_MAX) {
-            if (pq.tokens.size >= 2 || profile == PROFILE_LONG_GALLERY) {
+            if (pq.tokens.size >= 2 || (profile == PROFILE_LONG_GALLERY && qLen >= 3)) {
                 val tokScore = scoreMultiTokenSet(pq, candLower, candOff, candLen, profile)
                 if (tokScore > bestScore) bestScore = tokScore
             }
@@ -642,7 +638,8 @@ internal object HybridFuzzyCore {
         }
 
         if (bestScore < TIER_FZY_MAX && minScoreExclusive < TIER_FZY_MAX &&
-            candLen >= qLen && candLen <= FZY_MAX_LEN
+            candLen >= qLen && candLen <= FZY_MAX_LEN &&
+            (profile == PROFILE_SHORT_TAG || qLen >= 6 || candLen <= qLen * 4)
         ) {
             if (fzyHasMatch(pq.buf, 0, qLen, candLower, candOff, candLen)) {
                 val fzyRaw = fzyScore(pq.buf, 0, qLen, candLower, candOff, candLen, candRaw, rawOff)

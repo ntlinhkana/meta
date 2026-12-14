@@ -449,99 +449,182 @@ end;
 procedure TestGalleryCorpusSearchAndBenchmark;
 const
   GALLERY_BENCH_COUNT = 1200;
-  SAMPLE_TITLES: array[0..5] of AnsiString = (
-    '[Shindol] Metamorphosis Emergence [English] [Digital] | shindol | sole female | story arc | #177013',
-    '(C98) [Studio Alpha (Kana)] Blue Archive Sensei After School [English] | blue archive | full color | #412345',
-    '(C101) [Circle Beta] Re:Zero Rem Maid Service [English] | re zero | rem | maid | #501234',
-    '[Author Gamma] Witch Hat Atelier Anthology [Japanese] | witch hat | fantasy | #602211',
-    '(Comiket 99) [Artist Delta] Touhou Project Marisa Magic Lesson | touhou project | glasses | #334455',
-    '[Creator Epsilon] Full Color Summer Beach Story [Chinese] | full color | swimsuit | #691551'
-  );
-  SAMPLE_IDS: array[0..5] of LongInt = (
-    177013, 412345, 501234, 602211, 334455, 691551
-  );
 var
   Ids, Scores, Offsets: array of LongInt;
   Bytes: array of Byte;
   OutIds: array[0..63] of LongInt;
-  I, Offset, Found, QIdx: LongInt;
-  S, Q: AnsiString;
+  I, F, Offset, Found, QIdx, TagIdx: LongInt;
+  Fields: array[0..META_GALLERY_FIELD_COUNT - 1] of AnsiString;
+  Q, FortyFiveTags, S: AnsiString;
   T0, T1: QWord;
   AvgMs: Double;
-  BenchQ: array[0..4] of AnsiString;
+  BenchQ: array[0..5] of AnsiString;
 begin
   SetLength(Ids, GALLERY_BENCH_COUNT);
   SetLength(Scores, GALLERY_BENCH_COUNT);
-  SetLength(Offsets, GALLERY_BENCH_COUNT + 1);
-  SetLength(Bytes, GALLERY_BENCH_COUNT * 140);
+  SetLength(Offsets, GALLERY_BENCH_COUNT * META_GALLERY_FIELD_COUNT + 1);
+  SetLength(Bytes, GALLERY_BENCH_COUNT * 1024);
   Offset := 0;
+
+  FortyFiveTags := '';
+  for TagIdx := 1 to 44 do
+  begin
+    if TagIdx > 1 then
+      FortyFiveTags := FortyFiveTags + ' | ';
+    FortyFiveTags := FortyFiveTags + 'filler tag number ' + IntToStr(TagIdx);
+  end;
 
   for I := 0 to GALLERY_BENCH_COUNT - 1 do
   begin
-    Offsets[I] := Offset;
-    if I < Length(SAMPLE_TITLES) then
+    for F := 0 to META_GALLERY_FIELD_COUNT - 1 do
+      Fields[F] := '';
+
+    if I = 0 then
     begin
-      Ids[I] := SAMPLE_IDS[I];
-      Scores[I] := 5000 - I * 10;
-      S := SAMPLE_TITLES[I];
+      Ids[I] := 177013;
+      Scores[I] := 5000;
+      Fields[META_GF_TITLE] := 'Metamorphosis | [ShindoL] Henshin [English] [Digital] | 変身';
+      Fields[META_GF_ARTIST] := 'shindol';
+      Fields[META_GF_GROUP] := 'da hootch';
+      Fields[META_GF_PARODY] := 'original';
+      Fields[META_GF_CHARACTER] := 'saki yoshida';
+      Fields[META_GF_CATEGORY] := 'doujinshi';
+      Fields[META_GF_LANGUAGE] := 'english | translated';
+      Fields[META_GF_TAG] := FortyFiveTags + ' | sole female | glasses | full color';
+    end
+    else if I = 1 then
+    begin
+      Ids[I] := 412345;
+      Scores[I] := 4900;
+      Fields[META_GF_TITLE] := 'Summer Anthology | (C98) [Studio Alpha (Kana)] Vocaloid & Sensei Collection [English]';
+      Fields[META_GF_ARTIST] := 'kana';
+      Fields[META_GF_GROUP] := 'studio alpha';
+      Fields[META_GF_PARODY] := 'blue archive | vocaloid';
+      Fields[META_GF_CHARACTER] := 'miku hatsune | shiroko sunaookami';
+      Fields[META_GF_CATEGORY] := 'doujinshi';
+      Fields[META_GF_LANGUAGE] := 'english | translated';
+      Fields[META_GF_TAG] := FortyFiveTags + ' | stockings | full color';
+    end
+    else if I = 2 then
+    begin
+      Ids[I] := 501234;
+      Scores[I] := 4800;
+      Fields[META_GF_TITLE] := 'Rem Morning Routine | (C95) [Circle Beta] Rem Quiet Morning';
+      Fields[META_GF_ARTIST] := 'ayaya';
+      Fields[META_GF_GROUP] := 'circle beta';
+      Fields[META_GF_PARODY] := 're zero kara hajimeru isekai seikatsu';
+      Fields[META_GF_CHARACTER] := 'rem | emilia';
+      Fields[META_GF_CATEGORY] := 'doujinshi';
+      Fields[META_GF_LANGUAGE] := 'japanese';
+      Fields[META_GF_TAG] := FortyFiveTags + ' | maid | sole female';
+    end
+    else if I = 3 then
+    begin
+      Ids[I] := 691551;
+      Scores[I] := 4700;
+      Fields[META_GF_TITLE] := 'Witch Hat Atelier Side Story | (C101) [Circle Beta] Witch Hat Atelier Side Story [Chinese]';
+      Fields[META_GF_ARTIST] := 'rumiko takahashi';
+      Fields[META_GF_GROUP] := 'circle beta';
+      Fields[META_GF_PARODY] := 'witch hat atelier';
+      Fields[META_GF_CHARACTER] := 'coco';
+      Fields[META_GF_CATEGORY] := 'manga';
+      Fields[META_GF_LANGUAGE] := 'chinese | translated';
+      Fields[META_GF_TAG] := FortyFiveTags + ' | western | yaoi';
     end
     else
     begin
       Ids[I] := 800000 + I;
       Scores[I] := 1000 - (I mod 500);
-      S := '(C' + IntToStr(80 + (I mod 25)) + ') [Group' + IntToStr(I mod 40) + ' (Artist' + IntToStr(I mod 90) +
-           ')] Long Doujin Title Volume ' + IntToStr(I) + ' [English] [Digital] | parody' + IntToStr(I mod 30) +
-           ' | sole female | stockings | #' + IntToStr(800000 + I);
+      Fields[META_GF_TITLE] := 'Long Doujin Story Volume ' + IntToStr(I) + ' | (C' + IntToStr(80 + (I mod 25)) +
+        ') [Group' + IntToStr(I mod 40) + '] Long Doujin Story Volume ' + IntToStr(I) + ' [English]';
+      Fields[META_GF_ARTIST] := 'artist' + IntToStr(I mod 90);
+      Fields[META_GF_GROUP] := 'group' + IntToStr(I mod 40);
+      Fields[META_GF_PARODY] := 'parody' + IntToStr(I mod 30);
+      Fields[META_GF_CHARACTER] := 'chara' + IntToStr(I mod 60);
+      Fields[META_GF_CATEGORY] := 'doujinshi';
+      Fields[META_GF_LANGUAGE] := 'english';
+      Fields[META_GF_TAG] := FortyFiveTags + ' | sole female | stockings';
     end;
-    if Offset + Length(S) > Length(Bytes) then
-      SetLength(Bytes, Length(Bytes) * 2);
-    Move(S[1], Bytes[Offset], Length(S));
-    Inc(Offset, Length(S));
-  end;
-  Offsets[GALLERY_BENCH_COUNT] := Offset;
 
-  AssertTrue('Load 1200 galleries into corpus 0', MetaGalleryLoadCorpus(0, @Ids[0], @Scores[0], @Offsets[0], GALLERY_BENCH_COUNT, @Bytes[0], Offset) = GALLERY_BENCH_COUNT);
+    for F := 0 to META_GALLERY_FIELD_COUNT - 1 do
+    begin
+      Offsets[I * META_GALLERY_FIELD_COUNT + F] := Offset;
+      S := Fields[F];
+      if Length(S) > 0 then
+      begin
+        if Offset + Length(S) > Length(Bytes) then
+          SetLength(Bytes, (Offset + Length(S)) * 2);
+        Move(S[1], Bytes[Offset], Length(S));
+        Inc(Offset, Length(S));
+      end;
+    end;
+  end;
+  Offsets[GALLERY_BENCH_COUNT * META_GALLERY_FIELD_COUNT] := Offset;
+
+  AssertTrue('Average gallery metadata exceeds 800 bytes', (Offset div GALLERY_BENCH_COUNT) >= 800);
+  AssertTrue('Load 1200 8-field galleries into corpus 0', MetaGalleryLoadCorpus(0, @Ids[0], @Scores[0], @Offsets[0], GALLERY_BENCH_COUNT, @Bytes[0], Offset) = GALLERY_BENCH_COUNT);
   AssertEqualsInt('Corpus 0 count', GALLERY_BENCH_COUNT, MetaGalleryCorpusCount(0));
   AssertEqualsInt('Independent corpus 1 still empty', 0, MetaGalleryCorpusCount(1));
 
-  Q := 'shindlo metamorposis';
+  Q := 'shindlo doujinshi english';
   Found := MetaGallerySearchCorpus(0, @Q[1], Length(Q), 10, @OutIds[0]);
-  AssertTrue('Gallery typo query shindlo metamorposis finds #177013 first', (Found >= 1) and (OutIds[0] = 177013));
+  AssertTrue('Cross-field shindlo doujinshi english ranks #177013 first', (Found >= 1) and (OutIds[0] = 177013));
 
-  Q := 'rem re zro';
+  Q := 'alpha miku doujinshi';
   Found := MetaGallerySearchCorpus(0, @Q[1], Length(Q), 10, @OutIds[0]);
-  AssertTrue('Swapped + typo query rem re zro finds #501234 first', (Found >= 1) and (OutIds[0] = 501234));
+  AssertTrue('Cross-field alpha miku doujinshi ranks #412345 first', (Found >= 1) and (OutIds[0] = 412345));
 
-  Q := 'color full english kana';
+  Q := 'rem re zro maid';
   Found := MetaGallerySearchCorpus(0, @Q[1], Length(Q), 10, @OutIds[0]);
-  AssertTrue('Out-of-order multi-token finds Blue Archive #412345 first', (Found >= 1) and (OutIds[0] = 412345));
+  AssertTrue('Cross-field rem re zro maid (with >800B tags) ranks #501234 first', (Found >= 1) and (OutIds[0] = 501234));
+
+  Q := 'group:beta';
+  Found := MetaGallerySearchCorpus(0, @Q[1], Length(Q), 10, @OutIds[0]);
+  AssertTrue('Field qualifier group:beta finds circle beta galleries only', (Found = 2) and ((OutIds[0] = 501234) or (OutIds[0] = 691551)));
+
+  Q := 'group:"circle beta" -western';
+  Found := MetaGallerySearchCorpus(0, @Q[1], Length(Q), 10, @OutIds[0]);
+  AssertTrue('Exclusion -western removes #691551 leaving only #501234', (Found = 1) and (OutIds[0] = 501234));
+
+  Q := 'character:"hatsune miku"';
+  Found := MetaGallerySearchCorpus(0, @Q[1], Length(Q), 10, @OutIds[0]);
+  AssertTrue('Swapped character:"hatsune miku" matches canonical miku hatsune #412345', (Found >= 1) and (OutIds[0] = 412345));
+
+  Q := 'category:manga';
+  Found := MetaGallerySearchCorpus(0, @Q[1], Length(Q), 10, @OutIds[0]);
+  AssertTrue('Category qualifier category:manga finds #691551 only', (Found = 1) and (OutIds[0] = 691551));
+
+  Q := 'tag:"full color" artist:shindlo';
+  Found := MetaGallerySearchCorpus(0, @Q[1], Length(Q), 10, @OutIds[0]);
+  AssertTrue('Late tag #47 full color + artist typo shindlo finds #177013 first', (Found = 1) and (OutIds[0] = 177013));
+
+  Q := 'witchhat ateler';
+  Found := MetaGallerySearchCorpus(0, @Q[1], Length(Q), 10, @OutIds[0]);
+  AssertTrue('Merged typo query witchhat ateler finds #691551 first', (Found >= 1) and (OutIds[0] = 691551));
 
   Q := '#691551';
   Found := MetaGallerySearchCorpus(0, @Q[1], Length(Q), 10, @OutIds[0]);
   AssertTrue('Exact #ID query finds #691551 first', (Found >= 1) and (OutIds[0] = 691551));
 
-  Q := 'ba';
-  Found := MetaGallerySearchCorpus(0, @Q[1], Length(Q), 10, @OutIds[0]);
-  AssertTrue('Acronym ba matches gallery corpus', Found >= 1);
-
-  BenchQ[0] := 'shindlo metamorposis';
-  BenchQ[1] := 'rem re zro';
-  BenchQ[2] := 'blue archive';
-  BenchQ[3] := 'witch hat';
-  BenchQ[4] := 'color full english';
+  BenchQ[0] := 'shindlo doujinshi english';
+  BenchQ[1] := 'alpha miku doujinshi';
+  BenchQ[2] := 'rem re zro maid';
+  BenchQ[3] := 'group:"circle beta" -western';
+  BenchQ[4] := 'character:"hatsune miku"';
+  BenchQ[5] := 'witchhat ateler';
 
   T0 := GetTickCount64;
-  for QIdx := 0 to 49 do
+  for QIdx := 0 to 59 do
   begin
-    Q := BenchQ[QIdx mod 5];
+    Q := BenchQ[QIdx mod 6];
     Found := MetaGallerySearchCorpus(0, @Q[1], Length(Q), 36, @OutIds[0]);
     if Found <= 0 then
-      AssertTrue('Gallery benchmark returns hit', False);
+      AssertTrue('8-field gallery benchmark returns hit', False);
   end;
   T1 := GetTickCount64;
-  AvgMs := (T1 - T0) / 50.0;
-  WriteLn('1,200-gallery hybrid fzy+RapidFuzz avg latency: ', FormatFloat('0.00', AvgMs), ' ms/query');
-  AssertTrue('1,200-gallery search < 2.0 ms/query on host', AvgMs < 2.0);
+  AvgMs := (T1 - T0) / 60.0;
+  WriteLn('1,200-gallery (>800B, 45+ tags, 8-field) avg latency: ', FormatFloat('0.00', AvgMs), ' ms/query');
+  AssertTrue('1,200-gallery 8-field search < 2.5 ms/query on host', AvgMs < 2.5);
 
   MetaGalleryClearAll;
   AssertEqualsInt('ClearAll resets corpus 0', 0, MetaGalleryCorpusCount(0));

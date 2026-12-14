@@ -92,7 +92,7 @@ function MetaFuzzyPrepareQuery(
 ): Boolean;
 
 function MetaFuzzyPrefilterPass(
-  const PQ: TMetaPreparedQuery;
+  constref PQ: TMetaPreparedQuery;
   CandMask: QWord;
   CandLen: LongInt;
   Profile: LongInt
@@ -120,7 +120,7 @@ procedure MetaOsaBuildPattern(
 );
 
 function MetaOsaDistancePrepared(
-  const OsaPat: TMetaOsaPattern;
+  constref OsaPat: TMetaOsaPattern;
   Candidate: PByte;
   CandLen: LongInt
 ): LongInt;
@@ -141,7 +141,7 @@ function MetaPartialRatioPercent(
 ): Double;
 
 function MetaHybridScoreCandidate(
-  const PQ: TMetaPreparedQuery;
+  constref PQ: TMetaPreparedQuery;
   CandLower: PByte;
   CandLen: LongInt;
   CandRaw: PByte;
@@ -312,7 +312,7 @@ begin
 end;
 
 function MetaOsaDistancePrepared(
-  const OsaPat: TMetaOsaPattern;
+  constref OsaPat: TMetaOsaPattern;
   Candidate: PByte;
   CandLen: LongInt
 ): LongInt;
@@ -730,7 +730,15 @@ var
   AllDigits: Boolean;
 begin
   MetaFuzzyCoreEnsureLuts;
-  FillChar(PQ, SizeOf(PQ), 0);
+  PQ.RawLen := 0;
+  PQ.Len := 0;
+  PQ.Mask := 0;
+  PQ.DistinctChars := 0;
+  PQ.FirstChar := 0;
+  PQ.SecondChar := 0;
+  PQ.TokenCount := 0;
+  PQ.FullOsaReady := False;
+  PQ.IsAsciiAlphaNumOnly := True;
   PQ.NumericId := -1;
 
   if (QueryUtf8 = nil) or (QueryLen <= 0) then
@@ -831,12 +839,20 @@ begin
       PQ.Tokens[PQ.TokenCount].Len := SmallInt(TLen);
       PQ.Tokens[PQ.TokenCount].Mask := MetaFuzzyComputeMask(@PQ.Buf[TStart], TLen);
       PQ.Tokens[PQ.TokenCount].FirstChar := PQ.Buf[TStart];
-      if TLen <= 64 then
-      begin
-        MetaOsaBuildPattern(@PQ.Buf[TStart], TLen, PQ.Tokens[PQ.TokenCount].OsaPat);
-        PQ.Tokens[PQ.TokenCount].OsaReady := True;
-      end;
+      PQ.Tokens[PQ.TokenCount].OsaReady := False;
       Inc(PQ.TokenCount);
+    end;
+  end;
+
+  if PQ.TokenCount >= 2 then
+  begin
+    for I := 0 to PQ.TokenCount - 1 do
+    begin
+      if PQ.Tokens[I].Len <= 64 then
+      begin
+        MetaOsaBuildPattern(@PQ.Buf[PQ.Tokens[I].Off], PQ.Tokens[I].Len, PQ.Tokens[I].OsaPat);
+        PQ.Tokens[I].OsaReady := True;
+      end;
     end;
   end;
 
@@ -844,7 +860,7 @@ begin
 end;
 
 function MetaFuzzyPrefilterPass(
-  const PQ: TMetaPreparedQuery;
+  constref PQ: TMetaPreparedQuery;
   CandMask: QWord;
   CandLen: LongInt;
   Profile: LongInt
@@ -863,10 +879,7 @@ begin
   begin
     if Missing = 0 then
       Exit(True);
-    if Profile = META_PROFILE_SHORT_TAG then
-      Exit((Missing = 1) and (PQ.Len >= 3) and (Abs(CandLen - PQ.Len) <= 1))
-    else
-      Exit((Missing = 1) and (PQ.Len >= 3));
+    Exit((Missing = 1) and (PQ.Len >= 3) and ((PQ.Len >= 4) or (Abs(CandLen - PQ.Len) <= 1)));
   end;
 
   if PQ.DistinctChars <= 6 then
@@ -980,7 +993,7 @@ begin
 end;
 
 function ScoreMultiTokenSet(
-  const PQ: TMetaPreparedQuery;
+  constref PQ: TMetaPreparedQuery;
   CandLower: PByte;
   CandLen: LongInt;
   Profile: LongInt
@@ -1079,6 +1092,8 @@ begin
           begin
             if PQ.Tokens[QI].OsaReady then
               Dist := MetaOsaDistancePrepared(PQ.Tokens[QI].OsaPat, CPtr, CLen)
+            else if (PQ.TokenCount = 1) and PQ.FullOsaReady then
+              Dist := MetaOsaDistancePrepared(PQ.FullOsaPat, CPtr, CLen)
             else
               Dist := MetaOsaDistance(QPtr, QLen, CPtr, CLen, MaxAllowedDist);
             if Dist <= MaxAllowedDist then
@@ -1103,6 +1118,8 @@ begin
           begin
             if PQ.Tokens[QI].OsaReady then
               Dist := MetaOsaDistancePrepared(PQ.Tokens[QI].OsaPat, CPtr, QLen)
+            else if (PQ.TokenCount = 1) and PQ.FullOsaReady then
+              Dist := MetaOsaDistancePrepared(PQ.FullOsaPat, CPtr, QLen)
             else
               Dist := MetaOsaDistance(QPtr, QLen, CPtr, QLen, 1);
             if Dist <= 1 then
@@ -1198,7 +1215,7 @@ begin
 end;
 
 function HasPartialRatioAnchorSupport(
-  const PQ: TMetaPreparedQuery;
+  constref PQ: TMetaPreparedQuery;
   CandLower: PByte;
   CandLen: LongInt
 ): Boolean;
@@ -1307,7 +1324,7 @@ begin
 end;
 
 function MetaHybridScoreCandidate(
-  const PQ: TMetaPreparedQuery;
+  constref PQ: TMetaPreparedQuery;
   CandLower: PByte;
   CandLen: LongInt;
   CandRaw: PByte;
@@ -1379,7 +1396,7 @@ begin
 
   if (BestScore < META_TIER_TOKEN_SET_MAX) and (MinScoreExclusive < META_TIER_TOKEN_SET_MAX) then
   begin
-    if (PQ.TokenCount >= 2) or (Profile = META_PROFILE_LONG_GALLERY) then
+    if (PQ.TokenCount >= 2) or ((Profile = META_PROFILE_LONG_GALLERY) and (PQ.Len >= 3)) then
     begin
       ScoreVal := ScoreMultiTokenSet(PQ, CandLower, CandLen, Profile);
       if ScoreVal > BestScore then
@@ -1443,7 +1460,8 @@ begin
   end;
 
   if (BestScore < META_TIER_FZY_MAX) and (MinScoreExclusive < META_TIER_FZY_MAX) and
-     (CandLen >= QLen) and (CandLen <= META_CORE_FZY_MAX_LEN) then
+     (CandLen >= QLen) and (CandLen <= META_CORE_FZY_MAX_LEN) and
+     ((Profile = META_PROFILE_SHORT_TAG) or (QLen >= 6) or (CandLen <= QLen * 4)) then
   begin
     HasFzy := MetaFzyHasMatch(@PQ.Buf[0], QLen, CandLower, CandLen);
     if HasFzy then

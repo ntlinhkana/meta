@@ -261,4 +261,155 @@ class PascalGallerySearchIndexTest {
         val numericRecovery = PascalGallerySearchIndex.suggestDidYouMeanTags("177013", tagIndex, limit = 5)
         assertFalse(numericRecovery.isNotEmpty())
     }
+
+    private fun fortyFiveFillerTags(startId: Int): List<Tag> =
+        (1..45).map { Tag(startId + it, "filler tag number $it", 10, TagType.TAG) }
+
+    private fun richSummaries(): List<GallerySummary> {
+        val shindol = GallerySummary(
+            id = 177013,
+            title = "Metamorphosis",
+            thumbnailUrl = "",
+            language = Language.ENGLISH,
+            tags = TagList.fromFlatList(
+                fortyFiveFillerTags(1000) + listOf(
+                    Tag(1, "shindol", 450, TagType.ARTIST),
+                    Tag(2, "studio wallaby", 522, TagType.GROUP),
+                    Tag(3, "original", 120_000, TagType.PARODY),
+                    Tag(4, "doujinshi", 526_213, TagType.CATEGORY),
+                    Tag(5, "english", 200_000, TagType.LANGUAGE),
+                    Tag(6, "full color", 42_000, TagType.TAG)
+                )
+            ),
+            searchTitles = GallerySummary.combineSearchTitles(
+                "Metamorphosis",
+                "[ShindoL] Henshin | Metamorphosis [English]",
+                "変身"
+            )
+        )
+        val alpha = GallerySummary(
+            id = 412345,
+            title = "Blue Archive After School Notes",
+            thumbnailUrl = "",
+            language = Language.ENGLISH,
+            tags = TagList.fromFlatList(
+                fortyFiveFillerTags(2000) + listOf(
+                    Tag(11, "kana", 120, TagType.ARTIST),
+                    Tag(12, "studio alpha", 40, TagType.GROUP),
+                    Tag(13, "blue archive", 9_000, TagType.PARODY),
+                    Tag(14, "miku hatsune", 620, TagType.CHARACTER),
+                    Tag(4, "doujinshi", 526_213, TagType.CATEGORY),
+                    Tag(5, "english", 200_000, TagType.LANGUAGE)
+                )
+            )
+        )
+        val rem = GallerySummary(
+            id = 501234,
+            title = "Rem Morning Routine",
+            thumbnailUrl = "",
+            language = Language.JAPANESE,
+            tags = TagList.fromFlatList(
+                fortyFiveFillerTags(3000) + listOf(
+                    Tag(21, "ayaya", 30, TagType.ARTIST),
+                    Tag(22, "circle beta", 50, TagType.GROUP),
+                    Tag(23, "re zero kara hajimeru isekai seikatsu", 765, TagType.PARODY),
+                    Tag(24, "rem", 1_900, TagType.CHARACTER),
+                    Tag(4, "doujinshi", 526_213, TagType.CATEGORY),
+                    Tag(25, "japanese", 250_000, TagType.LANGUAGE),
+                    Tag(26, "maid", 30_000, TagType.TAG)
+                )
+            ),
+            searchTitles = GallerySummary.combineSearchTitles(
+                "Rem Morning Routine",
+                "(C95) [Circle Beta] Rem Quiet Morning",
+                "レムの静かな朝"
+            )
+        )
+        val witch = GallerySummary(
+            id = 691551,
+            title = "Witch Hat Atelier Side Story",
+            thumbnailUrl = "",
+            language = Language.CHINESE,
+            tags = TagList.fromFlatList(
+                fortyFiveFillerTags(4000) + listOf(
+                    Tag(31, "rumiko takahashi", 80, TagType.ARTIST),
+                    Tag(22, "circle beta", 50, TagType.GROUP),
+                    Tag(32, "witch hat atelier", 300, TagType.PARODY),
+                    Tag(33, "manga", 128_000, TagType.CATEGORY),
+                    Tag(34, "chinese", 90_000, TagType.LANGUAGE),
+                    Tag(35, "western", 108, TagType.TAG),
+                    Tag(36, "yaoi", 20_000, TagType.TAG)
+                )
+            )
+        )
+        val fillers = (0 until 40).map { i ->
+            GallerySummary(
+                id = 800_000 + i,
+                title = "Long Doujin Story Volume $i [English]",
+                thumbnailUrl = "",
+                language = Language.ENGLISH,
+                tags = TagList.fromFlatList(
+                    fortyFiveFillerTags(10_000 + i * 100) + listOf(
+                        Tag(50_000 + i, "artist$i", 5, TagType.ARTIST),
+                        Tag(4, "doujinshi", 526_213, TagType.CATEGORY),
+                        Tag(5, "english", 200_000, TagType.LANGUAGE)
+                    )
+                )
+            )
+        }
+        return listOf(shindol, alpha, rem, witch) + fillers
+    }
+
+    @Test
+    fun combineSearchTitles_dedupesAndPreservesAllTitleVariants() {
+        val combined = GallerySummary.combineSearchTitles("Rem", "rem", " Rem Quiet | Morning ", null, "", "レム")
+        assertEquals("Rem | Rem Quiet | Morning | レム", combined)
+        assertEquals("", GallerySummary.combineSearchTitles())
+    }
+
+    @Test
+    fun eightFieldCorpus_emitsFixedFieldOffsetsWithoutTruncatingLateTags() {
+        val items = richSummaries()
+        val (corpus, _) = com.kana.meta.data.tags.CompactGalleryCorpus.fromSummaries(items)
+        assertEquals(items.size * 8 + 1, corpus.offsets.size)
+        val tagStart = corpus.offsets[7]
+        val tagEnd = corpus.offsets[8]
+        val tagField = String(corpus.utf8Data, tagStart, tagEnd - tagStart, Charsets.UTF_8)
+        assertTrue(tagField.length > 800)
+        assertTrue(tagField.contains("full color"))
+        val titleField = String(corpus.utf8Data, corpus.offsets[0], corpus.offsets[1] - corpus.offsets[0], Charsets.UTF_8)
+        assertTrue(titleField.contains("Henshin"))
+        assertTrue(titleField.contains("変身"))
+    }
+
+    @Test
+    fun eightFieldSearch_crossFieldQualifiersExclusionsAndAllTitleVariants() = runBlocking {
+        val index = PascalGallerySearchIndex(isNativeAvailable = { false })
+        val items = richSummaries()
+        val corpus = PascalGallerySearchIndex.CORPUS_FAVORITES
+
+        fun top(q: String): List<Int> = runBlocking { index.searchSummaries(corpus, q, items, limit = 10).map { it.id } }
+
+        assertEquals(177013, top("shindlo doujinshi english").first())
+        assertEquals(412345, top("alpha miku doujinshi").first())
+        assertEquals(501234, top("rem re zro maid").first())
+
+        val beta = top("group:beta")
+        assertEquals(setOf(501234, 691551), beta.toSet())
+
+        assertEquals(listOf(501234), top("group:\"circle beta\" -western"))
+        assertEquals(listOf(501234), top("group:\"circle beta\" -tag:yaoi"))
+        assertEquals(listOf(691551), top("category:manga"))
+        assertEquals(listOf(501234), top("g:\"circle beta\" -g:\"studio wallaby\" -t:witch"))
+        assertEquals(412345, top("character:\"hatsune miku\"").first())
+        assertEquals(listOf(177013), top("tag:\"full color\" artist:shindlo"))
+        assertEquals(691551, top("witchhat ateler").first())
+        assertEquals(691551, top("#691551").first())
+
+        assertEquals(177013, top("henshin").first())
+        assertEquals(177013, top("変身").first())
+        assertEquals(501234, top("レムの静かな朝").first())
+        assertEquals(501234, top("lang:japanese").first())
+        assertTrue(top("-doujinshi").all { it == 691551 })
+    }
 }

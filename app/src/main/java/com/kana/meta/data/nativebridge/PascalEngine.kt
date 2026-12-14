@@ -189,7 +189,7 @@ object PascalEngine {
         if (!isAvailable || queryUtf8.isEmpty() || limit <= 0) {
             return IntArray(0)
         }
-        return galleryLock.read {
+        return galleryLock.write {
             try {
                 nativeSearchGalleryCorpus(corpusId, queryUtf8, limit)
             } catch (_: UnsatisfiedLinkError) {
