@@ -7,7 +7,7 @@ interface
 const
   META_CORE_MAX_QUERY_LEN = 128;
   META_CORE_MAX_TOKENS = 8;
-  META_CORE_MAX_CAND_TOKENS = 32;
+  META_CORE_MAX_CAND_TOKENS = 64;
   META_CORE_FZY_MAX_LEN = 512;
   META_CORE_SEAWEED_MAX_CAND = 512;
   META_CORE_FZY_SCORE_MIN = -1.0e30;
@@ -1162,28 +1162,148 @@ begin
 
   if AllMatched and AllExact then
   begin
-    if InOrder then
-      Result := 712000
-    else
-      Result := 705000;
     if CandTokCount = PQ.TokenCount then
-      Inc(Result, 3000)
+    begin
+      if InOrder then
+        Result := 715000
+      else
+        Result := 713500;
+    end
     else
-      Dec(Result, (CandTokCount - PQ.TokenCount) * 400);
+    begin
+      if InOrder then
+        Result := 712000
+      else
+        Result := 706000;
+      Dec(Result, (CandTokCount - PQ.TokenCount) * 350);
+    end;
     Exit;
   end;
 
   if AllMatched then
   begin
     Result := 660000 + Round(46000.0 * AvgSim * OrderScale);
-    if Result > META_TIER_TOKEN_SET_MAX - 5000 then
-      Result := META_TIER_TOKEN_SET_MAX - 5000;
+    if CandTokCount = PQ.TokenCount then
+      Inc(Result, 2500)
+    else if CandTokCount > PQ.TokenCount then
+      Dec(Result, (CandTokCount - PQ.TokenCount) * 350);
+    if Result > META_TIER_TOKEN_SET_MAX - 3000 then
+      Result := META_TIER_TOKEN_SET_MAX - 3000;
     Exit;
   end;
 
   Result := 460000 + Round(160000.0 * AvgSim * OrderScale);
   if Result > 625000 then
     Result := 625000;
+end;
+
+function HasPartialRatioAnchorSupport(
+  const PQ: TMetaPreparedQuery;
+  CandLower: PByte;
+  CandLen: LongInt
+): Boolean;
+var
+  A0, A1, A2: array[0..3] of Byte;
+  IsRightHalf: array[0..3] of Boolean;
+  UseTri: Boolean;
+  SampleCount, HalfPos, Step, Pos, I, S: LongInt;
+  HasLeft, HasRight, NeedBothHalves: Boolean;
+  C0, C1, C2: Byte;
+begin
+  if (PQ.Len < 4) or (CandLen < 3) then
+    Exit(False);
+
+  UseTri := PQ.Len >= 8;
+  HalfPos := PQ.Len div 2;
+  SampleCount := 0;
+  Step := (PQ.Len - 2) div 4;
+  if Step < 2 then
+    Step := 2;
+
+  Pos := 0;
+  while (Pos <= PQ.Len - (2 + Ord(UseTri))) and (SampleCount < 4) do
+  begin
+    if (FWordSep[PQ.Buf[Pos]] = 0) and (FWordSep[PQ.Buf[Pos + 1]] = 0) and
+       ((not UseTri) or (FWordSep[PQ.Buf[Pos + 2]] = 0)) then
+    begin
+      A0[SampleCount] := PQ.Buf[Pos];
+      A1[SampleCount] := PQ.Buf[Pos + 1];
+      if UseTri then
+        A2[SampleCount] := PQ.Buf[Pos + 2]
+      else
+        A2[SampleCount] := 0;
+      IsRightHalf[SampleCount] := Pos >= HalfPos;
+      Inc(SampleCount);
+      Inc(Pos, Step);
+    end
+    else
+      Inc(Pos);
+  end;
+
+  if SampleCount = 0 then
+    Exit(True);
+
+  NeedBothHalves := False;
+  HasLeft := False;
+  HasRight := False;
+  for S := 0 to SampleCount - 1 do
+  begin
+    if IsRightHalf[S] then
+      HasRight := True
+    else
+      HasLeft := True;
+  end;
+  NeedBothHalves := HasLeft and HasRight;
+  HasLeft := False;
+  HasRight := False;
+
+  if UseTri then
+  begin
+    for I := 0 to CandLen - 3 do
+    begin
+      C0 := CandLower[I];
+      C1 := CandLower[I + 1];
+      C2 := CandLower[I + 2];
+      for S := 0 to SampleCount - 1 do
+      begin
+        if (C0 = A0[S]) and (C1 = A1[S]) and (C2 = A2[S]) then
+        begin
+          if IsRightHalf[S] then HasRight := True else HasLeft := True;
+          if NeedBothHalves then
+          begin
+            if HasLeft and HasRight then
+              Exit(True);
+          end
+          else
+            Exit(True);
+        end;
+      end;
+    end;
+  end
+  else
+  begin
+    for I := 0 to CandLen - 2 do
+    begin
+      C0 := CandLower[I];
+      C1 := CandLower[I + 1];
+      for S := 0 to SampleCount - 1 do
+      begin
+        if (C0 = A0[S]) and (C1 = A1[S]) then
+        begin
+          if IsRightHalf[S] then HasRight := True else HasLeft := True;
+          if NeedBothHalves then
+          begin
+            if HasLeft and HasRight then
+              Exit(True);
+          end
+          else
+            Exit(True);
+        end;
+      end;
+    end;
+  end;
+
+  Result := False;
 end;
 
 function MetaHybridScoreCandidate(
@@ -1347,8 +1467,11 @@ begin
      (BestScore < META_TIER_PARTIAL_MAX) and
      (MinScoreExclusive < META_TIER_PARTIAL_MAX) and
      (QLen >= 4) and
-     (CandLen * 2 >= QLen * 3) and
-     ((PQ.TokenCount = 1) or (BestScore > 0)) then
+     (CandLen >= QLen) and
+     (CandLen * 4 >= QLen * 5) and
+     ((PQ.TokenCount = 1) or (BestScore > 0) or
+      ((QLen >= 5) and (CandLen <= META_CORE_SEAWEED_MAX_CAND) and
+       HasPartialRatioAnchorSupport(PQ, CandLower, CandLen))) then
   begin
     PartialPct := MetaPartialRatioPercent(@PQ.Buf[0], QLen, CandLower, CandLen);
     if PartialPct >= 72.0 then

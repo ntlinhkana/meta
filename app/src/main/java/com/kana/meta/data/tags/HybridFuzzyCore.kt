@@ -6,7 +6,7 @@ import kotlin.math.roundToInt
 internal object HybridFuzzyCore {
     const val MAX_QUERY_LEN: Int = 128
     const val MAX_TOKENS: Int = 8
-    const val MAX_CAND_TOKENS: Int = 32
+    const val MAX_CAND_TOKENS: Int = 64
     const val FZY_MAX_LEN: Int = 512
     const val SEAWEED_MAX_CAND: Int = 512
 
@@ -658,8 +658,11 @@ internal object HybridFuzzyCore {
             bestScore < TIER_PARTIAL_MAX &&
             minScoreExclusive < TIER_PARTIAL_MAX &&
             qLen >= 4 &&
-            candLen * 2 >= qLen * 3 &&
-            (pq.tokens.size == 1 || bestScore > 0)
+            candLen >= qLen &&
+            candLen * 4 >= qLen * 5 &&
+            (pq.tokens.size == 1 || bestScore > 0 ||
+                (qLen >= 5 && candLen <= SEAWEED_MAX_CAND &&
+                    hasPartialRatioAnchorSupport(pq, candLower, candOff, candLen)))
         ) {
             var pct = partialRatioPercent(pq.buf, 0, qLen, candLower, candOff, candLen)
             if (pct >= 72.0) {
@@ -672,6 +675,76 @@ internal object HybridFuzzyCore {
         }
 
         return bestScore
+    }
+
+    private fun hasPartialRatioAnchorSupport(
+        pq: PreparedQuery,
+        candLower: ByteArray,
+        candOff: Int,
+        candLen: Int
+    ): Boolean {
+        if (pq.len < 4 || candLen < 3) return false
+        val useTri = pq.len >= 8
+        val halfPos = pq.len / 2
+        val a0 = ByteArray(4)
+        val a1 = ByteArray(4)
+        val a2 = ByteArray(4)
+        val isRightHalf = BooleanArray(4)
+        var sampleCount = 0
+        val step = ((pq.len - 2) / 4).coerceAtLeast(2)
+        val maxPos = pq.len - if (useTri) 3 else 2
+        var pos = 0
+        while (pos <= maxPos && sampleCount < 4) {
+            val ok = WORD_SEP_LUT[pq.buf[pos].toInt() and 0xFF].toInt() == 0 &&
+                WORD_SEP_LUT[pq.buf[pos + 1].toInt() and 0xFF].toInt() == 0 &&
+                (!useTri || WORD_SEP_LUT[pq.buf[pos + 2].toInt() and 0xFF].toInt() == 0)
+            if (ok) {
+                a0[sampleCount] = pq.buf[pos]
+                a1[sampleCount] = pq.buf[pos + 1]
+                a2[sampleCount] = if (useTri) pq.buf[pos + 2] else 0
+                isRightHalf[sampleCount] = pos >= halfPos
+                sampleCount++
+                pos += step
+            } else {
+                pos++
+            }
+        }
+        if (sampleCount == 0) return true
+        var sawLeft = false
+        var sawRight = false
+        for (s in 0 until sampleCount) {
+            if (isRightHalf[s]) sawRight = true else sawLeft = true
+        }
+        val needBoth = sawLeft && sawRight
+        var hasLeft = false
+        var hasRight = false
+        if (useTri) {
+            val end = candOff + candLen - 2
+            for (i in candOff until end) {
+                val c0 = candLower[i]
+                val c1 = candLower[i + 1]
+                val c2 = candLower[i + 2]
+                for (s in 0 until sampleCount) {
+                    if (c0 == a0[s] && c1 == a1[s] && c2 == a2[s]) {
+                        if (isRightHalf[s]) hasRight = true else hasLeft = true
+                        if (!needBoth || (hasLeft && hasRight)) return true
+                    }
+                }
+            }
+        } else {
+            val end = candOff + candLen - 1
+            for (i in candOff until end) {
+                val c0 = candLower[i]
+                val c1 = candLower[i + 1]
+                for (s in 0 until sampleCount) {
+                    if (c0 == a0[s] && c1 == a1[s]) {
+                        if (isRightHalf[s]) hasRight = true else hasLeft = true
+                        if (!needBoth || (hasLeft && hasRight)) return true
+                    }
+                }
+            }
+        }
+        return false
     }
 
     private fun bytesEqual(a: ByteArray, aOff: Int, b: ByteArray, bOff: Int, len: Int): Boolean {
@@ -868,12 +941,17 @@ internal object HybridFuzzyCore {
         val orderScale = if (inOrder) 1.0 else 0.95
 
         if (allMatched && allExact) {
-            var score = if (inOrder) 712_000 else 705_000
-            score += if (cCount == qTokens.size) 3_000 else -(cCount - qTokens.size) * 400
-            return score
+            return if (cCount == qTokens.size) {
+                if (inOrder) 715_000 else 713_500
+            } else {
+                val base = if (inOrder) 712_000 else 706_000
+                base - (cCount - qTokens.size) * 350
+            }
         }
         if (allMatched) {
-            return (660_000 + (46_000.0 * avgSim * orderScale).roundToInt()).coerceAtMost(TIER_TOKEN_SET_MAX - 5_000)
+            var score = 660_000 + (46_000.0 * avgSim * orderScale).roundToInt()
+            score += if (cCount == qTokens.size) 2_500 else -(cCount - qTokens.size) * 350
+            return score.coerceAtMost(TIER_TOKEN_SET_MAX - 3_000)
         }
         return (460_000 + (160_000.0 * avgSim * orderScale).roundToInt()).coerceAtMost(625_000)
     }

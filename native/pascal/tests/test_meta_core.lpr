@@ -250,6 +250,9 @@ var
   T0, T1: QWord;
   AvgMs: Double;
   BenchQueries: array[0..4] of AnsiString;
+  PQCore: TMetaPreparedQuery;
+  CandStr, SwappedQ, Long45, QTok40: AnsiString;
+  S1, S2: LongInt;
 begin
   N := Length(SAMPLE_NAMES);
   SetLength(Ids, N);
@@ -316,6 +319,46 @@ begin
   Q := 'archve';
   Found := MetaFuzzySearch(@Q[1], Length(Q), -1, 0, 5, @OutIds[0]);
   AssertTrue('Token typo archve finds blue archive', (Found >= 1) and (OutIds[0] = 114));
+
+  SwappedQ := 'hatsune miku';
+  AssertTrue('Prepare swapped character query', MetaFuzzyPrepareQuery(@SwappedQ[1], Length(SwappedQ), PQCore));
+  CandStr := 'miku hatsune';
+  S1 := MetaHybridScoreCandidate(PQCore, @CandStr[1], Length(CandStr), @CandStr[1], META_PROFILE_SHORT_TAG, 0);
+  CandStr := 'miku hatsune cosplay album';
+  S2 := MetaHybridScoreCandidate(PQCore, @CandStr[1], Length(CandStr), @CandStr[1], META_PROFILE_SHORT_TAG, 0);
+  AssertTrue('Exact swapped character name outranks longer extra-word tag', (S1 > 710000) and (S1 > S2));
+
+  SwappedQ := 'miku hatsun';
+  AssertTrue('Prepare swapped character typo query', MetaFuzzyPrepareQuery(@SwappedQ[1], Length(SwappedQ), PQCore));
+  CandStr := 'hatsune miku';
+  S1 := MetaHybridScoreCandidate(PQCore, @CandStr[1], Length(CandStr), @CandStr[1], META_PROFILE_SHORT_TAG, 0);
+  AssertTrue('Swapped name with 1 typo still hits high token-set tier', S1 > 690000);
+
+  SwappedQ := 'takahashi rumiko';
+  AssertTrue('Prepare swapped artist query', MetaFuzzyPrepareQuery(@SwappedQ[1], Length(SwappedQ), PQCore));
+  CandStr := 'rumiko takahashi';
+  S1 := MetaHybridScoreCandidate(PQCore, @CandStr[1], Length(CandStr), @CandStr[1], META_PROFILE_SHORT_TAG, 0);
+  AssertTrue('Swapped artist name scores in exact token-set tier', S1 >= 713500);
+
+  SwappedQ := 'witchhat ateler';
+  AssertTrue('Prepare merged multi-word typo query', MetaFuzzyPrepareQuery(@SwappedQ[1], Length(SwappedQ), PQCore));
+  CandStr := '[artist] witch hat atelier side story';
+  S1 := MetaHybridScoreCandidate(PQCore, @CandStr[1], Length(CandStr), @CandStr[1], META_PROFILE_LONG_GALLERY, 0);
+  AssertTrue('Merged multi-word typo witchhat ateler matches long title via partial_ratio', S1 >= 460000);
+
+  SwappedQ := 'bluearchive';
+  AssertTrue('Prepare merged compound query bluearchive', MetaFuzzyPrepareQuery(@SwappedQ[1], Length(SwappedQ), PQCore));
+  CandStr := '[circle] blue archive sensei anthology';
+  S1 := MetaHybridScoreCandidate(PQCore, @CandStr[1], Length(CandStr), @CandStr[1], META_PROFILE_LONG_GALLERY, 0);
+  AssertTrue('Merged query bluearchive matches long title', S1 >= 460000);
+
+  Long45 := 't01 t02 t03 t04 t05 t06 t07 t08 t09 t10 t11 t12 t13 t14 t15 t16 ' +
+            't17 t18 t19 t20 t21 t22 t23 t24 t25 t26 t27 t28 t29 t30 t31 t32 ' +
+            't33 t34 t35 t36 t37 t38 t39 doujinshi t41 t42 t43 t44 full color';
+  QTok40 := 'doujinshi color';
+  AssertTrue('Prepare >32-token query', MetaFuzzyPrepareQuery(@QTok40[1], Length(QTok40), PQCore));
+  S1 := MetaHybridScoreCandidate(PQCore, @Long45[1], Length(Long45), @Long45[1], META_PROFILE_LONG_GALLERY, 0);
+  AssertTrue('Token #40+ inside 45-token candidate is matched cleanly', S1 >= 650000);
 
   Q := 'touhou';
   Found := MetaFuzzySearch(@Q[1], Length(Q), 3, 0, 5, @OutIds[0]);

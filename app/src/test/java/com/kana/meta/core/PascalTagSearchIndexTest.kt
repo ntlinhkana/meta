@@ -4,6 +4,7 @@ import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.data.tags.CompactTagCorpus
+import com.kana.meta.data.tags.HybridFuzzyCore
 import com.kana.meta.data.tags.PascalTagSearchIndex
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -176,6 +177,70 @@ class PascalTagSearchIndexTest {
 
         val extraLetterHits = index.searchTags("full collor", limit = 5)
         assertEquals("full color", extraLetterHits.first().name)
+    }
+
+    @Test
+    fun hybridCore_handlesSwappedNamesMergedMultiWordPartialRatioAnd64CandTokens() = runBlocking {
+        val entityTags = sampleTags + listOf(
+            Tag(id = 301, name = "miku hatsune", count = 604, type = TagType.CHARACTER),
+            Tag(id = 302, name = "miku hatsune cosplay", count = 900, type = TagType.CHARACTER),
+            Tag(id = 303, name = "rumiko takahashi", count = 420, type = TagType.ARTIST),
+            Tag(id = 304, name = "hatsune miku", count = 120, type = TagType.CHARACTER)
+        )
+        val index = buildIndex { entityTags }
+
+        val swappedChar = index.searchTags("hatsune miku", type = TagType.CHARACTER, limit = 5)
+        assertTrue(swappedChar.any { it.name == "miku hatsune" })
+
+        val swappedTypo = index.searchTags("miku hatsun", type = TagType.CHARACTER, limit = 5)
+        assertEquals("miku hatsune", swappedTypo.first().name)
+
+        val swappedArtist = index.searchTags("takahashi rumiko", type = TagType.ARTIST, limit = 5)
+        assertEquals("rumiko takahashi", swappedArtist.first().name)
+
+        val pqWitch = HybridFuzzyCore.prepareQuery("witchhat ateler".toByteArray())!!
+        val witchCand = "[artist] witch hat atelier side story".toByteArray()
+        val witchScore = HybridFuzzyCore.scoreCandidate(
+            pq = pqWitch,
+            candLower = witchCand,
+            candOff = 0,
+            candLen = witchCand.size,
+            candRaw = witchCand,
+            rawOff = 0,
+            profile = HybridFuzzyCore.PROFILE_LONG_GALLERY,
+            minScoreExclusive = 0
+        )
+        assertTrue("Merged multi-word typo witchhat ateler must match long title", witchScore >= 460_000)
+
+        val pqBlue = HybridFuzzyCore.prepareQuery("bluearchive".toByteArray())!!
+        val blueCand = "[circle] blue archive sensei anthology".toByteArray()
+        val blueScore = HybridFuzzyCore.scoreCandidate(
+            pq = pqBlue,
+            candLower = blueCand,
+            candOff = 0,
+            candLen = blueCand.size,
+            candRaw = blueCand,
+            rawOff = 0,
+            profile = HybridFuzzyCore.PROFILE_LONG_GALLERY,
+            minScoreExclusive = 0
+        )
+        assertTrue("Merged compound bluearchive must match long title", blueScore >= 460_000)
+
+        val long45 = ("t01 t02 t03 t04 t05 t06 t07 t08 t09 t10 t11 t12 t13 t14 t15 t16 " +
+            "t17 t18 t19 t20 t21 t22 t23 t24 t25 t26 t27 t28 t29 t30 t31 t32 " +
+            "t33 t34 t35 t36 t37 t38 t39 doujinshi t41 t42 t43 t44 full color").toByteArray()
+        val pqLate = HybridFuzzyCore.prepareQuery("doujinshi color".toByteArray())!!
+        val lateScore = HybridFuzzyCore.scoreCandidate(
+            pq = pqLate,
+            candLower = long45,
+            candOff = 0,
+            candLen = long45.size,
+            candRaw = long45,
+            rawOff = 0,
+            profile = HybridFuzzyCore.PROFILE_LONG_GALLERY,
+            minScoreExclusive = 0
+        )
+        assertTrue("Token #40+ inside 45-token candidate must be matched cleanly", lateScore >= 650_000)
     }
 
     @Test
