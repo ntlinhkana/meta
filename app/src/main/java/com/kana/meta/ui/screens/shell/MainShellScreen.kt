@@ -313,10 +313,10 @@ fun MainShellScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .windowInsetsBottomHeight(WindowInsets.navigationBarsIgnoringVisibility)
-                .background(fluent.navBarBg)
                 .zIndex(4f)
                 .renderAboveSharedCoverOverlay(zIndex = 4f)
                 .animateBottomChromeSlide()
+                .background(fluent.navBarBg)
         )
 
         RandomWaveOverlay(

@@ -116,7 +116,9 @@ import com.kana.meta.ui.components.ReadingStatusSheet
 import com.kana.meta.ui.components.ResumeOrJumpSheet
 import com.kana.meta.ui.components.SharedGalleryCoverShape
 import com.kana.meta.ui.components.VectorLanguageFlag
+import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.metaSharedGalleryCover
+import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.components.EditorialScreentoneSurface
 import com.kana.meta.ui.components.tactilePressScale
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -268,22 +270,30 @@ fun GalleryDetailScreen(
             .background(fluent.canvas)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            FluentTopBar(
-                title = if (currentDetail != null) "#${currentDetail.id}" else "Gallery",
-                onBack = onBack,
-                actions = {
-                    if (isRandomSession) {
-                        RandomHistoryBadgeButton(
-                            container = container,
-                            onClick = { showRandomHistorySheet = true }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .renderTopChromeAboveSharedCover(zIndex = 2f)
+                    .background(fluent.canvas)
+            ) {
+                FluentTopBar(
+                    title = if (currentDetail != null) "#${currentDetail.id}" else "Gallery",
+                    onBack = onBack,
+                    modifier = Modifier.animateTopChromeFade(),
+                    actions = {
+                        if (isRandomSession) {
+                            RandomHistoryBadgeButton(
+                                container = container,
+                                onClick = { showRandomHistorySheet = true }
+                            )
+                        }
+                        AnimatedFavoriteHeartButton(
+                            isFavorite = isFavorite,
+                            onClick = { toggleFavorite() }
                         )
                     }
-                    AnimatedFavoriteHeartButton(
-                        isFavorite = isFavorite,
-                        onClick = { toggleFavorite() }
-                    )
-                }
-            )
+                )
+            }
 
             when {
                 loading && currentDetail == null -> {

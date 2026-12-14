@@ -59,9 +59,12 @@ import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
+import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -77,6 +80,7 @@ fun FavoriteTab(
     searchFocusNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
+    val isTabActive = LocalTabActive.current
     val state by viewModel.favoriteState.collectAsState()
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val localRecords by viewModel.container.localLibraryIndex.records.collectAsState()
@@ -190,53 +194,66 @@ fun FavoriteTab(
             .fillMaxSize()
             .background(fluent.canvas)
     ) {
-        FluentTopBar(
-            title = "Favorites",
-            subtitle = if (state.totalCount > 0) "${state.totalCount} saved" else null,
-            actions = {
-                FluentIconButton(
-                    iconRes = R.drawable.ic_shuffle,
-                    contentDescription = "Random favorite",
-                    onClick = {
-                        scope.launch {
-                            val id = viewModel.pickRandomFavoriteId()
-                            if (id != null) {
-                                onOpenRandomFavorite(id)
-                            } else {
-                                viewModel.showToast("No favorites yet")
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .renderTopChromeAboveSharedCover(enabled = isTabActive, zIndex = 2f)
+                .background(fluent.canvas)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateTopChromeFade()
+            ) {
+                FluentTopBar(
+                    title = "Favorites",
+                    subtitle = if (state.totalCount > 0) "${state.totalCount} saved" else null,
+                    actions = {
+                        FluentIconButton(
+                            iconRes = R.drawable.ic_shuffle,
+                            contentDescription = "Random favorite",
+                            onClick = {
+                                scope.launch {
+                                    val id = viewModel.pickRandomFavoriteId()
+                                    if (id != null) {
+                                        onOpenRandomFavorite(id)
+                                    } else {
+                                        viewModel.showToast("No favorites yet")
+                                    }
+                                }
                             }
-                        }
+                        )
+                        FluentIconButton(
+                            iconRes = R.drawable.ic_meta_download,
+                            contentDescription = "Download all favorites",
+                            onClick = { viewModel.downloadAllFavorites() }
+                        )
+                        FluentIconButton(
+                            iconRes = R.drawable.ic_sync,
+                            contentDescription = "Sync favorites",
+                            onClick = { showSyncSheet = true }
+                        )
                     }
                 )
-                FluentIconButton(
-                    iconRes = R.drawable.ic_meta_download,
-                    contentDescription = "Download all favorites",
-                    onClick = { viewModel.downloadAllFavorites() }
+
+                FluentInlineSearchBar(
+                    visible = searchOpen,
+                    query = filterText,
+                    onQueryChange = { filterText = it },
+                    placeholder = "Search favorites...",
+                    onClose = onCloseSearch,
+                    focusRequestNonce = searchFocusNonce
                 )
-                FluentIconButton(
-                    iconRes = R.drawable.ic_sync,
-                    contentDescription = "Sync favorites",
-                    onClick = { showSyncSheet = true }
+
+                val directCodeId = remember(searchOpen, filterText) {
+                    if (searchOpen) GalleryCodeJumpPolicy.parseDirectGalleryCode(filterText) else null
+                }
+                DirectGalleryCodeBanner(
+                    galleryId = directCodeId,
+                    onOpenGalleryById = onOpenGalleryById
                 )
             }
-        )
-
-        FluentInlineSearchBar(
-            visible = searchOpen,
-            query = filterText,
-            onQueryChange = { filterText = it },
-            placeholder = "Search favorites...",
-            onClose = onCloseSearch,
-            focusRequestNonce = searchFocusNonce
-        )
-
-        val directCodeId = remember(searchOpen, filterText) {
-            if (searchOpen) GalleryCodeJumpPolicy.parseDirectGalleryCode(filterText) else null
         }
-        DirectGalleryCodeBanner(
-            galleryId = directCodeId,
-            onOpenGalleryById = onOpenGalleryById
-        )
 
         AnimatedVisibility(
             visible = syncState.running || syncStatusText.isNotBlank(),

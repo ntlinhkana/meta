@@ -53,7 +53,7 @@ import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
-import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
+import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.delay
@@ -155,67 +155,72 @@ fun HomeTab(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .renderTopChromeAboveSharedCover(enabled = isTabActive, zIndex = 2f)
                 .background(fluent.canvas)
-                .renderAboveSharedCoverOverlay(enabled = isTabActive, zIndex = 2f)
-                .animateTopChromeFade()
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .animateTopChromeFade()
             ) {
                 Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val wordmarkRes = if (settings.themeMode == ThemeMode.LIGHT) {
-                        R.drawable.ic_meta_wordmark_on_light
-                    } else {
-                        R.drawable.ic_meta_wordmark_on_dark
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val wordmarkRes = if (settings.themeMode == ThemeMode.LIGHT) {
+                            R.drawable.ic_meta_wordmark_on_light
+                        } else {
+                            R.drawable.ic_meta_wordmark_on_dark
+                        }
+                        Image(
+                            painter = painterResource(wordmarkRes),
+                            contentDescription = "Meta",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.height(30.dp)
+                        )
+                        InlineThemeModeBadge(
+                            visible = showThemeBadge,
+                            themeMode = settings.themeMode
+                        )
                     }
-                    Image(
-                        painter = painterResource(wordmarkRes),
-                        contentDescription = "Meta",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.height(30.dp)
+                    ThemeCycleIconButton(
+                        themeMode = settings.themeMode,
+                        onCycle = {
+                            viewModel.container.settingsStore.toggleDarkLightMode()
+                            themeBadgeNonce += 1
+                        }
                     )
-                    InlineThemeModeBadge(
-                        visible = showThemeBadge,
-                        themeMode = settings.themeMode
+                    SpinningRefreshIconButton(
+                        refreshing = state.loading || state.refreshing,
+                        contentDescription = "Refresh feed",
+                        onClick = { viewModel.loadHome(page = state.page, forceNetwork = true) }
                     )
                 }
-                ThemeCycleIconButton(
-                    themeMode = settings.themeMode,
-                    onCycle = {
-                        viewModel.container.settingsStore.toggleDarkLightMode()
-                        themeBadgeNonce += 1
+
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { sort ->
+                        FluentChip(
+                            label = sort.displayLabel,
+                            selected = state.sort == sort,
+                            onClick = { viewModel.selectHomeSort(sort) }
+                        )
                     }
-                )
-                SpinningRefreshIconButton(
-                    refreshing = state.loading || state.refreshing,
-                    contentDescription = "Refresh feed",
-                    onClick = { viewModel.loadHome(page = state.page, forceNetwork = true) }
-                )
-            }
-
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { sort ->
-                    FluentChip(
-                        label = sort.displayLabel,
-                        selected = state.sort == sort,
-                        onClick = { viewModel.selectHomeSort(sort) }
-                    )
                 }
-            }
 
-            Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(6.dp))
+            }
         }
 
         val showFloatingPager = !settings.infiniteScrollHome &&

@@ -105,6 +105,7 @@ import com.kana.meta.ui.components.animateBottomChromeSlide
 import com.kana.meta.ui.components.animateEndFabSlide
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
+import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -517,98 +518,103 @@ fun FeedSubScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .renderTopChromeAboveSharedCover(zIndex = 2f)
                     .background(fluent.canvas)
-                    .renderAboveSharedCoverOverlay(zIndex = 2f)
-                    .animateTopChromeFade()
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .animateTopChromeFade()
                 ) {
-                    FluentIconButton(
-                        iconRes = R.drawable.ic_arrow_back,
-                        contentDescription = "Back",
-                        onClick = onBack
-                    )
-                    Surface(
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .combinedClickable(
-                                onClick = { onRefineSearch(activeQuery, sort) },
-                                onLongClick = {
-                                    ClipboardFeedbackHelper.copyWithFeedback(
-                                        context = context,
-                                        haptic = haptic,
-                                        statusFeedback = container.statusFeedback,
-                                        label = "Tag",
-                                        rawValue = activeTitle,
-                                        stripCountSuffix = false
-                                    )
-                                }
-                            ),
-                        shape = RoundedCornerShape(14.dp),
-                        color = fluent.surface,
-                        border = BorderStroke(1.dp, fluent.border)
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        FluentIconButton(
+                            iconRes = R.drawable.ic_arrow_back,
+                            contentDescription = "Back",
+                            onClick = onBack
+                        )
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .combinedClickable(
+                                    onClick = { onRefineSearch(activeQuery, sort) },
+                                    onLongClick = {
+                                        ClipboardFeedbackHelper.copyWithFeedback(
+                                            context = context,
+                                            haptic = haptic,
+                                            statusFeedback = container.statusFeedback,
+                                            label = "Tag",
+                                            rawValue = activeTitle,
+                                            stripCountSuffix = false
+                                        )
+                                    }
+                                ),
+                            shape = RoundedCornerShape(14.dp),
+                            color = fluent.surface,
+                            border = BorderStroke(1.dp, fluent.border)
                         ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_search),
-                                contentDescription = null,
-                                tint = fluent.accent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = activeTitle,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = fluent.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            InlineThemeModeBadge(
-                                visible = showThemeBadge,
-                                themeMode = settings.themeMode
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_search),
+                                    contentDescription = null,
+                                    tint = fluent.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = activeTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = fluent.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                InlineThemeModeBadge(
+                                    visible = showThemeBadge,
+                                    themeMode = settings.themeMode
+                                )
+                            }
                         }
-                    }
-                    ThemeCycleIconButton(
-                        themeMode = settings.themeMode,
-                        onCycle = {
-                            container.settingsStore.toggleDarkLightMode()
-                            themeBadgeNonce += 1
-                        }
-                    )
-                    SpinningRefreshIconButton(
-                        refreshing = loading || refreshing,
-                        contentDescription = "Refresh results",
-                        onClick = { viewModel.fetchPage(page, sort, forceNetwork = true) }
-                    )
-                }
-
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { itemSort ->
-                        FluentChip(
-                            label = itemSort.displayLabel,
-                            selected = sort == itemSort,
-                            onClick = { viewModel.selectSort(itemSort) }
+                        ThemeCycleIconButton(
+                            themeMode = settings.themeMode,
+                            onCycle = {
+                                container.settingsStore.toggleDarkLightMode()
+                                themeBadgeNonce += 1
+                            }
+                        )
+                        SpinningRefreshIconButton(
+                            refreshing = loading || refreshing,
+                            contentDescription = "Refresh results",
+                            onClick = { viewModel.fetchPage(page, sort, forceNetwork = true) }
                         )
                     }
-                }
 
-                Spacer(Modifier.height(6.dp))
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { itemSort ->
+                            FluentChip(
+                                label = itemSort.displayLabel,
+                                selected = sort == itemSort,
+                                onClick = { viewModel.selectSort(itemSort) }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+                }
             }
 
             val isFetchingPage = (loading && galleries.isEmpty()) || turningPage

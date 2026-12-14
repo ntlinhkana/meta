@@ -1,6 +1,7 @@
 package com.kana.meta.ui.components
 
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.fadeIn
@@ -134,6 +135,25 @@ fun Modifier.renderAboveSharedCoverOverlay(
     val sharedScope = LocalSharedTransitionScope.current ?: return@composed this
     with(sharedScope) {
         this@composed.renderInSharedTransitionScopeOverlay(
+            zIndexInOverlay = zIndex
+        )
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+fun Modifier.renderTopChromeAboveSharedCover(
+    enabled: Boolean = true,
+    zIndex: Float = 2f
+): Modifier = composed {
+    if (!enabled) return@composed this
+    val sharedScope = LocalSharedTransitionScope.current ?: return@composed this
+    val animScope = LocalAnimatedVisibilityScope.current
+    with(sharedScope) {
+        this@composed.renderInSharedTransitionScopeOverlay(
+            renderInOverlay = {
+                isTransitionActive &&
+                    (animScope == null || animScope.transition.targetState == EnterExitState.Visible)
+            },
             zIndexInOverlay = zIndex
         )
     }

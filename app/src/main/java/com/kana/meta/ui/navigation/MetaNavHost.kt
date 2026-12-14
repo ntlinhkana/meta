@@ -233,7 +233,10 @@ fun MetaNavHost(
                 initialAdvancedOpen = adv,
                 onBack = { safePopBack(entry) },
                 onSubmitSearch = { submittedQuery, submittedSort ->
-                    navController.navigate(MetaRoutes.feedSub(submittedQuery, submittedSort, submittedQuery))
+                    navController.navigate(MetaRoutes.feedSub(submittedQuery, submittedSort, submittedQuery)) {
+                        popUpTo(MetaRoutes.MAIN_SHELL) { inclusive = false }
+                        launchSingleTop = true
+                    }
                 },
                 onOpenGalleryById = { id ->
                     navigateToDetailWithSharedCover(id, enableShared = false)
