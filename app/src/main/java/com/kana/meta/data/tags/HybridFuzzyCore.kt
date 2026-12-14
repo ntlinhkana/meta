@@ -658,7 +658,8 @@ internal object HybridFuzzyCore {
             bestScore < TIER_PARTIAL_MAX &&
             minScoreExclusive < TIER_PARTIAL_MAX &&
             qLen >= 4 &&
-            candLen * 2 >= qLen * 3
+            candLen * 2 >= qLen * 3 &&
+            (pq.tokens.size == 1 || bestScore > 0)
         ) {
             var pct = partialRatioPercent(pq.buf, 0, qLen, candLower, candOff, candLen)
             if (pct >= 72.0) {
@@ -751,6 +752,7 @@ internal object HybridFuzzyCore {
         val cOffs = IntArray(MAX_CAND_TOKENS)
         val cLens = IntArray(MAX_CAND_TOKENS)
         val cMasks = LongArray(MAX_CAND_TOKENS)
+        val cMaskReady = BooleanArray(MAX_CAND_TOKENS)
         val cUsed = BooleanArray(MAX_CAND_TOKENS)
         var cCount = 0
         var idx = 0
@@ -763,7 +765,6 @@ internal object HybridFuzzyCore {
             if (len > 0) {
                 cOffs[cCount] = candOff + start
                 cLens[cCount] = len
-                cMasks[cCount] = computeMask(candLower, candOff + start, len)
                 cCount++
             }
         }
@@ -775,8 +776,10 @@ internal object HybridFuzzyCore {
         var allExact = true
         var allMatched = true
         var matchedTokens = 0
+        val totalQTokens = qTokens.size
 
-        for (qt in qTokens) {
+        for (qi in 0 until totalQTokens) {
+            val qt = qTokens[qi]
             val qLen = qt.len
             val maxAllowedDist = when {
                 qLen <= 2 -> 0
@@ -797,6 +800,10 @@ internal object HybridFuzzyCore {
                     curSim = 0.92 + 0.06 * (qLen.toDouble() / cLen.toDouble())
                 } else if (maxAllowedDist > 0) {
                     if (abs(qLen - cLen) <= maxAllowedDist) {
+                        if (!cMaskReady[ci]) {
+                            cMasks[ci] = computeMask(candLower, cOff, cLen)
+                            cMaskReady[ci] = true
+                        }
                         val missing = java.lang.Long.bitCount(qt.mask and cMasks[ci].inv())
                         if (missing <= maxAllowedDist) {
                             val dist = if (qt.osaPat != null) {
@@ -810,6 +817,10 @@ internal object HybridFuzzyCore {
                             }
                         }
                     } else if (qLen >= 4 && cLen > qLen && cLen <= qLen + 8) {
+                        if (!cMaskReady[ci]) {
+                            cMasks[ci] = computeMask(candLower, cOff, cLen)
+                            cMaskReady[ci] = true
+                        }
                         val missing = java.lang.Long.bitCount(qt.mask and cMasks[ci].inv())
                         if (missing <= 1) {
                             val dist = if (qt.osaPat != null) {
@@ -841,6 +852,10 @@ internal object HybridFuzzyCore {
                 allMatched = false
                 allExact = false
                 if (profile == PROFILE_SHORT_TAG) return 0
+                val remaining = totalQTokens - qi - 1
+                if (totalQTokens >= 2 && (matchedTokens + remaining) * 2 < totalQTokens) {
+                    return 0
+                }
             }
         }
 

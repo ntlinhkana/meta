@@ -988,6 +988,7 @@ function ScoreMultiTokenSet(
 var
   CandTokOff, CandTokLen: array[0..META_CORE_MAX_CAND_TOKENS - 1] of SmallInt;
   CandTokMask: array[0..META_CORE_MAX_CAND_TOKENS - 1] of QWord;
+  CandTokHasMask: array[0..META_CORE_MAX_CAND_TOKENS - 1] of Boolean;
   CandTokUsed: array[0..META_CORE_MAX_CAND_TOKENS - 1] of Boolean;
   CandTokCount, I, TStart, TLen, QI, CI, BestIdx: LongInt;
   BestSim, CurSim, SumSim, AvgSim, OrderScale: Double;
@@ -995,6 +996,7 @@ var
   QLen, CLen, MaxLen, Dist, MaxAllowedDist, PrevMatchIdx, ExactTokens, MatchedTokens: LongInt;
   InOrder, AllExact, AllMatched: Boolean;
   Missing: LongInt;
+  QFirst: Byte;
 begin
   if PQ.TokenCount <= 0 then
     Exit(0);
@@ -1015,7 +1017,7 @@ begin
     begin
       CandTokOff[CandTokCount] := SmallInt(TStart);
       CandTokLen[CandTokCount] := SmallInt(TLen);
-      CandTokMask[CandTokCount] := MetaFuzzyComputeMask(@CandLower[TStart], TLen);
+      CandTokHasMask[CandTokCount] := False;
       CandTokUsed[CandTokCount] := False;
       Inc(CandTokCount);
     end;
@@ -1036,6 +1038,7 @@ begin
   begin
     QPtr := @PQ.Buf[PQ.Tokens[QI].Off];
     QLen := PQ.Tokens[QI].Len;
+    QFirst := PQ.Tokens[QI].FirstChar;
     BestSim := 0.0;
     BestIdx := -1;
 
@@ -1054,11 +1057,11 @@ begin
       CPtr := @CandLower[CandTokOff[CI]];
 
       CurSim := 0.0;
-      if (QLen = CLen) and (CompareByte(QPtr^, CPtr^, QLen) = 0) then
+      if (CPtr[0] = QFirst) and (QLen = CLen) and (CompareByte(QPtr^, CPtr^, QLen) = 0) then
       begin
         CurSim := 1.0;
       end
-      else if (QLen < CLen) and (CompareByte(QPtr^, CPtr^, QLen) = 0) then
+      else if (CPtr[0] = QFirst) and (QLen < CLen) and (CompareByte(QPtr^, CPtr^, QLen) = 0) then
       begin
         CurSim := 0.92 + 0.06 * (Double(QLen) / Double(CLen));
       end
@@ -1066,6 +1069,11 @@ begin
       begin
         if Abs(QLen - CLen) <= MaxAllowedDist then
         begin
+          if not CandTokHasMask[CI] then
+          begin
+            CandTokMask[CI] := MetaFuzzyComputeMask(CPtr, CLen);
+            CandTokHasMask[CI] := True;
+          end;
           Missing := MetaFuzzyPopCnt64(PQ.Tokens[QI].Mask and (not CandTokMask[CI]));
           if Missing <= MaxAllowedDist then
           begin
@@ -1085,6 +1093,11 @@ begin
         end
         else if (QLen >= 4) and (CLen > QLen) and (CLen <= QLen + 8) then
         begin
+          if not CandTokHasMask[CI] then
+          begin
+            CandTokMask[CI] := MetaFuzzyComputeMask(CPtr, CLen);
+            CandTokHasMask[CI] := True;
+          end;
           Missing := MetaFuzzyPopCnt64(PQ.Tokens[QI].Mask and (not CandTokMask[CI]));
           if Missing <= 1 then
           begin
@@ -1125,6 +1138,9 @@ begin
       AllMatched := False;
       AllExact := False;
       if Profile = META_PROFILE_SHORT_TAG then
+        Exit(0);
+      if (Profile = META_PROFILE_LONG_GALLERY) and (PQ.TokenCount >= 2) and
+         ((MatchedTokens + (PQ.TokenCount - 1 - QI)) * 2 < PQ.TokenCount) then
         Exit(0);
     end;
   end;
@@ -1331,7 +1347,8 @@ begin
      (BestScore < META_TIER_PARTIAL_MAX) and
      (MinScoreExclusive < META_TIER_PARTIAL_MAX) and
      (QLen >= 4) and
-     (CandLen * 2 >= QLen * 3) then
+     (CandLen * 2 >= QLen * 3) and
+     ((PQ.TokenCount = 1) or (BestScore > 0)) then
   begin
     PartialPct := MetaPartialRatioPercent(@PQ.Buf[0], QLen, CandLower, CandLen);
     if PartialPct >= 72.0 then

@@ -7,7 +7,8 @@ uses
   meta_sha256,
   meta_pow,
   meta_fuzzy_core,
-  meta_fuzzy_tags;
+  meta_fuzzy_tags,
+  meta_fuzzy_galleries;
 
 const
 {$ifdef CPUAARCH64}
@@ -205,6 +206,98 @@ begin
   Result := ResArr;
 end;
 
+function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLoadGalleryCorpus(
+  Env: PJNIEnv;
+  Obj: jobject;
+  CorpusId: jint;
+  Ids: jintArray;
+  Scores: jintArray;
+  Offsets: jintArray;
+  Utf8Data: jbyteArray
+): jint; cdecl;
+var
+  ItemCount, BytesLen: jsize;
+  DstIds, DstScores, DstOffsets: PLongInt;
+  DstBytes: PByte;
+begin
+  if (Env = nil) or (Obj = nil) or (Ids = nil) or (Scores = nil) or
+     (Offsets = nil) or (Utf8Data = nil) then
+  begin
+    MetaGalleryClearCorpus(CorpusId);
+    Exit(0);
+  end;
+
+  ItemCount := JniGetArrayLength(Env, Ids);
+  if (ItemCount <= 0) or
+     (JniGetArrayLength(Env, Scores) <> ItemCount) or
+     (JniGetArrayLength(Env, Offsets) <> ItemCount + 1) then
+  begin
+    MetaGalleryClearCorpus(CorpusId);
+    Exit(0);
+  end;
+
+  BytesLen := JniGetArrayLength(Env, Utf8Data);
+  if BytesLen < 0 then
+  begin
+    MetaGalleryClearCorpus(CorpusId);
+    Exit(0);
+  end;
+
+  if not MetaGalleryPrepareBuffers(CorpusId, ItemCount, BytesLen, DstIds, DstScores, DstOffsets, DstBytes) then
+    Exit(0);
+
+  JniGetIntArrayRegion(Env, Ids, 0, ItemCount, DstIds);
+  JniGetIntArrayRegion(Env, Scores, 0, ItemCount, DstScores);
+  JniGetIntArrayRegion(Env, Offsets, 0, ItemCount + 1, DstOffsets);
+  if BytesLen > 0 then
+    JniGetByteArrayRegion(Env, Utf8Data, 0, BytesLen, DstBytes);
+
+  Result := MetaGalleryFinalizeBuffers(CorpusId, ItemCount, BytesLen);
+end;
+
+function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchGalleryCorpus(
+  Env: PJNIEnv;
+  Obj: jobject;
+  CorpusId: jint;
+  QueryUtf8: jbyteArray;
+  Limit: jint
+): jintArray; cdecl;
+var
+  QueryBuf: array[0..META_GALLERY_MAX_QUERY_LEN - 1] of Byte;
+  OutIds: array[0..META_GALLERY_MAX_RESULTS - 1] of LongInt;
+  QLen, Found: LongInt;
+  ResArr: jintArray;
+begin
+  if (Env = nil) or (Obj = nil) then
+    Exit(nil);
+  if (QueryUtf8 = nil) or (Limit <= 0) then
+    Exit(JniNewIntArray(Env, 0));
+
+  QLen := JniGetArrayLength(Env, QueryUtf8);
+  if QLen <= 0 then
+    Exit(JniNewIntArray(Env, 0));
+  if QLen > META_GALLERY_MAX_QUERY_LEN then
+    QLen := META_GALLERY_MAX_QUERY_LEN;
+  JniGetByteArrayRegion(Env, QueryUtf8, 0, QLen, @QueryBuf[0]);
+
+  Found := MetaGallerySearchCorpus(CorpusId, @QueryBuf[0], QLen, Limit, @OutIds[0]);
+  ResArr := JniNewIntArray(Env, Found);
+  if (ResArr <> nil) and (Found > 0) then
+    JniSetIntArrayRegion(Env, ResArr, 0, Found, @OutIds[0]);
+  Result := ResArr;
+end;
+
+procedure Java_com_kana_meta_data_nativebridge_PascalEngine_nativeClearGalleryCorpus(
+  Env: PJNIEnv;
+  Obj: jobject;
+  CorpusId: jint
+); cdecl;
+begin
+  if (Env = nil) and (Obj = nil) then
+    Exit;
+  MetaGalleryClearCorpus(CorpusId);
+end;
+
 exports
   JNI_OnLoad name 'JNI_OnLoad',
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetEngineInfo,
@@ -213,7 +306,10 @@ exports
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLoadTagIndex,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeClearTagIndex,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetTagIndexCount,
-  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchTags;
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchTags,
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLoadGalleryCorpus,
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchGalleryCorpus,
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeClearGalleryCorpus;
 
 begin
 end.

@@ -9,6 +9,7 @@ object PascalEngine {
     const val POW_CHUNK_EXHAUSTED: Long = -2L
 
     internal val indexLock = ReentrantReadWriteLock()
+    internal val galleryLock = ReentrantReadWriteLock()
 
     val isAvailable: Boolean
     val loadError: String?
@@ -159,6 +160,59 @@ object PascalEngine {
         }
     }
 
+    fun loadGalleryCorpus(
+        corpusId: Int,
+        ids: IntArray,
+        scores: IntArray,
+        offsets: IntArray,
+        utf8Data: ByteArray
+    ): Int {
+        if (!isAvailable) {
+            return 0
+        }
+        return galleryLock.write {
+            try {
+                nativeLoadGalleryCorpus(corpusId, ids, scores, offsets, utf8Data)
+            } catch (_: UnsatisfiedLinkError) {
+                0
+            } catch (_: Throwable) {
+                0
+            }
+        }
+    }
+
+    fun searchGalleryCorpus(
+        corpusId: Int,
+        queryUtf8: ByteArray,
+        limit: Int
+    ): IntArray {
+        if (!isAvailable || queryUtf8.isEmpty() || limit <= 0) {
+            return IntArray(0)
+        }
+        return galleryLock.read {
+            try {
+                nativeSearchGalleryCorpus(corpusId, queryUtf8, limit)
+            } catch (_: UnsatisfiedLinkError) {
+                IntArray(0)
+            } catch (_: Throwable) {
+                IntArray(0)
+            }
+        }
+    }
+
+    fun clearGalleryCorpus(corpusId: Int) {
+        if (!isAvailable) {
+            return
+        }
+        galleryLock.write {
+            try {
+                nativeClearGalleryCorpus(corpusId)
+            } catch (_: UnsatisfiedLinkError) {
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     @JvmStatic
     private external fun nativeGetEngineInfo(): String
 
@@ -195,4 +249,23 @@ object PascalEngine {
         minCount: Int,
         limit: Int
     ): IntArray
+
+    @JvmStatic
+    private external fun nativeLoadGalleryCorpus(
+        corpusId: Int,
+        ids: IntArray,
+        scores: IntArray,
+        offsets: IntArray,
+        utf8Data: ByteArray
+    ): Int
+
+    @JvmStatic
+    private external fun nativeSearchGalleryCorpus(
+        corpusId: Int,
+        queryUtf8: ByteArray,
+        limit: Int
+    ): IntArray
+
+    @JvmStatic
+    private external fun nativeClearGalleryCorpus(corpusId: Int)
 }

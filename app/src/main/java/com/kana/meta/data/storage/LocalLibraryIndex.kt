@@ -45,12 +45,14 @@ class LocalLibraryIndex(
     private val scanner: LocalLibraryScanner,
     private val titleTypeProvider: () -> TitleType,
     private val invalidateStorageCaches: () -> Unit = {},
+    private val onItemsChanged: (List<LocalGalleryItem>) -> Unit = {},
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
     constructor(
         storageTree: StorageTree,
         scanner: LocalLibraryScanner,
-        settingsStore: SettingsStore
+        settingsStore: SettingsStore,
+        onItemsChanged: (List<LocalGalleryItem>) -> Unit = {}
     ) : this(
         downloadDirsProvider = { storageTree.resolveDownloadDirs() },
         findFolderById = { id -> storageTree.findGalleryFolder(id) },
@@ -59,7 +61,8 @@ class LocalLibraryIndex(
         invalidateStorageCaches = {
             storageTree.invalidateDirectoryCache()
             scanner.invalidateCache()
-        }
+        },
+        onItemsChanged = onItemsChanged
     )
 
     private val stateLock = Any()
@@ -116,6 +119,7 @@ class LocalLibraryIndex(
             _downloadedIds.value = rebuilt.keys.toSet()
             hasCompletedInitialScan = true
         }
+        runCatching { onItemsChanged(items) }
         return rebuilt
     }
 
@@ -133,6 +137,7 @@ class LocalLibraryIndex(
             _downloadedIds.value = rebuilt.keys.toSet()
             hasCompletedInitialScan = true
         }
+        runCatching { onItemsChanged(items) }
     }
 
     fun getRecord(galleryId: Int): LocalGalleryRecord? {
@@ -238,7 +243,7 @@ class LocalLibraryIndex(
     }
 
     fun onGalleryDeleted(galleryId: Int, folderPath: String? = null) {
-        synchronized(stateLock) {
+        val snapshot = synchronized(stateLock) {
             val currentMap = _records.value
             val targetId = if (galleryId > 0) {
                 galleryId
@@ -252,7 +257,9 @@ class LocalLibraryIndex(
             nextMap.remove(targetId)
             _records.value = nextMap
             _downloadedIds.value = nextMap.keys.toSet()
+            nextMap.values.mapNotNull { it.localGalleryItem }
         }
+        runCatching { onItemsChanged(snapshot) }
     }
 
     fun onSavePathChanged() {
@@ -264,12 +271,14 @@ class LocalLibraryIndex(
     }
 
     private fun upsertRecord(record: LocalGalleryRecord) {
-        synchronized(stateLock) {
+        val snapshot = synchronized(stateLock) {
             val nextMap = HashMap(_records.value)
             nextMap[record.galleryId] = record
             _records.value = nextMap
             _downloadedIds.value = nextMap.keys.toSet()
+            nextMap.values.mapNotNull { it.localGalleryItem }
         }
+        runCatching { onItemsChanged(snapshot) }
     }
 
     companion object {

@@ -76,6 +76,8 @@ import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.tags.PascalGallerySearchIndex
+import com.kana.meta.data.tags.QuerySuggestionSpan
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
@@ -141,6 +143,8 @@ fun SearchScreen(
     var activeCategory by remember { mutableStateOf(TagType.TAG) }
     var tagFilterQuery by remember { mutableStateOf("") }
     var autocompleteTags by remember { mutableStateOf<List<Tag>>(emptyList()) }
+    var freeTextTagSuggestions by remember { mutableStateOf<List<Tag>>(emptyList()) }
+    var activeSuggestionSpan by remember { mutableStateOf<QuerySuggestionSpan?>(null) }
     val selectedTags = remember { mutableStateMapOf<Int, Pair<Tag, TagStatus>>() }
 
     var minPageText by remember { mutableStateOf("") }
@@ -153,6 +157,38 @@ fun SearchScreen(
     val numericIdCandidate = remember(queryText) {
         val cleaned = queryText.trim().removePrefix("#")
         cleaned.toIntOrNull()?.takeIf { it in 1..9_999_999 }
+    }
+
+    LaunchedEffect(queryText) {
+        val phrase = PascalGallerySearchIndex.extractActiveQueryPhrase(queryText)
+        if (phrase == null) {
+            freeTextTagSuggestions = emptyList()
+            activeSuggestionSpan = null
+            return@LaunchedEffect
+        }
+        delay(95L)
+        val fullHits = container.tagSearchIndex.searchTags(
+            query = phrase.fullSpan.term,
+            type = null,
+            minCount = 1,
+            limit = 10
+        )
+        if (fullHits.isNotEmpty()) {
+            freeTextTagSuggestions = fullHits
+            activeSuggestionSpan = phrase.fullSpan
+        } else if (phrase.trailingSpan != null) {
+            val trailingHits = container.tagSearchIndex.searchTags(
+                query = phrase.trailingSpan.term,
+                type = null,
+                minCount = 1,
+                limit = 10
+            )
+            freeTextTagSuggestions = trailingHits
+            activeSuggestionSpan = if (trailingHits.isNotEmpty()) phrase.trailingSpan else null
+        } else {
+            freeTextTagSuggestions = emptyList()
+            activeSuggestionSpan = null
+        }
     }
 
     LaunchedEffect(activeCategory, tagFilterQuery, advancedOpen) {
@@ -321,6 +357,79 @@ fun SearchScreen(
                     selected = selectedSort == sort,
                     onClick = { selectedSort = sort }
                 )
+            }
+        }
+
+        val visibleSuggestions = remember(freeTextTagSuggestions, selectedTags.size) {
+            freeTextTagSuggestions.filterNot { selectedTags.containsKey(it.id) }
+        }
+        AnimatedVisibility(
+            visible = visibleSuggestions.isNotEmpty(),
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp, bottom = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "Suggested Tags",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fluent.textTertiary,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(visibleSuggestions, key = { it.id }, contentType = { "suggested_tag" }) { tag ->
+                        val typePrefix = if (tag.type != TagType.TAG && tag.type.single.isNotEmpty()) {
+                            "${tag.type.single.replaceFirstChar { it.uppercaseChar() }} · "
+                        } else {
+                            ""
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .combinedClickable(
+                                    onClick = {
+                                        selectedTags[tag.id] = tag to TagStatus.ACCEPTED
+                                        val span = activeSuggestionSpan
+                                        if (span != null) {
+                                            val updated = PascalGallerySearchIndex.removeSpanFromQuery(queryText, span)
+                                            queryText = updated
+                                            queryFieldValue = TextFieldValue(updated, TextRange(updated.length))
+                                        }
+                                    },
+                                    onLongClick = {
+                                        ClipboardFeedbackHelper.copyWithFeedback(
+                                            context = context,
+                                            haptic = haptic,
+                                            statusFeedback = container.statusFeedback,
+                                            label = "Tag",
+                                            rawValue = tag.name,
+                                            stripCountSuffix = false
+                                        )
+                                    }
+                                ),
+                            shape = RoundedCornerShape(10.dp),
+                            color = fluent.surfaceElevated,
+                            border = BorderStroke(1.dp, fluent.borderStrong)
+                        ) {
+                            Text(
+                                text = "+ $typePrefix${tag.name}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = fluent.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
 

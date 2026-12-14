@@ -3,7 +3,7 @@ program test_meta_core;
 {$mode objfpc}{$H+}
 
 uses
-  SysUtils, jni_minimal, meta_sha256, meta_pow, meta_fuzzy_core, meta_fuzzy_tags;
+  SysUtils, jni_minimal, meta_sha256, meta_pow, meta_fuzzy_core, meta_fuzzy_tags, meta_fuzzy_galleries;
 
 var
   TotalTests: Integer = 0;
@@ -403,6 +403,107 @@ begin
   AssertTrue('Clear resets tag count to 0', MetaFuzzyCount = 0);
 end;
 
+procedure TestGalleryCorpusSearchAndBenchmark;
+const
+  GALLERY_BENCH_COUNT = 1200;
+  SAMPLE_TITLES: array[0..5] of AnsiString = (
+    '[Shindol] Metamorphosis Emergence [English] [Digital] | shindol | sole female | story arc | #177013',
+    '(C98) [Studio Alpha (Kana)] Blue Archive Sensei After School [English] | blue archive | full color | #412345',
+    '(C101) [Circle Beta] Re:Zero Rem Maid Service [English] | re zero | rem | maid | #501234',
+    '[Author Gamma] Witch Hat Atelier Anthology [Japanese] | witch hat | fantasy | #602211',
+    '(Comiket 99) [Artist Delta] Touhou Project Marisa Magic Lesson | touhou project | glasses | #334455',
+    '[Creator Epsilon] Full Color Summer Beach Story [Chinese] | full color | swimsuit | #691551'
+  );
+  SAMPLE_IDS: array[0..5] of LongInt = (
+    177013, 412345, 501234, 602211, 334455, 691551
+  );
+var
+  Ids, Scores, Offsets: array of LongInt;
+  Bytes: array of Byte;
+  OutIds: array[0..63] of LongInt;
+  I, Offset, Found, QIdx: LongInt;
+  S, Q: AnsiString;
+  T0, T1: QWord;
+  AvgMs: Double;
+  BenchQ: array[0..4] of AnsiString;
+begin
+  SetLength(Ids, GALLERY_BENCH_COUNT);
+  SetLength(Scores, GALLERY_BENCH_COUNT);
+  SetLength(Offsets, GALLERY_BENCH_COUNT + 1);
+  SetLength(Bytes, GALLERY_BENCH_COUNT * 140);
+  Offset := 0;
+
+  for I := 0 to GALLERY_BENCH_COUNT - 1 do
+  begin
+    Offsets[I] := Offset;
+    if I < Length(SAMPLE_TITLES) then
+    begin
+      Ids[I] := SAMPLE_IDS[I];
+      Scores[I] := 5000 - I * 10;
+      S := SAMPLE_TITLES[I];
+    end
+    else
+    begin
+      Ids[I] := 800000 + I;
+      Scores[I] := 1000 - (I mod 500);
+      S := '(C' + IntToStr(80 + (I mod 25)) + ') [Group' + IntToStr(I mod 40) + ' (Artist' + IntToStr(I mod 90) +
+           ')] Long Doujin Title Volume ' + IntToStr(I) + ' [English] [Digital] | parody' + IntToStr(I mod 30) +
+           ' | sole female | stockings | #' + IntToStr(800000 + I);
+    end;
+    if Offset + Length(S) > Length(Bytes) then
+      SetLength(Bytes, Length(Bytes) * 2);
+    Move(S[1], Bytes[Offset], Length(S));
+    Inc(Offset, Length(S));
+  end;
+  Offsets[GALLERY_BENCH_COUNT] := Offset;
+
+  AssertTrue('Load 1200 galleries into corpus 0', MetaGalleryLoadCorpus(0, @Ids[0], @Scores[0], @Offsets[0], GALLERY_BENCH_COUNT, @Bytes[0], Offset) = GALLERY_BENCH_COUNT);
+  AssertEqualsInt('Corpus 0 count', GALLERY_BENCH_COUNT, MetaGalleryCorpusCount(0));
+  AssertEqualsInt('Independent corpus 1 still empty', 0, MetaGalleryCorpusCount(1));
+
+  Q := 'shindlo metamorposis';
+  Found := MetaGallerySearchCorpus(0, @Q[1], Length(Q), 10, @OutIds[0]);
+  AssertTrue('Gallery typo query shindlo metamorposis finds #177013 first', (Found >= 1) and (OutIds[0] = 177013));
+
+  Q := 'rem re zro';
+  Found := MetaGallerySearchCorpus(0, @Q[1], Length(Q), 10, @OutIds[0]);
+  AssertTrue('Swapped + typo query rem re zro finds #501234 first', (Found >= 1) and (OutIds[0] = 501234));
+
+  Q := 'color full english kana';
+  Found := MetaGallerySearchCorpus(0, @Q[1], Length(Q), 10, @OutIds[0]);
+  AssertTrue('Out-of-order multi-token finds Blue Archive #412345 first', (Found >= 1) and (OutIds[0] = 412345));
+
+  Q := '#691551';
+  Found := MetaGallerySearchCorpus(0, @Q[1], Length(Q), 10, @OutIds[0]);
+  AssertTrue('Exact #ID query finds #691551 first', (Found >= 1) and (OutIds[0] = 691551));
+
+  Q := 'ba';
+  Found := MetaGallerySearchCorpus(0, @Q[1], Length(Q), 10, @OutIds[0]);
+  AssertTrue('Acronym ba matches gallery corpus', Found >= 1);
+
+  BenchQ[0] := 'shindlo metamorposis';
+  BenchQ[1] := 'rem re zro';
+  BenchQ[2] := 'blue archive';
+  BenchQ[3] := 'witch hat';
+  BenchQ[4] := 'color full english';
+
+  T0 := GetTickCount64;
+  for QIdx := 0 to 49 do
+  begin
+    Q := BenchQ[QIdx mod 5];
+    Found := MetaGallerySearchCorpus(0, @Q[1], Length(Q), 36, @OutIds[0]);
+    if Found <= 0 then
+      AssertTrue('Gallery benchmark returns hit', False);
+  end;
+  T1 := GetTickCount64;
+  AvgMs := (T1 - T0) / 50.0;
+  WriteLn('1,200-gallery hybrid fzy+RapidFuzz avg latency: ', FormatFloat('0.00', AvgMs), ' ms/query');
+  AssertTrue('1,200-gallery search < 2.0 ms/query on host', AvgMs < 2.0);
+
+  MetaGalleryClearAll;
+  AssertEqualsInt('ClearAll resets corpus 0', 0, MetaGalleryCorpusCount(0));
+end;
+
 begin
   WriteLn('=== Meta Pascal Host Unit Tests (FPC ', {$I %FPCVERSION%}, ' ', {$I %FPCTARGETCPU%}, '-', {$I %FPCTARGETOS%}, ') ===');
   TestJniTableLayout;
@@ -410,6 +511,7 @@ begin
   TestPowBitmaskAndHelpers;
   TestFzyAndRapidFuzzPrimitives;
   TestFuzzyRankingAndBenchmark;
+  TestGalleryCorpusSearchAndBenchmark;
   WriteLn('Ran ', TotalTests, ' checks, ', FailedTests, ' failed.');
   if FailedTests > 0 then
     Halt(1);

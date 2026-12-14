@@ -29,6 +29,9 @@ REQUIRED_EXPORTS = (
     "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeClearTagIndex",
     "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetTagIndexCount",
     "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchTags",
+    "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLoadGalleryCorpus",
+    "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchGalleryCorpus",
+    "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeClearGalleryCorpus",
 )
 
 FORBIDDEN_ARM64_SYSCALLS = {

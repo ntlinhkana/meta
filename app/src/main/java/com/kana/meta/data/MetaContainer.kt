@@ -34,6 +34,7 @@ import com.kana.meta.data.sync.FavoriteSyncEngine
 import com.kana.meta.data.sync.LoginManager
 import com.kana.meta.data.sync.MetaScrapeTagsWorker
 import com.kana.meta.data.sync.RandomGalleryPool
+import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.data.tags.PascalTagSearchIndex
 import com.kana.meta.data.update.AppUpdateManager
 import com.kana.meta.ui.components.StatusFeedbackController
@@ -73,6 +74,7 @@ class MetaContainer private constructor(val appContext: Context) {
         loadCorpus = { database.loadAllTagsCompact() },
         hydrateTagsByIds = { ids -> database.getTagsByIds(ids) }
     )
+    val gallerySearchIndex: PascalGallerySearchIndex = PascalGallerySearchIndex()
     val networkMonitor: NetworkMonitor = NetworkMonitor(appContext, settingsStore)
     val cloudflareBridge: CloudflareChallengeBridge = CloudflareChallengeBridge()
     val statusFeedback: StatusFeedbackController = StatusFeedbackController()
@@ -114,7 +116,8 @@ class MetaContainer private constructor(val appContext: Context) {
         LocalLibraryIndex(
             storageTree = storageTree,
             scanner = localScanner,
-            settingsStore = settingsStore
+            settingsStore = settingsStore,
+            onItemsChanged = { items -> gallerySearchIndex.indexLocalGalleries(items) }
         )
     }
     val pageImageSaver: PageImageSaver by lazy {
