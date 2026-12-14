@@ -94,10 +94,11 @@ def main() -> int:
     highest_sec = stable_sec if stable_vcode >= beta_vcode else beta_sec
     highest_manifest_vcode = max(beta_vcode, stable_vcode, 100011)
 
+    explicit_vname = os.environ.get("INPUT_VERSION_NAME", "").strip()
     if is_tag_push:
         version_name = ref_name
     else:
-        raw_vname = os.environ.get("INPUT_VERSION_NAME", "").strip() or str(highest_sec.get("versionName", "1.0"))
+        raw_vname = explicit_vname or str(highest_sec.get("versionName", "1.0"))
         version_name = re.sub(r"[^A-Za-z0-9._-]", "", raw_vname) or "1.0"
 
     base_code = base_code_for_version(version_name)
@@ -137,7 +138,12 @@ def main() -> int:
     else:
         next_vcode = max(base_code + 1, highest_existing_vcode + 1)
         version_code = next_vcode
-        build_number = next_vcode - base_code
+        if not explicit_vname and next_vcode >= 100000:
+            v_major = next_vcode // 100000
+            v_minor = (next_vcode % 100000) // 10000
+            version_name = f"{v_major}.{v_minor}"
+            base_code = base_code_for_version(version_name)
+        build_number = version_code - base_code
 
     short_sha = subprocess.check_output(["git", "rev-parse", "--short=7", "HEAD"], text=True).strip()
     full_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
