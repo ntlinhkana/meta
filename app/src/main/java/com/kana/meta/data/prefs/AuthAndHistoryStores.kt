@@ -2,10 +2,13 @@ package com.kana.meta.data.prefs
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.runtime.Immutable
+import com.kana.meta.core.policy.SearchHistoryGroupingPolicy
 import com.kana.meta.core.util.FormattingUtils
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
 
 class MetaAuthStore(appContext: Context) {
     private val authPrefs: SharedPreferences = appContext.getSharedPreferences("Auth", Context.MODE_PRIVATE)
@@ -101,12 +104,20 @@ class MetaAuthStore(appContext: Context) {
     }
 }
 
+@Immutable
 data class SearchHistoryItem(
-    val timestampMillis: Long,
-    val rawValue: String
+    val query: String,
+    val timestampMs: Long,
+    val rawEntries: List<String> = emptyList()
 ) {
+    val normalizedKey: String
+        get() = query.trim().lowercase(Locale.ROOT)
+
     val displayValue: String
-        get() = FormattingUtils.cleanLegacySearchHistoryEntry(rawValue)
+        get() = query
+
+    val rawValue: String
+        get() = rawEntries.firstOrNull() ?: query
 }
 
 class SearchHistoryStore(appContext: Context) {
@@ -129,16 +140,56 @@ class SearchHistoryStore(appContext: Context) {
         }
         val cleaned = FormattingUtils.cleanLegacySearchHistoryEntry(query)
         if (cleaned.isEmpty()) return
-        val updated = _recentSearches.value
-            .filterNot { it.displayValue.equals(cleaned, ignoreCase = true) }
-            .toMutableList()
-        updated.add(0, SearchHistoryItem(System.currentTimeMillis(), cleaned))
-        persistSearches(updated.take(60))
+        val key = cleaned.lowercase(Locale.ROOT)
+        val now = System.currentTimeMillis()
+        val newRawEntry = "$now|$cleaned"
+
+        val existingSet = historyPrefs.getStringSet(KEY_HISTORY, emptySet()).orEmpty()
+        val retainedRaw = HashSet<String>(existingSet.size + 1)
+        for (raw in existingSet) {
+            val parsed = parseRawHistoryEntry(raw)
+            if (parsed == null || !parsed.cleanedQuery.equals(key, ignoreCase = true)) {
+                retainedRaw.add(raw)
+            }
+        }
+        retainedRaw.add(newRawEntry)
+
+        val deduped = aggregateAndSort(retainedRaw).take(MAX_HISTORY_ITEMS)
+        val trimmedRawSet = HashSet<String>(deduped.size)
+        for (item in deduped) {
+            for (raw in item.rawEntries) {
+                trimmedRawSet.add(raw)
+            }
+        }
+        historyPrefs.edit().putStringSet(KEY_HISTORY, trimmedRawSet).apply()
+        _recentSearches.value = deduped
     }
 
     fun removeSearch(item: SearchHistoryItem) {
-        val updated = _recentSearches.value.filterNot { it.rawValue == item.rawValue }
-        persistSearches(updated)
+        removeSearches(listOf(item))
+    }
+
+    fun removeSearches(items: Collection<SearchHistoryItem>): Int {
+        if (items.isEmpty()) return 0
+        val targetKeys = HashSet<String>(items.size)
+        val targetRawEntries = HashSet<String>(items.size * 2)
+        for (item in items) {
+            targetKeys.add(item.normalizedKey)
+            targetRawEntries.addAll(item.rawEntries)
+        }
+        val existingSet = historyPrefs.getStringSet(KEY_HISTORY, emptySet()).orEmpty()
+        val remainingRaw = HashSet<String>(existingSet.size)
+        for (raw in existingSet) {
+            if (raw in targetRawEntries) continue
+            val parsed = parseRawHistoryEntry(raw)
+            if (parsed != null && parsed.cleanedQuery.lowercase(Locale.ROOT) in targetKeys) continue
+            remainingRaw.add(raw)
+        }
+        val beforeCount = _recentSearches.value.size
+        val nextList = aggregateAndSort(remainingRaw)
+        historyPrefs.edit().putStringSet(KEY_HISTORY, remainingRaw).apply()
+        _recentSearches.value = nextList
+        return (beforeCount - nextList.size).coerceAtLeast(0)
     }
 
     fun clearSearches() {
@@ -161,20 +212,101 @@ class SearchHistoryStore(appContext: Context) {
 
     fun scrapedTagsPrefs(): SharedPreferences = scrapedTagsPrefs
 
-    private fun loadSearches(): List<SearchHistoryItem> {
-        val rawSet = historyPrefs.getStringSet("history", emptySet()).orEmpty()
-        return rawSet.mapNotNull { entry ->
-            val pipe = entry.indexOf('|')
-            if (pipe <= 0) return@mapNotNull null
-            val ts = entry.substring(0, pipe).toLongOrNull() ?: return@mapNotNull null
-            val value = entry.substring(pipe + 1)
-            if (value.isBlank()) null else SearchHistoryItem(ts, value)
-        }.sortedByDescending { it.timestampMillis }
+    private class ParsedRawEntry(
+        val rawEntry: String,
+        val timestampMs: Long,
+        val cleanedQuery: String,
+        val hadMultilineNoise: Boolean
+    )
+
+    private fun parseRawHistoryEntry(rawEntry: String): ParsedRawEntry? {
+        if (rawEntry.isBlank()) return null
+        val pipe = rawEntry.indexOf('|')
+        val parsedTs: Long
+        val rawPayload: String
+        if (pipe > 0) {
+            val candidateTs = rawEntry.substring(0, pipe).toLongOrNull()
+            if (candidateTs != null && SearchHistoryGroupingPolicy.isValidTimestamp(candidateTs)) {
+                parsedTs = candidateTs
+                rawPayload = rawEntry.substring(pipe + 1)
+            } else {
+                parsedTs = 0L
+                rawPayload = rawEntry.substring(pipe + 1)
+            }
+        } else {
+            parsedTs = 0L
+            rawPayload = if (pipe == 0) rawEntry.substring(1) else rawEntry
+        }
+        val cleaned = FormattingUtils.cleanLegacySearchHistoryEntry(rawPayload)
+        if (cleaned.isEmpty()) return null
+        val multiline = rawPayload.indexOf('\n') >= 0 || rawPayload.indexOf('\r') >= 0
+        return ParsedRawEntry(
+            rawEntry = rawEntry,
+            timestampMs = parsedTs,
+            cleanedQuery = cleaned,
+            hadMultilineNoise = multiline
+        )
     }
 
-    private fun persistSearches(items: List<SearchHistoryItem>) {
-        val set = items.mapTo(HashSet(items.size)) { "${it.timestampMillis}|${it.rawValue}" }
-        historyPrefs.edit().putStringSet("history", set).apply()
-        _recentSearches.value = items
+    private fun aggregateAndSort(rawSet: Set<String>): List<SearchHistoryItem> {
+        if (rawSet.isEmpty()) return emptyList()
+        class Bucket(
+            var bestQuery: String,
+            var bestTimestampMs: Long,
+            var bestHadMultiline: Boolean,
+            val rawEntries: ArrayList<String>
+        )
+
+        val byKey = LinkedHashMap<String, Bucket>(rawSet.size)
+        for (raw in rawSet) {
+            val parsed = parseRawHistoryEntry(raw) ?: continue
+            val key = parsed.cleanedQuery.lowercase(Locale.ROOT)
+            val existing = byKey[key]
+            if (existing == null) {
+                byKey[key] = Bucket(
+                    bestQuery = parsed.cleanedQuery,
+                    bestTimestampMs = parsed.timestampMs,
+                    bestHadMultiline = parsed.hadMultilineNoise,
+                    rawEntries = arrayListOf(parsed.rawEntry)
+                )
+            } else {
+                existing.rawEntries.add(parsed.rawEntry)
+                val shouldReplaceBest = when {
+                    parsed.timestampMs > existing.bestTimestampMs -> true
+                    parsed.timestampMs < existing.bestTimestampMs -> false
+                    existing.bestHadMultiline && !parsed.hadMultilineNoise -> true
+                    else -> false
+                }
+                if (shouldReplaceBest) {
+                    existing.bestQuery = parsed.cleanedQuery
+                    existing.bestTimestampMs = parsed.timestampMs
+                    existing.bestHadMultiline = parsed.hadMultilineNoise
+                }
+            }
+        }
+
+        return byKey.values
+            .map { bucket ->
+                SearchHistoryItem(
+                    query = bucket.bestQuery,
+                    timestampMs = bucket.bestTimestampMs,
+                    rawEntries = bucket.rawEntries.toList()
+                )
+            }
+            .sortedWith(
+                compareByDescending<SearchHistoryItem> { SearchHistoryGroupingPolicy.isValidTimestamp(it.timestampMs) }
+                    .thenByDescending { it.timestampMs }
+                    .thenBy { it.normalizedKey }
+            )
+    }
+
+    private fun loadSearches(): List<SearchHistoryItem> {
+        val rawSet = historyPrefs.getStringSet(KEY_HISTORY, emptySet()).orEmpty()
+        return aggregateAndSort(rawSet)
+    }
+
+    companion object {
+        private const val KEY_HISTORY = "history"
+        private const val MAX_HISTORY_ITEMS = 120
     }
 }
