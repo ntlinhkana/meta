@@ -1263,6 +1263,10 @@ fun AppUpdateSheet(
     } else {
         candidate.displayVersion
     }
+    val formattedChangelog = remember(candidate.changelog, candidate.commitTitle) {
+        OtaUpdatePolicy.formatChangelogForDisplay(candidate.changelog, candidate.commitTitle)
+    }
+    var expandedNotes by remember(candidate.versionCode, candidate.commitSha) { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1277,7 +1281,7 @@ fun AppUpdateSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1312,14 +1316,16 @@ fun AppUpdateSheet(
                 border = BorderStroke(1.dp, fluent.border)
             ) {
                 Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = "$currentVersionLabel  →  $candidateVersionLabel",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = fluent.textPrimary
+                        color = fluent.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (candidate.sizeBytes > 0L) {
                         Text(
@@ -1328,26 +1334,80 @@ fun AppUpdateSheet(
                             color = fluent.textSecondary
                         )
                     }
-                    if (candidate.commitTitle.isNotBlank()) {
-                        Text(
-                            text = candidate.commitTitle,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = fluent.accent
-                        )
-                    }
-                    if (candidate.changelog.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 220.dp)
-                                .verticalScroll(rememberScrollState())
+                }
+            }
+
+            val visibleLines = if (expandedNotes) {
+                formattedChangelog.fullLines
+            } else {
+                formattedChangelog.summaryBullets
+            }
+            if (visibleLines.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    shape = RoundedCornerShape(14.dp),
+                    color = fluent.surface,
+                    border = BorderStroke(1.dp, fluent.border)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = candidate.changelog,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = fluent.textSecondary
+                                text = "What's new",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.accent
                             )
+                            if (formattedChangelog.hasMoreDetails) {
+                                Text(
+                                    text = if (expandedNotes) "Show less" else "View full notes",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.accent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { expandedNotes = !expandedNotes }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = if (expandedNotes) 260.dp else 180.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            visibleLines.forEach { line ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Text(
+                                        text = "•",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = fluent.accent
+                                    )
+                                    Text(
+                                        text = line,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = fluent.textSecondary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

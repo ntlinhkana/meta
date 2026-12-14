@@ -20,6 +20,13 @@ data class OtaReleaseInfo(
 )
 
 @Immutable
+data class OtaFormattedChangelog(
+    val summaryBullets: List<String>,
+    val fullLines: List<String>,
+    val hasMoreDetails: Boolean
+)
+
+@Immutable
 data class OtaManifest(
     val schemaVersion: Int,
     val applicationId: String,
@@ -41,6 +48,13 @@ object OtaUpdatePolicy {
         "objects.githubusercontent.com",
         "release-assets.githubusercontent.com"
     )
+    private val COMMIT_SHA_PREFIX_REGEX = Regex("^\\[[0-9a-fA-F]{6,12}]\\s*")
+    private val HEADING_PREFIX_REGEX = Regex("^#{1,6}\\s*")
+    private val BULLET_PREFIX_REGEX = Regex("^(?:[•\\-*+]\\s+)+")
+    private val MULTI_SPACE_REGEX = Regex("\\s+")
+    private val TECHNICAL_DETAIL_PREFIX_REGEX = Regex("^(?:Before|After)\\s*:", RegexOption.IGNORE_CASE)
+    private val MAX_SUMMARY_BULLETS: Int = 5
+    private val MAX_SUMMARY_BULLET_CHARS: Int = 150
     private val REJECTED_APK_CONTENT_TYPES = listOf(
         "text/html",
         "text/plain",
@@ -246,6 +260,84 @@ object OtaUpdatePolicy {
             commitSha = obj.optString("commitSha").trim(),
             commitTitle = obj.optString("commitTitle").trim(),
             commitTimestamp = obj.optString("commitTimestamp").trim()
+        )
+    }
+
+    fun stripMarkdownLine(rawLine: String): String {
+        var text = rawLine.trim()
+        if (text.isEmpty()) return ""
+        text = COMMIT_SHA_PREFIX_REGEX.replaceFirst(text, "")
+        text = HEADING_PREFIX_REGEX.replaceFirst(text, "")
+        text = BULLET_PREFIX_REGEX.replaceFirst(text, "")
+        text = text.replace("`", "")
+            .replace("**", "")
+            .replace("__", "")
+            .replace("*", "")
+        text = MULTI_SPACE_REGEX.replace(text, " ").trim()
+        return text
+    }
+
+    fun formatChangelogForDisplay(
+        rawChangelog: String,
+        commitTitle: String = ""
+    ): OtaFormattedChangelog {
+        val rawLines = rawChangelog.replace("\r\n", "\n").split('\n')
+        val fullLines = ArrayList<String>(rawLines.size.coerceAtMost(24))
+        val seenFull = LinkedHashSet<String>()
+        val summaryCandidates = ArrayList<String>(MAX_SUMMARY_BULLETS + 2)
+        val seenSummary = LinkedHashSet<String>()
+
+        for (raw in rawLines) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed == "---") continue
+            val cleaned = stripMarkdownLine(trimmed)
+            if (cleaned.isEmpty()) continue
+            val lowerKey = cleaned.lowercase()
+            if (seenFull.add(lowerKey)) {
+                fullLines.add(cleaned)
+            }
+            val isExplicitSummaryLine = trimmed.startsWith("•") ||
+                COMMIT_SHA_PREFIX_REGEX.containsMatchIn(trimmed) ||
+                HEADING_PREFIX_REGEX.containsMatchIn(trimmed)
+            val isTechnicalDetail = TECHNICAL_DETAIL_PREFIX_REGEX.containsMatchIn(cleaned)
+            if (isExplicitSummaryLine && !isTechnicalDetail && seenSummary.add(lowerKey)) {
+                summaryCandidates.add(cleaned)
+            }
+        }
+
+        if (summaryCandidates.isEmpty()) {
+            for (line in fullLines) {
+                if (!TECHNICAL_DETAIL_PREFIX_REGEX.containsMatchIn(line) && seenSummary.add(line.lowercase())) {
+                    summaryCandidates.add(line)
+                    if (summaryCandidates.size >= MAX_SUMMARY_BULLETS) break
+                }
+            }
+        }
+        if (summaryCandidates.isEmpty()) {
+            val fallbackTitle = stripMarkdownLine(commitTitle)
+            if (fallbackTitle.isNotEmpty()) {
+                summaryCandidates.add(fallbackTitle)
+                if (fullLines.isEmpty()) fullLines.add(fallbackTitle)
+            }
+        }
+
+        var truncatedAny = false
+        val summaryBullets = summaryCandidates
+            .take(MAX_SUMMARY_BULLETS)
+            .map { line ->
+                if (line.length > MAX_SUMMARY_BULLET_CHARS) {
+                    truncatedAny = true
+                    line.take(MAX_SUMMARY_BULLET_CHARS - 1).trimEnd() + "…"
+                } else {
+                    line
+                }
+            }
+
+        val hasMoreDetails = fullLines.size > summaryBullets.size || truncatedAny
+        return OtaFormattedChangelog(
+            summaryBullets = summaryBullets,
+            fullLines = fullLines,
+            hasMoreDetails = hasMoreDetails
         )
     }
 }

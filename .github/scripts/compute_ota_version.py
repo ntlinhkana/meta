@@ -88,8 +88,44 @@ def main() -> int:
     apk_url = f"https://github.com/{os.environ['REPO_NAME']}/releases/download/{tag}/{apk_name}"
     published_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    changelog = os.environ.get("INPUT_CHANGELOG", "").strip()
-    if not changelog:
+    def clean_summary_line(raw: str) -> str:
+        text = raw.strip()
+        text = re.sub(r"^\[[0-9a-fA-F]{6,12}\]\s*", "", text)
+        text = re.sub(r"^#{1,6}\s*", "", text)
+        text = re.sub(r"^(?:[•\-*+]\s+)+", "", text)
+        text = text.replace("`", "").replace("**", "").replace("__", "").replace("*", "")
+        text = re.sub(r"\s*\[skip ci\]\s*", " ", text, flags=re.IGNORECASE)
+        text = re.sub(r"\s+", " ", text).strip()
+        return text
+
+    def build_concise_manifest_bullets(subjects: list[str], fallback: str) -> str:
+        bullets = []
+        seen = set()
+        for raw_subj in subjects:
+            cleaned = clean_summary_line(raw_subj)
+            if not cleaned:
+                continue
+            low = cleaned.lower()
+            if low.startswith("chore(ota):") or low in seen:
+                continue
+            seen.add(low)
+            bullets.append(f"• {cleaned}")
+            if len(bullets) >= 6:
+                break
+        if not bullets:
+            cleaned_fb = clean_summary_line(fallback)
+            if cleaned_fb:
+                bullets.append(f"• {cleaned_fb}")
+        return "\n".join(bullets)
+
+    explicit_changelog = os.environ.get("INPUT_CHANGELOG", "").strip()
+    release_notes = explicit_changelog
+    manifest_changelog = ""
+
+    if explicit_changelog:
+        raw_lines = [ln.strip() for ln in explicit_changelog.splitlines() if ln.strip()]
+        manifest_changelog = build_concise_manifest_bullets(raw_lines, commit_title)
+    else:
         event_name = os.environ.get("EVENT_NAME", "")
         before_sha = os.environ.get("EVENT_BEFORE", "").strip()
         use_range = (
@@ -98,9 +134,10 @@ def main() -> int:
             and not re.fullmatch(r"0+", before_sha)
             and subprocess.run(["git", "cat-file", "-e", f"{before_sha}^{{commit}}"]).returncode == 0
         )
+        subjects = []
         if use_range:
             raw_log = subprocess.check_output(
-                ["git", "log", f"{before_sha}..HEAD", "--no-merges", "--pretty=format:%h%x1f%B%x1e"],
+                ["git", "log", f"{before_sha}..HEAD", "--no-merges", "--pretty=format:%h%x1f%s%x1f%B%x1e"],
                 text=True,
             )
             entries = []
@@ -108,16 +145,23 @@ def main() -> int:
                 rec = rec.strip()
                 if not rec or "\x1f" not in rec:
                     continue
-                c_sha, c_msg = rec.split("\x1f", 1)
-                c_msg = c_msg.strip()
+                parts = rec.split("\x1f", 2)
+                if len(parts) != 3:
+                    continue
+                c_sha, c_subj, c_msg = parts[0].strip(), parts[1].strip(), parts[2].strip()
                 if not c_msg or "[skip ci]" in c_msg:
                     continue
+                if c_subj:
+                    subjects.append(c_subj)
                 entries.append(f"[{c_sha}] {c_msg}")
             if entries:
-                changelog = "\n\n".join(entries)
-        if not changelog:
+                release_notes = "\n\n".join(entries)
+        if not release_notes:
             full_msg = subprocess.check_output(["git", "log", "-1", "--pretty=format:%B"], text=True).strip()
-            changelog = f"[{short_sha}] {full_msg}" if full_msg else f"{commit_title} ({short_sha})"
+            release_notes = f"[{short_sha}] {full_msg}" if full_msg else f"{commit_title} ({short_sha})"
+        if not subjects:
+            subjects = [commit_title]
+        manifest_changelog = build_concise_manifest_bullets(subjects, f"{commit_title} ({short_sha})")
 
     out_path = os.environ["GITHUB_OUTPUT"]
     with open(out_path, "a", encoding="utf-8") as out:
@@ -137,8 +181,11 @@ def main() -> int:
         out.write(f"apk_url={apk_url}\n")
         out.write(f"published_at={published_at}\n")
         out.write("changelog<<EOF_META_CHANGELOG\n")
-        out.write(f"{changelog}\n")
+        out.write(f"{manifest_changelog}\n")
         out.write("EOF_META_CHANGELOG\n")
+        out.write("release_notes<<EOF_META_RELEASE_NOTES\n")
+        out.write(f"{release_notes}\n")
+        out.write("EOF_META_RELEASE_NOTES\n")
 
     print(f"Resolved OTA build: channel={channel} display={display_version} code={version_code} tag={tag} apk={apk_name}")
     return 0

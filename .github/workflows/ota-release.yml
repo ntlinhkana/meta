@@ -201,12 +201,12 @@ jobs:
           DISPLAY_VERSION: ${{ steps.meta_ver.outputs.display_version }}
           SHORT_SHA: ${{ steps.meta_ver.outputs.short_sha }}
           CHANNEL: ${{ steps.meta_ver.outputs.channel }}
-          CHANGELOG: ${{ steps.meta_ver.outputs.changelog }}
+          RELEASE_NOTES: ${{ steps.meta_ver.outputs.release_notes }}
           APK_NAME: ${{ steps.meta_ver.outputs.apk_name }}
           APK_PATH: ${{ steps.apk_info.outputs.apk_path }}
         run: |
           NOTES_FILE="$RUNNER_TEMP/release_notes.md"
-          printf '%s\n' "$CHANGELOG" > "$NOTES_FILE"
+          printf '%s\n' "$RELEASE_NOTES" > "$NOTES_FILE"
           if [ "$CHANNEL" = "beta" ]; then
             if gh release view "$TAG" >/dev/null 2>&1; then
               gh release upload "$TAG" "$APK_PATH" --clobber
