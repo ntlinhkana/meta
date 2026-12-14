@@ -71,6 +71,7 @@ import com.kana.meta.R
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
+import com.kana.meta.core.policy.OnlineQueryCompiler
 import com.kana.meta.core.policy.TagFilterPolicy
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
@@ -303,25 +304,40 @@ class ManageTagsViewModel(
         val isFilteredScope = tab.scopeId == TagFilterPolicy.SCOPE_APPLIED ||
             tab.scopeId == TagFilterPolicy.SCOPE_ONLINE
         val trimmed = query.trim()
-        if (!isFilteredScope && trimmed.isNotEmpty()) {
+        val (qualifiedType, qualifiedTerm) = if (tab.type == null && !isFilteredScope) {
+            OnlineQueryCompiler.parseManageTagsQualifier(trimmed)
+        } else {
+            null to trimmed
+        }
+        val effectiveType = tab.type ?: qualifiedType
+        val effectiveQuery = if (qualifiedType != null) qualifiedTerm else trimmed
+        if (!isFilteredScope && effectiveQuery.isNotEmpty()) {
             val maxFuzzyWindow = 200
             if (offset >= maxFuzzyWindow) {
                 return emptyList()
             }
             val fetchLimit = (offset + TagFilterPolicy.PAGE_SIZE).coerceAtMost(maxFuzzyWindow)
-            val fuzzy = container.tagSearchIndex.searchTags(
-                query = trimmed,
-                type = tab.type,
+            var fuzzy = container.tagSearchIndex.searchTags(
+                query = effectiveQuery,
+                type = effectiveType,
                 minCount = minCount,
                 limit = fetchLimit
             )
+            if (fuzzy.isEmpty() && effectiveType == TagType.CATEGORY && qualifiedType == TagType.CATEGORY) {
+                fuzzy = container.tagSearchIndex.searchTags(
+                    query = effectiveQuery,
+                    type = TagType.TAG,
+                    minCount = minCount.coerceAtLeast(1),
+                    limit = fetchLimit
+                )
+            }
             if (fuzzy.isNotEmpty() || container.tagSearchIndex.indexedCount > 0) {
                 return fuzzy.drop(offset).take(TagFilterPolicy.PAGE_SIZE)
             }
         }
         return container.database.queryTagsPaged(
-            query = query,
-            type = tab.type,
+            query = effectiveQuery,
+            type = effectiveType,
             onlyApplied = tab.scopeId == TagFilterPolicy.SCOPE_APPLIED,
             onlyOnline = tab.scopeId == TagFilterPolicy.SCOPE_ONLINE,
             sortByName = sortByName,

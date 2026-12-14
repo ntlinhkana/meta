@@ -74,15 +74,15 @@ import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.Tag
-import com.kana.meta.core.model.TagStatus
-import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.ApiCachePolicy
 import com.kana.meta.core.policy.CacheFreshness
+import com.kana.meta.core.policy.CombinedQuerySuggestion
 import com.kana.meta.core.policy.OneShotScrollNonceTracker
+import com.kana.meta.core.policy.OnlineQueryCompiler
+import com.kana.meta.core.policy.OnlineRecoveryResult
 import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
-import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.ui.components.BookPageTurnStage
 import com.kana.meta.ui.components.ChangePageSheet
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
@@ -126,6 +126,7 @@ data class FeedSubUiState(
     val activeDisplayTitle: String = "",
     val sort: SortType = SortType.RECENT_ALL_TIME,
     val galleries: ImmutableList<GallerySummary> = persistentListOf(),
+    val combinedRecoveryQuery: CombinedQuerySuggestion? = null,
     val didYouMeanTags: ImmutableList<Tag> = persistentListOf(),
     val localMatches: ImmutableList<GallerySummary> = persistentListOf(),
     val page: Int = 1,
@@ -202,6 +203,7 @@ class FeedSubViewModel(
                 activeQuery = cleanQuery,
                 activeDisplayTitle = newTitle.ifBlank { cleanQuery },
                 galleries = persistentListOf(),
+                combinedRecoveryQuery = null,
                 didYouMeanTags = persistentListOf(),
                 localMatches = persistentListOf(),
                 page = 1,
@@ -212,21 +214,23 @@ class FeedSubViewModel(
         fetchPage(targetPage = 1, targetSort = _state.value.sort, forceNetwork = false)
     }
 
-    private suspend fun computeRecoverySuggestions(rawQuery: String): Pair<ImmutableList<Tag>, ImmutableList<GallerySummary>> {
-        val tags = runCatching {
-            PascalGallerySearchIndex.suggestDidYouMeanTags(
+    private suspend fun computeRecoverySuggestions(
+        rawQuery: String
+    ): Pair<OnlineRecoveryResult, ImmutableList<GallerySummary>> {
+        val recovery = runCatching {
+            OnlineQueryCompiler.buildZeroResultRecovery(
                 rawQuery = rawQuery,
                 tagSearchIndex = container.tagSearchIndex,
                 limit = 6
             )
-        }.getOrDefault(emptyList())
+        }.getOrDefault(OnlineRecoveryResult(combinedQuery = null, suggestedTags = emptyList()))
         val locals = runCatching {
             container.gallerySearchIndex.searchDownloadedSummaries(
                 query = rawQuery,
                 limit = 12
             )
         }.getOrDefault(emptyList())
-        return tags.toImmutableList() to locals.toImmutableList()
+        return recovery to locals.toImmutableList()
     }
 
     fun fetchPage(
@@ -255,17 +259,18 @@ class FeedSubViewModel(
             }
             if (!forceNetwork && cached.freshness == CacheFreshness.FRESH && cached.value != null) {
                 val list = cached.value.galleries.distinctBy { it.id }.toImmutableList()
-                val (didYouMean, localHits) = if (list.isEmpty()) {
+                val (recovery, localHits) = if (list.isEmpty()) {
                     computeRecoverySuggestions(currentQuery)
                 } else {
-                    persistentListOf<Tag>() to persistentListOf<GallerySummary>()
+                    OnlineRecoveryResult(null, emptyList()) to persistentListOf<GallerySummary>()
                 }
                 container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", list)
                 _state.update {
                     it.copy(
                         sort = targetSort,
                         galleries = list,
-                        didYouMeanTags = didYouMean,
+                        combinedRecoveryQuery = recovery.combinedQuery,
+                        didYouMeanTags = recovery.suggestedTags.toImmutableList(),
                         localMatches = localHits,
                         page = cached.value.page,
                         loadedPage = cached.value.page,
@@ -308,17 +313,18 @@ class FeedSubViewModel(
                     container.apiCache.putFeed(cacheKey, feed)
                 }
                 val list = feed.galleries.distinctBy { it.id }.toImmutableList()
-                val (didYouMean, localHits) = if (list.isEmpty()) {
+                val (recovery, localHits) = if (list.isEmpty()) {
                     computeRecoverySuggestions(currentQuery)
                 } else {
-                    persistentListOf<Tag>() to persistentListOf<GallerySummary>()
+                    OnlineRecoveryResult(null, emptyList()) to persistentListOf<GallerySummary>()
                 }
                 container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", list)
                 _state.update {
                     it.copy(
                         sort = targetSort,
                         galleries = list,
-                        didYouMeanTags = didYouMean,
+                        combinedRecoveryQuery = recovery.combinedQuery,
+                        didYouMeanTags = recovery.suggestedTags.toImmutableList(),
                         localMatches = localHits,
                         page = feed.page,
                         loadedPage = feed.page,
@@ -340,6 +346,7 @@ class FeedSubViewModel(
                         it.copy(
                             sort = targetSort,
                             galleries = list,
+                            combinedRecoveryQuery = null,
                             didYouMeanTags = persistentListOf(),
                             localMatches = persistentListOf(),
                             page = stale.page,
@@ -354,10 +361,11 @@ class FeedSubViewModel(
                         )
                     }
                 } else {
-                    val (didYouMean, localHits) = computeRecoverySuggestions(currentQuery)
+                    val (recovery, localHits) = computeRecoverySuggestions(currentQuery)
                     _state.update {
                         it.copy(
-                            didYouMeanTags = didYouMean,
+                            combinedRecoveryQuery = recovery.combinedQuery,
+                            didYouMeanTags = recovery.suggestedTags.toImmutableList(),
                             localMatches = localHits,
                             loading = false,
                             loadedOnce = true,
@@ -488,6 +496,7 @@ fun FeedSubScreen(
     val activeTitle = state.activeDisplayTitle.ifBlank { activeQuery }
     val sort = state.sort
     val galleries = state.galleries
+    val combinedRecoveryQuery = state.combinedRecoveryQuery
     val didYouMeanTags = state.didYouMeanTags
     val localMatches = state.localMatches
     val page = state.page
@@ -621,7 +630,7 @@ fun FeedSubScreen(
                     },
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    val hasRecovery = didYouMeanTags.isNotEmpty() || localMatches.isNotEmpty()
+                    val hasRecovery = combinedRecoveryQuery != null || didYouMeanTags.isNotEmpty() || localMatches.isNotEmpty()
                     when {
                         galleries.isEmpty() && (errorMessage != null || (state.loadedOnce && !loading)) && hasRecovery -> {
                             LazyVerticalGrid(
@@ -673,7 +682,7 @@ fun FeedSubScreen(
                                     }
                                 }
 
-                                if (didYouMeanTags.isNotEmpty()) {
+                                if (combinedRecoveryQuery != null || didYouMeanTags.isNotEmpty()) {
                                     item(key = "did_you_mean_tags", span = { GridItemSpan(maxLineSpan) }) {
                                         FluentCard {
                                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -683,35 +692,99 @@ fun FeedSubScreen(
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = fluent.textPrimary
                                                 )
-                                                FlowRow(
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    didYouMeanTags.forEach { tag ->
-                                                        val prefix = if (tag.type != TagType.TAG && tag.type.single.isNotEmpty()) {
-                                                            "${tag.type.single.replaceFirstChar { it.uppercaseChar() }} · "
-                                                        } else {
-                                                            ""
-                                                        }
-                                                        Surface(
-                                                            modifier = Modifier
-                                                                .clip(RoundedCornerShape(10.dp))
-                                                                .clickable {
-                                                                    viewModel.replaceQueryAndFetch(
-                                                                        newQuery = tag.toQueryTag(TagStatus.ACCEPTED),
-                                                                        newTitle = tag.name
-                                                                    )
-                                                                },
-                                                            shape = RoundedCornerShape(10.dp),
-                                                            color = fluent.accentContainer,
-                                                            border = BorderStroke(1.dp, fluent.accent)
+                                                if (combinedRecoveryQuery != null) {
+                                                    Surface(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(12.dp))
+                                                            .clickable {
+                                                                viewModel.replaceQueryAndFetch(
+                                                                    newQuery = combinedRecoveryQuery.compiledQuery,
+                                                                    newTitle = combinedRecoveryQuery.displayLabel
+                                                                )
+                                                            },
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        color = fluent.accent,
+                                                        border = BorderStroke(1.dp, fluent.accent)
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                         ) {
-                                                            Text(
-                                                                text = "$prefix${tag.name}",
-                                                                style = MaterialTheme.typography.labelLarge,
-                                                                color = fluent.textPrimary,
-                                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                                            Icon(
+                                                                painter = painterResource(R.drawable.ic_search),
+                                                                contentDescription = null,
+                                                                tint = fluent.onAccent,
+                                                                modifier = Modifier.size(16.dp)
                                                             )
+                                                            Text(
+                                                                text = combinedRecoveryQuery.displayLabel,
+                                                                style = MaterialTheme.typography.labelLarge,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = fluent.onAccent,
+                                                                maxLines = 2,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                            Icon(
+                                                                painter = painterResource(R.drawable.ic_arrow_forward),
+                                                                contentDescription = null,
+                                                                tint = fluent.onAccent,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                if (didYouMeanTags.isNotEmpty()) {
+                                                    FlowRow(
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        didYouMeanTags.forEach { tag ->
+                                                            val badgeLabel = OnlineQueryCompiler.typeBadgeLabel(tag.type)
+                                                            val countLabel = OnlineQueryCompiler.formatCompactCount(tag.count)
+                                                            Surface(
+                                                                modifier = Modifier
+                                                                    .clip(RoundedCornerShape(10.dp))
+                                                                    .clickable {
+                                                                        viewModel.replaceQueryAndFetch(
+                                                                            newQuery = OnlineQueryCompiler.formatTagForApiV2(
+                                                                                tag = tag,
+                                                                                excluded = false
+                                                                            ),
+                                                                            newTitle = tag.name
+                                                                        )
+                                                                    },
+                                                                shape = RoundedCornerShape(10.dp),
+                                                                color = fluent.accentContainer,
+                                                                border = BorderStroke(1.dp, fluent.accent)
+                                                            ) {
+                                                                Row(
+                                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                                ) {
+                                                                    Text(
+                                                                        text = badgeLabel,
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        fontWeight = FontWeight.SemiBold,
+                                                                        color = fluent.accent
+                                                                    )
+                                                                    Text(
+                                                                        text = tag.name,
+                                                                        style = MaterialTheme.typography.labelLarge,
+                                                                        color = fluent.textPrimary
+                                                                    )
+                                                                    if (countLabel.isNotEmpty()) {
+                                                                        Text(
+                                                                            text = countLabel,
+                                                                            style = MaterialTheme.typography.labelSmall,
+                                                                            color = fluent.textTertiary
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }

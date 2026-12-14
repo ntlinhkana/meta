@@ -75,10 +75,11 @@ import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
+import com.kana.meta.core.policy.OnlineQueryCompiler
+import com.kana.meta.core.policy.TypedTagSuggestion
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.tags.PascalGallerySearchIndex
-import com.kana.meta.data.tags.QuerySuggestionSpan
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
@@ -144,8 +145,7 @@ fun SearchScreen(
     var activeCategory by remember { mutableStateOf(TagType.TAG) }
     var tagFilterQuery by remember { mutableStateOf("") }
     var autocompleteTags by remember { mutableStateOf<List<Tag>>(emptyList()) }
-    var freeTextTagSuggestions by remember { mutableStateOf<List<Tag>>(emptyList()) }
-    var activeSuggestionSpan by remember { mutableStateOf<QuerySuggestionSpan?>(null) }
+    var typedSuggestions by remember { mutableStateOf<List<TypedTagSuggestion>>(emptyList()) }
     val selectedTags = remember { mutableStateMapOf<Int, Pair<Tag, TagStatus>>() }
 
     var minPageText by remember { mutableStateOf("") }
@@ -160,35 +160,17 @@ fun SearchScreen(
     }
 
     LaunchedEffect(queryText) {
-        val phrase = PascalGallerySearchIndex.extractActiveQueryPhrase(queryText)
-        if (phrase == null) {
-            freeTextTagSuggestions = emptyList()
-            activeSuggestionSpan = null
+        val parsed = OnlineQueryCompiler.parseActiveSearchToken(queryText)
+        if (parsed == null) {
+            typedSuggestions = emptyList()
             return@LaunchedEffect
         }
         delay(95L)
-        val fullHits = container.tagSearchIndex.searchTags(
-            query = phrase.fullSpan.term,
-            type = null,
-            minCount = 1,
+        typedSuggestions = OnlineQueryCompiler.searchTypedSuggestions(
+            rawQuery = queryText,
+            tagSearchIndex = container.tagSearchIndex,
             limit = 10
         )
-        if (fullHits.isNotEmpty()) {
-            freeTextTagSuggestions = fullHits
-            activeSuggestionSpan = phrase.fullSpan
-        } else if (phrase.trailingSpan != null) {
-            val trailingHits = container.tagSearchIndex.searchTags(
-                query = phrase.trailingSpan.term,
-                type = null,
-                minCount = 1,
-                limit = 10
-            )
-            freeTextTagSuggestions = trailingHits
-            activeSuggestionSpan = if (trailingHits.isNotEmpty()) phrase.trailingSpan else null
-        } else {
-            freeTextTagSuggestions = emptyList()
-            activeSuggestionSpan = null
-        }
     }
 
     LaunchedEffect(activeCategory, tagFilterQuery, advancedOpen) {
@@ -251,10 +233,18 @@ fun SearchScreen(
         }
         val parts = mutableListOf<String>()
         val trimmed = FormattingUtils.cleanLegacySearchHistoryEntry(queryText)
-        if (trimmed.isNotEmpty()) parts.add(trimmed)
+        if (trimmed.isNotEmpty()) {
+            val normalized = OnlineQueryCompiler.normalizeExplicitQualifiers(trimmed)
+            if (normalized.isNotEmpty()) parts.add(normalized)
+        }
         selectedTags.values.forEach { (tag, status) ->
             if (status == TagStatus.ACCEPTED || status == TagStatus.AVOIDED) {
-                parts.add(tag.toQueryTag(status))
+                parts.add(
+                    OnlineQueryCompiler.formatTagForApiV2(
+                        tag = tag,
+                        excluded = status == TagStatus.AVOIDED
+                    )
+                )
             }
         }
         val ranges = Ranges(
@@ -377,8 +367,8 @@ fun SearchScreen(
             }
         }
 
-        val visibleSuggestions = remember(freeTextTagSuggestions, selectedTags.size) {
-            freeTextTagSuggestions.filterNot { selectedTags.containsKey(it.id) }
+        val visibleSuggestions = remember(typedSuggestions, selectedTags.size) {
+            typedSuggestions.filterNot { selectedTags.containsKey(it.tag.id) }
         }
         AnimatedVisibility(
             visible = visibleSuggestions.isNotEmpty(),
@@ -391,10 +381,11 @@ fun SearchScreen(
                     .padding(top = 2.dp, bottom = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                val isExcluding = visibleSuggestions.firstOrNull()?.excluded == true
                 Text(
-                    text = "Suggested Tags",
+                    text = if (isExcluding) "Exclude Entities" else "Suggested Entities",
                     style = MaterialTheme.typography.labelSmall,
-                    color = fluent.textTertiary,
+                    color = if (isExcluding) fluent.danger else fluent.textTertiary,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
                 LazyRow(
@@ -402,48 +393,88 @@ fun SearchScreen(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(visibleSuggestions, key = { it.id }, contentType = { "suggested_tag" }) { tag ->
-                        val typePrefix = if (tag.type != TagType.TAG && tag.type.single.isNotEmpty()) {
-                            "${tag.type.single.replaceFirstChar { it.uppercaseChar() }} · "
+                    items(
+                        items = visibleSuggestions,
+                        key = { "${it.tag.id}_${it.excluded}" },
+                        contentType = { "suggested_tag" }
+                    ) { suggestion ->
+                        val tag = suggestion.tag
+                        val badgeLabel = OnlineQueryCompiler.typeBadgeLabel(tag.type)
+                        val countLabel = OnlineQueryCompiler.formatCompactCount(tag.count)
+                        val chipBg = if (suggestion.excluded) {
+                            fluent.danger.copy(alpha = 0.14f)
                         } else {
-                            ""
+                            fluent.surfaceElevated
                         }
+                        val chipBorder = if (suggestion.excluded) fluent.danger else fluent.borderStrong
+                        val badgeBg = if (suggestion.excluded) {
+                            fluent.danger.copy(alpha = 0.22f)
+                        } else {
+                            fluent.accentContainer
+                        }
+                        val badgeTextColor = if (suggestion.excluded) fluent.danger else fluent.accent
                         Surface(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
                                 .combinedClickable(
                                     onClick = {
-                                        selectedTags[tag.id] = tag to TagStatus.ACCEPTED
-                                        val span = activeSuggestionSpan
-                                        if (span != null) {
-                                            val updated = PascalGallerySearchIndex.removeSpanFromQuery(queryText, span)
-                                            queryText = updated
-                                            queryFieldValue = TextFieldValue(updated, TextRange(updated.length))
-                                        }
+                                        val status = if (suggestion.excluded) TagStatus.AVOIDED else TagStatus.ACCEPTED
+                                        selectedTags[tag.id] = tag to status
+                                        val updated = PascalGallerySearchIndex.removeSpanFromQuery(
+                                            queryText,
+                                            suggestion.replaceSpan
+                                        )
+                                        queryText = updated
+                                        queryFieldValue = TextFieldValue(updated, TextRange(updated.length))
                                     },
                                     onLongClick = {
                                         ClipboardFeedbackHelper.copyWithFeedback(
                                             context = context,
                                             haptic = haptic,
                                             statusFeedback = container.statusFeedback,
-                                            label = "Tag",
+                                            label = badgeLabel,
                                             rawValue = tag.name,
                                             stripCountSuffix = false
                                         )
                                     }
                                 ),
                             shape = RoundedCornerShape(10.dp),
-                            color = fluent.surfaceElevated,
-                            border = BorderStroke(1.dp, fluent.borderStrong)
+                            color = chipBg,
+                            border = BorderStroke(1.dp, chipBorder)
                         ) {
-                            Text(
-                                text = "+ $typePrefix${tag.name}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = fluent.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = badgeBg
+                                ) {
+                                    Text(
+                                        text = if (suggestion.excluded) "- $badgeLabel" else badgeLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = badgeTextColor,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Text(
+                                    text = tag.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = fluent.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (countLabel.isNotEmpty()) {
+                                    Text(
+                                        text = countLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = fluent.textTertiary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     }
                 }
