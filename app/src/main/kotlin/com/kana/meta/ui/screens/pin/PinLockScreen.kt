@@ -71,7 +71,10 @@ fun PinLockScreen(
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    errorMessage = errString.toString()
+                    val userDismissed = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                        errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                        errorCode == BiometricPrompt.ERROR_CANCELED
+                    errorMessage = if (userDismissed) null else errString.toString()
                 }
 
                 override fun onAuthenticationFailed() {
@@ -84,7 +87,11 @@ fun PinLockScreen(
             .setSubtitle("Verify your identity to access your library")
             .setAllowedAuthenticators(authenticators)
             .build()
-        prompt.authenticate(info)
+        try {
+            prompt.authenticate(info)
+        } catch (t: Throwable) {
+            errorMessage = t.message ?: "Biometric authentication unavailable on this device."
+        }
     }
 
     LaunchedEffect(Unit) {

@@ -1,5 +1,6 @@
 package com.kana.meta.ui.screens.onboarding
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -211,7 +212,12 @@ fun OnboardingScreen(
                     customLabel = settings.savedImageTreeLabel,
                     onSelectDestination = { dest ->
                         if (dest == SavedImageConfig.Destination.CUSTOM_SAF) {
-                            folderPicker.launch(null)
+                            try {
+                                folderPicker.launch(null)
+                            } catch (_: ActivityNotFoundException) {
+                                container.settingsStore.setSavedImageDestination(SavedImageConfig.Destination.PUBLIC_GALLERY)
+                                container.statusFeedback.show("No system folder picker found; using Public Gallery")
+                            }
                         } else {
                             container.settingsStore.setSavedImageDestination(dest)
                         }

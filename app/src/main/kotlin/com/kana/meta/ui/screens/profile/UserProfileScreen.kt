@@ -52,9 +52,13 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FluentCard
+import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
@@ -81,13 +85,24 @@ fun UserProfileScreen(
         scope.launch {
             loading = true
             errorMessage = null
-            runCatching { container.api.fetchUserProfile(userId, slug) }
+            val res = try {
+                Result.success(container.api.fetchUserProfile(userId, slug))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            res
                 .onSuccess {
                     profile = it
                     loading = false
                 }
                 .onFailure { err ->
-                    errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to load profile")
+                    val friendly = NhentaiApi.friendlyErrorMessage(err, "Unable to load profile. Check your network or VPN.")
+                    errorMessage = friendly
+                    if (profile != null) {
+                        container.statusFeedback.show(friendly, 2200L)
+                    }
                     loading = false
                 }
         }
@@ -103,7 +118,21 @@ fun UserProfileScreen(
     ) {
         FluentTopBar(
             title = profile?.username ?: initialUsername.ifBlank { "User Profile" },
-            onBack = onBack
+            onBack = onBack,
+            actions = {
+                SpinningRefreshIconButton(
+                    refreshing = loading,
+                    contentDescription = "Refresh profile",
+                    onClick = { load() }
+                )
+            }
+        )
+
+        FluentInlineNetworkBanner(
+            visible = errorMessage != null && profile != null,
+            message = errorMessage.orEmpty(),
+            onRetry = { load() },
+            onDismiss = { errorMessage = null }
         )
 
         when {
@@ -116,6 +145,7 @@ fun UserProfileScreen(
                 FluentEmptyState(
                     title = "Unable to load profile",
                     subtitle = errorMessage ?: "This profile may be private or unavailable.",
+                    emptyKind = FluentEmptyKind.HOME_OFFLINE,
                     actionLabel = "Retry",
                     onAction = { load() }
                 )
@@ -204,7 +234,21 @@ fun UserProfileScreen(
                                     text = p.about,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = fluent.textPrimary,
-                                    modifier = Modifier.padding(top = 10.dp)
+                                    modifier = Modifier
+                                        .padding(top = 10.dp)
+                                        .combinedClickable(
+                                            onClick = {},
+                                            onLongClick = {
+                                                ClipboardFeedbackHelper.copyWithFeedback(
+                                                    context = context,
+                                                    haptic = haptic,
+                                                    statusFeedback = container.statusFeedback,
+                                                    label = "Bio",
+                                                    rawValue = p.about,
+                                                    stripCountSuffix = false
+                                                )
+                                            }
+                                        )
                                 )
                             }
                         }
@@ -277,7 +321,19 @@ fun UserProfileScreen(
                                             modifier = Modifier
                                                 .width(136.dp)
                                                 .clip(RoundedCornerShape(12.dp))
-                                                .clickable { onOpenGalleryById(fav.id) },
+                                                .combinedClickable(
+                                                    onClick = { onOpenGalleryById(fav.id) },
+                                                    onLongClick = {
+                                                        ClipboardFeedbackHelper.copyWithFeedback(
+                                                            context = context,
+                                                            haptic = haptic,
+                                                            statusFeedback = container.statusFeedback,
+                                                            label = "Gallery",
+                                                            rawValue = "#${fav.id} ${fav.title}".trim(),
+                                                            stripCountSuffix = false
+                                                        )
+                                                    }
+                                                ),
                                             shape = RoundedCornerShape(12.dp),
                                             color = fluent.surface,
                                             border = BorderStroke(1.dp, fluent.border)
@@ -339,7 +395,20 @@ fun UserProfileScreen(
                                 Text(
                                     text = rc.body,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = fluent.textPrimary
+                                    color = fluent.textPrimary,
+                                    modifier = Modifier.combinedClickable(
+                                        onClick = { onOpenGalleryById(rc.galleryId) },
+                                        onLongClick = {
+                                            ClipboardFeedbackHelper.copyWithFeedback(
+                                                context = context,
+                                                haptic = haptic,
+                                                statusFeedback = container.statusFeedback,
+                                                label = "Comment",
+                                                rawValue = rc.body,
+                                                stripCountSuffix = false
+                                            )
+                                        }
+                                    )
                                 )
                             }
                         }

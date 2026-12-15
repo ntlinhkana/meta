@@ -1,8 +1,10 @@
 package com.kana.meta.ui.screens.comments
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -68,6 +71,7 @@ import com.kana.meta.data.auth.PowSolveResult
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.ui.components.BookPageTurnStage
 import com.kana.meta.ui.components.ChangePageSheet
+import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.EditorialScreentoneSurface
 import com.kana.meta.ui.components.FloatingPageSwitcherOverlay
 import com.kana.meta.ui.components.FluentCard
@@ -303,6 +307,8 @@ fun CommentsScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(comments, key = { it.id }, contentType = { "comment_card" }) { comment ->
+                                val context = LocalContext.current
+                                val haptic = LocalHapticFeedback.current
                                 CommentCard(
                                     comment = comment,
                                     onPosterClick = {
@@ -313,6 +319,16 @@ fun CommentsScreen(
                                                 comment.posterUsername
                                             )
                                         }
+                                    },
+                                    onCopyComment = {
+                                        ClipboardFeedbackHelper.copyWithFeedback(
+                                            context = context,
+                                            haptic = haptic,
+                                            statusFeedback = container.statusFeedback,
+                                            label = "Comment",
+                                            rawValue = comment.body,
+                                            stripCountSuffix = false
+                                        )
                                     }
                                 )
                             }
@@ -387,12 +403,18 @@ private fun CommentComposerSheet(
     suspend fun loadCommentGates() {
         loadingGates = true
         gateError = null
-        val loaded = runCatching {
-            coroutineScope {
-                val cap = async { container.api.fetchCaptchaInfo() }
-                val pow = async { container.api.fetchPowChallenge("comment") }
-                cap.await() to pow.await()
-            }
+        val loaded = try {
+            Result.success(
+                coroutineScope {
+                    val cap = async { container.api.fetchCaptchaInfo() }
+                    val pow = async { container.api.fetchPowChallenge("comment") }
+                    cap.await() to pow.await()
+                }
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
         loadingGates = false
         loaded.onSuccess { (cap, pow) ->
@@ -477,6 +499,8 @@ private fun CommentComposerSheet(
                     powChallenge = it
                 }
                 submitting = false
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 submitError = ApiErrorParser.classifyThrowable(e, "Failed to post comment").userMessage
                 turnstileToken = null
@@ -659,10 +683,12 @@ private fun CommentComposerSheet(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CommentCard(
     comment: CommentItem,
-    onPosterClick: () -> Unit
+    onPosterClick: () -> Unit,
+    onCopyComment: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -744,7 +770,13 @@ private fun CommentCard(
             text = comment.body,
             style = MaterialTheme.typography.bodyMedium,
             color = fluent.textPrimary,
-            modifier = Modifier.padding(top = 8.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp)
+                .combinedClickable(
+                    onClick = {},
+                    onLongClick = onCopyComment
+                )
         )
     }
 }

@@ -74,6 +74,8 @@ import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.OnlineQueryCompiler
 import com.kana.meta.core.policy.TagFilterPolicy
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.network.NhentaiApi
+import kotlinx.coroutines.CancellationException
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.FloatingMonetActionButton
@@ -228,11 +230,28 @@ class ManageTagsViewModel(
     ) {
         viewModelScope.launch {
             if (tab.scopeId == TagFilterPolicy.SCOPE_ONLINE) {
-                val ok = runCatching { container.api.updateOnlineBlacklist(tag.id, add = false) }.getOrDefault(false)
-                if (!ok) return@launch
+                val res = try {
+                    Result.success(container.api.updateOnlineBlacklist(tag.id, add = false))
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Result.failure(t)
+                }
+                val ok = res.getOrDefault(false)
+                if (!ok) {
+                    val err = res.exceptionOrNull()
+                    val msg = if (err != null) {
+                        NhentaiApi.friendlyErrorMessage(err, "Cannot update online blacklist. Check network or VPN.")
+                    } else {
+                        "Could not update online blacklist. Verify your nhentai session."
+                    }
+                    container.statusFeedback.show(msg, 2400L)
+                    return@launch
+                }
                 container.database.setOnlineTagBlacklisted(tag.id, false)
                 container.notifyTagFiltersChanged()
                 refreshCounts()
+                container.statusFeedback.show("Removed \"${tag.name}\" from online blacklist")
                 invalidateAndReloadScope(
                     TagScopeTab(TagFilterPolicy.SCOPE_ONLINE, "Online", null),
                     query,
@@ -551,6 +570,15 @@ fun ManageTagsScreen(
                     tab = pageTab,
                     chunkState = chunkState,
                     sortByName = sortByName,
+                    hasActiveQuery = searchQuery.isNotBlank(),
+                    minCount = minCount,
+                    onClearSearch = {
+                        searchQuery = ""
+                        searchOpen = false
+                    },
+                    onResetMinCount = {
+                        container.searchHistoryStore.setTagMinCount(2)
+                    },
                     onRequestLoadMore = {
                         viewModel.loadMore(pageTab, searchQuery, sortByName, minCount)
                     },
@@ -745,6 +773,10 @@ private fun TagScopeGridPage(
     tab: TagScopeTab,
     chunkState: TagTabChunkState,
     sortByName: Boolean,
+    hasActiveQuery: Boolean,
+    minCount: Int,
+    onClearSearch: () -> Unit,
+    onResetMinCount: () -> Unit,
     onRequestLoadMore: () -> Unit,
     onTagClick: (Tag) -> Unit,
     onTagLongClick: (Tag) -> Unit
@@ -783,7 +815,17 @@ private fun TagScopeGridPage(
                 } else {
                     "Try lowering the minimum count threshold or clearing the search filter."
                 },
-                emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY
+                emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY,
+                actionLabel = when {
+                    hasActiveQuery -> "Clear Search Filter"
+                    minCount > 2 && tab.scopeId != TagFilterPolicy.SCOPE_APPLIED -> "Lower Min Count to ≥ 2"
+                    else -> null
+                },
+                onAction = when {
+                    hasActiveQuery -> onClearSearch
+                    minCount > 2 && tab.scopeId != TagFilterPolicy.SCOPE_APPLIED -> onResetMinCount
+                    else -> null
+                }
             )
         }
         else -> {

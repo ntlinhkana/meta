@@ -593,14 +593,28 @@ fun ReadingStatusSheet(
     currentStatusName: String?,
     onDismiss: () -> Unit,
     onSelectStatus: (ReadingStatus?) -> Unit,
-    onCreateStatus: (String, Int) -> Unit
+    onCreateStatus: (String, Int) -> Unit,
+    editingStatus: ReadingStatus? = null,
+    onUpdateStatus: ((oldName: String, newName: String, colorArgb: Int) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
-    var showCreate by remember { mutableStateOf(false) }
-    var newName by remember { mutableStateOf("") }
-    var hue by remember { mutableFloatStateOf(215f) }
-    var sat by remember { mutableFloatStateOf(0.78f) }
-    var value by remember { mutableFloatStateOf(0.88f) }
+    var showCreate by remember(editingStatus) { mutableStateOf(editingStatus != null) }
+    var newName by remember(editingStatus) { mutableStateOf(editingStatus?.name.orEmpty()) }
+    var hue by remember(editingStatus) {
+        val hsv = FloatArray(3)
+        if (editingStatus != null) android.graphics.Color.colorToHSV(editingStatus.colorArgb, hsv)
+        mutableFloatStateOf(if (editingStatus != null) hsv[0] else 215f)
+    }
+    var sat by remember(editingStatus) {
+        val hsv = FloatArray(3)
+        if (editingStatus != null) android.graphics.Color.colorToHSV(editingStatus.colorArgb, hsv)
+        mutableFloatStateOf(if (editingStatus != null) hsv[1].coerceIn(0.1f, 1f) else 0.78f)
+    }
+    var value by remember(editingStatus) {
+        val hsv = FloatArray(3)
+        if (editingStatus != null) android.graphics.Color.colorToHSV(editingStatus.colorArgb, hsv)
+        mutableFloatStateOf(if (editingStatus != null) hsv[2].coerceIn(0.2f, 1f) else 0.88f)
+    }
     val pickedColor = remember(hue, sat, value) { Color.hsv(hue, sat, value) }
 
     ModalBottomSheet(
@@ -616,6 +630,8 @@ fun ReadingStatusSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .heightIn(max = 540.dp)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -625,12 +641,14 @@ fun ReadingStatusSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Reading Status",
+                    text = if (editingStatus != null) "Edit Status" else "Reading Status",
                     style = MaterialTheme.typography.titleLarge,
                     color = fluent.textPrimary
                 )
-                TextButton(onClick = { showCreate = !showCreate }) {
-                    Text(if (showCreate) "Back to list" else "+ New status")
+                if (editingStatus == null) {
+                    TextButton(onClick = { showCreate = !showCreate }) {
+                        Text(if (showCreate) "Back to list" else "+ New status")
+                    }
                 }
             }
 
@@ -740,9 +758,14 @@ fun ReadingStatusSheet(
                     onClick = {
                         val trimmed = newName.trim()
                         if (trimmed.isNotEmpty()) {
-                            onCreateStatus(trimmed, pickedColor.toArgb())
-                            showCreate = false
-                            newName = ""
+                            if (editingStatus != null && onUpdateStatus != null) {
+                                onUpdateStatus(editingStatus.name, trimmed, pickedColor.toArgb())
+                                onDismiss()
+                            } else {
+                                onCreateStatus(trimmed, pickedColor.toArgb())
+                                showCreate = false
+                                newName = ""
+                            }
                         }
                     },
                     enabled = newName.trim().isNotEmpty(),
@@ -753,7 +776,7 @@ fun ReadingStatusSheet(
                         contentColor = fluent.onAccent
                     )
                 ) {
-                    Text("Create Status")
+                    Text(if (editingStatus != null) "Save Changes" else "Create Status")
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -841,7 +864,7 @@ fun FavoriteSyncSheet(
             )
             Text(
                 text = if (loggedIn) {
-                    "Reconciles local and nhentai account favorites using 3-way baseline diffing."
+                    "Syncs favorites added or removed on this device with your nhentai account in both directions."
                 } else {
                     "Sign in with your nhentai account or API key to enable two-way favorite sync."
                 },

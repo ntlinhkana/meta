@@ -267,10 +267,11 @@ fun ZoomableMangaPage(
         (autoCropBorders || sliceHalf != null || currentOnRawCropAnalyzed != null)
 
     LaunchedEffect(needCropInspection, galleryId, page.index, resolvedLocalFile, resolvedArchiveUri, cacheKey, imageState) {
-        if (!needCropInspection || cropRepository == null) return@LaunchedEffect
+        val activeRepo = cropRepository
+        if (!needCropInspection || activeRepo == null) return@LaunchedEffect
         val readyForCrop = hasLocalPath || imageState is AsyncImagePainter.State.Success
         if (!readyForCrop) return@LaunchedEffect
-        val analyzed = cropRepository.analyzePageSource(resolvedLocalFile, cacheKey, context.cacheDir)
+        val analyzed = activeRepo.analyzePageSource(resolvedLocalFile, cacheKey, context.cacheDir)
         localCropMetrics = analyzed
         currentOnRawCropAnalyzed?.invoke(page.index, analyzed)
     }

@@ -1,6 +1,8 @@
 package com.kana.meta.ui.screens.auth
 
 import android.annotation.SuppressLint
+import android.content.ClipboardManager
+import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -54,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -72,6 +75,8 @@ import com.kana.meta.core.policy.HostSecurityPolicy
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.auth.PowSolveResult
+import com.kana.meta.data.network.NhentaiApi
+import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.EditorialScreentoneSurface
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentIconButton
@@ -79,6 +84,7 @@ import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.TurnstileWidgetBox
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -119,12 +125,18 @@ fun LoginScreen(
     suspend fun loadAuthGates(targetMode: AuthFormMode) {
         loadingGates = true
         gateError = null
-        val loaded = runCatching {
-            coroutineScope {
-                val capDeferred = async { container.api.fetchCaptchaInfo() }
-                val powDeferred = async { container.api.fetchPowChallenge(targetMode.powAction) }
-                capDeferred.await() to powDeferred.await()
-            }
+        val loaded = try {
+            Result.success(
+                coroutineScope {
+                    val capDeferred = async { container.api.fetchCaptchaInfo() }
+                    val powDeferred = async { container.api.fetchPowChallenge(targetMode.powAction) }
+                    capDeferred.await() to powDeferred.await()
+                }
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
         loadingGates = false
         loaded.onSuccess { (cap, pow) ->
@@ -232,6 +244,8 @@ fun LoginScreen(
                     powChallenge = it
                 }
                 submitting = false
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 formError = ApiErrorParser.classifyThrowable(e, "Unable to complete authentication").userMessage
                 turnstileToken = null
@@ -477,7 +491,11 @@ fun LoginScreen(
                     val canSubmit = !submitting && !loadingGates && !turnstileToken.isNullOrBlank()
                     EditorialScreentoneSurface(
                         shape = RoundedCornerShape(14.dp),
-                        onClick = { if (canSubmit) submitForm() },
+                        onClick = {
+                            if (!submitting && !loadingGates) {
+                                submitForm()
+                            }
+                        },
                         elevation = if (canSubmit) 4.dp else 0.dp,
                         containerColor = if (canSubmit) fluent.accent else fluent.accent.copy(alpha = 0.48f),
                         modifier = Modifier
@@ -568,11 +586,13 @@ fun ApiKeyScreen(
     onBack: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var apiKey by remember { mutableStateOf(container.authStore.getApiKey().orEmpty()) }
     var masked by remember { mutableStateOf(true) }
     var validating by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var showClearConfirm by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -612,13 +632,40 @@ fun ApiKeyScreen(
                 singleLine = true,
                 visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
                 trailingIcon = {
-                    FluentIconButton(
-                        iconRes = if (masked) R.drawable.ic_meta_eye else R.drawable.ic_meta_eye_off,
-                        contentDescription = "Toggle visibility",
-                        onClick = { masked = !masked },
-                        size = 36.dp,
-                        iconSize = 18.dp
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (apiKey.isBlank()) {
+                            TextButton(
+                                onClick = {
+                                    val pasted = try {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.primaryClip
+                                            ?.takeIf { it.itemCount > 0 }
+                                            ?.getItemAt(0)
+                                            ?.coerceToText(context)
+                                            ?.toString()
+                                            ?.trim()
+                                    } catch (_: Throwable) {
+                                        null
+                                    }
+                                    if (!pasted.isNullOrBlank()) {
+                                        apiKey = pasted
+                                        statusMessage = "Pasted from clipboard."
+                                    } else {
+                                        statusMessage = "Clipboard is empty."
+                                    }
+                                }
+                            ) {
+                                Text("Paste")
+                            }
+                        }
+                        FluentIconButton(
+                            iconRes = if (masked) R.drawable.ic_meta_eye else R.drawable.ic_meta_eye_off,
+                            contentDescription = "Toggle visibility",
+                            onClick = { masked = !masked },
+                            size = 36.dp,
+                            iconSize = 18.dp
+                        )
+                    }
                 },
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
@@ -647,11 +694,11 @@ fun ApiKeyScreen(
             ) {
                 OutlinedButton(
                     onClick = {
-                        container.authStore.clearApiKey()
-                        container.loginManager.refreshLocalFlags()
-                        apiKey = ""
-                        statusMessage = "API key cleared."
+                        if (!container.authStore.getApiKey().isNullOrBlank() || apiKey.isNotBlank()) {
+                            showClearConfirm = true
+                        }
                     },
+                    enabled = !validating && (!container.authStore.getApiKey().isNullOrBlank() || apiKey.isNotBlank()),
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp)
                 ) {
@@ -664,16 +711,29 @@ fun ApiKeyScreen(
                         validating = true
                         statusMessage = "Validating API key..."
                         scope.launch {
-                            val ok = runCatching { container.api.validateApiKey(trimmed) }.getOrDefault(false)
+                            val res = try {
+                                Result.success(container.api.validateApiKey(trimmed))
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (t: Throwable) {
+                                Result.failure(t)
+                            }
                             validating = false
-                            if (ok) {
-                                container.authStore.saveApiKey(trimmed, valid = true)
-                                container.loginManager.refreshLocalFlags()
-                                container.loginManager.ensureIdentityLoaded(force = true)
-                                container.statusFeedback.show("API key verified and saved")
-                                onBack()
-                            } else {
-                                statusMessage = "API key was rejected by nhentai. Verify the key and try again."
+                            res.onSuccess { ok ->
+                                if (ok) {
+                                    container.authStore.saveApiKey(trimmed, valid = true)
+                                    container.loginManager.refreshLocalFlags()
+                                    container.loginManager.ensureIdentityLoaded(force = true)
+                                    container.statusFeedback.show("API key verified and saved")
+                                    onBack()
+                                } else {
+                                    statusMessage = "API key was rejected by nhentai. Verify the key and try again."
+                                }
+                            }.onFailure { err ->
+                                statusMessage = NhentaiApi.friendlyErrorMessage(
+                                    err,
+                                    "Cannot reach nhentai to verify API key. Check your network or VPN."
+                                )
                             }
                         }
                     },
@@ -689,6 +749,23 @@ fun ApiKeyScreen(
                 }
             }
         }
+    }
+
+    if (showClearConfirm) {
+        ConfirmActionSheet(
+            title = "Remove Saved API Key",
+            message = "Clear your nhentai v2 API key from this device?",
+            confirmLabel = "Clear Key",
+            destructive = true,
+            onDismiss = { showClearConfirm = false },
+            onConfirm = {
+                container.authStore.clearApiKey()
+                container.loginManager.refreshLocalFlags()
+                apiKey = ""
+                statusMessage = "API key cleared."
+                container.statusFeedback.show("API key cleared")
+            }
+        )
     }
 }
 

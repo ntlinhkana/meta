@@ -2,8 +2,10 @@ package com.kana.meta.ui.screens.insights
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +40,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,6 +53,7 @@ import com.kana.meta.data.prefs.DailyReadingBucket
 import com.kana.meta.data.prefs.ReadingAnalyticsStore
 import com.kana.meta.data.tags.CompactGalleryCorpus
 import com.kana.meta.data.tags.EntityHistogramEntry
+import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
@@ -72,7 +77,7 @@ private val HistogramTabs = listOf(
     HistogramTabOption("Tags", CompactGalleryCorpus.FIELD_TAG, TagType.TAG)
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ReadingInsightsScreen(
     container: MetaContainer,
@@ -80,6 +85,8 @@ fun ReadingInsightsScreen(
     onDrillDownEntity: (query: String, label: String) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val analytics by container.readingAnalyticsStore.snapshot.collectAsState()
     val offlineItems by container.localLibraryIndex.items.collectAsState()
     var chartShowPages by remember { mutableStateOf(false) }
@@ -222,7 +229,7 @@ fun ReadingInsightsScreen(
                         color = fluent.textPrimary
                     )
                     Text(
-                        text = "Powered by single-pass native entity histograms. Tap any bar to browse matching galleries.",
+                        text = "Your most collected creators, series, and themes. Tap any row to browse matching galleries, or press and hold to copy.",
                         style = MaterialTheme.typography.bodySmall,
                         color = fluent.textSecondary
                     )
@@ -274,11 +281,23 @@ fun ReadingInsightsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                val prefix = activeHistogramOption.tagType.single
-                                val query = if (prefix.isNotEmpty()) "$prefix:\"${entry.name}\"" else "\"${entry.name}\""
-                                onDrillDownEntity(query, entry.name)
-                            },
+                            .combinedClickable(
+                                onClick = {
+                                    val prefix = activeHistogramOption.tagType.single
+                                    val query = if (prefix.isNotEmpty()) "$prefix:\"${entry.name}\"" else "\"${entry.name}\""
+                                    onDrillDownEntity(query, entry.name)
+                                },
+                                onLongClick = {
+                                    ClipboardFeedbackHelper.copyWithFeedback(
+                                        context = context,
+                                        haptic = haptic,
+                                        statusFeedback = container.statusFeedback,
+                                        label = activeHistogramOption.label.removeSuffix("s"),
+                                        rawValue = entry.name,
+                                        stripCountSuffix = false
+                                    )
+                                }
+                            ),
                         shape = RoundedCornerShape(12.dp),
                         color = fluent.surface,
                         border = BorderStroke(1.dp, fluent.border)

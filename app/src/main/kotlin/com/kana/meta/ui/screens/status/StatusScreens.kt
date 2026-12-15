@@ -2,7 +2,10 @@ package com.kana.meta.ui.screens.status
 
 import android.content.res.Configuration
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,7 +40,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
@@ -45,12 +50,14 @@ import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.ConfirmActionSheet
-import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.GalleryContextMenuOverlay
+import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.ReadingStatusSheet
+import com.kana.meta.ui.components.contextualBlurIfActive
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -61,21 +68,29 @@ fun StatusViewerScreen(
     initialStatusName: String,
     onBack: () -> Unit,
     onOpenGallery: (GallerySummary) -> Unit,
-    onOpenStatusManager: () -> Unit
+    onOpenStatusManager: () -> Unit,
+    onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null,
+    onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
+    onSearchOnlineQuery: ((String) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
+    val resumeById by container.resumePagesById.collectAsState()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val columns = (if (isLandscape) settings.colLandStatus.coerceIn(1, 8) else settings.colPortStatus.coerceIn(1, 6))
 
     var statuses by remember { mutableStateOf<List<ReadingStatus>>(emptyList()) }
+    var statusCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var activeStatus by remember { mutableStateOf(initialStatusName) }
     var galleries by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var loadedOnce by remember { mutableStateOf(false) }
     var showColdLoader by remember { mutableStateOf(false) }
+    var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
 
     LaunchedEffect(loading, loadedOnce) {
         if (!loadedOnce && loading) {
@@ -88,6 +103,8 @@ fun StatusViewerScreen(
 
     LaunchedEffect(Unit) {
         val loaded = container.database.getAllStatuses().distinctBy { it.name }
+        statusCounts = container.database.getStatusCounts()
+        favIdsSnapshot = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
         statuses = loaded
         if (activeStatus.isBlank() && loaded.isNotEmpty()) {
             activeStatus = loaded.first().name
@@ -112,6 +129,7 @@ fun StatusViewerScreen(
             .fillMaxSize()
             .background(fluent.canvas)
             .navigationBarsPadding()
+            .contextualBlurIfActive(contextMenuTarget != null)
     ) {
         FluentTopBar(
             title = "Status Viewer",
@@ -133,11 +151,36 @@ fun StatusViewerScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(statuses, key = { it.name }, contentType = { "status_chip" }) { st ->
-                    FluentChip(
-                        label = st.name,
-                        selected = activeStatus.equals(st.name, ignoreCase = true),
-                        onClick = { activeStatus = st.name }
-                    )
+                    val selected = activeStatus.equals(st.name, ignoreCase = true)
+                    val stColor = Color(st.colorArgb)
+                    val stCount = statusCounts[st.name] ?: 0
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { activeStatus = st.name },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) stColor.copy(alpha = 0.20f) else fluent.surface,
+                        border = BorderStroke(1.dp, if (selected) stColor else fluent.border)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(stColor)
+                            )
+                            Text(
+                                text = "$st.name".let { "${st.name} ($stCount)" },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = fluent.textPrimary
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -175,11 +218,34 @@ fun StatusViewerScreen(
                 ) {
                     items(galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                         val localCover = localCovers[gallery.id]
+                        val savedResume = resumeById[gallery.id] ?: 0
                         FluentGalleryCard(
                             gallery = gallery,
                             showTitles = settings.showTitles,
                             isDownloaded = localCover != null,
                             localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                            resumePage = savedResume,
+                            onResumeClick = if (onOpenReaderDirect != null) {
+                                {
+                                    val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                        ?: gallery.localFolderPath
+                                    onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                }
+                            } else null,
+                            onLongClickWithBounds = { bounds ->
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                    ?: gallery.localFolderPath
+                                contextMenuTarget = GalleryContextMenuTarget(
+                                    gallery = gallery,
+                                    anchorBoundsInRoot = bounds,
+                                    localPath = lp,
+                                    isDownloaded = localCover != null,
+                                    localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                    isFavorite = gallery.id in favIdsSnapshot,
+                                    resumePage = savedResume
+                                )
+                            },
                             onClick = { onOpenGallery(gallery) }
                         )
                     }
@@ -187,8 +253,24 @@ fun StatusViewerScreen(
             }
         }
     }
+
+    GalleryContextMenuOverlay(
+        target = contextMenuTarget,
+        container = container,
+        onDismiss = { contextMenuTarget = null },
+        onReadNow = { gId, page, lp -> onOpenReaderDirect?.invoke(gId, page, lp) },
+        onOpenDetail = { g -> onOpenGallery(g) },
+        onFindSimilar = onOpenRelated,
+        onSearchArtist = if (onSearchOnlineQuery != null) {
+            { q, _ -> onSearchOnlineQuery(q) }
+        } else null,
+        onFavoriteChanged = { gId, nowFav ->
+            favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
+        }
+    )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun StatusManagerScreen(
     container: MetaContainer,
@@ -196,11 +278,13 @@ fun StatusManagerScreen(
     onOpenStatusViewer: (String) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
     var statuses by remember { mutableStateOf<List<ReadingStatus>>(emptyList()) }
     var counts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var showCreateSheet by remember { mutableStateOf(false) }
+    var editingStatus by remember { mutableStateOf<ReadingStatus?>(null) }
     var pendingDelete by remember { mutableStateOf<ReadingStatus?>(null) }
 
     suspend fun reload() {
@@ -243,7 +327,16 @@ fun StatusManagerScreen(
             ) {
                 items(statuses, key = { it.name }, contentType = { "status_row" }) { status ->
                     Surface(
-                        onClick = { onOpenStatusViewer(status.name) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .combinedClickable(
+                                onClick = { onOpenStatusViewer(status.name) },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    editingStatus = status
+                                }
+                            ),
                         shape = RoundedCornerShape(14.dp),
                         color = fluent.surface,
                         border = BorderStroke(1.dp, fluent.border)
@@ -275,6 +368,12 @@ fun StatusManagerScreen(
                                 )
                             }
                             FluentIconButton(
+                                iconRes = R.drawable.ic_mode_edit,
+                                contentDescription = "Rename or recolor status",
+                                tint = fluent.accent,
+                                onClick = { editingStatus = status }
+                            )
+                            FluentIconButton(
                                 iconRes = R.drawable.ic_delete,
                                 contentDescription = "Delete status",
                                 tint = fluent.danger,
@@ -287,11 +386,15 @@ fun StatusManagerScreen(
         }
     }
 
-    if (showCreateSheet) {
+    if (showCreateSheet || editingStatus != null) {
         ReadingStatusSheet(
             statuses = statuses,
             currentStatusName = null,
-            onDismiss = { showCreateSheet = false },
+            editingStatus = editingStatus,
+            onDismiss = {
+                showCreateSheet = false
+                editingStatus = null
+            },
             onSelectStatus = { picked ->
                 if (picked != null) onOpenStatusViewer(picked.name)
             },
@@ -299,6 +402,14 @@ fun StatusManagerScreen(
                 scope.launch {
                     container.database.upsertStatus(ReadingStatus(name, colorArgb))
                     reload()
+                    container.statusFeedback.show("Created status \"$name\"")
+                }
+            },
+            onUpdateStatus = { oldName, newName, colorArgb ->
+                scope.launch {
+                    container.database.upsertStatus(ReadingStatus(newName, colorArgb), oldName = oldName)
+                    reload()
+                    container.statusFeedback.show("Updated status \"$newName\"")
                 }
             }
         )

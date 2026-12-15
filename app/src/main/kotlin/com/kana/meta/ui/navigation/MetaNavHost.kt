@@ -580,7 +580,23 @@ fun MetaNavHost(
                         container.rememberGalleryPreview(g)
                         navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
                     },
-                    onOpenStatusManager = { navController.navigate(MetaRoutes.STATUS_MANAGER) }
+                    onOpenStatusManager = { navController.navigate(MetaRoutes.STATUS_MANAGER) },
+                    onOpenReaderDirect = { galleryId, pageOneBased, localPath ->
+                        navController.navigate(
+                            MetaRoutes.reader(
+                                id = galleryId,
+                                page = pageOneBased,
+                                localPath = localPath,
+                                protectedJump = false
+                            )
+                        )
+                    },
+                    onOpenRelated = { id, title ->
+                        navController.navigate(MetaRoutes.relatedGalleries(id, title))
+                    },
+                    onSearchOnlineQuery = { q ->
+                        navController.navigate(MetaRoutes.feedSub(q, container.settingsStore.current.defaultSortType, q))
+                    }
                 )
             }
         }
