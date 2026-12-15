@@ -448,3 +448,9 @@ This file is a permanent, **append-only** engineering and behavioral history of 
 - **Custom Image Home-Screen Shortcut Pinning (`LauncherIconController.kt`, `SettingsTab.kt`):**
   - *Before:* Users could not use custom personal artwork or photos for a home-screen Meta icon.
   - *After:* Added `CustomHomeIconShortcutSheet` powered by `ShortcutManagerCompat.requestPinShortcut`, letting users pick any device image (decoded safely with bounds downsampling and `SecurityException` / `OutOfMemoryError` guards), preview live `Squircle` or `Circle` framing, customize the shortcut label, and pin it directly onto the home screen.
+
+
+### Surgically Sync `README.md` Tables With Shipped UX, Archive, Native Core & Resilience Capabilities
+- **Targeted `README.md` Comparison, Gestures, Offline & Free Pascal Table Updates (`README.md`):**
+  - *Before:* `README.md`'s comparison, gesture shortcut, offline caching, and Free Pascal capability tables pre-dated the `.cbz`/`.zip`/`.pdf` archive engine, LZ4 disk cache compression, native Sobel border auto-crop and gutter seam analysis, 86k global-IDF offline similarity and reading insights, blurred anchored context menus, custom `.ttf`/`.otf` typography, curated launcher icon presets, and resumable `dataSync` download/auto-backup upgrades.
+  - *After:* Surgically updated only the affected rows across `README.md` (with zero emojis, zero repetition, and untouched lineage credits, screenshots, and license blocks) so public documentation matches the live application and `libmeta_pascal.so` binary footprint accurately.
