@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -57,6 +58,7 @@ import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.FluentInfiniteScrollFooter
 import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.animateTopChromeFade
@@ -148,7 +150,17 @@ fun FavoriteTab(
         }
     }
 
-    LaunchedEffect(gridState, settings.infiniteScrollFavorite, state.page, state.totalPages, state.loading) {
+    val lookaheadCount = maxOf(8, columns * 3)
+    LaunchedEffect(
+        gridState,
+        settings.infiniteScrollFavorite,
+        lookaheadCount,
+        state.page,
+        state.totalPages,
+        state.loading,
+        state.appendingNextPage,
+        state.appendErrorMessage
+    ) {
         if (!settings.infiniteScrollFavorite) return@LaunchedEffect
         snapshotFlow {
             val info = gridState.layoutInfo
@@ -157,7 +169,13 @@ fun FavoriteTab(
         }.distinctUntilChanged().collect { packed ->
             val last = (packed ushr 32).toInt()
             val total = (packed and 0xFFFF_FFFFL).toInt()
-            if (total > 0 && last >= total - 4 && !state.loading && state.page < state.totalPages) {
+            if (total > 0 &&
+                last >= (total - lookaheadCount).coerceAtLeast(0) &&
+                !state.loading &&
+                !state.appendingNextPage &&
+                state.appendErrorMessage == null &&
+                state.page < state.totalPages
+            ) {
                 viewModel.loadFavorites(
                     page = state.page + 1,
                     query = state.query,
@@ -431,6 +449,28 @@ fun FavoriteTab(
                                     },
                                     onClick = { onOpenGallery(gallery) }
                                 )
+                            }
+                            if (settings.infiniteScrollFavorite && (state.appendingNextPage || state.appendErrorMessage != null)) {
+                                item(
+                                    key = "fav_infinite_footer",
+                                    span = { GridItemSpan(maxLineSpan) },
+                                    contentType = "infinite_footer"
+                                ) {
+                                    FluentInfiniteScrollFooter(
+                                        loading = state.appendingNextPage,
+                                        nextPage = state.page + 1,
+                                        totalPages = state.totalPages,
+                                        errorMessage = state.appendErrorMessage,
+                                        onRetry = {
+                                            viewModel.loadFavorites(
+                                                page = state.page + 1,
+                                                query = state.query,
+                                                append = true,
+                                                scrollToTop = false
+                                            )
+                                        }
+                                    )
+                                }
                             }
                         }
                         FluentGridFastScroller(

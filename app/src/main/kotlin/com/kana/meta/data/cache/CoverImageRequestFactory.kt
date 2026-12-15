@@ -93,7 +93,11 @@ class FeedThumbnailPrefetcher(
     private val batchLock = Any()
     private val scopeBatches = ConcurrentHashMap<String, HashMap<String, Disposable>>()
 
-    fun prefetchCovers(scopeKey: String, summaries: List<GallerySummary>) {
+    fun prefetchCovers(
+        scopeKey: String,
+        summaries: List<GallerySummary>,
+        retainExisting: Boolean = false
+    ) {
         if (networkMonitor.currentDataUsagePolicy() == DataUsageType.NONE) return
         val remoteUrls = ArrayList<String>(summaries.size)
         val activeSet = HashSet<String>(summaries.size * 2)
@@ -109,15 +113,17 @@ class FeedThumbnailPrefetcher(
         synchronized(batchLock) {
             previous = scopeBatches[scopeKey]
             if (remoteUrls.isEmpty()) {
-                scopeBatches.remove(scopeKey)?.values?.forEach { it.dispose() }
+                if (!retainExisting) {
+                    scopeBatches.remove(scopeKey)?.values?.forEach { it.dispose() }
+                }
                 return
             }
         }
 
-        val reusable = HashMap<String, Disposable>(remoteUrls.size)
+        val reusable = HashMap<String, Disposable>(remoteUrls.size + (previous?.size ?: 0))
         if (previous != null) {
             for ((url, disposable) in previous) {
-                if (url in activeSet && !disposable.isDisposed) {
+                if ((retainExisting || url in activeSet) && !disposable.isDisposed) {
                     reusable[url] = disposable
                 } else {
                     disposable.dispose()
@@ -126,7 +132,7 @@ class FeedThumbnailPrefetcher(
         }
 
         val memCache = imageLoader.memoryCache
-        val nextBatch = HashMap<String, Disposable>(remoteUrls.size)
+        val nextBatch = HashMap<String, Disposable>(reusable)
         for (url in remoteUrls) {
             val existing = reusable[url]
             if (existing != null) {

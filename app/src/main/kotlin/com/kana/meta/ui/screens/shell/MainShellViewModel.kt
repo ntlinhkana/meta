@@ -53,6 +53,8 @@ data class HomeTabUiState(
     val totalPages: Int = 1,
     val loading: Boolean = false,
     val refreshing: Boolean = false,
+    val appendingNextPage: Boolean = false,
+    val appendErrorMessage: String? = null,
     val errorMessage: String? = null,
     val failedPage: Int? = null,
     val failedSort: SortType? = null,
@@ -72,6 +74,8 @@ data class FavoriteTabUiState(
     val totalCount: Int = 0,
     val query: String = "",
     val loading: Boolean = false,
+    val appendingNextPage: Boolean = false,
+    val appendErrorMessage: String? = null,
     val loadedOnce: Boolean = false
 )
 
@@ -461,7 +465,11 @@ class MainShellViewModel(
         val current = _homeState.value
         val snapNow = container.settingsStore.current
         val revNow = container.tagFilterRevision.value
-        if (!forceNetwork && !append && current.loadedOnce &&
+        if (append) {
+            if (current.appendingNextPage || current.loading || page <= current.page) {
+                return
+            }
+        } else if (!forceNetwork && current.loadedOnce &&
             page == current.loadedPage &&
             current.sort == current.loadedSort &&
             snapNow.feedLanguage == current.loadedLanguage &&
@@ -518,9 +526,11 @@ class MainShellViewModel(
                     turningPage = isPageTurn,
                     loading = !isPullRefresh && !append,
                     refreshing = isPullRefresh,
-                    errorMessage = null,
-                    failedPage = null,
-                    failedSort = null
+                    appendingNextPage = append,
+                    appendErrorMessage = null,
+                    errorMessage = if (append) it.errorMessage else null,
+                    failedPage = if (append) it.failedPage else null,
+                    failedSort = if (append) it.failedSort else null
                 )
             }
 
@@ -563,6 +573,17 @@ class MainShellViewModel(
                         feedLanguage = snap.feedLanguage
                     )
                     showToast("Offline · showing cached feed")
+                } else if (append) {
+                    val friendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network connection or VPN.")
+                    _homeState.update { prev ->
+                        prev.copy(
+                            loading = false,
+                            turningPage = false,
+                            refreshing = false,
+                            appendingNextPage = false,
+                            appendErrorMessage = friendly
+                        )
+                    }
                 } else {
                     val friendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network connection or VPN.")
                     val hadItems = _homeState.value.galleries.isNotEmpty()
@@ -576,6 +597,8 @@ class MainShellViewModel(
                             loading = false,
                             turningPage = false,
                             refreshing = false,
+                            appendingNextPage = false,
+                            appendErrorMessage = null,
                             errorMessage = friendly,
                             failedPage = page,
                             failedSort = activeSort
@@ -604,7 +627,9 @@ class MainShellViewModel(
             feedPage.galleries
         }
         val enriched = enrichStatusColors(filtered).distinctBy { it.id }
-        container.feedThumbnailPrefetcher.prefetchCovers("home", enriched)
+        withContext(Dispatchers.IO) {
+            container.feedThumbnailPrefetcher.prefetchCovers("home", enriched, retainExisting = append)
+        }
         _homeState.update { prev ->
             val merged = if (append && page > prev.page) {
                 (prev.galleries + enriched).distinctBy { it.id }
@@ -620,6 +645,8 @@ class MainShellViewModel(
                 totalPages = feedPage.totalPages.coerceAtLeast(1),
                 loading = false,
                 refreshing = false,
+                appendingNextPage = false,
+                appendErrorMessage = null,
                 errorMessage = null,
                 failedPage = null,
                 failedSort = null,
@@ -643,10 +670,22 @@ class MainShellViewModel(
         append: Boolean = false,
         scrollToTop: Boolean = true
     ) {
-        val direction = if (page >= _favoriteState.value.page) 1 else -1
+        val curFav = _favoriteState.value
+        if (append && (curFav.appendingNextPage || curFav.loading || page <= curFav.page)) {
+            return
+        }
+        val direction = if (page >= curFav.page) 1 else -1
         favLoadJob?.cancel()
         favLoadJob = viewModelScope.launch {
-            _favoriteState.update { it.copy(loading = !append, query = query, pageDirection = direction) }
+            _favoriteState.update {
+                it.copy(
+                    loading = !append,
+                    appendingNextPage = append,
+                    appendErrorMessage = null,
+                    query = query,
+                    pageDirection = direction
+                )
+            }
             val pageSize = 25
             val titleType = container.settingsStore.current.titleType
             val trimmedQuery = query.trim()
@@ -723,7 +762,9 @@ class MainShellViewModel(
             }
 
             val enriched = enrichStatusColors(list).distinctBy { it.id }
-            container.feedThumbnailPrefetcher.prefetchCovers("favorite", enriched)
+            withContext(Dispatchers.IO) {
+                container.feedThumbnailPrefetcher.prefetchCovers("favorite", enriched, retainExisting = append)
+            }
             _favoriteState.update { prev ->
                 val merged = if (append && safePage > prev.page) {
                     (prev.galleries + enriched).distinctBy { it.id }
@@ -738,6 +779,8 @@ class MainShellViewModel(
                     totalCount = totalCount,
                     query = query,
                     loading = false,
+                    appendingNextPage = false,
+                    appendErrorMessage = null,
                     loadedOnce = true
                 )
             }

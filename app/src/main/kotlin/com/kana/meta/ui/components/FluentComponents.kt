@@ -1050,3 +1050,86 @@ fun FluentInlineNetworkBanner(
         }
     }
 }
+
+@Composable
+fun FluentInfiniteScrollFooter(
+    loading: Boolean,
+    nextPage: Int,
+    totalPages: Int = 0,
+    errorMessage: String? = null,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (!loading && errorMessage.isNullOrBlank()) return
+    val fluent = LocalFluentColors.current
+    if (loading) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            androidx.compose.material3.CircularProgressIndicator(
+                color = fluent.accent,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = if (totalPages > 1) {
+                    "Loading Page $nextPage of $totalPages..."
+                } else {
+                    "Loading Page $nextPage..."
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = fluent.textSecondary
+            )
+        }
+    } else if (!errorMessage.isNullOrBlank()) {
+        Surface(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onRetry),
+            shape = RoundedCornerShape(12.dp),
+            color = fluent.surfaceElevated,
+            border = BorderStroke(1.dp, fluent.warning)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Could not load Page $nextPage · Tap to Retry",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary
+                    )
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = fluent.textSecondary,
+                        maxLines = 2
+                    )
+                }
+                Icon(
+                    painter = painterResource(R.drawable.ic_refresh),
+                    contentDescription = "Retry Page $nextPage",
+                    tint = fluent.accent,
+                    modifier = Modifier
+                        .padding(start = 10.dp)
+                        .size(20.dp)
+                )
+            }
+        }
+    }
+}

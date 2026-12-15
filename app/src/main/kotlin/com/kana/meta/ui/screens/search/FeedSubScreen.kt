@@ -97,6 +97,7 @@ import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.FluentInfiniteScrollFooter
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.InlineThemeModeBadge
 import com.kana.meta.ui.components.SmoothOutEasing
@@ -142,6 +143,8 @@ data class FeedSubUiState(
     val loading: Boolean = true,
     val loadedOnce: Boolean = false,
     val refreshing: Boolean = false,
+    val appendingNextPage: Boolean = false,
+    val appendErrorMessage: String? = null,
     val errorMessage: String? = null,
     val failedPage: Int? = null,
     val failedSort: SortType? = null
@@ -257,11 +260,16 @@ class FeedSubViewModel(
         targetPage: Int,
         targetSort: SortType = _state.value.sort,
         forceNetwork: Boolean = false,
-        isPull: Boolean = false
+        isPull: Boolean = false,
+        append: Boolean = false
     ) {
+        val cur = _state.value
+        if (append && (cur.appendingNextPage || cur.loading || targetPage <= cur.page)) {
+            return
+        }
         fetchJob?.cancel()
-        val currentQuery = _state.value.activeQuery
-        val prevPage = _state.value.page
+        val currentQuery = cur.activeQuery
+        val prevPage = cur.page
         val dir = if (targetPage >= prevPage) 1 else -1
         fetchJob = viewModelScope.launch {
             val snap = container.settingsStore.current
@@ -292,21 +300,28 @@ class FeedSubViewModel(
                 container.apiCache.getFeed(cacheKey)
             }
             if (!forceNetwork && cached.freshness == CacheFreshness.FRESH && cached.value != null) {
-                val list = cached.value.galleries.distinctBy { it.id }.toImmutableList()
-                val (recovery, localHits) = if (list.isEmpty()) {
+                val incoming = cached.value.galleries.distinctBy { it.id }
+                val (recovery, localHits) = if (!append && incoming.isEmpty()) {
                     computeRecoverySuggestions(currentQuery)
                 } else {
                     OnlineRecoveryResult(null, emptyList()) to persistentListOf<GallerySummary>()
                 }
-                container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", list)
-                _state.update {
-                    it.copy(
+                withContext(Dispatchers.IO) {
+                    container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", incoming, retainExisting = append)
+                }
+                _state.update { prev ->
+                    val merged = if (append && cached.value.page > prev.page) {
+                        (prev.galleries + incoming).distinctBy { it.id }.toImmutableList()
+                    } else {
+                        incoming.toImmutableList()
+                    }
+                    prev.copy(
                         sort = targetSort,
                         loadedSort = targetSort,
-                        galleries = list,
-                        combinedRecoveryQuery = recovery.combinedQuery,
-                        didYouMeanTags = recovery.suggestedTags.toImmutableList(),
-                        localMatches = localHits,
+                        galleries = merged,
+                        combinedRecoveryQuery = if (append) prev.combinedRecoveryQuery else recovery.combinedQuery,
+                        didYouMeanTags = if (append) prev.didYouMeanTags else recovery.suggestedTags.toImmutableList(),
+                        localMatches = if (append) prev.localMatches else localHits,
                         page = cached.value.page,
                         loadedPage = cached.value.page,
                         requestedPage = cached.value.page,
@@ -318,13 +333,17 @@ class FeedSubViewModel(
                         loading = false,
                         loadedOnce = true,
                         turningPage = false,
-                        refreshing = false
+                        refreshing = false,
+                        appendingNextPage = false,
+                        appendErrorMessage = null
                     )
                 }
-                _scrollToTopNonce.value += 1L
+                if (!append) {
+                    _scrollToTopNonce.value += 1L
+                }
                 return@launch
             }
-            val isPageTurn = !isPull && _state.value.galleries.isNotEmpty()
+            val isPageTurn = !isPull && !append && _state.value.galleries.isNotEmpty()
             _state.update {
                 it.copy(
                     sort = targetSort,
@@ -332,11 +351,13 @@ class FeedSubViewModel(
                     requestedPage = targetPage,
                     pageDirection = dir,
                     turningPage = isPageTurn,
-                    loading = !isPull,
+                    loading = !isPull && !append,
                     refreshing = isPull,
-                    errorMessage = null,
-                    failedPage = null,
-                    failedSort = null
+                    appendingNextPage = append,
+                    appendErrorMessage = null,
+                    errorMessage = if (append) it.errorMessage else null,
+                    failedPage = if (append) it.failedPage else null,
+                    failedSort = if (append) it.failedSort else null
                 )
             }
             val res = try {
@@ -358,21 +379,28 @@ class FeedSubViewModel(
                 withContext(Dispatchers.IO) {
                     container.apiCache.putFeed(cacheKey, feed)
                 }
-                val list = feed.galleries.distinctBy { it.id }.toImmutableList()
-                val (recovery, localHits) = if (list.isEmpty()) {
+                val incoming = feed.galleries.distinctBy { it.id }
+                val (recovery, localHits) = if (!append && incoming.isEmpty()) {
                     computeRecoverySuggestions(currentQuery)
                 } else {
                     OnlineRecoveryResult(null, emptyList()) to persistentListOf<GallerySummary>()
                 }
-                container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", list)
-                _state.update {
-                    it.copy(
+                withContext(Dispatchers.IO) {
+                    container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", incoming, retainExisting = append)
+                }
+                _state.update { prev ->
+                    val merged = if (append && feed.page > prev.page) {
+                        (prev.galleries + incoming).distinctBy { it.id }.toImmutableList()
+                    } else {
+                        incoming.toImmutableList()
+                    }
+                    prev.copy(
                         sort = targetSort,
                         loadedSort = targetSort,
-                        galleries = list,
-                        combinedRecoveryQuery = recovery.combinedQuery,
-                        didYouMeanTags = recovery.suggestedTags.toImmutableList(),
-                        localMatches = localHits,
+                        galleries = merged,
+                        combinedRecoveryQuery = if (append) prev.combinedRecoveryQuery else recovery.combinedQuery,
+                        didYouMeanTags = if (append) prev.didYouMeanTags else recovery.suggestedTags.toImmutableList(),
+                        localMatches = if (append) prev.localMatches else localHits,
                         page = feed.page,
                         loadedPage = feed.page,
                         requestedPage = feed.page,
@@ -381,21 +409,30 @@ class FeedSubViewModel(
                         loadedOnce = true,
                         turningPage = false,
                         refreshing = false,
+                        appendingNextPage = false,
+                        appendErrorMessage = null,
                         errorMessage = null,
                         failedPage = null,
                         failedSort = null
                     )
                 }
-                _scrollToTopNonce.value += 1L
+                if (!append) {
+                    _scrollToTopNonce.value += 1L
+                }
             }.onFailure { err ->
                 val stale = cached.value
                 if (stale != null) {
-                    val list = stale.galleries.distinctBy { it.id }.toImmutableList()
-                    _state.update {
-                        it.copy(
+                    val incoming = stale.galleries.distinctBy { it.id }
+                    _state.update { prev ->
+                        val merged = if (append && stale.page > prev.page) {
+                            (prev.galleries + incoming).distinctBy { it.id }.toImmutableList()
+                        } else {
+                            incoming.toImmutableList()
+                        }
+                        prev.copy(
                             sort = targetSort,
                             loadedSort = targetSort,
-                            galleries = list,
+                            galleries = merged,
                             combinedRecoveryQuery = null,
                             didYouMeanTags = persistentListOf(),
                             localMatches = persistentListOf(),
@@ -407,12 +444,25 @@ class FeedSubViewModel(
                             loadedOnce = true,
                             turningPage = false,
                             refreshing = false,
+                            appendingNextPage = false,
+                            appendErrorMessage = null,
                             errorMessage = null,
                             failedPage = null,
                             failedSort = null
                         )
                     }
                     container.statusFeedback.show("Offline · showing cached results")
+                } else if (append) {
+                    val friendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network connection or VPN.")
+                    _state.update { prev ->
+                        prev.copy(
+                            loading = false,
+                            turningPage = false,
+                            refreshing = false,
+                            appendingNextPage = false,
+                            appendErrorMessage = friendly
+                        )
+                    }
                 } else {
                     val friendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network connection or VPN.")
                     val hadItems = _state.value.galleries.isNotEmpty()
@@ -435,6 +485,8 @@ class FeedSubViewModel(
                             loadedOnce = true,
                             turningPage = false,
                             refreshing = false,
+                            appendingNextPage = false,
+                            appendErrorMessage = null,
                             errorMessage = friendly,
                             failedPage = targetPage,
                             failedSort = targetSort
@@ -536,6 +588,42 @@ fun FeedSubScreen(
     LaunchedEffect(scrollToTopNonce) {
         if (viewModel.consumeScrollToTop(scrollToTopNonce)) {
             gridState.scrollToItem(0, 0)
+        }
+    }
+
+    val lookaheadCount = maxOf(8, columns * 3)
+    LaunchedEffect(
+        gridState,
+        settings.infiniteScrollHome,
+        lookaheadCount,
+        state.page,
+        state.totalPages,
+        state.loading,
+        state.appendingNextPage,
+        state.appendErrorMessage
+    ) {
+        if (!settings.infiniteScrollHome) return@LaunchedEffect
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            (lastVisible.toLong() shl 32) or (info.totalItemsCount.toLong() and 0xFFFF_FFFFL)
+        }.distinctUntilChanged().collect { packed ->
+            val last = (packed ushr 32).toInt()
+            val total = (packed and 0xFFFF_FFFFL).toInt()
+            if (total > 0 &&
+                last >= (total - lookaheadCount).coerceAtLeast(0) &&
+                !state.loading &&
+                !state.appendingNextPage &&
+                state.appendErrorMessage == null &&
+                state.page < state.totalPages
+            ) {
+                viewModel.fetchPage(
+                    targetPage = state.page + 1,
+                    targetSort = state.sort,
+                    forceNetwork = false,
+                    append = true
+                )
+            }
         }
     }
 
@@ -703,7 +791,11 @@ fun FeedSubScreen(
             }
 
             val isFetchingPage = (loading && galleries.isEmpty()) || turningPage
-            val settledKey = "${activeQuery}_${sort.prefValue}_${state.loadedPage}"
+            val settledKey = if (settings.infiniteScrollHome) {
+                "${activeQuery}_${sort.prefValue}_infinite"
+            } else {
+                "${activeQuery}_${sort.prefValue}_${state.loadedPage}"
+            }
 
             PullToRefreshBox(
                 isRefreshing = refreshing,
@@ -949,7 +1041,7 @@ fun FeedSubScreen(
                                     start = 12.dp,
                                     end = 12.dp,
                                     top = 4.dp,
-                                    bottom = if (totalPages > 1) 112.dp else 96.dp
+                                    bottom = if (!settings.infiniteScrollHome && totalPages > 1) 112.dp else 96.dp
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -963,6 +1055,28 @@ fun FeedSubScreen(
                                         localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                         onClick = { onOpenGallery(gallery) }
                                     )
+                                }
+                                if (settings.infiniteScrollHome && (state.appendingNextPage || state.appendErrorMessage != null)) {
+                                    item(
+                                        key = "feed_sub_infinite_footer",
+                                        span = { GridItemSpan(maxLineSpan) },
+                                        contentType = "infinite_footer"
+                                    ) {
+                                        FluentInfiniteScrollFooter(
+                                            loading = state.appendingNextPage,
+                                            nextPage = page + 1,
+                                            totalPages = totalPages,
+                                            errorMessage = state.appendErrorMessage,
+                                            onRetry = {
+                                                viewModel.fetchPage(
+                                                    targetPage = page + 1,
+                                                    targetSort = sort,
+                                                    forceNetwork = true,
+                                                    append = true
+                                                )
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -992,7 +1106,7 @@ fun FeedSubScreen(
                 contentAlignment = Alignment.CenterStart
             ) {
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = totalPages > 1 && (galleries.isNotEmpty() || turningPage),
+                    visible = !settings.infiniteScrollHome && totalPages > 1 && (galleries.isNotEmpty() || turningPage),
                     enter = fadeIn(tween(240, easing = SmoothOutEasing)) +
                         slideInVertically(tween(320, easing = SmoothOutEasing)) { it },
                     exit = fadeOut(tween(200, easing = SmoothOutEasing)) +

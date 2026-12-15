@@ -234,7 +234,8 @@ fun RelatedGalleriesScreen(
         loading = false
     }
 
-    LaunchedEffect(gridState, hasMore, loadingMore, showOfflineTab) {
+    val lookaheadCount = maxOf(8, columns * 3)
+    LaunchedEffect(gridState, lookaheadCount, hasMore, loadingMore, errorMessage, showOfflineTab) {
         if (showOfflineTab) return@LaunchedEffect
         snapshotFlow {
             val info = gridState.layoutInfo
@@ -243,7 +244,13 @@ fun RelatedGalleriesScreen(
         }.distinctUntilChanged().collect { packed ->
             val last = (packed ushr 32).toInt()
             val total = packed.toInt()
-            if (total > 0 && last >= total - 4 && hasMore && !loadingMore && !loading) {
+            if (total > 0 &&
+                last >= (total - lookaheadCount).coerceAtLeast(0) &&
+                hasMore &&
+                !loadingMore &&
+                !loading &&
+                errorMessage == null
+            ) {
                 loadMore(initial = false)
             }
         }

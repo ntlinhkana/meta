@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -58,6 +59,7 @@ import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.FluentInfiniteScrollFooter
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.InlineThemeModeBadge
 import com.kana.meta.ui.components.MainShellTab
@@ -160,7 +162,17 @@ fun HomeTab(
         }
     }
 
-    LaunchedEffect(gridState, settings.infiniteScrollHome, state.page, state.totalPages, state.loading) {
+    val lookaheadCount = maxOf(8, columns * 3)
+    LaunchedEffect(
+        gridState,
+        settings.infiniteScrollHome,
+        lookaheadCount,
+        state.page,
+        state.totalPages,
+        state.loading,
+        state.appendingNextPage,
+        state.appendErrorMessage
+    ) {
         if (!settings.infiniteScrollHome) return@LaunchedEffect
         snapshotFlow {
             val info = gridState.layoutInfo
@@ -169,7 +181,13 @@ fun HomeTab(
         }.distinctUntilChanged().collect { packed ->
             val last = (packed ushr 32).toInt()
             val total = (packed and 0xFFFF_FFFFL).toInt()
-            if (total > 0 && last >= total - 4 && !state.loading && state.page < state.totalPages) {
+            if (total > 0 &&
+                last >= (total - lookaheadCount).coerceAtLeast(0) &&
+                !state.loading &&
+                !state.appendingNextPage &&
+                state.appendErrorMessage == null &&
+                state.page < state.totalPages
+            ) {
                 viewModel.loadHome(page = state.page + 1, forceNetwork = false, append = true)
             }
         }
@@ -421,6 +439,27 @@ fun HomeTab(
                                         },
                                         onClick = { onOpenGallery(gallery) }
                                     )
+                                }
+                                if (settings.infiniteScrollHome && (state.appendingNextPage || state.appendErrorMessage != null)) {
+                                    item(
+                                        key = "home_infinite_footer",
+                                        span = { GridItemSpan(maxLineSpan) },
+                                        contentType = "infinite_footer"
+                                    ) {
+                                        FluentInfiniteScrollFooter(
+                                            loading = state.appendingNextPage,
+                                            nextPage = state.page + 1,
+                                            totalPages = state.totalPages,
+                                            errorMessage = state.appendErrorMessage,
+                                            onRetry = {
+                                                viewModel.loadHome(
+                                                    page = state.page + 1,
+                                                    forceNetwork = true,
+                                                    append = true
+                                                )
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
