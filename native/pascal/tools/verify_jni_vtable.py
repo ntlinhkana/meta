@@ -140,6 +140,7 @@ def verify_posix_abi_layouts(clang_path: str, scanner_pas_path: str):
 #include <dirent.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <errno.h>
 #include <stddef.h>
 _Static_assert(sizeof(struct dirent) == {tbl['META_ANDROID_DIRENT_SIZE']}, "dirent size");
 _Static_assert(offsetof(struct dirent, d_ino) == 0, "d_ino");
@@ -155,7 +156,9 @@ _Static_assert(offsetof(struct stat, st_mtim.tv_sec) == {tbl['META_ANDROID_STAT_
 _Static_assert(sizeof(((struct stat*)0)->st_mtim.tv_sec) == {tbl['META_ANDROID_STAT_MTIME_SEC_SIZE']}, "tv_sec width");
 _Static_assert(O_RDONLY == 0 && DT_UNKNOWN == 0 && DT_DIR == 4 && DT_REG == 8 && DT_LNK == 10, "constants");
 _Static_assert(S_IFMT == 0170000 && S_IFDIR == 0040000 && S_IFREG == 0100000, "S_IF*");
-int meta_posix_abi_ok(void) {{ return 0; }}
+_Static_assert(EPERM == 1 && ENOENT == 2 && EIO == 5 && EACCES == 13 && EBUSY == 16 && ENOTDIR == 20 && EROFS == 30 && ENOTCONN == 107, "errno constants");
+_Static_assert(sizeof(*__errno()) == 4, "__errno int32");
+int meta_posix_abi_ok(void) {{ int* p = __errno(); return p != 0 ? 0 : 1; }}
 """
         proc = subprocess.run(
             [clang_path, f"--target={target}", "-fsyntax-only", "-x", "c", "-"],

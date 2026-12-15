@@ -1,6 +1,10 @@
 package com.kana.meta.ui.screens.shell
 
+import android.content.Intent
 import android.content.res.Configuration
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -8,6 +12,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -91,12 +96,25 @@ fun DownloadedTab(
     searchFocusNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
+    val context = LocalContext.current
     val tabOverlayActive = LocalTabActive.current && isActiveTab
     val state by viewModel.downloadedState.collectAsState()
+    val diagnostics by viewModel.container.localLibraryIndex.diagnostics.collectAsState()
     val activeDownloadsMap = if (isActiveTab) {
         viewModel.container.downloadRepository.downloads.collectAsState().value
     } else {
         emptyMap()
+    }
+
+    fun launchAllFilesAccessSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val specific = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                data = Uri.parse("package:${context.packageName}")
+            }
+            runCatching { context.startActivity(specific) }.onFailure {
+                runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+            }
+        }
     }
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val configuration = LocalConfiguration.current
@@ -237,11 +255,16 @@ fun DownloadedTab(
                         }
                     )
                 } else {
-                    val subtitleText = if (!state.loadedOnce && state.items.isEmpty() && (state.loading || state.backgroundSyncing)) {
+                val subtitleText = when {
+                    !state.loadedOnce && state.items.isEmpty() && (state.loading || state.backgroundSyncing) ->
                         "Scanning library..."
-                    } else {
+                    state.selectedFolder != null ->
+                        "${state.items.size} in folder${if (activeDownloads.isNotEmpty()) " · ${activeDownloads.size} active" else ""}"
+                    state.query.isNotBlank() && state.totalUnfilteredCount > 0 ->
+                        "${state.items.size} of ${state.totalUnfilteredCount} offline"
+                    else ->
                         "${state.items.size} offline${if (activeDownloads.isNotEmpty()) " · ${activeDownloads.size} active" else ""}"
-                    }
+                }
                     FluentTopBar(
                         title = "Downloaded",
                         subtitle = subtitleText,
@@ -280,6 +303,53 @@ fun DownloadedTab(
                     galleryId = directCodeId,
                     onOpenGalleryById = onOpenOriginalGallery
                 )
+
+                val warningBanner = diagnostics.warningMessage
+                val needsAllFilesGrant = diagnostics.hasAccessDeniedRoot &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    !viewModel.container.storageTree.isExternalStorageManager()
+                if (!warningBanner.isNullOrBlank() && state.items.isNotEmpty()) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                if (needsAllFilesGrant) {
+                                    launchAllFilesAccessSettings()
+                                } else {
+                                    viewModel.loadDownloaded(forceRescan = true, userInitiated = true)
+                                }
+                            },
+                        shape = RoundedCornerShape(10.dp),
+                        color = fluent.surfaceElevated,
+                        border = BorderStroke(1.dp, fluent.warning)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = warningBanner,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = fluent.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(
+                                text = if (needsAllFilesGrant) "Grant" else "Retry",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.accent
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -309,13 +379,52 @@ fun DownloadedTab(
                 Box(modifier = Modifier.fillMaxSize())
             }
             state.items.isEmpty() && activeDownloads.isEmpty() -> {
-                FluentEmptyState(
-                    title = "No downloaded galleries",
-                    subtitle = "Downloaded galleries and copied legacy NClientV3/Download folders appear here automatically.",
-                    actionLabel = "Rescan Storage",
-                    emptyKind = FluentEmptyKind.DOWNLOADED,
-                    onAction = { viewModel.loadDownloaded(forceRescan = true, userInitiated = true) }
-                )
+                val hasActiveFilter = state.query.isNotBlank() || state.selectedFolder != null
+                val needsAllFilesGrant = diagnostics.hasAccessDeniedRoot &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    !viewModel.container.storageTree.isExternalStorageManager()
+                when {
+                    hasActiveFilter -> {
+                        val sub = if (state.totalUnfilteredCount > 0) {
+                            "0 of ${state.totalUnfilteredCount} offline galleries match the active search or folder filter."
+                        } else {
+                            "No offline galleries match the active search or folder filter."
+                        }
+                        FluentEmptyState(
+                            title = "No matching offline galleries",
+                            subtitle = sub,
+                            actionLabel = "Clear Filter",
+                            emptyKind = FluentEmptyKind.DOWNLOADED,
+                            onAction = {
+                                filterText = ""
+                                viewModel.updateDownloadedQuery("")
+                                if (state.selectedFolder != null) {
+                                    viewModel.updateDownloadedFolderFilter(null)
+                                }
+                            }
+                        )
+                    }
+                    needsAllFilesGrant -> {
+                        FluentEmptyState(
+                            title = "Storage permission required",
+                            subtitle = diagnostics.warningMessage
+                                ?: "Grant All Files Access so Meta can read your shared NClientV3/Download library.",
+                            actionLabel = "Grant All Files Access",
+                            emptyKind = FluentEmptyKind.DOWNLOADED,
+                            onAction = { launchAllFilesAccessSettings() }
+                        )
+                    }
+                    else -> {
+                        FluentEmptyState(
+                            title = "No downloaded galleries",
+                            subtitle = diagnostics.warningMessage
+                                ?: "Downloaded galleries and copied legacy NClientV3/Download folders appear here automatically.",
+                            actionLabel = "Rescan Storage",
+                            emptyKind = FluentEmptyKind.DOWNLOADED,
+                            onAction = { viewModel.loadDownloaded(forceRescan = true, userInitiated = true) }
+                        )
+                    }
+                }
             }
             else -> {
                 val bottomPadding = rememberMainShellBottomPadding(extra = 8.dp)

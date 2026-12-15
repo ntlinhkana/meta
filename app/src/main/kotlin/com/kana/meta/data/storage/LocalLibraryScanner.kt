@@ -20,13 +20,54 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.nio.file.AccessDeniedException
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.nio.file.NotDirectoryException
 import java.util.concurrent.atomic.AtomicInteger
+
+enum class DownloadRootStatus(val code: Int) {
+    OK_WITH_ENTRIES(1),
+    OK_EMPTY(2),
+    MISSING(3),
+    ACCESS_DENIED(4);
+
+    companion object {
+        fun fromNativeCode(code: Int): DownloadRootStatus = when (code) {
+            1 -> OK_WITH_ENTRIES
+            2 -> OK_EMPTY
+            3 -> MISSING
+            else -> ACCESS_DENIED
+        }
+
+        fun formatErrno(errno: Int): String = when (errno) {
+            0 -> "OK"
+            1 -> "EPERM (1)"
+            2 -> "ENOENT (2)"
+            5 -> "EIO (5)"
+            13 -> "EACCES (13)"
+            16 -> "EBUSY (16)"
+            20 -> "ENOTDIR (20)"
+            30 -> "EROFS (30)"
+            107 -> "ENOTCONN (107)"
+            else -> "ERRNO ($errno)"
+        }
+    }
+}
 
 data class RootSubdirFingerprint(
     val dirPath: String,
     val dirName: String,
     val mtimeSec: Long
+)
+
+data class RootDirProbeResult(
+    val rootPath: String,
+    val status: DownloadRootStatus,
+    val errno: Int,
+    val subdirs: List<RootSubdirFingerprint>
 )
 
 data class ScannedLocalFolder(
@@ -38,7 +79,10 @@ data class IncrementalScanResult(
     val entries: List<LocalLibrarySnapshotEntry>,
     val items: List<LocalGalleryItem>,
     val mutated: Boolean,
-    val scannedFolderCount: Int
+    val scannedFolderCount: Int,
+    val rootProbes: List<RootDirProbeResult> = emptyList(),
+    val preservedUnreadableCount: Int = 0,
+    val hadAccessDeniedError: Boolean = false
 )
 
 class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
@@ -78,33 +122,98 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
         }
     }
 
-    fun listRootSubdirsFast(rootDir: File): List<RootSubdirFingerprint> {
+    fun probeRootSubdirs(rootDir: File): RootDirProbeResult {
         val rootPath = rootDir.absolutePath
         val cleanRoot = rootPath.trimEnd('/', '\\')
         val sep = File.separatorChar
         if (PascalEngine.isAvailable) {
             val raw = PascalEngine.listDownloadRootDirs(cleanRoot.toByteArray(StandardCharsets.UTF_8))
-            if (raw != null && raw.size >= 4) {
-                val parsed = decodeRootSubdirBuffer(raw, cleanRoot, sep)
+            if (raw != null && raw.size >= 12) {
+                val parsed = decodeRootProbeBuffer(raw, cleanRoot, sep)
                 if (parsed != null) {
                     return parsed
                 }
             }
         }
-        val children = rootDir.listFiles { file -> file.isDirectory } ?: return emptyList()
-        val out = ArrayList<RootSubdirFingerprint>(children.size)
-        for (child in children) {
-            val mtimeMs = child.lastModified()
-            val mtimeSec = if (mtimeMs > 0L) mtimeMs / 1000L else 0L
-            out.add(
-                RootSubdirFingerprint(
-                    dirPath = child.absolutePath,
-                    dirName = child.name,
-                    mtimeSec = mtimeSec
+        return probeRootSubdirsJvm(rootDir, cleanRoot)
+    }
+
+    private fun probeRootSubdirsJvm(rootDir: File, cleanRoot: String): RootDirProbeResult {
+        return try {
+            Files.newDirectoryStream(rootDir.toPath()).use { stream ->
+                val out = ArrayList<RootSubdirFingerprint>()
+                for (entryPath in stream) {
+                    val child = entryPath.toFile()
+                    if (child.isDirectory) {
+                        val mtimeMs = child.lastModified()
+                        val mtimeSec = if (mtimeMs > 0L) mtimeMs / 1000L else 0L
+                        out.add(
+                            RootSubdirFingerprint(
+                                dirPath = child.absolutePath,
+                                dirName = child.name,
+                                mtimeSec = mtimeSec
+                            )
+                        )
+                    }
+                }
+                RootDirProbeResult(
+                    rootPath = cleanRoot,
+                    status = if (out.isNotEmpty()) DownloadRootStatus.OK_WITH_ENTRIES else DownloadRootStatus.OK_EMPTY,
+                    errno = 0,
+                    subdirs = out
                 )
-            )
+            }
+        } catch (_: NoSuchFileException) {
+            RootDirProbeResult(cleanRoot, DownloadRootStatus.MISSING, 2, emptyList())
+        } catch (_: NotDirectoryException) {
+            RootDirProbeResult(cleanRoot, DownloadRootStatus.MISSING, 20, emptyList())
+        } catch (_: AccessDeniedException) {
+            RootDirProbeResult(cleanRoot, DownloadRootStatus.ACCESS_DENIED, 13, emptyList())
+        } catch (_: SecurityException) {
+            RootDirProbeResult(cleanRoot, DownloadRootStatus.ACCESS_DENIED, 13, emptyList())
+        } catch (_: IOException) {
+            val exists = runCatching { rootDir.exists() }.getOrDefault(false)
+            if (!exists) {
+                RootDirProbeResult(cleanRoot, DownloadRootStatus.MISSING, 2, emptyList())
+            } else {
+                RootDirProbeResult(cleanRoot, DownloadRootStatus.ACCESS_DENIED, 5, emptyList())
+            }
+        } catch (_: Throwable) {
+            val children = runCatching { rootDir.listFiles() }.getOrNull()
+            if (children == null) {
+                val exists = runCatching { rootDir.exists() }.getOrDefault(false)
+                if (!exists) {
+                    RootDirProbeResult(cleanRoot, DownloadRootStatus.MISSING, 2, emptyList())
+                } else {
+                    RootDirProbeResult(cleanRoot, DownloadRootStatus.ACCESS_DENIED, 13, emptyList())
+                }
+            } else {
+                val out = ArrayList<RootSubdirFingerprint>(children.size)
+                for (child in children) {
+                    if (child.isDirectory) {
+                        val mtimeMs = child.lastModified()
+                        val mtimeSec = if (mtimeMs > 0L) mtimeMs / 1000L else 0L
+                        out.add(
+                            RootSubdirFingerprint(
+                                dirPath = child.absolutePath,
+                                dirName = child.name,
+                                mtimeSec = mtimeSec
+                            )
+                        )
+                    }
+                }
+                RootDirProbeResult(
+                    rootPath = cleanRoot,
+                    status = if (out.isNotEmpty()) DownloadRootStatus.OK_WITH_ENTRIES else DownloadRootStatus.OK_EMPTY,
+                    errno = 0,
+                    subdirs = out
+                )
+            }
         }
-        return out
+    }
+
+    fun listRootSubdirsFast(rootDir: File): List<RootSubdirFingerprint> {
+        return probeRootSubdirs(rootDir).subdirs
     }
 
     suspend fun scanIncremental(
@@ -118,12 +227,18 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
     ): IncrementalScanResult = withContext(Dispatchers.IO) {
         val liveFingerprints = ArrayList<RootSubdirFingerprint>(maxOf(existingByPath.size, 64))
         val seenDirPaths = LinkedHashSet<String>()
+        val rootProbes = ArrayList<RootDirProbeResult>(downloadDirs.size)
+        val deniedRootPrefixes = ArrayList<String>()
+        var hadAccessDenied = false
 
         for (rootDir in downloadDirs) {
-            val readable = runCatching { rootDir.isDirectory && rootDir.canRead() }.getOrDefault(false)
-            if (!readable) continue
-            val subdirs = listRootSubdirsFast(rootDir)
-            for (fp in subdirs) {
+            val probe = probeRootSubdirs(rootDir)
+            rootProbes.add(probe)
+            if (probe.status == DownloadRootStatus.ACCESS_DENIED) {
+                hadAccessDenied = true
+                deniedRootPrefixes.add(probe.rootPath.trimEnd('/', '\\'))
+            }
+            for (fp in probe.subdirs) {
                 if (seenDirPaths.add(fp.dirPath)) {
                     liveFingerprints.add(fp)
                 }
@@ -135,10 +250,25 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
             livePathSet.add(fp.dirPath)
         }
 
-        val unchangedEntries = ArrayList<LocalLibrarySnapshotEntry>(liveFingerprints.size)
+        val unchangedEntries = ArrayList<LocalLibrarySnapshotEntry>(maxOf(liveFingerprints.size, existingByPath.size))
         val toScanPaths = ArrayList<String>()
+        var preservedUnreadable = 0
 
-        var mutated = existingByPath.size != liveFingerprints.size
+        if (deniedRootPrefixes.isNotEmpty() && existingByPath.isNotEmpty()) {
+            for ((prevPath, prevEntry) in existingByPath) {
+                if (prevPath in livePathSet) continue
+                val underDeniedRoot = deniedRootPrefixes.any { prefix ->
+                    prevPath.startsWith("$prefix/") || prevPath.startsWith("$prefix\\")
+                }
+                if (underDeniedRoot) {
+                    unchangedEntries.add(prevEntry)
+                    livePathSet.add(prevPath)
+                    preservedUnreadable++
+                }
+            }
+        }
+
+        var mutated = existingByPath.size != (liveFingerprints.size + preservedUnreadable)
         if (!mutated) {
             for (prevPath in existingByPath.keys) {
                 if (prevPath !in livePathSet) {
@@ -170,7 +300,10 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
                     entries = unchangedEntries,
                     items = emptyList(),
                     mutated = false,
-                    scannedFolderCount = 0
+                    scannedFolderCount = 0,
+                    rootProbes = rootProbes,
+                    preservedUnreadableCount = preservedUnreadable,
+                    hadAccessDeniedError = hadAccessDenied
                 )
             }
             val retainedItems = ArrayList<LocalGalleryItem>(unchangedEntries.size)
@@ -182,7 +315,10 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
                 entries = dedup.first,
                 items = dedup.second,
                 mutated = mutated,
-                scannedFolderCount = 0
+                scannedFolderCount = 0,
+                rootProbes = rootProbes,
+                preservedUnreadableCount = preservedUnreadable,
+                hadAccessDeniedError = hadAccessDenied
             )
         }
 
@@ -198,10 +334,21 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
         while (offset < toScanPaths.size) {
             val end = minOf(offset + effectiveBatch, toScanPaths.size)
             val chunkPaths = toScanPaths.subList(offset, end)
-            val scannedBatch = scanGalleryDirsBatchFast(chunkPaths, preferredTitle)
-            for (rec in scannedBatch) {
+            val batchOutcome = scanGalleryDirsBatchOutcome(chunkPaths, preferredTitle)
+            for (rec in batchOutcome.scanned) {
                 allEntries.add(rec.snapshot)
                 allItems.add(rec.item)
+            }
+            if (batchOutcome.accessDeniedPaths.isNotEmpty()) {
+                hadAccessDenied = true
+                for (deniedPath in batchOutcome.accessDeniedPaths) {
+                    val prev = existingByPath[deniedPath]
+                    if (prev != null) {
+                        allEntries.add(prev)
+                        allItems.add(prev.toLocalGalleryItem(preferredTitle))
+                        preservedUnreadable++
+                    }
+                }
             }
             offset = end
             if (onBatchProgress != null && offset < toScanPaths.size) {
@@ -215,15 +362,28 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
             entries = finalDedup.first,
             items = finalDedup.second,
             mutated = true,
-            scannedFolderCount = toScanPaths.size
+            scannedFolderCount = toScanPaths.size,
+            rootProbes = rootProbes,
+            preservedUnreadableCount = preservedUnreadable,
+            hadAccessDeniedError = hadAccessDenied
         )
     }
+
+    private data class BatchScanOutcome(
+        val scanned: List<ScannedLocalFolder>,
+        val accessDeniedPaths: List<String>
+    )
 
     suspend fun scanGalleryDirsBatchFast(
         dirPaths: List<String>,
         preferredTitle: TitleType = TitleType.PRETTY
-    ): List<ScannedLocalFolder> = withContext(Dispatchers.IO) {
-        if (dirPaths.isEmpty()) return@withContext emptyList()
+    ): List<ScannedLocalFolder> = scanGalleryDirsBatchOutcome(dirPaths, preferredTitle).scanned
+
+    private suspend fun scanGalleryDirsBatchOutcome(
+        dirPaths: List<String>,
+        preferredTitle: TitleType = TitleType.PRETTY
+    ): BatchScanOutcome = withContext(Dispatchers.IO) {
+        if (dirPaths.isEmpty()) return@withContext BatchScanOutcome(emptyList(), emptyList())
         if (PascalEngine.isAvailable) {
             val nativeParsed = scanGalleryDirsBatchNative(dirPaths, preferredTitle)
             if (nativeParsed != null) {
@@ -231,14 +391,22 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
             }
         }
         val out = ArrayList<ScannedLocalFolder>(dirPaths.size)
+        val denied = ArrayList<String>()
         val workerCount = minOf(SCAN_WORKERS, dirPaths.size)
         if (workerCount <= 1) {
             for (path in dirPaths) {
-                parseLocalFolderDetailed(File(path), preferredTitle)?.let { out.add(it) }
+                val f = File(path)
+                val parsed = parseLocalFolderDetailed(f, preferredTitle)
+                if (parsed != null) {
+                    out.add(parsed)
+                } else if (isFolderUnreadableButPresent(f)) {
+                    denied.add(path)
+                }
             }
-            return@withContext out
+            return@withContext BatchScanOutcome(out, denied)
         }
         val results = arrayOfNulls<ScannedLocalFolder>(dirPaths.size)
+        val unreadableFlags = BooleanArray(dirPaths.size)
         val cursor = AtomicInteger(0)
         coroutineScope {
             val jobs = ArrayList<kotlinx.coroutines.Job>(workerCount)
@@ -248,23 +416,39 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
                         while (true) {
                             val idx = cursor.getAndIncrement()
                             if (idx >= dirPaths.size) break
-                            results[idx] = parseLocalFolderDetailed(File(dirPaths[idx]), preferredTitle)
+                            val f = File(dirPaths[idx])
+                            val parsed = parseLocalFolderDetailed(f, preferredTitle)
+                            results[idx] = parsed
+                            if (parsed == null && isFolderUnreadableButPresent(f)) {
+                                unreadableFlags[idx] = true
+                            }
                         }
                     }
                 )
             }
             jobs.joinAll()
         }
-        for (res in results) {
-            if (res != null) out.add(res)
+        for (i in results.indices) {
+            val res = results[i]
+            if (res != null) {
+                out.add(res)
+            } else if (unreadableFlags[i]) {
+                denied.add(dirPaths[i])
+            }
         }
-        out
+        BatchScanOutcome(out, denied)
+    }
+
+    private fun isFolderUnreadableButPresent(folder: File): Boolean {
+        return runCatching {
+            folder.exists() && (!folder.canRead() || (folder.isDirectory && folder.listFiles() == null))
+        }.getOrDefault(false)
     }
 
     private fun scanGalleryDirsBatchNative(
         dirPaths: List<String>,
         preferredTitle: TitleType
-    ): List<ScannedLocalFolder>? {
+    ): BatchScanOutcome? {
         val count = dirPaths.size
         val offsets = IntArray(count + 1)
         val bytesOut = ByteArrayOutputStream(count * 96)
@@ -282,6 +466,7 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
         if (batchCount != count) return null
 
         val out = ArrayList<ScannedLocalFolder>(count)
+        val denied = ArrayList<String>()
         for (i in 0 until batchCount) {
             val flags = cursor.readByte()
             val dirMtimeSec = cursor.readLongLe()
@@ -302,10 +487,14 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
                 pageNames.add(cursor.readUtf8(nameLen))
             }
 
+            val dirPath = dirPaths[i]
+            if ((flags and FLAG_ACCESS_ERROR) != 0 && pageNames.isEmpty()) {
+                denied.add(dirPath)
+                continue
+            }
             val validDir = (flags and FLAG_VALID_DIR) != 0
             if (!validDir || pageNames.isEmpty()) continue
 
-            val dirPath = dirPaths[i]
             val built = buildScannedFromRaw(
                 dirPath = dirPath,
                 dirMtimeSec = dirMtimeSec,
@@ -319,7 +508,7 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
             )
             out.add(built)
         }
-        return out
+        return BatchScanOutcome(out, denied)
     }
 
     private fun buildScannedFromRaw(
@@ -654,15 +843,17 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
         return outEntries to outItems
     }
 
-    private fun decodeRootSubdirBuffer(
+    private fun decodeRootProbeBuffer(
         raw: ByteArray,
         cleanRoot: String,
         sep: Char
-    ): List<RootSubdirFingerprint>? {
+    ): RootDirProbeResult? {
         return try {
             val reader = BinaryReader(raw)
+            val statusCode = reader.readIntLe()
+            val errno = reader.readIntLe()
             val count = reader.readIntLe()
-            if (count < 0 || count > 200_000) return null
+            if (statusCode !in 1..4 || count < 0 || count > 200_000) return null
             val out = ArrayList<RootSubdirFingerprint>(count)
             for (i in 0 until count) {
                 val nameLen = reader.readU16Le()
@@ -678,7 +869,12 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
                     )
                 }
             }
-            out
+            RootDirProbeResult(
+                rootPath = cleanRoot,
+                status = DownloadRootStatus.fromNativeCode(statusCode),
+                errno = errno,
+                subdirs = out
+            )
         } catch (_: Throwable) {
             null
         }
@@ -767,6 +963,7 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
         private const val MAX_CACHED_FOLDERS = 4096
         private const val PROGRESSIVE_BATCH_SIZE = 48
         private const val FLAG_VALID_DIR = 1
+        private const val FLAG_ACCESS_ERROR = 4
 
         private fun extractFileName(path: String): String {
             val clean = path.trimEnd('/', '\\')

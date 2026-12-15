@@ -228,13 +228,57 @@ class MetaContainer private constructor(val appContext: Context) {
         }
     }
 
+    @Volatile
+    private var lastKnownExternalStorageManager: Boolean = storageTree.isExternalStorageManager()
+
+    @Volatile
+    private var startupStorageReconciled: Boolean = false
+
     init {
         networkMonitor.start()
         runStartupChecks()
     }
 
+    fun onAppForegrounded() {
+        if (!startupStorageReconciled) return
+        appScope.launch {
+            val nowGranted = storageTree.isExternalStorageManager()
+            val permChanged = nowGranted != lastKnownExternalStorageManager
+            lastKnownExternalStorageManager = nowGranted
+            val pathUpgraded = runCatching {
+                settingsStore.reconcileStorageRootAsync(maxAttempts = 3)
+            }.getOrDefault(false)
+            val diag = localLibraryIndex.diagnostics.value
+            val shouldRetryScan = permChanged ||
+                pathUpgraded ||
+                diag.hasAccessDeniedRoot ||
+                diag.snapshotWipePrevented ||
+                (localLibraryIndex.hasHydratedOrScanned.value &&
+                    localLibraryIndex.items.value.isEmpty() &&
+                    nowGranted)
+            if (shouldRetryScan) {
+                storageTree.invalidateDirectoryCache()
+                localScanner.invalidateCache()
+                if (pathUpgraded || permChanged) {
+                    runCatching { storageTree.ensureDirectories() }
+                }
+                localLibraryIndex.rescanAsync(forceFullVerify = false, userInitiated = false)
+            }
+        }
+    }
+
     private fun runStartupChecks() {
         appScope.launch {
+            localLibraryIndex.hydrateSnapshotAsync()
+            val pathUpgraded = runCatching {
+                settingsStore.reconcileStorageRootAsync(maxAttempts = 8)
+            }.getOrDefault(false)
+            lastKnownExternalStorageManager = storageTree.isExternalStorageManager()
+            startupStorageReconciled = true
+            if (pathUpgraded) {
+                storageTree.invalidateDirectoryCache()
+                localScanner.invalidateCache()
+            }
             runCatching { storageTree.ensureDirectories() }
             runCatching { notifications.ensureChannels() }
             localLibraryIndex.warmUpAsync()

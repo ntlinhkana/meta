@@ -355,6 +355,12 @@ class LocalLibrarySnapshotStore(
         }
     }
 
+    fun snapshotFileSizeBytes(): Long {
+        return synchronized(ioLock) {
+            if (snapshotFile.isFile) snapshotFile.length() else 0L
+        }
+    }
+
     private fun discardCorruptLocked() {
         runCatching { snapshotFile.delete() }
     }

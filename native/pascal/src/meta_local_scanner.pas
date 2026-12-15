@@ -7,6 +7,21 @@ interface
 const
   META_SCANNER_FLAG_VALID_DIR = 1;
   META_SCANNER_FLAG_HAS_NOMEDIA = 2;
+  META_SCANNER_FLAG_ACCESS_ERROR = 4;
+
+  META_ROOT_OK_WITH_ENTRIES = 1;
+  META_ROOT_OK_EMPTY = 2;
+  META_ROOT_MISSING = 3;
+  META_ROOT_ACCESS_DENIED = 4;
+
+  META_ERRNO_EPERM = 1;
+  META_ERRNO_ENOENT = 2;
+  META_ERRNO_EIO = 5;
+  META_ERRNO_EACCES = 13;
+  META_ERRNO_EBUSY = 16;
+  META_ERRNO_ENOTDIR = 20;
+  META_ERRNO_EROFS = 30;
+  META_ERRNO_ENOTCONN = 107;
 
 {$ifdef CPUAARCH64}
   META_ANDROID_DIRENT_SIZE = 280;
@@ -146,6 +161,7 @@ function c_fstatat(DirFd: LongInt; Path: PAnsiChar; StatBuf: Pointer; Flags: Lon
 function c_openat(DirFd: LongInt; Path: PAnsiChar; Flags: LongInt; Mode: LongWord): LongInt; cdecl; external 'c' name 'openat';
 function c_read(Fd: LongInt; Buf: Pointer; Count: PtrUInt): PtrInt; cdecl; external 'c' name 'read';
 function c_close(Fd: LongInt): LongInt; cdecl; external 'c' name 'close';
+function c_errno_ptr: PLongInt; cdecl; external 'c' name '__errno';
 {$endif}
 
 type
@@ -474,6 +490,26 @@ begin
 end;
 
 {$ifdef ANDROID}
+function ReadBionicErrno: LongInt; inline;
+var
+  P: PLongInt;
+begin
+  P := c_errno_ptr;
+  if P <> nil then
+    Result := P^
+  else
+    Result := 0;
+end;
+
+procedure ClearBionicErrno; inline;
+var
+  P: PLongInt;
+begin
+  P := c_errno_ptr;
+  if P <> nil then
+    P^ := 0;
+end;
+
 function ExtractStatMtimeSec(const St: TAndroidStat): Int64; inline;
 begin
 {$ifdef CPUAARCH64}
@@ -496,7 +532,7 @@ var
   NamePtr: PAnsiChar;
   NameLen: LongInt;
   St: TAndroidStat;
-  EntryCount: LongInt;
+  EntryCount, OpenErr, ReadErr, RootStatus: LongInt;
   IsDir: Boolean;
   MtimeSec: Int64;
 begin
@@ -509,19 +545,34 @@ begin
   Move(RootPathUtf8^, PathBuf[0], RootPathLen);
   PathBuf[RootPathLen] := #0;
 
-  Dir := c_opendir(@PathBuf[0]);
-  if Dir = nil then
-    Exit(False);
-
-  if not BufWriteI32(OutBuf, 0) then
+  if (not BufWriteI32(OutBuf, 0)) or
+     (not BufWriteI32(OutBuf, 0)) or
+     (not BufWriteI32(OutBuf, 0)) then
   begin
-    c_closedir(Dir);
     MetaScanBufFree(OutBuf);
     Exit(False);
   end;
 
+  ClearBionicErrno;
+  Dir := c_opendir(@PathBuf[0]);
+  if Dir = nil then
+  begin
+    OpenErr := ReadBionicErrno;
+    if OpenErr <= 0 then
+      OpenErr := META_ERRNO_EIO;
+    if (OpenErr = META_ERRNO_ENOENT) or (OpenErr = META_ERRNO_ENOTDIR) then
+      RootStatus := META_ROOT_MISSING
+    else
+      RootStatus := META_ROOT_ACCESS_DENIED;
+    BufPatchI32(OutBuf, 0, RootStatus);
+    BufPatchI32(OutBuf, 4, OpenErr);
+    BufPatchI32(OutBuf, 8, 0);
+    Exit(True);
+  end;
+
   DirFd := c_dirfd(Dir);
   EntryCount := 0;
+  ClearBionicErrno;
   Entry := c_readdir(Dir);
   while Entry <> nil do
   begin
@@ -562,11 +613,27 @@ begin
         Inc(EntryCount);
       end;
     end;
+    ClearBionicErrno;
     Entry := c_readdir(Dir);
   end;
 
+  ReadErr := ReadBionicErrno;
   c_closedir(Dir);
-  BufPatchI32(OutBuf, 0, EntryCount);
+  if ReadErr <> 0 then
+  begin
+    RootStatus := META_ROOT_ACCESS_DENIED;
+  end
+  else if EntryCount > 0 then
+  begin
+    RootStatus := META_ROOT_OK_WITH_ENTRIES;
+  end
+  else
+  begin
+    RootStatus := META_ROOT_OK_EMPTY;
+  end;
+  BufPatchI32(OutBuf, 0, RootStatus);
+  BufPatchI32(OutBuf, 4, ReadErr);
+  BufPatchI32(OutBuf, 8, EntryCount);
   Result := True;
 end;
 
@@ -650,6 +717,7 @@ begin
     begin
       Move(PathsConcatUtf8[PathStart], PathBuf[0], PathLen);
       PathBuf[PathLen] := #0;
+      ClearBionicErrno;
       Dir := c_opendir(@PathBuf[0]);
       if Dir <> nil then
       begin
@@ -658,6 +726,7 @@ begin
         if (DirFd >= 0) and (c_fstat(DirFd, @DirSt) = 0) then
           DirMtimeSec := ExtractStatMtimeSec(DirSt);
 
+        ClearBionicErrno;
         Entry := c_readdir(Dir);
         while Entry <> nil do
         begin
@@ -741,9 +810,18 @@ begin
               end;
             end;
           end;
+          ClearBionicErrno;
           Entry := c_readdir(Dir);
         end;
+        if ReadBionicErrno <> 0 then
+          Flags := Flags or META_SCANNER_FLAG_ACCESS_ERROR;
         c_closedir(Dir);
+      end
+      else
+      begin
+        ParsedId := ReadBionicErrno;
+        if (ParsedId <> META_ERRNO_ENOENT) and (ParsedId <> META_ERRNO_ENOTDIR) then
+          Flags := META_SCANNER_FLAG_ACCESS_ERROR;
       end;
     end;
 

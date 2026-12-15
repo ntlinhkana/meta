@@ -14,10 +14,43 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicLong
+
+@Immutable
+data class RootDirDiagnostic(
+    val path: String,
+    val status: DownloadRootStatus,
+    val errno: Int,
+    val subdirCount: Int,
+    val indexedGalleryCount: Int = 0,
+    val isPrimaryWriteTarget: Boolean = false
+) {
+    fun statusSummary(): String = when (status) {
+        DownloadRootStatus.OK_WITH_ENTRIES -> "OK · $subdirCount dirs ($indexedGalleryCount indexed)"
+        DownloadRootStatus.OK_EMPTY -> "OK · empty (0 dirs)"
+        DownloadRootStatus.MISSING -> "MISSING · ${DownloadRootStatus.formatErrno(errno)}"
+        DownloadRootStatus.ACCESS_DENIED -> "ACCESS DENIED · ${DownloadRootStatus.formatErrno(errno)}"
+    }
+}
+
+@Immutable
+data class LocalLibraryDiagnostics(
+    val roots: List<RootDirDiagnostic> = emptyList(),
+    val primaryWriteDirPath: String = "",
+    val snapshotEntryCount: Int = 0,
+    val snapshotFileBytes: Long = 0L,
+    val indexedGalleryCount: Int = 0,
+    val snapshotWipePrevented: Boolean = false,
+    val hasAccessDeniedRoot: Boolean = false,
+    val warningMessage: String? = null,
+    val lastScanEpochMillis: Long = 0L
+)
 
 @Immutable
 data class LocalGalleryRecord(
@@ -41,6 +74,7 @@ data class LocalGalleryRecord(
 
 class LocalLibraryIndex(
     private val downloadDirsProvider: () -> List<File>,
+    private val primaryWriteDirProvider: () -> File = { downloadDirsProvider().firstOrNull() ?: File("") },
     private val findFolderById: (Int) -> File?,
     private val scanner: LocalLibraryScanner,
     private val titleTypeProvider: () -> TitleType,
@@ -57,6 +91,7 @@ class LocalLibraryIndex(
         onItemsChanged: (List<LocalGalleryItem>) -> Unit = {}
     ) : this(
         downloadDirsProvider = { storageTree.resolveDownloadDirs() },
+        primaryWriteDirProvider = { storageTree.downloadFolder },
         findFolderById = { id -> storageTree.findGalleryFolder(id) },
         scanner = scanner,
         titleTypeProvider = { settingsStore.current.titleType },
@@ -69,6 +104,9 @@ class LocalLibraryIndex(
     )
 
     private val stateLock = Any()
+    private val scanMutex = Mutex()
+    private val snapshotPersistMutex = Mutex()
+    private val persistGeneration = AtomicLong(0L)
 
     private val _records = MutableStateFlow<Map<Int, LocalGalleryRecord>>(emptyMap())
     val records: StateFlow<Map<Int, LocalGalleryRecord>> = _records.asStateFlow()
@@ -84,6 +122,9 @@ class LocalLibraryIndex(
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+
+    private val _diagnostics = MutableStateFlow(LocalLibraryDiagnostics())
+    val diagnostics: StateFlow<LocalLibraryDiagnostics> = _diagnostics.asStateFlow()
 
     private var snapshotByPath: LinkedHashMap<String, LocalLibrarySnapshotEntry> = LinkedHashMap()
 
@@ -102,12 +143,19 @@ class LocalLibraryIndex(
         }
     }
 
+    fun hydrateSnapshotAsync() {
+        if (hasHydratedFromSnapshot) return
+        scope.launch {
+            hydrateSnapshotIfNeeded()
+        }
+    }
+
     fun warmUpAsync() {
         synchronized(stateLock) {
             if (hasCompletedInitialScan || activeScanJob?.isActive == true) return
             activeScanJob = scope.launch {
                 hydrateSnapshotIfNeeded()
-                rescanInternal(forceFullVerify = false)
+                rescanInternal(forceFullVerify = false, userInitiated = false)
             }
         }
     }
@@ -117,24 +165,27 @@ class LocalLibraryIndex(
             if (activeScanJob?.isActive == true) return
             activeScanJob = scope.launch {
                 hydrateSnapshotIfNeeded()
-                rescanInternal(forceFullVerify = false)
+                rescanInternal(forceFullVerify = false, userInitiated = false)
             }
         }
     }
 
-    fun rescanAsync(forceFullVerify: Boolean = false) {
+    fun rescanAsync(forceFullVerify: Boolean = false, userInitiated: Boolean = false) {
         synchronized(stateLock) {
             activeScanJob?.cancel()
             activeScanJob = scope.launch {
                 hydrateSnapshotIfNeeded()
-                rescanInternal(forceFullVerify = forceFullVerify)
+                rescanInternal(forceFullVerify = forceFullVerify, userInitiated = userInitiated)
             }
         }
     }
 
-    suspend fun rescanNow(forceFullVerify: Boolean = true): Map<Int, LocalGalleryRecord> = withContext(Dispatchers.IO) {
+    suspend fun rescanNow(
+        forceFullVerify: Boolean = true,
+        userInitiated: Boolean = false
+    ): Map<Int, LocalGalleryRecord> = withContext(Dispatchers.IO) {
         hydrateSnapshotIfNeeded()
-        rescanInternal(forceFullVerify = forceFullVerify)
+        rescanInternal(forceFullVerify = forceFullVerify, userInitiated = userInitiated)
     }
 
     private fun hydrateSnapshotIfNeeded() {
@@ -144,8 +195,13 @@ class LocalLibraryIndex(
             return
         }
         val entries = runCatching { store.loadEntries() }.getOrDefault(emptyList())
+        val fileBytes = runCatching { store.snapshotFileSizeBytes() }.getOrDefault(0L)
         if (entries.isEmpty()) {
             hasHydratedFromSnapshot = true
+            _diagnostics.value = _diagnostics.value.copy(
+                snapshotEntryCount = 0,
+                snapshotFileBytes = fileBytes
+            )
             return
         }
         val titleType = titleTypeProvider()
@@ -165,13 +221,24 @@ class LocalLibraryIndex(
             _hasHydratedOrScanned.value = true
             hasHydratedFromSnapshot = true
         }
+        _diagnostics.value = _diagnostics.value.copy(
+            snapshotEntryCount = entries.size,
+            snapshotFileBytes = fileBytes,
+            indexedGalleryCount = hydratedItems.size
+        )
         runCatching { onItemsChanged(hydratedItems) }
     }
 
-    private suspend fun rescanInternal(forceFullVerify: Boolean): Map<Int, LocalGalleryRecord> {
+    private suspend fun rescanInternal(
+        forceFullVerify: Boolean,
+        userInitiated: Boolean = false
+    ): Map<Int, LocalGalleryRecord> = scanMutex.withLock {
         _isScanning.value = true
         try {
             val dirs = runCatching { downloadDirsProvider() }.getOrDefault(emptyList())
+            val primaryWritePath = runCatching {
+                primaryWriteDirProvider().absolutePath.trimEnd('/', '\\')
+            }.getOrDefault("")
             val titleType = titleTypeProvider()
             val baseSnapshot = currentSnapshotMap()
             val allowProgressiveEmit = baseSnapshot.isEmpty()
@@ -203,11 +270,53 @@ class LocalLibraryIndex(
                 scannedFolderCount = 0
             )
 
+            val readableVerifiedRoots = result.rootProbes
+                .filter { it.status == DownloadRootStatus.OK_EMPTY || it.status == DownloadRootStatus.OK_WITH_ENTRIES }
+                .map { it.rootPath.trimEnd('/', '\\') }
+                .toSet()
+
+            val anyPreviousRootUnverified = baseSnapshot.isNotEmpty() && baseSnapshot.keys.any { prevDirPath ->
+                val parentRoot = File(prevDirPath).parent?.trimEnd('/', '\\').orEmpty()
+                parentRoot !in readableVerifiedRoots
+            }
+
+            val preventCatastrophicWipe = baseSnapshot.isNotEmpty() &&
+                result.entries.isEmpty() &&
+                (result.hadAccessDeniedError ||
+                    anyPreviousRootUnverified ||
+                    (!userInitiated && baseSnapshot.size >= SNAPSHOT_DROP_GUARD_MIN_COUNT))
+
+            if (preventCatastrophicWipe) {
+                synchronized(stateLock) {
+                    hasCompletedInitialScan = true
+                    _hasHydratedOrScanned.value = true
+                }
+                updateDiagnosticsFromScan(
+                    rootProbes = result.rootProbes,
+                    primaryWritePath = primaryWritePath,
+                    activeEntries = baseSnapshot.values.toList(),
+                    indexedCount = _items.value.size,
+                    wipePrevented = true,
+                    preservedUnreadableCount = baseSnapshot.size,
+                    hadAccessDenied = result.hadAccessDeniedError
+                )
+                return _records.value
+            }
+
             if (!result.mutated && baseSnapshot.isNotEmpty() && !forceFullVerify) {
                 synchronized(stateLock) {
                     hasCompletedInitialScan = true
                     _hasHydratedOrScanned.value = true
                 }
+                updateDiagnosticsFromScan(
+                    rootProbes = result.rootProbes,
+                    primaryWritePath = primaryWritePath,
+                    activeEntries = baseSnapshot.values.toList(),
+                    indexedCount = _items.value.size,
+                    wipePrevented = false,
+                    preservedUnreadableCount = result.preservedUnreadableCount,
+                    hadAccessDenied = result.hadAccessDeniedError
+                )
                 return _records.value
             }
 
@@ -220,12 +329,75 @@ class LocalLibraryIndex(
 
             val store = snapshotStore
             if (store != null && (result.mutated || baseSnapshot.isEmpty() || forceFullVerify)) {
-                runCatching { store.saveEntries(result.entries) }
+                val gen = persistGeneration.incrementAndGet()
+                persistSnapshotSerialized(store, result.entries, gen)
             }
+
+            updateDiagnosticsFromScan(
+                rootProbes = result.rootProbes,
+                primaryWritePath = primaryWritePath,
+                activeEntries = result.entries,
+                indexedCount = result.items.size,
+                wipePrevented = false,
+                preservedUnreadableCount = result.preservedUnreadableCount,
+                hadAccessDenied = result.hadAccessDeniedError
+            )
             return rebuilt
         } finally {
             _isScanning.value = false
         }
+    }
+
+    private fun updateDiagnosticsFromScan(
+        rootProbes: List<RootDirProbeResult>,
+        primaryWritePath: String,
+        activeEntries: List<LocalLibrarySnapshotEntry>,
+        indexedCount: Int,
+        wipePrevented: Boolean,
+        preservedUnreadableCount: Int,
+        hadAccessDenied: Boolean
+    ) {
+        val countByRoot = HashMap<String, Int>()
+        for (entry in activeEntries) {
+            val parent = File(entry.dirPath).parent?.trimEnd('/', '\\') ?: continue
+            countByRoot[parent] = (countByRoot[parent] ?: 0) + 1
+        }
+        val rootDiagnostics = rootProbes.map { probe ->
+            val clean = probe.rootPath.trimEnd('/', '\\')
+            RootDirDiagnostic(
+                path = clean,
+                status = probe.status,
+                errno = probe.errno,
+                subdirCount = probe.subdirs.size,
+                indexedGalleryCount = countByRoot[clean] ?: 0,
+                isPrimaryWriteTarget = primaryWritePath.isNotEmpty() && clean == primaryWritePath
+            )
+        }
+        val firstDenied = rootProbes.firstOrNull { it.status == DownloadRootStatus.ACCESS_DENIED }
+        val deniedErrnoLabel = firstDenied?.let { DownloadRootStatus.formatErrno(it.errno) } ?: "EACCES"
+        val warning = when {
+            wipePrevented && hadAccessDenied ->
+                "Storage access denied ($deniedErrnoLabel) · Keeping $indexedCount cached offline galleries safe"
+            wipePrevented ->
+                "Storage folder unavailable · Keeping $indexedCount cached offline galleries safe"
+            preservedUnreadableCount > 0 ->
+                "Storage access denied ($deniedErrnoLabel) · Preserving $preservedUnreadableCount cached offline galleries"
+            indexedCount == 0 && firstDenied != null ->
+                "Storage permission needed for ${firstDenied.rootPath} ($deniedErrnoLabel)"
+            else -> null
+        }
+        val fileBytes = snapshotStore?.let { runCatching { it.snapshotFileSizeBytes() }.getOrDefault(0L) } ?: 0L
+        _diagnostics.value = LocalLibraryDiagnostics(
+            roots = rootDiagnostics,
+            primaryWriteDirPath = primaryWritePath,
+            snapshotEntryCount = activeEntries.size,
+            snapshotFileBytes = fileBytes,
+            indexedGalleryCount = indexedCount,
+            snapshotWipePrevented = wipePrevented,
+            hasAccessDeniedRoot = hadAccessDenied || firstDenied != null,
+            warningMessage = warning,
+            lastScanEpochMillis = System.currentTimeMillis()
+        )
     }
 
     private fun applyScannedState(
@@ -277,12 +449,7 @@ class LocalLibraryIndex(
 
     fun getRecord(galleryId: Int): LocalGalleryRecord? {
         if (galleryId <= 0) return null
-        val rec = _records.value[galleryId] ?: return null
-        if (!rec.directory.isDirectory) {
-            onGalleryDeleted(galleryId, rec.directory.absolutePath)
-            return null
-        }
-        return rec
+        return _records.value[galleryId]
     }
 
     fun getPageFile(galleryId: Int, pageNumberOneBased: Int): File? {
@@ -303,7 +470,7 @@ class LocalLibraryIndex(
         if (galleryId <= 0) return@withContext null
         hydrateSnapshotIfNeeded()
         val existing = getRecord(galleryId)
-        if (existing != null) {
+        if (existing != null && existing.directory.isDirectory) {
             return@withContext existing
         }
         val probedDir = runCatching { findFolderById(galleryId) }.getOrNull()
@@ -483,10 +650,27 @@ class LocalLibraryIndex(
         persistSnapshotAsync(nextEntries)
     }
 
+    private suspend fun persistSnapshotSerialized(
+        store: LocalLibrarySnapshotStore,
+        entries: List<LocalLibrarySnapshotEntry>,
+        generation: Long
+    ) {
+        snapshotPersistMutex.withLock {
+            if (generation < persistGeneration.get()) return
+            runCatching { store.saveEntries(entries) }
+            val bytes = runCatching { store.snapshotFileSizeBytes() }.getOrDefault(0L)
+            _diagnostics.value = _diagnostics.value.copy(
+                snapshotEntryCount = entries.size,
+                snapshotFileBytes = bytes
+            )
+        }
+    }
+
     private fun persistSnapshotAsync(entries: List<LocalLibrarySnapshotEntry>) {
         val store = snapshotStore ?: return
+        val gen = persistGeneration.incrementAndGet()
         scope.launch {
-            runCatching { store.saveEntries(entries) }
+            persistSnapshotSerialized(store, entries, gen)
         }
     }
 
@@ -516,6 +700,7 @@ class LocalLibraryIndex(
     }
 
     companion object {
+        private const val SNAPSHOT_DROP_GUARD_MIN_COUNT = 8
 
         fun buildRecordFromItem(
             item: LocalGalleryItem,
@@ -566,14 +751,20 @@ class LocalLibraryIndex(
 
         fun mergeLocalPagesIntoDetail(
             base: GalleryDetail,
-            record: LocalGalleryRecord
+            record: LocalGalleryRecord,
+            verifyFilesOnDisk: Boolean = false
         ): GalleryDetail {
             val localPages = record.pageFilesByNumber
             if (localPages.isEmpty()) return base
             val mergedPages: List<Page> = if (base.pages.isNotEmpty()) {
                 base.pages.map { page ->
                     val pageNum = page.index + 1
-                    val localFile = localPages[pageNum]?.takeIf { it.isFile && it.length() > 0L }
+                    val candidate = localPages[pageNum]
+                    val localFile = if (candidate != null && (!verifyFilesOnDisk || (candidate.isFile && candidate.length() > 0L))) {
+                        candidate
+                    } else {
+                        null
+                    }
                     if (localFile != null) {
                         page.copy(localPath = localFile.absolutePath)
                     } else {
@@ -584,7 +775,7 @@ class LocalLibraryIndex(
                 record.localGalleryItem?.detail?.pages.orEmpty()
             }
             val localCoverPath = record.coverFile
-                ?.takeIf { it.isFile && it.length() > 0L }
+                ?.takeIf { !verifyFilesOnDisk || (it.isFile && it.length() > 0L) }
                 ?.absolutePath
             val allPagesLocal = mergedPages.isNotEmpty() && mergedPages.all { !it.localPath.isNullOrBlank() }
             val resolvedTags = if (!base.tags.isEmpty()) {

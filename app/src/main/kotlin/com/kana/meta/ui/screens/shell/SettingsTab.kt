@@ -81,6 +81,7 @@ import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.policy.SettingsSearchIndex
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.prefs.SettingsStore
+import com.kana.meta.data.storage.DownloadRootStatus
 import com.kana.meta.data.sync.MetaScrapeTagsWorker
 import com.kana.meta.data.update.OtaPhase
 import com.kana.meta.ui.components.BackupMigrationSheet
@@ -144,6 +145,7 @@ fun SettingsTab(
     val settings by container.settingsStore.state.collectAsState()
     val account by container.loginManager.accountState.collectAsState()
     val offlineGalleryIds by container.localLibraryIndex.downloadedIds.collectAsState()
+    val libDiagnostics by container.localLibraryIndex.diagnostics.collectAsState()
     val currentDisplayVersion = remember {
         OtaUpdatePolicy.formatDisplayVersion(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
     }
@@ -166,8 +168,11 @@ fun SettingsTab(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         allFilesGranted = container.storageTree.isExternalStorageManager()
-        container.localLibraryIndex.onSavePathChanged()
-        viewModel.loadDownloaded(forceRescan = true)
+        scope.launch {
+            container.settingsStore.reconcileStorageRootAsync(maxAttempts = 3)
+            container.localLibraryIndex.onSavePathChanged()
+            viewModel.loadDownloaded(forceRescan = true)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -809,33 +814,112 @@ fun SettingsTab(
                         }
                         SettingsDivider()
                         SettingsSubheading("Offline Library Diagnostics")
-                        val scannedDownloadDirs = remember(settings.savePath, allFilesGranted) {
+                        var rootBytesByPath by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+                        LaunchedEffect(libDiagnostics.lastScanEpochMillis, libDiagnostics.roots) {
+                            val populatedPaths = libDiagnostics.roots
+                                .filter { it.status == DownloadRootStatus.OK_WITH_ENTRIES }
+                                .map { it.path }
+                            if (populatedPaths.isEmpty()) {
+                                rootBytesByPath = emptyMap()
+                            } else {
+                                rootBytesByPath = withContext(Dispatchers.IO) {
+                                    val computed = HashMap<String, Long>(populatedPaths.size * 2)
+                                    for (path in populatedPaths) {
+                                        computed[path] = container.storageTree.recursiveSize(File(path))
+                                    }
+                                    computed
+                                }
+                            }
+                        }
+                        val fallbackProbeDirs = remember(settings.savePath, allFilesGranted) {
                             container.storageTree.resolveDownloadDirs().map { it.absolutePath }
+                        }
+                        val rawConfiguredPath = remember(settings.savePath) {
+                            container.settingsStore.rawConfiguredSavePath()
                         }
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(10.dp),
                             color = fluent.sunken,
-                            border = BorderStroke(1.dp, fluent.border)
+                            border = BorderStroke(
+                                1.dp,
+                                if (libDiagnostics.warningMessage != null) fluent.warning else fluent.border
+                            )
                         ) {
                             Column(
                                 modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
+                                val accessLabel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    if (allFilesGranted) "Granted" else "Not granted"
+                                } else {
+                                    "Legacy SDK"
+                                }
                                 Text(
-                                    text = "Package: ${BuildConfig.APPLICATION_ID} · ${offlineGalleryIds.size} offline galleries indexed",
+                                    text = "App ID: ${BuildConfig.APPLICATION_ID} · SDK ${Build.VERSION.SDK_INT} · All Files Access: $accessLabel",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = fluent.textPrimary
                                 )
                                 Text(
-                                    text = "Write folder: ${container.storageTree.downloadFolder.absolutePath}",
+                                    text = "Indexed: ${offlineGalleryIds.size} offline galleries · Snapshot: ${libDiagnostics.snapshotEntryCount} records (${FormattingUtils.formatByteSize(libDiagnostics.snapshotFileBytes)})${if (libDiagnostics.snapshotWipePrevented) " · Wipe Guard Active" else ""}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = fluent.textPrimary
+                                )
+                                if (!libDiagnostics.warningMessage.isNullOrBlank()) {
+                                    Text(
+                                        text = libDiagnostics.warningMessage.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = fluent.warning
+                                    )
+                                }
+                                Text(
+                                    text = "Active write folder: ${container.storageTree.downloadFolder.absolutePath}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = fluent.textSecondary
                                 )
+                                if (!rawConfiguredPath.isNullOrBlank() && rawConfiguredPath != settings.savePath) {
+                                    Text(
+                                        text = "Configured save_path (fallback active): $rawConfiguredPath",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = fluent.warning
+                                    )
+                                }
+                                if (libDiagnostics.roots.isNotEmpty()) {
+                                    Text(
+                                        text = "Candidate download roots:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.textSecondary
+                                    )
+                                    libDiagnostics.roots.forEach { root ->
+                                        val sizeSuffix = rootBytesByPath[root.path]
+                                            ?.takeIf { it > 0L }
+                                            ?.let { " · ${FormattingUtils.formatByteSize(it)}" }
+                                            .orEmpty()
+                                        val primaryTag = if (root.isPrimaryWriteTarget) " [write]" else ""
+                                        val statusColor = when (root.status) {
+                                            DownloadRootStatus.ACCESS_DENIED -> fluent.danger
+                                            DownloadRootStatus.OK_WITH_ENTRIES -> fluent.accent
+                                            else -> fluent.textTertiary
+                                        }
+                                        Text(
+                                            text = "${root.path}$primaryTag\n  -> ${root.statusSummary()}$sizeSuffix",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = statusColor
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = "Candidate download roots:\n${fallbackProbeDirs.joinToString("\n")}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = fluent.textTertiary
+                                    )
+                                }
                                 Text(
-                                    text = "Scanned download folders:\n${scannedDownloadDirs.joinToString("\n")}",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    text = "Why Android App Info may show 30-35 MB: Android StorageStatsManager only bills /data/data/${BuildConfig.APPLICATION_ID} and app-UID files inside /Android/data/${BuildConfig.APPLICATION_ID}. Shared /storage/emulated/0/NClientV3/Download folders (and root-copied UID 0 files) are excluded from App Info totals by Android OS design.",
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = fluent.textTertiary
                                 )
                             }

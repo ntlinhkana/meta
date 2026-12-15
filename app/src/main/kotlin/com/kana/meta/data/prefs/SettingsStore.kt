@@ -15,10 +15,13 @@ import com.kana.meta.core.policy.OnboardingDefaults
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.policy.ThemePolicy
 import com.kana.meta.core.util.UrlUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @Immutable
@@ -88,12 +91,10 @@ data class MetaSettingsSnapshot(
 class SettingsStore(private val appContext: Context) {
     val prefs: SharedPreferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private val cachedDefaultStorageRoot: String by lazy {
-        appContext.getExternalFilesDir(null)?.absolutePath
-            ?: appContext.filesDir.absolutePath
-    }
+    @Volatile
+    private var cachedExternalFilesRoot: String? = null
 
-    private val _state = MutableStateFlow(readSnapshot())
+    private val _state = MutableStateFlow(readSnapshot(probeDisk = false))
     val state: StateFlow<MetaSettingsSnapshot> = _state.asStateFlow()
 
     val current: MetaSettingsSnapshot
@@ -104,9 +105,61 @@ class SettingsStore(private val appContext: Context) {
     }
 
     fun refresh() {
-        val snap = readSnapshot()
+        val snap = readSnapshot(probeDisk = true)
         UrlUtils.configuredMirror = snap.siteMirror
         _state.value = snap
+    }
+
+    fun rawConfiguredSavePath(): String? {
+        return getStringSafe(KEY_SAVE_PATH, null)?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    suspend fun reconcileStorageRootAsync(maxAttempts: Int = 8): Boolean = withContext(Dispatchers.IO) {
+        val attempts = maxAttempts.coerceIn(1, 12)
+        var resolvedExt = cachedExternalFilesRoot
+        if (resolvedExt.isNullOrBlank()) {
+            for (attempt in 0 until attempts) {
+                val probed = runCatching { appContext.getExternalFilesDir(null)?.absolutePath }.getOrNull()
+                if (!probed.isNullOrBlank()) {
+                    resolvedExt = probed
+                    cachedExternalFilesRoot = probed
+                    break
+                }
+                if (attempt < attempts - 1) {
+                    delay(100L)
+                }
+            }
+        }
+
+        val rawSavePath = rawConfiguredSavePath()
+        var rawReadable = false
+        if (rawSavePath != null) {
+            val checkAttempts = minOf(attempts, 5)
+            for (attempt in 0 until checkAttempts) {
+                rawReadable = runCatching {
+                    File(rawSavePath).let { it.exists() && it.canRead() }
+                }.getOrDefault(false)
+                if (rawReadable || attempt == checkAttempts - 1) {
+                    break
+                }
+                delay(100L)
+            }
+        }
+
+        val defaultRoot = resolvedExt ?: appContext.filesDir.absolutePath
+        val nextSavePath = OnboardingDefaults.resolveSafeSavePath(
+            savedPath = rawSavePath,
+            currentPackageName = appContext.packageName,
+            defaultPackageRoot = defaultRoot,
+            isSavedPathReadable = rawReadable
+        )
+        val previousSavePath = _state.value.savePath
+        if (nextSavePath != previousSavePath) {
+            _state.update { it.copy(savePath = nextSavePath) }
+            true
+        } else {
+            false
+        }
     }
 
     fun hasExplicitOnboardingKey(): Boolean = prefs.contains(KEY_ONBOARDING_COMPLETED)
@@ -473,13 +526,31 @@ class SettingsStore(private val appContext: Context) {
         _state.update { it.copy(receiveBetaUpdates = enabled) }
     }
 
-    fun defaultStorageRoot(): String = cachedDefaultStorageRoot
+    fun defaultStorageRoot(): String {
+        cachedExternalFilesRoot?.let { return it }
+        val probed = runCatching { appContext.getExternalFilesDir(null)?.absolutePath }.getOrNull()
+        if (!probed.isNullOrBlank()) {
+            cachedExternalFilesRoot = probed
+            return probed
+        }
+        return appContext.filesDir.absolutePath
+    }
 
-    private fun readSnapshot(): MetaSettingsSnapshot {
+    private fun defaultStorageRootWithoutDiskProbe(): String {
+        return cachedExternalFilesRoot ?: appContext.filesDir.absolutePath
+    }
+
+    private fun readSnapshot(probeDisk: Boolean = true): MetaSettingsSnapshot {
         val all: Map<String, *> = prefs.all
-        val defaultRoot = defaultStorageRoot()
+        val defaultRoot = if (probeDisk) defaultStorageRoot() else defaultStorageRootWithoutDiskProbe()
         val rawSavePath = readStringFrom(all, KEY_SAVE_PATH, null)
-        val readable = rawSavePath != null && File(rawSavePath).let { it.exists() && it.canRead() }
+        val readable = if (probeDisk) {
+            rawSavePath != null && runCatching {
+                File(rawSavePath).let { it.exists() && it.canRead() }
+            }.getOrDefault(false)
+        } else {
+            false
+        }
         val effectiveSavePath = OnboardingDefaults.resolveSafeSavePath(
             savedPath = rawSavePath,
             currentPackageName = appContext.packageName,

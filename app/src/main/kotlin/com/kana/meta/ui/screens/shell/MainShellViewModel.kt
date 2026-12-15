@@ -70,6 +70,7 @@ data class FavoriteTabUiState(
 @Immutable
 data class DownloadedTabUiState(
     val items: ImmutableList<LocalGalleryItem> = persistentListOf(),
+    val totalUnfilteredCount: Int = 0,
     val availableFolders: ImmutableList<String> = persistentListOf(),
     val selectedFolder: String? = null,
     val query: String = "",
@@ -176,6 +177,7 @@ class MainShellViewModel(
                 if (!itemsChanged) {
                     _downloadedState.update { prev ->
                         prev.copy(
+                            totalUnfilteredCount = items.size,
                             availableFolders = folders.toImmutableList(),
                             backgroundSyncing = isScanning,
                             loadedOnce = prev.loadedOnce || hasHydrated
@@ -203,6 +205,7 @@ class MainShellViewModel(
                     }
                     prev.copy(
                         items = resolved.toImmutableList(),
+                        totalUnfilteredCount = items.size,
                         availableFolders = folders.toImmutableList(),
                         backgroundSyncing = isScanning,
                         loadedOnce = prev.loadedOnce || hasHydrated || items.isNotEmpty(),
@@ -700,11 +703,15 @@ class MainShellViewModel(
             if (selectedFolder == null) {
                 if (userInitiated) {
                     withContext(Dispatchers.IO) {
+                        container.settingsStore.reconcileStorageRootAsync(maxAttempts = 2)
                         container.storageTree.invalidateDirectoryCache()
                         container.localScanner.invalidateCache()
                     }
                 }
-                container.localLibraryIndex.rescanNow(forceFullVerify = userInitiated)
+                container.localLibraryIndex.rescanNow(
+                    forceFullVerify = userInitiated,
+                    userInitiated = userInitiated
+                )
                 val latestItems = container.localLibraryIndex.items.value
                 lastAppliedIndexItems = latestItems
                 allScannedLocalItems = latestItems
@@ -719,6 +726,7 @@ class MainShellViewModel(
                     val validPaths = sorted.mapTo(HashSet(sorted.size * 2)) { it.folderPath }
                     prev.copy(
                         items = sorted.toImmutableList(),
+                        totalUnfilteredCount = latestItems.size,
                         availableFolders = folders.toImmutableList(),
                         loading = false,
                         loadedOnce = true,
@@ -726,10 +734,11 @@ class MainShellViewModel(
                     )
                 }
                 if (userInitiated) {
-                    val msg = if (latestItems.isEmpty()) {
-                        "0 offline galleries found"
-                    } else {
-                        "Scanned ${latestItems.size} offline galleries"
+                    val diag = container.localLibraryIndex.diagnostics.value
+                    val msg = when {
+                        diag.warningMessage != null -> diag.warningMessage
+                        latestItems.isEmpty() -> "0 offline galleries found"
+                        else -> "Scanned ${latestItems.size} offline galleries"
                     }
                     showToast(msg)
                 }
@@ -758,6 +767,7 @@ class MainShellViewModel(
                     val validPaths = sorted.mapTo(HashSet(sorted.size * 2)) { it.folderPath }
                     prev.copy(
                         items = sorted.toImmutableList(),
+                        totalUnfilteredCount = container.localLibraryIndex.items.value.size.coerceAtLeast(uniqueScanned.size),
                         availableFolders = folders.toImmutableList(),
                         loading = false,
                         loadedOnce = true,
@@ -766,7 +776,7 @@ class MainShellViewModel(
                 }
                 if (userInitiated) {
                     val msg = if (uniqueScanned.isEmpty()) {
-                        "0 offline galleries found"
+                        "0 offline galleries found in selected folder"
                     } else {
                         "Scanned ${uniqueScanned.size} offline galleries"
                     }
@@ -856,6 +866,7 @@ class MainShellViewModel(
                     if (prev.selectedFolder != null) return@update prev
                     prev.copy(
                         items = sorted.toImmutableList(),
+                        totalUnfilteredCount = cachedItems.size,
                         loading = false,
                         loadedOnce = prev.loadedOnce || container.localLibraryIndex.hasHydratedOrScanned.value
                     )
