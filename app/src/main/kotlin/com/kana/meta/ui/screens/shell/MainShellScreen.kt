@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -61,11 +62,16 @@ import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FloatingOverlayClusterGap
 import com.kana.meta.ui.components.FloatingOverlayHorizontalMargin
 import com.kana.meta.ui.components.FluentBottomNavBar
+import com.kana.meta.ui.components.JumpToGalleryCodeDialog
 import com.kana.meta.ui.components.MainShellTab
+import com.kana.meta.ui.components.QuickFabExtraAction
+import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.RandomWaveOverlay
 import com.kana.meta.ui.components.SmoothOutEasing
 import com.kana.meta.ui.components.animateBottomChromeSlide
 import com.kana.meta.ui.components.animateEndFabSlide
+import com.kana.meta.ui.components.contextualBlurIfActive
+import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -88,6 +94,8 @@ fun MainShellScreen(
     onOpenRandomGallery: () -> Unit,
     onOpenRandomFavorite: (Int) -> Unit,
     onOpenSearch: () -> Unit,
+    onOpenSearchOfflineScope: () -> Unit = onOpenSearch,
+    onOpenRelated: (Int, String) -> Unit = { _, _ -> },
     onOpenLogin: () -> Unit,
     onOpenApiKey: () -> Unit,
     onOpenUserProfile: (Int, String, String) -> Unit,
@@ -99,6 +107,7 @@ fun MainShellScreen(
     onOpenOnboarding: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val context = LocalContext.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -107,6 +116,11 @@ fun MainShellScreen(
         viewModel.downloadedState.map { it.selectionMode }.distinctUntilChanged()
     }
     val downloadedSelectionMode by selectionModeFlow.collectAsState(initial = false)
+    val favSelectionFlow = remember(viewModel) {
+        viewModel.favoriteState.map { it.selectionMode }.distinctUntilChanged()
+    }
+    val favoriteSelectionMode by favSelectionFlow.collectAsState(initial = false)
+    val offlineCount = viewModel.container.localLibraryIndex.items.collectAsState().value.size
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -116,6 +130,10 @@ fun MainShellScreen(
     var favSearchFocusNonce by remember { mutableIntStateOf(0) }
     var downSearchFocusNonce by remember { mutableIntStateOf(0) }
     var settingsSearchFocusNonce by remember { mutableIntStateOf(0) }
+    var downOpenStudioNonce by remember { mutableIntStateOf(0) }
+    var showQuickSearchMenu by remember { mutableStateOf(false) }
+    var quickMenuClipboardCode by remember { mutableStateOf<Int?>(null) }
+    var showJumpToCodeDialog by remember { mutableStateOf(false) }
     var previousTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
     var lastSelectedTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
     val randomButtonCenterRef = remember { OffsetRef() }
@@ -155,12 +173,13 @@ fun MainShellScreen(
         MainShellTab.SETTINGS -> settingsSearchOpen
     }
 
-    BackHandler(enabled = activeInlineSearchOpen || downloadedSelectionMode || activeTab != MainShellTab.HOME) {
+    BackHandler(enabled = activeInlineSearchOpen || downloadedSelectionMode || favoriteSelectionMode || activeTab != MainShellTab.HOME) {
         when {
             activeTab == MainShellTab.FAVORITE && favSearchOpen -> favSearchOpen = false
             activeTab == MainShellTab.DOWNLOADED && downSearchOpen -> downSearchOpen = false
             activeTab == MainShellTab.SETTINGS && settingsSearchOpen -> settingsSearchOpen = false
             downloadedSelectionMode -> viewModel.clearDownloadedSelection()
+            favoriteSelectionMode -> viewModel.clearFavoriteSelection()
             activeTab != MainShellTab.HOME -> viewModel.selectTab(MainShellTab.HOME)
         }
     }
@@ -169,6 +188,7 @@ fun MainShellScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
+            .contextualBlurIfActive(showQuickSearchMenu)
     ) {
         val slideDistancePx = with(density) { 28.dp.toPx() }
         val moveDirection = if (activeTab.ordinal >= previousTabIndex) 1f else -1f
@@ -219,7 +239,9 @@ fun MainShellScreen(
                             MainShellTab.HOME -> HomeTab(
                                 viewModel = viewModel,
                                 onOpenGallery = onOpenGallery,
-                                onOpenReaderDirect = onOpenReaderDirect
+                                onOpenReaderDirect = onOpenReaderDirect,
+                                onOpenRelated = onOpenRelated,
+                                onSearchOnlineQuery = onSearchOnlineQuery
                             )
                             MainShellTab.FAVORITE -> FavoriteTab(
                                 viewModel = viewModel,
@@ -230,18 +252,21 @@ fun MainShellScreen(
                                 onOpenGalleryById = onOpenGalleryById,
                                 onOpenRandomFavorite = onOpenRandomFavorite,
                                 onOpenReaderDirect = onOpenReaderDirect,
-                                onSearchOnlineQuery = onSearchOnlineQuery
+                                onSearchOnlineQuery = onSearchOnlineQuery,
+                                onOpenRelated = onOpenRelated
                             )
                             MainShellTab.DOWNLOADED -> DownloadedTab(
                                 viewModel = viewModel,
                                 isActiveTab = isSelected,
                                 searchOpen = downSearchOpen,
                                 searchFocusNonce = downSearchFocusNonce,
+                                externalOpenStudioNonce = downOpenStudioNonce,
                                 onCloseSearch = { downSearchOpen = false },
                                 onOpenLocalGallery = onOpenLocalGallery,
                                 onOpenOriginalGallery = onOpenGalleryById,
                                 onOpenReaderDirect = onOpenReaderDirect,
-                                onSearchOnlineQuery = onSearchOnlineQuery
+                                onSearchOnlineQuery = onSearchOnlineQuery,
+                                onOpenRelated = onOpenRelated
                             )
                             MainShellTab.SETTINGS -> SettingsTab(
                                 viewModel = viewModel,
@@ -268,7 +293,12 @@ fun MainShellScreen(
             viewModel = viewModel,
             activeTab = activeTab,
             activeInlineSearchOpen = activeInlineSearchOpen,
-            downloadedSelectionMode = downloadedSelectionMode,
+            anySelectionMode = downloadedSelectionMode || favoriteSelectionMode,
+            onSearchFabLongClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                quickMenuClipboardCode = readSafeClipboardGalleryCode(context)
+                showQuickSearchMenu = true
+            },
             onSearchFabClick = {
                 when (activeTab) {
                     MainShellTab.HOME -> onOpenSearch()
@@ -356,6 +386,53 @@ fun MainShellScreen(
                 .zIndex(10f)
         )
     }
+
+    QuickSearchFabMenuOverlay(
+        visible = showQuickSearchMenu,
+        clipboardCode = quickMenuClipboardCode,
+        offlineCount = offlineCount,
+        onDismiss = { showQuickSearchMenu = false },
+        onSearchOnline = { onOpenSearch() },
+        onSearchOffline = { onOpenSearchOfflineScope() },
+        onOpenCodeDialog = { showJumpToCodeDialog = true },
+        onOpenClipboardCode = { code -> onOpenGalleryById(code) },
+        extraAction = when (activeTab) {
+            MainShellTab.DOWNLOADED -> QuickFabExtraAction(
+                label = "Filter, Group & Sort",
+                iconRes = R.drawable.ic_sort,
+                onClick = { downOpenStudioNonce++ }
+            )
+            MainShellTab.FAVORITE -> QuickFabExtraAction(
+                label = "Random Favorite",
+                iconRes = R.drawable.ic_shuffle,
+                onClick = {
+                    scope.launch {
+                        val id = viewModel.pickRandomFavoriteId()
+                        if (id != null) {
+                            onOpenRandomFavorite(id)
+                        } else {
+                            viewModel.showToast("No favorites yet")
+                        }
+                    }
+                }
+            )
+            else -> QuickFabExtraAction(
+                label = "Random Gallery",
+                iconRes = R.drawable.ic_shuffle,
+                onClick = {
+                    viewModel.container.randomGalleryPool.warmUp()
+                    randomWaveNonce++
+                }
+            )
+        }
+    )
+
+    JumpToGalleryCodeDialog(
+        visible = showJumpToCodeDialog,
+        initialCode = quickMenuClipboardCode,
+        onDismiss = { showJumpToCodeDialog = false },
+        onOpenGalleryById = { code -> onOpenGalleryById(code) }
+    )
 }
 
 @Composable
@@ -363,7 +440,8 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
     viewModel: MainShellViewModel,
     activeTab: MainShellTab,
     activeInlineSearchOpen: Boolean,
-    downloadedSelectionMode: Boolean,
+    anySelectionMode: Boolean,
+    onSearchFabLongClick: () -> Unit,
     onSearchFabClick: () -> Unit
 ) {
     val homeState by viewModel.homeState.collectAsState()
@@ -384,7 +462,7 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
     val hostPagerPage = if (showFavPager) favoriteState.page else homeState.page
     val hostPagerTotal = if (showFavPager) favoriteState.totalPages else homeState.totalPages
     val showSearchFab = (activeTab == MainShellTab.HOME || searchFabVisible || activeInlineSearchOpen) &&
-        !downloadedSelectionMode
+        !anySelectionMode
 
     val stableNavBarInset = rememberMainShellNavBarInset()
 
@@ -437,7 +515,8 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
             iconRes = if (activeInlineSearchOpen) R.drawable.ic_close else R.drawable.ic_search,
             contentDescription = if (activeInlineSearchOpen) "Close search" else "Search",
             modifier = Modifier.animateEndFabSlide(),
-            onClick = onSearchFabClick
+            onClick = onSearchFabClick,
+            onLongClick = onSearchFabLongClick
         )
     }
 

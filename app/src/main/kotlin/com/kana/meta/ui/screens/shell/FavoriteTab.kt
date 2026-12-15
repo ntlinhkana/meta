@@ -6,7 +6,18 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import com.kana.meta.ui.components.ConfirmActionSheet
+import com.kana.meta.ui.components.GalleryContextMenuOverlay
+import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.contextualBlurIfActive
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +31,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -81,11 +91,15 @@ fun FavoriteTab(
     onOpenRandomFavorite: (Int) -> Unit,
     onOpenReaderDirect: (galleryId: Int, page: Int, localPath: String?) -> Unit,
     onSearchOnlineQuery: (String) -> Unit,
+    onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
     searchFocusNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
+    val haptic = LocalHapticFeedback.current
     val isTabActive = LocalTabActive.current
     val state by viewModel.favoriteState.collectAsState()
+    var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    var showRemoveSelectedConfirm by remember { mutableStateOf(false) }
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val localCovers = if (isTabActive) {
         viewModel.container.localLibraryIndex.coverPathsById.collectAsState().value
@@ -242,6 +256,7 @@ fun FavoriteTab(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
+            .contextualBlurIfActive(contextMenuTarget != null)
     ) {
         Column(
             modifier = Modifier
@@ -254,36 +269,88 @@ fun FavoriteTab(
                     .fillMaxWidth()
                     .animateTopChromeFade()
             ) {
-                FluentTopBar(
-                    title = "Favorites",
-                    subtitle = if (state.totalCount > 0) "${state.totalCount} saved" else null,
-                    actions = {
-                        FluentIconButton(
-                            iconRes = R.drawable.ic_shuffle,
-                            contentDescription = "Random favorite",
-                            onClick = {
-                                scope.launch {
-                                    val id = viewModel.pickRandomFavoriteId()
-                                    if (id != null) {
-                                        onOpenRandomFavorite(id)
-                                    } else {
-                                        viewModel.showToast("No favorites yet")
-                                    }
+                if (state.selectionMode) {
+                    FluentTopBar(
+                        title = "${state.selectedIds.size} selected",
+                        onBack = { viewModel.clearFavoriteSelection() },
+                        actions = {
+                            if (state.selectedIds.size >= 2) {
+                                androidx.compose.material3.Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { viewModel.extendFavoriteSelectionBetweenBounds() },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = fluent.accentContainer,
+                                    border = BorderStroke(1.dp, fluent.accent)
+                                ) {
+                                    Text(
+                                        text = "Range",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.accent,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                                    )
                                 }
                             }
-                        )
-                        FluentIconButton(
-                            iconRes = R.drawable.ic_meta_download,
-                            contentDescription = "Download all favorites",
-                            onClick = { viewModel.downloadAllFavorites() }
-                        )
-                        FluentIconButton(
-                            iconRes = R.drawable.ic_sync,
-                            contentDescription = "Sync favorites",
-                            onClick = { showSyncSheet = true }
-                        )
-                    }
-                )
+                            FluentIconButton(
+                                iconRes = R.drawable.ic_select_all,
+                                contentDescription = "Select all visible favorites",
+                                onClick = { viewModel.selectAllVisibleFavorites() }
+                            )
+                            FluentIconButton(
+                                iconRes = R.drawable.ic_meta_download,
+                                contentDescription = "Download selected favorites",
+                                onClick = { viewModel.downloadSelectedFavorites() }
+                            )
+                            FluentIconButton(
+                                iconRes = R.drawable.ic_delete,
+                                contentDescription = "Remove selected favorites",
+                                tint = fluent.danger,
+                                onClick = { showRemoveSelectedConfirm = true }
+                            )
+                        }
+                    )
+                } else {
+                    FluentTopBar(
+                        title = "Favorites",
+                        subtitle = if (state.totalCount > 0) "${state.totalCount} saved" else null,
+                        actions = {
+                            if (state.galleries.isNotEmpty()) {
+                                FluentIconButton(
+                                    iconRes = R.drawable.ic_select_all,
+                                    contentDescription = "Select favorites",
+                                    onClick = {
+                                        state.galleries.firstOrNull()?.let { viewModel.toggleFavoriteSelection(it.id) }
+                                    }
+                                )
+                            }
+                            FluentIconButton(
+                                iconRes = R.drawable.ic_shuffle,
+                                contentDescription = "Random favorite",
+                                onClick = {
+                                    scope.launch {
+                                        val id = viewModel.pickRandomFavoriteId()
+                                        if (id != null) {
+                                            onOpenRandomFavorite(id)
+                                        } else {
+                                            viewModel.showToast("No favorites yet")
+                                        }
+                                    }
+                                }
+                            )
+                            FluentIconButton(
+                                iconRes = R.drawable.ic_meta_download,
+                                contentDescription = "Download all favorites",
+                                onClick = { viewModel.downloadAllFavorites() }
+                            )
+                            FluentIconButton(
+                                iconRes = R.drawable.ic_sync,
+                                contentDescription = "Sync favorites",
+                                onClick = { showSyncSheet = true }
+                            )
+                        }
+                    )
+                }
 
                 FluentInlineSearchBar(
                     visible = searchOpen,
@@ -436,9 +503,14 @@ fun FavoriteTab(
                             items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                                 val localCover = localCovers[gallery.id]
                                 val savedResume = resumeById[gallery.id] ?: 0
+                                val isSelected = gallery.id in state.selectedIds
                                 FluentGalleryCard(
                                     gallery = gallery,
                                     showTitles = settings.showTitles,
+                                    enableSharedCover = !state.selectionMode,
+                                    enableSelection = true,
+                                    selectionMode = state.selectionMode,
+                                    selected = isSelected,
                                     isDownloaded = localCover != null,
                                     localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                     resumePage = savedResume,
@@ -447,7 +519,37 @@ fun FavoriteTab(
                                             ?: gallery.localFolderPath
                                         onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
                                     },
-                                    onClick = { onOpenGallery(gallery) }
+                                    onLongClickWithBounds = if (!state.selectionMode) {
+                                        { bounds ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                ?: gallery.localFolderPath
+                                            contextMenuTarget = GalleryContextMenuTarget(
+                                                gallery = gallery,
+                                                anchorBoundsInRoot = bounds,
+                                                localPath = lp,
+                                                isDownloaded = localCover != null,
+                                                localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                                isFavorite = true,
+                                                resumePage = savedResume,
+                                                canSelectMultiple = true,
+                                                onSelectMultiple = { viewModel.toggleFavoriteSelection(gallery.id) }
+                                            )
+                                        }
+                                    } else null,
+                                    onLongClick = if (state.selectionMode) {
+                                        {
+                                            viewModel.toggleFavoriteSelection(gallery.id)
+                                            viewModel.extendFavoriteSelectionBetweenBounds()
+                                        }
+                                    } else null,
+                                    onClick = {
+                                        if (state.selectionMode) {
+                                            viewModel.toggleFavoriteSelection(gallery.id)
+                                        } else {
+                                            onOpenGallery(gallery)
+                                        }
+                                    }
                                 )
                             }
                             if (settings.infiniteScrollFavorite && (state.appendingNextPage || state.appendErrorMessage != null)) {
@@ -498,4 +600,33 @@ fun FavoriteTab(
             onRunTwoWaySync = { viewModel.triggerFavoriteTwoWaySync() }
         )
     }
+
+    if (showRemoveSelectedConfirm && state.selectedIds.isNotEmpty()) {
+        val count = state.selectedIds.size
+        ConfirmActionSheet(
+            title = "Remove Selected Favorites",
+            message = "Remove $count selected ${if (count == 1) "gallery" else "galleries"} from Favorites? Downloaded offline files will not be deleted.",
+            confirmLabel = "Remove ($count)",
+            destructive = true,
+            onDismiss = { showRemoveSelectedConfirm = false },
+            onConfirm = {
+                showRemoveSelectedConfirm = false
+                viewModel.removeSelectedFavorites()
+            }
+        )
+    }
+
+    GalleryContextMenuOverlay(
+        target = contextMenuTarget,
+        container = viewModel.container,
+        onDismiss = { contextMenuTarget = null },
+        onReadNow = { gId, page, lp -> onOpenReaderDirect(gId, page, lp) },
+        onOpenDetail = { g -> onOpenGallery(g) },
+        onFindSimilar = onOpenRelated,
+        onSearchArtist = { q, _ -> onSearchOnlineQuery(q) },
+        onFavoriteChanged = { _, _ ->
+            viewModel.refreshFavoriteIdsSet()
+            viewModel.loadFavorites(page = state.page, query = state.query, scrollToTop = false)
+        }
+    )
 }

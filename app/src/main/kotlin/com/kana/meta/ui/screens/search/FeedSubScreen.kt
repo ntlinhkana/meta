@@ -99,13 +99,20 @@ import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInfiniteScrollFooter
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
+import com.kana.meta.ui.components.GalleryContextMenuOverlay
+import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.InlineThemeModeBadge
+import com.kana.meta.ui.components.JumpToGalleryCodeDialog
+import com.kana.meta.ui.components.QuickFabExtraAction
+import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.SmoothOutEasing
 import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateBottomChromeSlide
 import com.kana.meta.ui.components.animateEndFabSlide
 import com.kana.meta.ui.components.animateTopChromeFade
+import com.kana.meta.ui.components.contextualBlurIfActive
+import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -523,14 +530,29 @@ fun FeedSubScreen(
     onBack: () -> Unit,
     onRefineSearch: (String, SortType) -> Unit,
     onOpenGallery: (GallerySummary) -> Unit,
-    onOpenOfflineLibrary: (() -> Unit)? = null
+    onOpenOfflineLibrary: (() -> Unit)? = null,
+    onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null,
+    onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
+    onOpenGalleryById: ((Int) -> Unit)? = null,
+    onOpenSearchOfflineScope: (() -> Unit)? = null,
+    onOpenRandomGallery: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
+    val resumeById by container.resumePagesById.collectAsState()
     val offlineCount = container.localLibraryIndex.items.collectAsState().value.size
+    var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var showQuickSearchMenu by remember { mutableStateOf(false) }
+    var quickClipboardCode by remember { mutableStateOf<Int?>(null) }
+    var showJumpCodeDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        favIdsSnapshot = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+    }
     val viewModel: FeedSubViewModel = viewModel(
         factory = FeedSubViewModel.Factory(container, query, initialSort, displayTitle)
     )
@@ -671,6 +693,7 @@ fun FeedSubScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
+            .contextualBlurIfActive(contextMenuTarget != null || showQuickSearchMenu)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             Column(
@@ -1048,11 +1071,34 @@ fun FeedSubScreen(
                             ) {
                                 items(galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                                     val localCover = localCovers[gallery.id]
+                                    val savedResume = resumeById[gallery.id] ?: 0
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         showTitles = settings.showTitles,
                                         isDownloaded = localCover != null,
                                         localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                        resumePage = savedResume,
+                                        onResumeClick = if (onOpenReaderDirect != null) {
+                                            {
+                                                val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                    ?: gallery.localFolderPath
+                                                onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                            }
+                                        } else null,
+                                        onLongClickWithBounds = { bounds ->
+                                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                            val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                ?: gallery.localFolderPath
+                                            contextMenuTarget = GalleryContextMenuTarget(
+                                                gallery = gallery,
+                                                anchorBoundsInRoot = bounds,
+                                                localPath = lp,
+                                                isDownloaded = localCover != null,
+                                                localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                                isFavorite = gallery.id in favIdsSnapshot,
+                                                resumePage = savedResume
+                                            )
+                                        },
                                         onClick = { onOpenGallery(gallery) }
                                     )
                                 }
@@ -1128,7 +1174,12 @@ fun FeedSubScreen(
                 iconRes = R.drawable.ic_search,
                 contentDescription = "Refine search",
                 modifier = Modifier.animateEndFabSlide(),
-                onClick = { onRefineSearch(activeQuery, sort) }
+                onClick = { onRefineSearch(activeQuery, sort) },
+                onLongClick = {
+                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                    quickClipboardCode = readSafeClipboardGalleryCode(context)
+                    showQuickSearchMenu = true
+                }
             )
         }
     }
@@ -1139,6 +1190,58 @@ fun FeedSubScreen(
             totalPages = totalPages,
             onDismiss = { showJumpSheet = false },
             onJumpToPage = { p -> viewModel.fetchPage(p, sort) }
+        )
+    }
+
+    GalleryContextMenuOverlay(
+        target = contextMenuTarget,
+        container = container,
+        onDismiss = { contextMenuTarget = null },
+        onReadNow = { gId, p, lp ->
+            if (onOpenReaderDirect != null) {
+                onOpenReaderDirect(gId, p, lp)
+            }
+        },
+        onOpenDetail = { g -> onOpenGallery(g) },
+        onFindSimilar = onOpenRelated,
+        onSearchArtist = { artistQuery, artistName ->
+            viewModel.replaceQueryAndFetch(artistQuery, artistName)
+        },
+        onFavoriteChanged = { gId, nowFav ->
+            favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
+        }
+    )
+
+    QuickSearchFabMenuOverlay(
+        visible = showQuickSearchMenu,
+        clipboardCode = quickClipboardCode,
+        offlineCount = offlineCount,
+        onDismiss = { showQuickSearchMenu = false },
+        onSearchOnline = { onRefineSearch(activeQuery, sort) },
+        onSearchOffline = {
+            if (onOpenSearchOfflineScope != null) {
+                onOpenSearchOfflineScope()
+            } else if (onOpenOfflineLibrary != null) {
+                onOpenOfflineLibrary()
+            }
+        },
+        onOpenCodeDialog = { showJumpCodeDialog = true },
+        onOpenClipboardCode = { code -> onOpenGalleryById?.invoke(code) },
+        extraAction = if (onOpenRandomGallery != null) {
+            QuickFabExtraAction(
+                label = "Random Gallery",
+                iconRes = R.drawable.ic_shuffle,
+                onClick = onOpenRandomGallery
+            )
+        } else null
+    )
+
+    if (onOpenGalleryById != null) {
+        JumpToGalleryCodeDialog(
+            visible = showJumpCodeDialog,
+            initialCode = quickClipboardCode,
+            onDismiss = { showJumpCodeDialog = false },
+            onOpenGalleryById = { code -> onOpenGalleryById(code) }
         )
     }
 }

@@ -336,6 +336,7 @@ fun FloatingMonetActionButton(
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
     shape: Shape = RoundedCornerShape(16.dp)
 ) {
     val fluent = LocalFluentColors.current
@@ -354,6 +355,7 @@ fun FloatingMonetActionButton(
         EditorialScreentoneSurface(
             shape = shape,
             onClick = onClick,
+            onLongClick = onLongClick,
             elevation = 6.dp,
             pressedScale = 0.94f,
             modifier = Modifier.size(FloatingControlHeight)

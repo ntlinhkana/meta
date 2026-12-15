@@ -68,6 +68,9 @@ import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.GalleryContextMenuOverlay
+import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.contextualBlurIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
@@ -139,7 +142,9 @@ fun HistoryScreen(
     onOpenGallery: (GallerySummary) -> Unit,
     onOpenGalleryById: (Int) -> Unit = {},
     onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null,
-    onOpenReadingInsights: (() -> Unit)? = null
+    onOpenReadingInsights: (() -> Unit)? = null,
+    onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
+    onSearchOnlineQuery: ((String) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
@@ -176,6 +181,12 @@ fun HistoryScreen(
     var showClearConfirm by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
+
+    LaunchedEffect(Unit) {
+        favIdsSnapshot = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+    }
 
     val selectionMode = selectedIds.isNotEmpty()
 
@@ -304,6 +315,7 @@ fun HistoryScreen(
             .fillMaxSize()
             .background(fluent.canvas)
             .navigationBarsPadding()
+            .contextualBlurIfActive(contextMenuTarget != null)
     ) {
         if (selectionMode) {
             FluentTopBar(
@@ -354,6 +366,15 @@ fun HistoryScreen(
                 },
                 onBack = onBack,
                 actions = {
+                    if (activeDisplayedItems.isNotEmpty()) {
+                        FluentIconButton(
+                            iconRes = R.drawable.ic_select_all,
+                            contentDescription = "Select history entries",
+                            onClick = {
+                                activeDisplayedItems.firstOrNull()?.let { toggleSelection(it.id) }
+                            }
+                        )
+                    }
                     if (onOpenReadingInsights != null) {
                         IconButton(onClick = onOpenReadingInsights) {
                             Icon(
@@ -567,10 +588,31 @@ fun HistoryScreen(
                                                     onOpenGallery(gallery)
                                                 }
                                             },
-                                            onLongClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                toggleSelection(gallery.id)
-                                            }
+                                            onLongClickWithBounds = if (!selectionMode) {
+                                                { bounds ->
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                        ?: gallery.localFolderPath
+                                                    contextMenuTarget = GalleryContextMenuTarget(
+                                                        gallery = gallery,
+                                                        anchorBoundsInRoot = bounds,
+                                                        localPath = lp,
+                                                        isDownloaded = localCover != null,
+                                                        localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                                        isFavorite = gallery.id in favIdsSnapshot,
+                                                        resumePage = savedResume,
+                                                        canSelectMultiple = true,
+                                                        onSelectMultiple = { toggleSelection(gallery.id) }
+                                                    )
+                                                }
+                                            } else null,
+                                            onLongClick = if (selectionMode) {
+                                                {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    toggleSelection(gallery.id)
+                                                    fillSelectionRange()
+                                                }
+                                            } else null
                                         )
                                     }
                                 }
@@ -603,10 +645,31 @@ fun HistoryScreen(
                                                 onOpenGallery(gallery)
                                             }
                                         },
-                                        onLongClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            toggleSelection(gallery.id)
-                                        }
+                                        onLongClickWithBounds = if (!selectionMode) {
+                                            { bounds ->
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                    ?: gallery.localFolderPath
+                                                contextMenuTarget = GalleryContextMenuTarget(
+                                                    gallery = gallery,
+                                                    anchorBoundsInRoot = bounds,
+                                                    localPath = lp,
+                                                    isDownloaded = localCover != null,
+                                                    localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                                    isFavorite = gallery.id in favIdsSnapshot,
+                                                    resumePage = savedResume,
+                                                    canSelectMultiple = true,
+                                                    onSelectMultiple = { toggleSelection(gallery.id) }
+                                                )
+                                            }
+                                        } else null,
+                                        onLongClick = if (selectionMode) {
+                                            {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                toggleSelection(gallery.id)
+                                                fillSelectionRange()
+                                            }
+                                        } else null
                                     )
                                 }
                             }
@@ -675,4 +738,21 @@ fun HistoryScreen(
             }
         )
     }
+
+    GalleryContextMenuOverlay(
+        target = contextMenuTarget,
+        container = container,
+        onDismiss = { contextMenuTarget = null },
+        onReadNow = { gId, page, lp ->
+            onOpenReaderDirect?.invoke(gId, page, lp)
+        },
+        onOpenDetail = { g -> onOpenGallery(g) },
+        onFindSimilar = onOpenRelated,
+        onSearchArtist = if (onSearchOnlineQuery != null) {
+            { q, _ -> onSearchOnlineQuery(q) }
+        } else null,
+        onFavoriteChanged = { gId, nowFav ->
+            favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
+        }
+    )
 }

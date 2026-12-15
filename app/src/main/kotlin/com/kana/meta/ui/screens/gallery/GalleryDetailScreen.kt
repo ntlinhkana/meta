@@ -167,7 +167,8 @@ fun GalleryDetailScreen(
     onOpenTagSearch: (String, String) -> Unit,
     onHeroCoverVisibilityChanged: (Boolean) -> Unit = {},
     onSharedCoverInvalidated: () -> Unit = {},
-    onOpenOfflineLibrary: (() -> Unit)? = null
+    onOpenOfflineLibrary: (() -> Unit)? = null,
+    onSearchOfflineQuery: ((String) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -551,7 +552,18 @@ fun GalleryDetailScreen(
                                             val q = tag.toQueryTag()
                                             onOpenTagSearch(q, tag.name)
                                         },
-                                        onTagLongClick = { tag ->
+                                        onExcludeTag = { tag ->
+                                            val rawTag = tag.toQueryTag().removePrefix("-")
+                                            onOpenTagSearch("-$rawTag", "- ${tag.name}")
+                                        },
+                                        onSearchTagOffline = { tag ->
+                                            if (onSearchOfflineQuery != null) {
+                                                onSearchOfflineQuery(tag.name)
+                                            } else {
+                                                onOpenOfflineLibrary?.invoke()
+                                            }
+                                        },
+                                        onCopyTag = { tag ->
                                             ClipboardFeedbackHelper.copyWithFeedback(
                                                 context = context,
                                                 haptic = haptic,
@@ -1716,9 +1728,13 @@ private fun ActionTile(
 private fun GalleryTagsSection(
     detail: GalleryDetail,
     onTagClick: (Tag) -> Unit,
-    onTagLongClick: (Tag) -> Unit
+    onExcludeTag: (Tag) -> Unit,
+    onSearchTagOffline: (Tag) -> Unit,
+    onCopyTag: (Tag) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val haptic = LocalHapticFeedback.current
+    var activeMenuTagId by remember { mutableIntStateOf(-1) }
     FluentCard {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OrderedTagTypes.forEach { (type, heading) ->
@@ -1748,23 +1764,62 @@ private fun GalleryTagsSection(
                                     GalleryTagClassifier.TagVisualTone.AVOIDED -> fluent.danger.copy(alpha = 0.55f)
                                     GalleryTagClassifier.TagVisualTone.NEUTRAL -> fluent.border
                                 }
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(TagChipShape)
-                                        .combinedClickable(
-                                            onClick = { onTagClick(tag) },
-                                            onLongClick = { onTagLongClick(tag) }
-                                        ),
-                                    shape = TagChipShape,
-                                    color = bg,
-                                    border = BorderStroke(1.dp, border)
-                                ) {
-                                    Text(
-                                        text = if (tag.count > 0) "${tag.name} (${tag.count})" else tag.name,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = fluent.textPrimary,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                                    )
+                                val menuKey = if (tag.id != 0) tag.id else tag.name.hashCode()
+                                Box {
+                                    Surface(
+                                        modifier = Modifier
+                                            .clip(TagChipShape)
+                                            .combinedClickable(
+                                                onClick = { onTagClick(tag) },
+                                                onLongClick = {
+                                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                                    activeMenuTagId = menuKey
+                                                }
+                                            ),
+                                        shape = TagChipShape,
+                                        color = bg,
+                                        border = BorderStroke(1.dp, border)
+                                    ) {
+                                        Text(
+                                            text = if (tag.count > 0) "${tag.name} (${tag.count})" else tag.name,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = fluent.textPrimary,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                    androidx.compose.material3.DropdownMenu(
+                                        expanded = activeMenuTagId == menuKey,
+                                        onDismissRequest = { activeMenuTagId = -1 }
+                                    ) {
+                                        androidx.compose.material3.DropdownMenuItem(
+                                            text = { Text("Search \"${tag.name}\"") },
+                                            onClick = {
+                                                activeMenuTagId = -1
+                                                onTagClick(tag)
+                                            }
+                                        )
+                                        androidx.compose.material3.DropdownMenuItem(
+                                            text = { Text("Exclude (- ${tag.name})", color = fluent.danger) },
+                                            onClick = {
+                                                activeMenuTagId = -1
+                                                onExcludeTag(tag)
+                                            }
+                                        )
+                                        androidx.compose.material3.DropdownMenuItem(
+                                            text = { Text("Search in Offline Library") },
+                                            onClick = {
+                                                activeMenuTagId = -1
+                                                onSearchTagOffline(tag)
+                                            }
+                                        )
+                                        androidx.compose.material3.DropdownMenuItem(
+                                            text = { Text("Copy \"${tag.name}\"") },
+                                            onClick = {
+                                                activeMenuTagId = -1
+                                                onCopyTag(tag)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }

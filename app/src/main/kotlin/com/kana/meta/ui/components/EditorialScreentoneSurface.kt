@@ -3,9 +3,10 @@ package com.kana.meta.ui.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -31,11 +32,13 @@ import kotlin.math.hypot
 
 private val InkSettleEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun EditorialScreentoneSurface(
     shape: Shape,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
     elevation: Dp = 8.dp,
     pressedScale: Float = 0.94f,
     containerColor: Color = LocalFluentColors.current.accent,
@@ -140,12 +143,18 @@ fun EditorialScreentoneSurface(
                 }
             }
             .border(width = 1.dp, color = rimColor, shape = shape)
-            .clickable(
+            .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = {
                     tapNonce += 1
                     onClick()
+                },
+                onLongClick = onLongClick?.let { cb ->
+                    {
+                        tapNonce += 1
+                        cb()
+                    }
                 }
             ),
         contentAlignment = contentAlignment,

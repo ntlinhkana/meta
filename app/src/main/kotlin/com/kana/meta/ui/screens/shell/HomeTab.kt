@@ -43,8 +43,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -61,11 +63,14 @@ import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInfiniteScrollFooter
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
+import com.kana.meta.ui.components.GalleryContextMenuOverlay
+import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.InlineThemeModeBadge
 import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
+import com.kana.meta.ui.components.contextualBlurIfActive
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -78,12 +83,21 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 fun HomeTab(
     viewModel: MainShellViewModel,
     onOpenGallery: (GallerySummary) -> Unit,
-    onOpenReaderDirect: (galleryId: Int, page: Int, localPath: String?) -> Unit
+    onOpenReaderDirect: (galleryId: Int, page: Int, localPath: String?) -> Unit,
+    onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
+    onSearchOnlineQuery: ((String) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val haptic = LocalHapticFeedback.current
     val state by viewModel.homeState.collectAsState()
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val isTabActive = LocalTabActive.current
+    val favIdsSet = if (isTabActive) {
+        viewModel.favoriteIdsSet.collectAsState().value
+    } else {
+        viewModel.favoriteIdsSet.value
+    }
+    var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     val localCovers = if (isTabActive) {
         viewModel.container.localLibraryIndex.coverPathsById.collectAsState().value
     } else {
@@ -197,6 +211,7 @@ fun HomeTab(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
+            .contextualBlurIfActive(contextMenuTarget != null)
     ) {
         Column(
             modifier = Modifier
@@ -437,6 +452,20 @@ fun HomeTab(
                                                 ?: gallery.localFolderPath
                                             onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
                                         },
+                                        onLongClickWithBounds = { bounds ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                ?: gallery.localFolderPath
+                                            contextMenuTarget = GalleryContextMenuTarget(
+                                                gallery = gallery,
+                                                anchorBoundsInRoot = bounds,
+                                                localPath = lp,
+                                                isDownloaded = localCover != null,
+                                                localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                                isFavorite = gallery.id in favIdsSet,
+                                                resumePage = savedResume
+                                            )
+                                        },
                                         onClick = { onOpenGallery(gallery) }
                                     )
                                 }
@@ -468,4 +497,17 @@ fun HomeTab(
             }
         }
     }
+
+    GalleryContextMenuOverlay(
+        target = contextMenuTarget,
+        container = viewModel.container,
+        onDismiss = { contextMenuTarget = null },
+        onReadNow = { gId, page, lp -> onOpenReaderDirect(gId, page, lp) },
+        onOpenDetail = { g -> onOpenGallery(g) },
+        onFindSimilar = onOpenRelated,
+        onSearchArtist = if (onSearchOnlineQuery != null) {
+            { q, _ -> onSearchOnlineQuery(q) }
+        } else null,
+        onFavoriteChanged = { _, _ -> viewModel.refreshFavoriteIdsSet() }
+    )
 }

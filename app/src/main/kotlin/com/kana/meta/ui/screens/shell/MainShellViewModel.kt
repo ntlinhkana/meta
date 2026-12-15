@@ -76,8 +76,13 @@ data class FavoriteTabUiState(
     val loading: Boolean = false,
     val appendingNextPage: Boolean = false,
     val appendErrorMessage: String? = null,
-    val loadedOnce: Boolean = false
-)
+    val loadedOnce: Boolean = false,
+    val selectedIds: ImmutableSet<Int> = persistentSetOf(),
+    val lastSelectedId: Int? = null
+) {
+    val selectionMode: Boolean
+        get() = selectedIds.isNotEmpty()
+}
 
 @Immutable
 data class DownloadedTabUiState(
@@ -807,6 +812,89 @@ class MainShellViewModel(
     suspend fun pickRandomFavoriteId(): Int? {
         val ids = runCatching { container.database.getAllFavoriteIds() }.getOrDefault(emptyList())
         return ids.randomOrNull()
+    }
+
+    fun toggleFavoriteSelection(galleryId: Int) {
+        if (galleryId <= 0) return
+        _favoriteState.update { prev ->
+            val adding = galleryId !in prev.selectedIds
+            val next = if (adding) prev.selectedIds + galleryId else prev.selectedIds - galleryId
+            prev.copy(
+                selectedIds = next.toImmutableSet(),
+                lastSelectedId = if (adding) galleryId else prev.lastSelectedId
+            )
+        }
+    }
+
+    fun extendFavoriteSelectionBetweenBounds() {
+        _favoriteState.update { prev ->
+            if (prev.selectedIds.size < 2 || prev.galleries.isEmpty()) return@update prev
+            var minIdx = Int.MAX_VALUE
+            var maxIdx = -1
+            for (i in prev.galleries.indices) {
+                if (prev.galleries[i].id in prev.selectedIds) {
+                    if (i < minIdx) minIdx = i
+                    if (i > maxIdx) maxIdx = i
+                }
+            }
+            if (minIdx >= maxIdx || maxIdx < 0) return@update prev
+            val filled = LinkedHashSet<Int>(prev.selectedIds)
+            for (i in minIdx..maxIdx) {
+                filled.add(prev.galleries[i].id)
+            }
+            prev.copy(selectedIds = filled.toImmutableSet())
+        }
+    }
+
+    fun selectAllVisibleFavorites() {
+        _favoriteState.update { prev ->
+            val all = prev.galleries.map { it.id }.toSet()
+            prev.copy(
+                selectedIds = if (prev.selectedIds.size == all.size) persistentSetOf() else all.toImmutableSet(),
+                lastSelectedId = null
+            )
+        }
+    }
+
+    fun clearFavoriteSelection() {
+        _favoriteState.update { it.copy(selectedIds = persistentSetOf(), lastSelectedId = null) }
+    }
+
+    fun downloadSelectedFavorites() {
+        val ids = _favoriteState.value.selectedIds
+        if (ids.isEmpty()) return
+        clearFavoriteSelection()
+        viewModelScope.launch {
+            var queued = 0
+            for (id in ids) {
+                if (container.storageTree.findGalleryContainer(id) == null) {
+                    container.downloadRepository.enqueueById(id)
+                    queued++
+                }
+            }
+            showToast(
+                if (queued > 0) {
+                    "Queued $queued selected ${if (queued == 1) "favorite" else "favorites"} for download"
+                } else {
+                    "Selected favorites are already downloaded"
+                }
+            )
+        }
+    }
+
+    fun removeSelectedFavorites() {
+        val ids = _favoriteState.value.selectedIds.toList()
+        if (ids.isEmpty()) return
+        clearFavoriteSelection()
+        viewModelScope.launch {
+            container.database.removeFavorites(ids)
+            cachedAllFavorites = emptyList()
+            cachedFavCount = -1
+            cachedFavHeadId = -1
+            refreshFavoriteIdsSet()
+            loadFavorites(page = _favoriteState.value.page, query = _favoriteState.value.query, scrollToTop = false)
+            showToast("Removed ${ids.size} ${if (ids.size == 1) "favorite" else "favorites"}")
+        }
     }
 
     fun downloadAllFavorites() {

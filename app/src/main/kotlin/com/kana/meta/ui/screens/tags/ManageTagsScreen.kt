@@ -87,7 +87,12 @@ import com.kana.meta.ui.components.FluentListRowShimmer
 import com.kana.meta.ui.components.FluentSheetDragHandle
 import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.JumpToGalleryCodeDialog
+import com.kana.meta.ui.components.QuickFabExtraAction
+import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
+import com.kana.meta.ui.components.contextualBlurIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -360,7 +365,10 @@ class ManageTagsViewModel(
 fun ManageTagsScreen(
     container: MetaContainer,
     onBack: () -> Unit,
-    onGoHome: () -> Unit
+    onGoHome: () -> Unit,
+    onOpenSearch: (() -> Unit)? = null,
+    onOpenSearchOfflineScope: (() -> Unit)? = null,
+    onOpenGalleryById: ((Int) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -401,6 +409,10 @@ fun ManageTagsScreen(
     var showMinCountSheet by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
     var localRevision by remember { mutableIntStateOf(0) }
+    var showQuickFabMenu by remember { mutableStateOf(false) }
+    var quickFabClipboardCode by remember { mutableStateOf<Int?>(null) }
+    var showJumpCodeDialog by remember { mutableStateOf(false) }
+    val offlineCount = container.localLibraryIndex.items.collectAsState().value.size
 
     fun dismissTagSearchKeyboard() {
         searchOpen = false
@@ -606,9 +618,55 @@ fun ManageTagsScreen(
                         searchOpen = true
                         searchFocusNonce++
                     }
+                },
+                onLongClick = {
+                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                    quickFabClipboardCode = readSafeClipboardGalleryCode(context)
+                    showQuickFabMenu = true
                 }
             )
         }
+    }
+
+    QuickSearchFabMenuOverlay(
+        visible = showQuickFabMenu,
+        clipboardCode = quickFabClipboardCode,
+        offlineCount = offlineCount,
+        onDismiss = { showQuickFabMenu = false },
+        onSearchOnline = {
+            if (onOpenSearch != null) {
+                onOpenSearch()
+            } else {
+                searchOpen = true
+                searchFocusNonce++
+            }
+        },
+        onSearchOffline = {
+            if (onOpenSearchOfflineScope != null) {
+                onOpenSearchOfflineScope()
+            } else {
+                onGoHome()
+            }
+        },
+        onOpenCodeDialog = { showJumpCodeDialog = true },
+        onOpenClipboardCode = { code -> onOpenGalleryById?.invoke(code) },
+        extraAction = QuickFabExtraAction(
+            label = "Filter Tags Inline",
+            iconRes = R.drawable.ic_search,
+            onClick = {
+                searchOpen = true
+                searchFocusNonce++
+            }
+        )
+    )
+
+    if (onOpenGalleryById != null) {
+        JumpToGalleryCodeDialog(
+            visible = showJumpCodeDialog,
+            initialCode = quickFabClipboardCode,
+            onDismiss = { showJumpCodeDialog = false },
+            onOpenGalleryById = { code -> onOpenGalleryById(code) }
+        )
     }
 
     if (showMinCountSheet) {

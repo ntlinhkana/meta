@@ -53,8 +53,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,6 +84,9 @@ import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.GalleryContextMenuOverlay
+import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.contextualBlurIfActive
 import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.LibraryFilterGroupDisplaySheet
@@ -105,12 +110,21 @@ fun DownloadedTab(
     onOpenOriginalGallery: (Int) -> Unit,
     onOpenReaderDirect: (galleryId: Int, page: Int, localPath: String?) -> Unit,
     onSearchOnlineQuery: (String) -> Unit,
+    onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
+    externalOpenStudioNonce: Int = 0,
     searchFocusNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val tabOverlayActive = LocalTabActive.current && isActiveTab
     val state by viewModel.downloadedState.collectAsState()
+    val favIdsSet = if (isActiveTab) {
+        viewModel.favoriteIdsSet.collectAsState().value
+    } else {
+        viewModel.favoriteIdsSet.value
+    }
+    var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     val diagnostics by viewModel.container.localLibraryIndex.diagnostics.collectAsState()
     val activeDownloadsMap = if (isActiveTab) {
         viewModel.container.downloadRepository.downloads.collectAsState().value
@@ -178,6 +192,11 @@ fun DownloadedTab(
 
     var filterText by remember { mutableStateOf(state.query) }
     var showShelfStudioSheet by remember { mutableStateOf(false) }
+    LaunchedEffect(externalOpenStudioNonce) {
+        if (externalOpenStudioNonce > 0) {
+            showShelfStudioSheet = true
+        }
+    }
     var showExportMenu by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showColdShimmer by remember { mutableStateOf(false) }
@@ -264,6 +283,7 @@ fun DownloadedTab(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
+            .contextualBlurIfActive(contextMenuTarget != null)
     ) {
         Column(
             modifier = Modifier
@@ -359,6 +379,15 @@ fun DownloadedTab(
                         title = "Downloaded",
                         subtitle = subtitleText,
                         actions = {
+                            if (state.items.isNotEmpty()) {
+                                FluentIconButton(
+                                    iconRes = R.drawable.ic_select_all,
+                                    contentDescription = "Select multiple",
+                                    onClick = {
+                                        state.items.firstOrNull()?.let { viewModel.toggleDownloadedSelection(it.folderPath) }
+                                    }
+                                )
+                            }
                             Box {
                                 FluentIconButton(
                                     iconRes = R.drawable.ic_sort,
@@ -672,9 +701,28 @@ fun DownloadedTab(
                                                         onOpenLocalGallery(localItem)
                                                     }
                                                 },
-                                                onLongClick = {
-                                                    viewModel.toggleDownloadedSelection(localItem.folderPath)
-                                                }
+                                                onLongClickWithBounds = if (!state.selectionMode) {
+                                                    { bounds ->
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        contextMenuTarget = GalleryContextMenuTarget(
+                                                            gallery = summary,
+                                                            anchorBoundsInRoot = bounds,
+                                                            localPath = localItem.folderPath,
+                                                            isDownloaded = true,
+                                                            localCoverPath = localItem.coverFilePath,
+                                                            isFavorite = localItem.id > 0 && localItem.id in favIdsSet,
+                                                            resumePage = resolvedResume,
+                                                            canSelectMultiple = true,
+                                                            onSelectMultiple = { viewModel.toggleDownloadedSelection(localItem.folderPath) }
+                                                        )
+                                                    }
+                                                } else null,
+                                                onLongClick = if (state.selectionMode) {
+                                                    {
+                                                        viewModel.toggleDownloadedSelection(localItem.folderPath)
+                                                        viewModel.extendDownloadedSelectionBetweenBounds()
+                                                    }
+                                                } else null
                                             )
                                         }
                                     }
@@ -718,9 +766,28 @@ fun DownloadedTab(
                                                 onOpenLocalGallery(localItem)
                                             }
                                         },
-                                        onLongClick = {
-                                            viewModel.toggleDownloadedSelection(localItem.folderPath)
-                                        }
+                                        onLongClickWithBounds = if (!state.selectionMode) {
+                                            { bounds ->
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                contextMenuTarget = GalleryContextMenuTarget(
+                                                    gallery = summary,
+                                                    anchorBoundsInRoot = bounds,
+                                                    localPath = localItem.folderPath,
+                                                    isDownloaded = true,
+                                                    localCoverPath = localItem.coverFilePath,
+                                                    isFavorite = localItem.id > 0 && localItem.id in favIdsSet,
+                                                    resumePage = resolvedResume,
+                                                    canSelectMultiple = true,
+                                                    onSelectMultiple = { viewModel.toggleDownloadedSelection(localItem.folderPath) }
+                                                )
+                                            }
+                                        } else null,
+                                        onLongClick = if (state.selectionMode) {
+                                            {
+                                                viewModel.toggleDownloadedSelection(localItem.folderPath)
+                                                viewModel.extendDownloadedSelectionBetweenBounds()
+                                            }
+                                        } else null
                                     )
                                 }
                             }
@@ -785,6 +852,27 @@ fun DownloadedTab(
             onConfirm = { viewModel.deleteSelectedDownloaded() }
         )
     }
+
+    GalleryContextMenuOverlay(
+        target = contextMenuTarget,
+        container = viewModel.container,
+        onDismiss = { contextMenuTarget = null },
+        onReadNow = { gId, page, lp -> onOpenReaderDirect(gId, page, lp) },
+        onOpenDetail = { g ->
+            val found = state.items.firstOrNull {
+                (!g.localFolderPath.isNullOrBlank() && it.folderPath == g.localFolderPath) ||
+                    (g.id > 0 && it.id == g.id)
+            }
+            if (found != null) {
+                onOpenLocalGallery(found)
+            } else if (g.id > 0) {
+                onOpenOriginalGallery(g.id)
+            }
+        },
+        onFindSimilar = onOpenRelated,
+        onSearchArtist = { q, _ -> onSearchOnlineQuery(q) },
+        onFavoriteChanged = { _, _ -> viewModel.refreshFavoriteIdsSet() }
+    )
 }
 
 @Composable

@@ -213,6 +213,12 @@ fun MetaNavHost(
                     onOpenSearch = {
                         navController.navigate(MetaRoutes.search())
                     },
+                    onOpenSearchOfflineScope = {
+                        navController.navigate(MetaRoutes.search(initialScope = "OFFLINE"))
+                    },
+                    onOpenRelated = { gId, title ->
+                        navController.navigate(MetaRoutes.relatedGalleries(gId, title))
+                    },
                     onOpenLogin = { navController.navigate(MetaRoutes.LOGIN) },
                     onOpenApiKey = { navController.navigate(MetaRoutes.API_KEY) },
                     onOpenUserProfile = { uid, slug, username ->
@@ -233,17 +239,20 @@ fun MetaNavHost(
             arguments = listOf(
                 navArgument("query") { type = NavType.StringType; defaultValue = "" },
                 navArgument("sort") { type = NavType.StringType; defaultValue = SortType.RECENT_ALL_TIME.prefValue },
-                navArgument("advanced") { type = NavType.BoolType; defaultValue = false }
+                navArgument("advanced") { type = NavType.BoolType; defaultValue = false },
+                navArgument("scope") { type = NavType.StringType; defaultValue = "ONLINE" }
             )
         ) { entry ->
             val q = MetaRoutes.decodeArg(entry.arguments?.getString("query"))
             val s = SortType.fromPreferenceValue(entry.arguments?.getString("sort"))
             val adv = entry.arguments?.getBoolean("advanced") ?: false
+            val sc = MetaRoutes.decodeArg(entry.arguments?.getString("scope")).ifBlank { "ONLINE" }
             SearchScreen(
                 container = container,
                 initialQuery = q,
                 initialSort = s,
                 initialAdvancedOpen = adv,
+                initialScopeName = sc,
                 onBack = { safePopBack(entry) },
                 onSubmitSearch = { submittedQuery, submittedSort ->
                     navController.navigate(MetaRoutes.feedSub(submittedQuery, submittedSort, submittedQuery)) {
@@ -298,6 +307,23 @@ fun MetaNavHost(
                     onOpenOfflineLibrary = {
                         shellViewModel.selectTab(MainShellTab.DOWNLOADED)
                         navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
+                    },
+                    onOpenReaderDirect = { gId, page, lp ->
+                        pendingSharedCoverRef[0] = -1
+                        activeSharedCoverId = -1
+                        navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
+                    },
+                    onOpenRelated = { gId, title ->
+                        navController.navigate(MetaRoutes.relatedGalleries(gId, title))
+                    },
+                    onOpenGalleryById = { id ->
+                        navigateToDetailWithSharedCover(id, enableShared = false)
+                    },
+                    onOpenSearchOfflineScope = {
+                        navController.navigate(MetaRoutes.search(initialScope = "OFFLINE"))
+                    },
+                    onOpenRandomGallery = {
+                        navigateToDetailWithSharedCover(0, randomMode = "RANDOM", enableShared = false)
                     }
                 )
             }
@@ -380,6 +406,9 @@ fun MetaNavHost(
                     onOpenOfflineLibrary = {
                         shellViewModel.selectTab(MainShellTab.DOWNLOADED)
                         navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
+                    },
+                    onSearchOfflineQuery = { offlineQuery ->
+                        navController.navigate(MetaRoutes.search(query = offlineQuery, initialScope = "OFFLINE"))
                     }
                 )
             }
@@ -408,6 +437,12 @@ fun MetaNavHost(
                         pendingSharedCoverRef[0] = -1
                         activeSharedCoverId = -1
                         navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
+                    },
+                    onOpenRelated = { gId, relTitle ->
+                        navController.navigate(MetaRoutes.relatedGalleries(gId, relTitle))
+                    },
+                    onSearchOnlineQuery = { q ->
+                        navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, q))
                     }
                 )
             }
@@ -470,6 +505,15 @@ fun MetaNavHost(
                     shellViewModel.requestHomeScrollToTop()
                     shellViewModel.syncHomeWithTagFilterRevisionIfNeeded()
                     navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
+                },
+                onOpenSearch = {
+                    navController.navigate(MetaRoutes.search())
+                },
+                onOpenSearchOfflineScope = {
+                    navController.navigate(MetaRoutes.search(initialScope = "OFFLINE"))
+                },
+                onOpenGalleryById = { id ->
+                    navigateToDetailWithSharedCover(id, enableShared = false)
                 }
             )
         }
@@ -570,6 +614,12 @@ fun MetaNavHost(
                     },
                     onOpenReadingInsights = {
                         navController.navigate(MetaRoutes.READING_INSIGHTS)
+                    },
+                    onOpenRelated = { gId, relTitle ->
+                        navController.navigate(MetaRoutes.relatedGalleries(gId, relTitle))
+                    },
+                    onSearchOnlineQuery = { q ->
+                        navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, q))
                     }
                 )
             }

@@ -273,7 +273,8 @@ fun SearchScreen(
     onOpenGalleryById: (Int) -> Unit,
     onOpenGallery: ((GallerySummary) -> Unit)? = null,
     onOpenLocalGallery: ((LocalGalleryItem) -> Unit)? = null,
-    onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null
+    onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null,
+    initialScopeName: String = "ONLINE"
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -287,7 +288,15 @@ fun SearchScreen(
     val resumeById by container.resumePagesById.collectAsState()
     val archiveResumeByPath by container.archiveResumeStore.pagesByPath.collectAsState()
 
-    var searchScope by remember { mutableStateOf(SearchScope.ONLINE) }
+    var searchScope by remember(initialScopeName) {
+        mutableStateOf(
+            when (initialScopeName.uppercase(java.util.Locale.ROOT)) {
+                "OFFLINE" -> SearchScope.OFFLINE
+                "FAVORITES" -> SearchScope.FAVORITES
+                else -> SearchScope.ONLINE
+            }
+        )
+    }
     var favoritePool by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
     var favoriteTotalCount by remember { mutableIntStateOf(0) }
     var scopedOfflineResults by remember { mutableStateOf<List<LocalGalleryItem>>(emptyList()) }

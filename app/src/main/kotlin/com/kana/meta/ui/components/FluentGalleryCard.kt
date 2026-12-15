@@ -32,14 +32,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -75,6 +81,7 @@ fun FluentGalleryCard(
     coverModifier: Modifier = Modifier,
     enableSharedCover: Boolean = true,
     onLongClick: (() -> Unit)? = null,
+    onLongClickWithBounds: ((Rect) -> Unit)? = null,
     showTitles: Boolean = true,
     isAvoided: Boolean = false,
     avoidedRevealed: Boolean = false,
@@ -96,6 +103,7 @@ fun FluentGalleryCard(
             modifier = modifier,
             enableSharedCover = enableSharedCover,
             onLongClick = onLongClick,
+            onLongClickWithBounds = onLongClickWithBounds,
             isAvoided = isAvoided,
             avoidedRevealed = avoidedRevealed,
             onRevealAvoided = onRevealAvoided,
@@ -133,10 +141,21 @@ fun FluentGalleryCard(
         }
     }
     val showResumePill = resumePage > 1 && !maskedByAvoid && !selectionMode && onResumeClick != null
+    var cardBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+    val effectiveLongClick: (() -> Unit)? = when {
+        onLongClickWithBounds != null -> { { onLongClickWithBounds(cardBoundsInRoot) } }
+        onLongClick != null -> onLongClick
+        else -> null
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                if (onLongClickWithBounds != null && coords.isAttached) {
+                    cardBoundsInRoot = coords.boundsInRoot()
+                }
+            }
             .clip(CardShape)
             .background(fluent.surface)
             .border(BorderStroke(borderWidth, borderColor), CardShape)
@@ -148,7 +167,7 @@ fun FluentGalleryCard(
                         onClick()
                     }
                 },
-                onLongClick = onLongClick
+                onLongClick = effectiveLongClick
             )
     ) {
         Box(
@@ -248,7 +267,7 @@ fun FluentGalleryCard(
                 }
             }
 
-            if (showResumePill && onResumeClick != null) {
+            if (showResumePill) {
                 val isCompleted = gallery.pageCount > 1 && resumePage >= gallery.pageCount
                 val pillLabel = when {
                     isCompleted -> "P.$resumePage ✓"
@@ -263,7 +282,7 @@ fun FluentGalleryCard(
                             bottom = if (progressFraction > 0f) 7.dp else 6.dp
                         )
                         .clip(ResumePillShape)
-                        .clickable(onClick = onResumeClick),
+                        .clickable { onResumeClick?.invoke() },
                     shape = ResumePillShape,
                     color = ResumePillBg,
                     border = BorderStroke(
@@ -434,6 +453,7 @@ fun FluentGalleryDetailedRow(
     modifier: Modifier = Modifier,
     enableSharedCover: Boolean = true,
     onLongClick: (() -> Unit)? = null,
+    onLongClickWithBounds: ((Rect) -> Unit)? = null,
     isAvoided: Boolean = false,
     avoidedRevealed: Boolean = false,
     onRevealAvoided: (() -> Unit)? = null,
@@ -465,9 +485,21 @@ fun FluentGalleryDetailedRow(
         }
     }
 
+    var rowBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+    val effectiveRowLongClick: (() -> Unit)? = when {
+        onLongClickWithBounds != null -> { { onLongClickWithBounds(rowBoundsInRoot) } }
+        onLongClick != null -> onLongClick
+        else -> null
+    }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                if (onLongClickWithBounds != null && coords.isAttached) {
+                    rowBoundsInRoot = coords.boundsInRoot()
+                }
+            }
             .clip(CardShape)
             .background(fluent.surface)
             .border(BorderStroke(borderWidth, borderColor), CardShape)
@@ -479,7 +511,7 @@ fun FluentGalleryDetailedRow(
                         onClick()
                     }
                 },
-                onLongClick = onLongClick
+                onLongClick = effectiveRowLongClick
             )
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -617,7 +649,7 @@ fun FluentGalleryDetailedRow(
             Surface(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onResumeClick),
+                    .clickable { onResumeClick() },
                 shape = RoundedCornerShape(10.dp),
                 color = if (isResuming) fluent.accentContainer else fluent.surfaceElevated,
                 border = BorderStroke(

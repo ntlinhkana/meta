@@ -35,7 +35,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kana.meta.core.model.GalleryDetail
@@ -52,6 +54,9 @@ import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.GalleryContextMenuOverlay
+import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.contextualBlurIfActive
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -69,14 +74,23 @@ fun RelatedGalleriesScreen(
     seedTitle: String,
     onBack: () -> Unit,
     onOpenGallery: (GallerySummary) -> Unit,
-    onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null
+    onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null,
+    onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
+    onSearchOnlineQuery: ((String) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
     val offlineItems by container.localLibraryIndex.items.collectAsState()
     val resumeById by container.resumePagesById.collectAsState()
     val archiveResumeByPath by container.archiveResumeStore.pagesByPath.collectAsState()
+    var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
+
+    LaunchedEffect(Unit) {
+        favIdsSnapshot = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+    }
     val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -261,6 +275,7 @@ fun RelatedGalleriesScreen(
             .fillMaxSize()
             .background(fluent.canvas)
             .navigationBarsPadding()
+            .contextualBlurIfActive(contextMenuTarget != null)
     ) {
         FluentTopBar(
             title = "Related Galleries",
@@ -334,6 +349,18 @@ fun RelatedGalleriesScreen(
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     { onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), gallery.localFolderPath) }
                                 } else null,
+                                onLongClickWithBounds = { bounds ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    contextMenuTarget = GalleryContextMenuTarget(
+                                        gallery = gallery,
+                                        anchorBoundsInRoot = bounds,
+                                        localPath = gallery.localFolderPath,
+                                        isDownloaded = true,
+                                        localCoverPath = gallery.thumbnailUrl,
+                                        isFavorite = gallery.id > 0 && gallery.id in favIdsSnapshot,
+                                        resumePage = savedResume
+                                    )
+                                },
                                 onClick = { onOpenGallery(gallery) }
                             )
                         }
@@ -368,6 +395,18 @@ fun RelatedGalleriesScreen(
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     { onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), gallery.localFolderPath) }
                                 } else null,
+                                onLongClickWithBounds = { bounds ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    contextMenuTarget = GalleryContextMenuTarget(
+                                        gallery = gallery,
+                                        anchorBoundsInRoot = bounds,
+                                        localPath = gallery.localFolderPath,
+                                        isDownloaded = true,
+                                        localCoverPath = gallery.thumbnailUrl,
+                                        isFavorite = gallery.id > 0 && gallery.id in favIdsSnapshot,
+                                        resumePage = savedResume
+                                    )
+                                },
                                 onClick = { onOpenGallery(gallery) }
                             )
                         }
@@ -451,6 +490,20 @@ fun RelatedGalleriesScreen(
                                         onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
                                     }
                                 } else null,
+                                onLongClickWithBounds = { bounds ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                        ?: gallery.localFolderPath
+                                    contextMenuTarget = GalleryContextMenuTarget(
+                                        gallery = gallery,
+                                        anchorBoundsInRoot = bounds,
+                                        localPath = lp,
+                                        isDownloaded = localCover != null,
+                                        localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                        isFavorite = gallery.id in favIdsSnapshot,
+                                        resumePage = savedResume
+                                    )
+                                },
                                 onClick = { onOpenGallery(gallery) }
                             )
                         }
@@ -491,4 +544,19 @@ fun RelatedGalleriesScreen(
             }
         }
     }
+
+    GalleryContextMenuOverlay(
+        target = contextMenuTarget,
+        container = container,
+        onDismiss = { contextMenuTarget = null },
+        onReadNow = { gId, page, lp -> onOpenReaderDirect?.invoke(gId, page, lp) },
+        onOpenDetail = { g -> onOpenGallery(g) },
+        onFindSimilar = onOpenRelated,
+        onSearchArtist = if (onSearchOnlineQuery != null) {
+            { q, _ -> onSearchOnlineQuery(q) }
+        } else null,
+        onFavoriteChanged = { gId, nowFav ->
+            favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
+        }
+    )
 }
