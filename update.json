@@ -4,18 +4,18 @@
   "minSdk": 28,
   "beta": {
     "versionName": "1.1",
-    "buildNumber": 28,
-    "versionCode": 110028,
-    "displayVersion": "1.1(28)",
+    "buildNumber": 29,
+    "versionCode": 110029,
+    "displayVersion": "1.1(29)",
     "channel": "beta",
-    "commitSha": "ad3f28f",
-    "commitTitle": "Add leak-proof Calculator disguise, PIN grace period, Cloudflare guard, OTA Later memory, and Reduce Motion",
-    "commitTimestamp": "2026-12-16T05:53:23+07:00",
-    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/beta-latest/Meta_beta_1.1_28_ad3f28f.apk",
-    "sha256": "0979f2a93fb95c13d8a92e5618aa2eb72144cf559ea6d7ee04364178f0242c30",
+    "commitSha": "96d7e78",
+    "commitTitle": "Harden coroutine cancellation safety, hostile-OS clipboard/installer guards, and sync README",
+    "commitTimestamp": "2026-12-16T06:02:53+07:00",
+    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/beta-latest/Meta_beta_1.1_29_96d7e78.apk",
+    "sha256": "ef0555e6ae8ec9303defbec5a5399edec89b258301370b6a212ab992d17ef5d2",
     "sizeBytes": 13967758,
-    "publishedAt": "2026-12-15T22:53:15Z",
-    "changelog": "• Add leak-proof Calculator disguise, PIN grace period, Cloudflare guard, OTA Later memory, and Reduce Motion"
+    "publishedAt": "2026-12-15T23:02:47Z",
+    "changelog": "• Maintenance, stability, and documentation improvements"
   },
   "stable": {
     "versionName": "1.1",
