@@ -23,6 +23,7 @@ import com.kana.meta.data.network.CloudflareChallengeBridge
 import com.kana.meta.data.network.HttpClientProvider
 import com.kana.meta.data.network.NetworkMonitor
 import com.kana.meta.data.network.NhentaiApi
+import com.kana.meta.data.prefs.FontStore
 import com.kana.meta.data.prefs.GalleryNotesAndBookmarksStore
 import com.kana.meta.data.prefs.MetaAuthStore
 import com.kana.meta.data.prefs.RandomHistoryStore
@@ -61,6 +62,7 @@ class MetaContainer private constructor(val appContext: Context) {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val settingsStore: SettingsStore = SettingsStore(appContext)
+    val fontStore: FontStore = FontStore(appContext)
     val authStore: MetaAuthStore by lazy { MetaAuthStore(appContext) }
     val searchHistoryStore: SearchHistoryStore by lazy { SearchHistoryStore(appContext) }
     val randomHistoryStore: RandomHistoryStore = RandomHistoryStore(appContext, asyncScope = appScope)

@@ -80,6 +80,7 @@ import com.kana.meta.core.policy.ReaderTapAction
 import com.kana.meta.core.policy.ReaderTapInvertMode
 import com.kana.meta.core.policy.ReaderTapZoneLayout
 import com.kana.meta.core.policy.ReaderTapZonePolicy
+import com.kana.meta.ui.components.MiniMangaVisualPreviewCard
 import com.kana.meta.ui.theme.LocalFluentColors
 import java.io.File
 import kotlin.math.roundToInt
@@ -106,6 +107,7 @@ fun ReaderVisualStudioOverlay(
     navigateToPan: Boolean,
     autoScrollActive: Boolean,
     autoScrollSpeedDp: Int,
+    currentPagePreviewPathOrUrl: String? = null,
     onDismiss: () -> Unit,
     onSelectReadingMode: (ReadingMode) -> Unit,
     onToggleUseRtl: (Boolean) -> Unit,
@@ -208,6 +210,15 @@ fun ReaderVisualStudioOverlay(
                     ) {
                         when (activeTab) {
                             0 -> {
+                                MiniMangaVisualPreviewCard(
+                                    colorPreset = effectiveColorPreset,
+                                    customFilterArgb = customFilterArgb,
+                                    brightnessLevel = brightnessLevel,
+                                    backgroundMode = backgroundMode,
+                                    isAmoledTheme = fluent.canvas == Color.Black,
+                                    livePageUrlOrPath = currentPagePreviewPathOrUrl
+                                )
+
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,

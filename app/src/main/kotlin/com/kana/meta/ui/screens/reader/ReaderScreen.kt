@@ -1852,6 +1852,9 @@ fun ReaderScreen(
             navigateToPan = settings.readerNavigateToPan,
             autoScrollActive = autoScrollActive,
             autoScrollSpeedDp = settings.readerAutoScrollSpeedDp,
+            currentPagePreviewPathOrUrl = detail?.pages?.getOrNull(currentPageZero)?.let { p ->
+                p.localPath ?: p.thumbUrl?.takeIf { it.isNotBlank() } ?: p.imageUrl
+            },
             onDismiss = { showVisualStudio = false },
             onSelectReadingMode = { nextMode ->
                 if (activeOverride != null && activeGalleryId > 0) {

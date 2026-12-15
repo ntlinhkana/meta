@@ -72,6 +72,7 @@ class MainActivity : AppCompatActivity() {
             val hideMultitasking by hideMultitaskingFlow.collectAsState(
                 initial = container.settingsStore.current.hideMultitasking
             )
+            val fontState by container.fontStore.state.collectAsState()
             val deepLink by pendingDeepLink.collectAsState()
 
             LaunchedEffect(Unit) {
@@ -86,7 +87,10 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            MetaTheme(themeMode = themeMode) {
+            MetaTheme(
+                themeMode = themeMode,
+                fontFamily = fontState.fontFamily
+            ) {
                 GlobalImeDismissHost(modifier = Modifier.fillMaxSize()) {
                     MetaNavHost(
                         container = container,

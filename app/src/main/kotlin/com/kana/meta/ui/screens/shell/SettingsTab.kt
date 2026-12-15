@@ -1,5 +1,6 @@
 package com.kana.meta.ui.screens.shell
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -8,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.StatFs
 import android.provider.Settings
 import java.io.File
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -32,20 +34,28 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -85,6 +95,7 @@ import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.policy.SettingsSearchIndex
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.archive.GalleryDownloadFormat
+import com.kana.meta.data.prefs.AppFontChoice
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.storage.DownloadRootStatus
 import com.kana.meta.data.storage.StorageBreakdownSnapshot
@@ -99,6 +110,8 @@ import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentSwitch
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.LiveTypographyPreviewCard
+import com.kana.meta.ui.components.MiniMangaVisualPreviewCard
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
@@ -130,7 +143,9 @@ private val AppLocaleChoices = listOf(
     "pt-BR" to "Portuguese (Brazil)"
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+private const val TWO_GIB_BYTES: Long = 2L * 1024L * 1024L * 1024L
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsTab(
     viewModel: MainShellViewModel,
@@ -150,9 +165,11 @@ fun SettingsTab(
     val fluent = LocalFluentColors.current
     val container = viewModel.container
     val settings by container.settingsStore.state.collectAsState()
+    val fontState by container.fontStore.state.collectAsState()
     val incognitoActive by container.incognitoActive.collectAsState()
     val account by container.loginManager.accountState.collectAsState()
     val offlineGalleryIds by container.localLibraryIndex.downloadedIds.collectAsState()
+    val indexedLocalItems by container.localLibraryIndex.items.collectAsState()
     val libDiagnostics by container.localLibraryIndex.diagnostics.collectAsState()
     val currentDisplayVersion = remember {
         OtaUpdatePolicy.formatDisplayVersion(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
@@ -165,6 +182,8 @@ fun SettingsTab(
 
     var searchQuery by remember { mutableStateOf("") }
     var showColumnsEditor by remember { mutableStateOf(false) }
+    var showStorageFoldersEditor by remember { mutableStateOf(false) }
+    var showDiagnosticsSheet by remember { mutableStateOf(false) }
     var showBackupSheet by remember { mutableStateOf(false) }
     var showClearCacheConfirm by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
@@ -172,8 +191,25 @@ fun SettingsTab(
     var externalArchivesInput by remember(settings.externalArchivesPath) { mutableStateOf(settings.externalArchivesPath) }
     var allFilesGranted by remember { mutableStateOf(container.storageTree.isExternalStorageManager()) }
     var cacheSizeBytes by remember { mutableLongStateOf(0L) }
+    var deviceFreeBytes by remember { mutableLongStateOf(0L) }
+    var deviceTotalBytes by remember { mutableLongStateOf(0L) }
     var storageBreakdown by remember { mutableStateOf(StorageBreakdownSnapshot()) }
     var breakdownRefreshNonce by remember { mutableIntStateOf(0) }
+
+    val fontImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val res = container.fontStore.importCustomFontFromUri(uri)
+                res.onSuccess { name ->
+                    viewModel.showToast("Applied custom font: $name")
+                }.onFailure { err ->
+                    viewModel.showToast(err.message ?: "Could not load custom font file")
+                }
+            }
+        }
+    }
 
     val allFilesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -188,6 +224,23 @@ fun SettingsTab(
 
     LaunchedEffect(Unit) {
         cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
+    }
+
+    LaunchedEffect(indexedLocalItems.size, cacheSizeBytes, breakdownRefreshNonce, settings.savePath) {
+        storageBreakdown = container.cacheHygieneManager.computeBreakdown()
+        val (freeB, totalB) = withContext(Dispatchers.IO) {
+            try {
+                val probe = container.storageTree.downloadFolder.let { dir ->
+                    if (dir.exists()) dir else context.filesDir
+                }
+                val stat = StatFs(probe.absolutePath)
+                stat.availableBytes.coerceAtLeast(0L) to stat.totalBytes.coerceAtLeast(0L)
+            } catch (_: Throwable) {
+                0L to 0L
+            }
+        }
+        deviceFreeBytes = freeB
+        deviceTotalBytes = totalB
     }
 
     LaunchedEffect(searchOpen) {
@@ -631,6 +684,64 @@ fun SettingsTab(
                             }
                         }
                         SettingsDivider()
+                        SettingsSubheading("App Font & Typography")
+                        val activeFontLabel = if (fontState.choice == AppFontChoice.CUSTOM && fontState.customFontName.isNotBlank()) {
+                            "Custom: ${fontState.customFontName}"
+                        } else {
+                            fontState.choice.displayLabel
+                        }
+                        LiveTypographyPreviewCard(activeFontLabel = activeFontLabel)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(AppFontChoice.DEFAULT, AppFontChoice.SERIF, AppFontChoice.MONOSPACE).forEach { choice ->
+                                FluentChip(
+                                    label = choice.displayLabel,
+                                    selected = fontState.choice == choice,
+                                    onClick = { container.fontStore.selectChoice(choice) }
+                                )
+                            }
+                            if (fontState.customFontPath.isNotBlank()) {
+                                FluentChip(
+                                    label = "Custom: ${fontState.customFontName}",
+                                    selected = fontState.choice == AppFontChoice.CUSTOM,
+                                    onClick = { container.fontStore.selectChoice(AppFontChoice.CUSTOM) }
+                                )
+                            }
+                            FluentChip(
+                                label = if (fontState.customFontPath.isNotBlank()) "Import Another .ttf/.otf" else "Import .ttf / .otf",
+                                selected = false,
+                                onClick = {
+                                    try {
+                                        fontImportLauncher.launch(
+                                            arrayOf(
+                                                "font/ttf",
+                                                "font/otf",
+                                                "application/x-font-ttf",
+                                                "application/x-font-opentype",
+                                                "*/*"
+                                            )
+                                        )
+                                    } catch (_: ActivityNotFoundException) {
+                                        viewModel.showToast("No file picker app available on device")
+                                    }
+                                }
+                            )
+                            if (fontState.customFontPath.isNotBlank() || fontState.choice != AppFontChoice.DEFAULT) {
+                                TextButton(
+                                    onClick = {
+                                        scope.launch {
+                                            container.fontStore.resetToDefault()
+                                            viewModel.showToast("Restored default app font")
+                                        }
+                                    }
+                                ) {
+                                    Text("Reset Font")
+                                }
+                            }
+                        }
+                        SettingsDivider()
                         SettingsSubheading("Reading Mode")
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -728,7 +839,14 @@ fun SettingsTab(
                             onCheckedChange = { container.settingsStore.setReaderAutoWebtoonDetect(it) }
                         )
                         SettingsDivider()
-                        SettingsSubheading("Page Color Filter")
+                        SettingsSubheading("Page Color Filter & Night Dimming")
+                        MiniMangaVisualPreviewCard(
+                            colorPreset = settings.readerColorPreset,
+                            customFilterArgb = settings.readerCustomFilterArgb,
+                            brightnessLevel = settings.readerBrightnessLevel,
+                            backgroundMode = settings.readerBackgroundMode,
+                            isAmoledTheme = settings.themeMode == ThemeMode.AMOLED
+                        )
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -741,6 +859,78 @@ fun SettingsTab(
                                 )
                             }
                         }
+                        if (settings.readerColorPreset == ReaderColorPreset.CUSTOM) {
+                            val curA = (settings.readerCustomFilterArgb ushr 24) and 0xFF
+                            val curR = (settings.readerCustomFilterArgb ushr 16) and 0xFF
+                            val curG = (settings.readerCustomFilterArgb ushr 8) and 0xFF
+                            val curB = settings.readerCustomFilterArgb and 0xFF
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Tint Strength ($curA)", style = MaterialTheme.typography.labelSmall, color = fluent.textSecondary)
+                                FluentSlider(
+                                    value = curA.toFloat(),
+                                    onValueChange = { next ->
+                                        val v = next.roundToInt().coerceIn(0, 220)
+                                        container.settingsStore.setReaderCustomFilterArgb((v shl 24) or (curR shl 16) or (curG shl 8) or curB)
+                                    },
+                                    valueRange = 0f..220f,
+                                    valueLabel = "$curA"
+                                )
+                                Text("Red ($curR) · Green ($curG) · Blue ($curB)", style = MaterialTheme.typography.labelSmall, color = fluent.textSecondary)
+                                FluentSlider(
+                                    value = curR.toFloat(),
+                                    onValueChange = { next ->
+                                        val v = next.roundToInt().coerceIn(0, 255)
+                                        container.settingsStore.setReaderCustomFilterArgb((curA shl 24) or (v shl 16) or (curG shl 8) or curB)
+                                    },
+                                    valueRange = 0f..255f,
+                                    valueLabel = "R $curR"
+                                )
+                                FluentSlider(
+                                    value = curG.toFloat(),
+                                    onValueChange = { next ->
+                                        val v = next.roundToInt().coerceIn(0, 255)
+                                        container.settingsStore.setReaderCustomFilterArgb((curA shl 24) or (curR shl 16) or (v shl 8) or curB)
+                                    },
+                                    valueRange = 0f..255f,
+                                    valueLabel = "G $curG"
+                                )
+                                FluentSlider(
+                                    value = curB.toFloat(),
+                                    onValueChange = { next ->
+                                        val v = next.roundToInt().coerceIn(0, 255)
+                                        container.settingsStore.setReaderCustomFilterArgb((curA shl 24) or (curR shl 16) or (curG shl 8) or v)
+                                    },
+                                    valueRange = 0f..255f,
+                                    valueLabel = "B $curB"
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = when {
+                                    settings.readerBrightnessLevel < 0 -> "Sub-Zero Night Dimming (${settings.readerBrightnessLevel}%)"
+                                    settings.readerBrightnessLevel > 0 -> "Reader Brightness (+${settings.readerBrightnessLevel}%)"
+                                    else -> "Reader Brightness & Night Dimming (System)"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fluent.textSecondary
+                            )
+                            if (settings.readerBrightnessLevel != 0) {
+                                TextButton(onClick = { container.settingsStore.setReaderBrightnessLevel(0) }) {
+                                    Text("Reset")
+                                }
+                            }
+                        }
+                        FluentSlider(
+                            value = settings.readerBrightnessLevel.toFloat(),
+                            onValueChange = { container.settingsStore.setReaderBrightnessLevel(it.roundToInt()) },
+                            valueRange = -75f..100f,
+                            valueLabel = "${settings.readerBrightnessLevel}%"
+                        )
                         SettingsDivider()
                         SettingsToggleRow(
                             title = "Volume Key Page Turn",
@@ -769,361 +959,241 @@ fun SettingsTab(
             if (sectionMatches("Storage")) {
                 item(key = "sec_storage") {
                     SettingsSectionCard(title = "Storage & Downloads") {
-                        SettingsSubheading("Download Storage Root")
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            usableRoots.forEach { path ->
-                                val selected = settings.savePath == path
-                                Surface(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            container.settingsStore.setSavePath(path)
-                                            container.storageTree.ensureDirectories()
-                                            container.localLibraryIndex.onSavePathChanged()
-                                            viewModel.loadDownloaded(forceRescan = true)
-                                        },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) fluent.accentContainer else fluent.surfaceElevated,
-                                    border = BorderStroke(1.dp, if (selected) fluent.accent else fluent.border)
-                                ) {
-                                    Text(
-                                        text = path,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = fluent.textPrimary,
-                                        modifier = Modifier.padding(10.dp)
-                                    )
-                                }
-                            }
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !allFilesGranted) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                                            data = Uri.parse("package:${context.packageName}")
-                                        }
-                                        runCatching { allFilesLauncher.launch(intent) }.onFailure {
-                                            allFilesLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Text("Grant All Files Access (for shared NClientV3 folders)")
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                OutlinedTextField(
-                                    value = customPathInput,
-                                    onValueChange = { customPathInput = it },
-                                    singleLine = true,
-                                    label = { Text("Custom Storage Root") },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .registerFocusedTextFieldBounds(),
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                Button(
-                                    onClick = {
-                                        val trimmed = customPathInput.trim()
-                                        if (trimmed.isNotEmpty()) {
-                                            val target = File(trimmed)
-                                            if (target.exists() && target.canRead()) {
-                                                container.settingsStore.setSavePath(trimmed)
-                                                container.storageTree.ensureDirectories()
-                                                container.localLibraryIndex.onSavePathChanged()
-                                                viewModel.loadDownloaded(forceRescan = true)
-                                                viewModel.showToast("Storage root updated")
-                                            } else {
-                                                viewModel.showToast("Folder not readable. Grant All Files Access or check path.")
-                                            }
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = fluent.accent,
-                                        contentColor = fluent.onAccent
-                                    )
-                                ) {
-                                    Text("Apply")
-                                }
-                            }
-                        }
-                        SettingsDivider()
-                        SettingsSubheading("Download Container Format")
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            GalleryDownloadFormat.entries.forEach { fmt ->
-                                FluentChip(
-                                    label = fmt.displayLabel,
-                                    selected = settings.downloadFormat == fmt,
-                                    onClick = {
-                                        container.settingsStore.setDownloadFormat(fmt)
-                                        viewModel.showToast("Download format: ${fmt.displayLabel}")
-                                    }
-                                )
-                            }
-                        }
-                        Text(
-                            text = "Folder keeps 100% NClientV3 directory compatibility. CBZ and ZIP stream official pre-built archives when signed in, falling back to zero-recompression stored archives with ComicInfo.xml.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = fluent.textTertiary
+                        val clearableCacheBytes = storageBreakdown.totalManagedCacheBytes.coerceAtLeast(cacheSizeBytes)
+                        val appCacheAndDataBytes = storageBreakdown.totalManagedCacheBytes + storageBreakdown.databaseAndStateBytes
+                        val foldersExpanded = showStorageFoldersEditor ||
+                            searchQuery.isNotBlank() ||
+                            !libDiagnostics.warningMessage.isNullOrBlank()
+
+                        HumanStorageSummaryCard(
+                            metaTotalBytes = storageBreakdown.grandTotalBytes,
+                            downloadedMangaBytes = storageBreakdown.offlineLibraryBytes,
+                            downloadedGalleryCount = offlineGalleryIds.size,
+                            appCacheAndDataBytes = appCacheAndDataBytes,
+                            clearableCacheBytes = clearableCacheBytes,
+                            deviceFreeBytes = deviceFreeBytes,
+                            deviceTotalBytes = deviceTotalBytes,
+                            storageFoldersExpanded = foldersExpanded,
+                            onClearCache = { showClearCacheConfirm = true },
+                            onToggleStorageFolders = { showStorageFoldersEditor = !foldersExpanded }
                         )
-                        SettingsDivider()
-                        SettingsSubheading("External Local Archives Folder (.cbz / .zip / .pdf)")
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = externalArchivesInput,
-                                onValueChange = { externalArchivesInput = it },
-                                singleLine = true,
-                                label = { Text("Optional .cbz / .zip / .pdf directory") },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .registerFocusedTextFieldBounds(),
-                                shape = RoundedCornerShape(10.dp)
-                            )
-                            Button(
-                                onClick = {
-                                    val trimmed = externalArchivesInput.trim()
-                                    if (trimmed.isEmpty()) {
-                                        container.settingsStore.setExternalArchivesPath("")
-                                        container.localLibraryIndex.onSavePathChanged()
-                                        viewModel.loadDownloaded(forceRescan = true)
-                                        viewModel.showToast("External archives folder cleared")
-                                    } else {
-                                        val dir = File(trimmed)
-                                        if (dir.isDirectory && dir.canRead()) {
-                                            container.settingsStore.setExternalArchivesPath(trimmed)
-                                            container.localLibraryIndex.onSavePathChanged()
-                                            viewModel.loadDownloaded(forceRescan = true)
-                                            viewModel.showToast("External archives folder linked")
-                                        } else {
-                                            viewModel.showToast("Folder not readable. Grant All Files Access or check path.")
-                                        }
-                                    }
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = fluent.accent,
-                                    contentColor = fluent.onAccent
-                                )
-                            ) {
-                                Text(if (externalArchivesInput.trim().isEmpty()) "Clear" else "Apply")
-                            }
-                        }
-                        SettingsDivider()
-                        SettingsSubheading("Saved Page Image Folder")
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FluentChip(
-                                label = "Public Gallery",
-                                selected = settings.savedImageMode == SavedImageConfig.Destination.PUBLIC_GALLERY,
-                                onClick = {
-                                    container.settingsStore.setSavedImageDestination(
-                                        SavedImageConfig.Destination.PUBLIC_GALLERY
-                                    )
-                                }
-                            )
-                            FluentChip(
-                                label = if (settings.savedImageTreeLabel.isNotBlank()) {
-                                    "Custom: ${settings.savedImageTreeLabel}"
-                                } else {
-                                    "Custom Folder (SAF)"
-                                },
-                                selected = settings.savedImageMode == SavedImageConfig.Destination.CUSTOM_SAF,
-                                onClick = { safSavedFolderLauncher.launch(null) }
-                            )
-                            FluentChip(
-                                label = "App-Private",
-                                selected = settings.savedImageMode == SavedImageConfig.Destination.APP_PRIVATE,
-                                onClick = {
-                                    container.settingsStore.setSavedImageDestination(
-                                        SavedImageConfig.Destination.APP_PRIVATE
-                                    )
-                                }
-                            )
-                        }
-                        SettingsDivider()
-                        SettingsSubheading("Offline Library Diagnostics")
-                        val indexedLocalItems by container.localLibraryIndex.items.collectAsState()
-                        var rootBytesByPath by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
-                        LaunchedEffect(libDiagnostics.lastScanEpochMillis, libDiagnostics.roots, indexedLocalItems) {
-                            val populatedPaths = libDiagnostics.roots
-                                .filter { it.status == DownloadRootStatus.OK_WITH_ENTRIES }
-                                .map { it.path.trimEnd('/', '\\') }
-                            if (populatedPaths.isEmpty()) {
-                                rootBytesByPath = emptyMap()
-                            } else {
-                                rootBytesByPath = withContext(Dispatchers.IO) {
-                                    val summedByParent = HashMap<String, Long>(populatedPaths.size * 2)
-                                    for (item in indexedLocalItems) {
-                                        if (item.totalSizeBytes > 0L) {
-                                            val parent = File(item.folderPath).parent?.trimEnd('/', '\\') ?: continue
-                                            summedByParent[parent] = (summedByParent[parent] ?: 0L) + item.totalSizeBytes
-                                        }
-                                    }
-                                    val computed = HashMap<String, Long>(populatedPaths.size * 2)
-                                    for (path in populatedPaths) {
-                                        val fastSum = summedByParent[path] ?: 0L
-                                        computed[path] = if (fastSum > 0L) {
-                                            fastSum
-                                        } else {
-                                            container.storageTree.recursiveSize(File(path))
-                                        }
-                                    }
-                                    computed
-                                }
-                            }
-                        }
-                        val fallbackProbeDirs = remember(settings.savePath, allFilesGranted) {
-                            container.storageTree.resolveDownloadDirs().map { it.absolutePath }
-                        }
-                        val rawConfiguredPath = remember(settings.savePath) {
-                            container.settingsStore.rawConfiguredSavePath()
-                        }
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp),
-                            color = fluent.sunken,
-                            border = BorderStroke(
-                                1.dp,
-                                if (libDiagnostics.warningMessage != null) fluent.warning else fluent.border
-                            )
+
+                        AnimatedVisibility(
+                            visible = foldersExpanded,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
                         ) {
                             Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                modifier = Modifier.padding(top = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                val accessLabel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                    if (allFilesGranted) "Granted" else "Not granted"
-                                } else {
-                                    "Legacy SDK"
-                                }
-                                Text(
-                                    text = "App ID: ${BuildConfig.APPLICATION_ID} · SDK ${Build.VERSION.SDK_INT} · All Files Access: $accessLabel",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fluent.textPrimary
-                                )
-                                Text(
-                                    text = "Indexed: ${offlineGalleryIds.size} offline galleries · Snapshot: ${libDiagnostics.snapshotEntryCount} records (${FormattingUtils.formatByteSize(libDiagnostics.snapshotFileBytes)})${if (libDiagnostics.snapshotWipePrevented) " · Wipe Guard Active" else ""}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = fluent.textPrimary
-                                )
-                                if (!libDiagnostics.warningMessage.isNullOrBlank()) {
-                                    Text(
-                                        text = libDiagnostics.warningMessage.orEmpty(),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Medium,
-                                        color = fluent.warning
-                                    )
-                                }
-                                Text(
-                                    text = "Active write folder: ${container.storageTree.downloadFolder.absolutePath}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = fluent.textSecondary
-                                )
-                                if (!rawConfiguredPath.isNullOrBlank() && rawConfiguredPath != settings.savePath) {
-                                    Text(
-                                        text = "Configured save_path (fallback active): $rawConfiguredPath",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = fluent.warning
-                                    )
-                                }
-                                if (libDiagnostics.roots.isNotEmpty()) {
-                                    Text(
-                                        text = "Candidate download roots:",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = fluent.textSecondary
-                                    )
-                                    libDiagnostics.roots.forEach { root ->
-                                        val sizeSuffix = rootBytesByPath[root.path]
-                                            ?.takeIf { it > 0L }
-                                            ?.let { " · ${FormattingUtils.formatByteSize(it)}" }
-                                            .orEmpty()
-                                        val primaryTag = if (root.isPrimaryWriteTarget) " [write]" else ""
-                                        val statusColor = when (root.status) {
-                                            DownloadRootStatus.ACCESS_DENIED -> fluent.danger
-                                            DownloadRootStatus.OK_WITH_ENTRIES -> fluent.accent
-                                            else -> fluent.textTertiary
+                                SettingsDivider()
+                                SettingsSubheading("Download Storage Root")
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    usableRoots.forEach { path ->
+                                        val selected = settings.savePath == path
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    container.settingsStore.setSavePath(path)
+                                                    container.storageTree.ensureDirectories()
+                                                    container.localLibraryIndex.onSavePathChanged()
+                                                    viewModel.loadDownloaded(forceRescan = true)
+                                                },
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (selected) fluent.accentContainer else fluent.surfaceElevated,
+                                            border = BorderStroke(1.dp, if (selected) fluent.accent else fluent.border)
+                                        ) {
+                                            Text(
+                                                text = path,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = fluent.textPrimary,
+                                                modifier = Modifier.padding(10.dp)
+                                            )
                                         }
-                                        Text(
-                                            text = "${root.path}$primaryTag\n  -> ${root.statusSummary()}$sizeSuffix",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = statusColor
+                                    }
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !allFilesGranted) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                                                    data = Uri.parse("package:${context.packageName}")
+                                                }
+                                                try {
+                                                    allFilesLauncher.launch(intent)
+                                                } catch (_: Throwable) {
+                                                    try {
+                                                        allFilesLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                                                    } catch (_: ActivityNotFoundException) {
+                                                        viewModel.showToast("Could not open system All Files Access screen")
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text("Grant All Files Access (for shared NClientV3 folders)")
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedTextField(
+                                            value = customPathInput,
+                                            onValueChange = { customPathInput = it },
+                                            singleLine = true,
+                                            label = { Text("Custom Storage Root") },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .registerFocusedTextFieldBounds(),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        Button(
+                                            onClick = {
+                                                val trimmed = customPathInput.trim()
+                                                if (trimmed.isNotEmpty()) {
+                                                    val target = File(trimmed)
+                                                    if (target.exists() && target.canRead()) {
+                                                        container.settingsStore.setSavePath(trimmed)
+                                                        container.storageTree.ensureDirectories()
+                                                        container.localLibraryIndex.onSavePathChanged()
+                                                        viewModel.loadDownloaded(forceRescan = true)
+                                                        viewModel.showToast("Storage root updated")
+                                                    } else {
+                                                        viewModel.showToast("Folder not readable. Grant All Files Access or check path.")
+                                                    }
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = fluent.accent,
+                                                contentColor = fluent.onAccent
+                                            )
+                                        ) {
+                                            Text("Apply")
+                                        }
+                                    }
+                                }
+                                SettingsDivider()
+                                SettingsSubheading("Download Container Format")
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    GalleryDownloadFormat.entries.forEach { fmt ->
+                                        FluentChip(
+                                            label = fmt.displayLabel,
+                                            selected = settings.downloadFormat == fmt,
+                                            onClick = {
+                                                container.settingsStore.setDownloadFormat(fmt)
+                                                viewModel.showToast("Download format: ${fmt.displayLabel}")
+                                            }
                                         )
                                     }
-                                } else {
-                                    Text(
-                                        text = "Candidate download roots:\n${fallbackProbeDirs.joinToString("\n")}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = fluent.textTertiary
-                                    )
                                 }
                                 Text(
-                                    text = "Why Android App Info may show 30-35 MB: Android StorageStatsManager only bills /data/data/${BuildConfig.APPLICATION_ID} and app-UID files inside /Android/data/${BuildConfig.APPLICATION_ID}. Shared /storage/emulated/0/NClientV3/Download folders (and root-copied UID 0 files) are excluded from App Info totals by Android OS design.",
+                                    text = "Folder keeps 100% NClientV3 directory compatibility. CBZ and ZIP stream official pre-built archives when signed in, falling back to zero-recompression stored archives with ComicInfo.xml.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = fluent.textTertiary
                                 )
-                            }
-                        }
-                        SettingsDivider()
-                        SettingsSubheading("Storage Breakdown & Cache Hygiene")
-                        LaunchedEffect(indexedLocalItems.size, cacheSizeBytes, breakdownRefreshNonce) {
-                            storageBreakdown = container.cacheHygieneManager.computeBreakdown()
-                        }
-                        StorageBreakdownCard(
-                            breakdown = storageBreakdown,
-                            onSweepTempAndOrphans = {
-                                scope.launch {
-                                    val report = container.cacheHygieneManager.sweepAllTempAndOrphansNow()
-                                    cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
-                                    breakdownRefreshNonce++
-                                    if (report.deletedFileCount > 0) {
-                                        viewModel.showToast(
-                                            "Cleaned ${report.deletedFileCount} temp file(s) (${FormattingUtils.formatByteSize(report.reclaimedBytes)})"
+                                SettingsDivider()
+                                SettingsSubheading("External Local Archives Folder (.cbz / .zip / .pdf)")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedTextField(
+                                        value = externalArchivesInput,
+                                        onValueChange = { externalArchivesInput = it },
+                                        singleLine = true,
+                                        label = { Text("Optional .cbz / .zip / .pdf directory") },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .registerFocusedTextFieldBounds(),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    Button(
+                                        onClick = {
+                                            val trimmed = externalArchivesInput.trim()
+                                            if (trimmed.isEmpty()) {
+                                                container.settingsStore.setExternalArchivesPath("")
+                                                container.localLibraryIndex.onSavePathChanged()
+                                                viewModel.loadDownloaded(forceRescan = true)
+                                                viewModel.showToast("External archives folder cleared")
+                                            } else {
+                                                val dir = File(trimmed)
+                                                if (dir.isDirectory && dir.canRead()) {
+                                                    container.settingsStore.setExternalArchivesPath(trimmed)
+                                                    container.localLibraryIndex.onSavePathChanged()
+                                                    viewModel.loadDownloaded(forceRescan = true)
+                                                    viewModel.showToast("External archives folder linked")
+                                                } else {
+                                                    viewModel.showToast("Folder not readable. Grant All Files Access or check path.")
+                                                }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = fluent.accent,
+                                            contentColor = fluent.onAccent
                                         )
-                                    } else {
-                                        viewModel.showToast("No temporary or orphan files to clean")
+                                    ) {
+                                        Text(if (externalArchivesInput.trim().isEmpty()) "Clear" else "Apply")
                                     }
                                 }
-                            },
-                            onClearApiCacheOnly = {
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        container.apiCache.clearAll()
-                                    }
-                                    cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
-                                    breakdownRefreshNonce++
-                                    viewModel.showToast("Compressed API cache cleared")
+                                SettingsDivider()
+                                SettingsSubheading("Saved Page Image Folder")
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FluentChip(
+                                        label = "Public Gallery",
+                                        selected = settings.savedImageMode == SavedImageConfig.Destination.PUBLIC_GALLERY,
+                                        onClick = {
+                                            container.settingsStore.setSavedImageDestination(
+                                                SavedImageConfig.Destination.PUBLIC_GALLERY
+                                            )
+                                        }
+                                    )
+                                    FluentChip(
+                                        label = if (settings.savedImageTreeLabel.isNotBlank()) {
+                                            "Custom: ${settings.savedImageTreeLabel}"
+                                        } else {
+                                            "Custom Folder (SAF)"
+                                        },
+                                        selected = settings.savedImageMode == SavedImageConfig.Destination.CUSTOM_SAF,
+                                        onClick = {
+                                            try {
+                                                safSavedFolderLauncher.launch(null)
+                                            } catch (_: ActivityNotFoundException) {
+                                                viewModel.showToast("No folder picker available on device")
+                                            }
+                                        }
+                                    )
+                                    FluentChip(
+                                        label = "App-Private",
+                                        selected = settings.savedImageMode == SavedImageConfig.Destination.APP_PRIVATE,
+                                        onClick = {
+                                            container.settingsStore.setSavedImageDestination(
+                                                SavedImageConfig.Destination.APP_PRIVATE
+                                            )
+                                        }
+                                    )
                                 }
                             }
-                        )
+                        }
+
                         SettingsDivider()
                         SettingsActionRow(
                             iconRes = R.drawable.ic_archive,
                             title = "Backup & Restore (ZIP)",
                             subtitle = "Export or import legacy NClientV3-compatible ZIP backup",
                             onClick = { showBackupSheet = true }
-                        )
-                        SettingsDivider()
-                        SettingsActionRow(
-                            iconRes = R.drawable.ic_delete,
-                            title = "Clear Image Cache",
-                            subtitle = "Current cache: ${FormattingUtils.formatByteSize(cacheSizeBytes)}",
-                            onClick = { showClearCacheConfirm = true }
                         )
                     }
                 }
@@ -1271,53 +1341,12 @@ fun SettingsTab(
                         )
                         SettingsDivider()
                         SettingsActionRow(
-                            iconRes = R.drawable.ic_content_copy,
-                            title = "Copy Diagnostic Info",
-                            subtitle = "Copy version, theme, storage root, and auth diagnostics to clipboard",
-                            onClick = {
-                                val report = buildString {
-                                    appendLine("Meta $currentDisplayVersion [${BuildConfig.APPLICATION_ID}]")
-                                    appendLine("Commit: ${BuildConfig.GIT_COMMIT_SHA} (${BuildConfig.GIT_COMMIT_FULL_SHA})")
-                                    appendLine("UpdateChannel: ${if (settings.receiveBetaUpdates) "beta" else "stable"}")
-                                    appendLine("Android SDK: ${Build.VERSION.SDK_INT} (${Build.MANUFACTURER} ${Build.MODEL})")
-                                    appendLine("Theme: ${settings.themeMode.name}, ReadingMode: ${settings.readingMode.name}, RTL: ${settings.useRtl}")
-                                    appendLine("DefaultSort: ${settings.defaultSortType.prefValue}, FeedLang: ${settings.feedLanguage.name}")
-                                    appendLine("StorageRoot: ${settings.savePath}")
-                                    appendLine("WriteDownloadDir: ${container.storageTree.downloadFolder.absolutePath}")
-                                    appendLine("OfflineGalleriesIndexed: ${offlineGalleryIds.size}")
-                                    appendLine("ScannedDownloadDirs: ${container.storageTree.resolveDownloadDirs().joinToString(" | ") { it.absolutePath }}")
-                                    appendLine("CacheSize: ${FormattingUtils.formatByteSize(cacheSizeBytes)}")
-                                    appendLine("Auth: signedIn=${account.isSignedIn}, apiKeyValid=${account.hasValidApiKey}")
-                                    appendLine("NativeEngine: $nativeDiagnosticSummary")
-                                }
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("Meta Diagnostics", report))
-                                viewModel.showToast("Diagnostic info copied to clipboard")
-                            }
+                            iconRes = R.drawable.ic_settings,
+                            title = "Diagnostics & Debug Info",
+                            subtitle = "Storage paths, detailed cache breakdown, native engine, and debug report",
+                            onClick = { showDiagnosticsSheet = true }
                         )
                         SettingsDivider()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Native Engine",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = fluent.textSecondary
-                            )
-                            Text(
-                                text = nativeDiagnosticSummary,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = fluent.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(start = 12.dp)
-                            )
-                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1356,9 +1385,10 @@ fun SettingsTab(
     }
 
     if (showClearCacheConfirm) {
+        val clearableBytes = storageBreakdown.totalManagedCacheBytes.coerceAtLeast(cacheSizeBytes)
         ConfirmActionSheet(
-            title = "Clear Image Cache",
-            message = "Remove ${FormattingUtils.formatByteSize(cacheSizeBytes)} of cached thumbnails and reader images? Downloaded galleries are untouched.",
+            title = "Clear App Cache",
+            message = "Remove ${FormattingUtils.formatByteSize(clearableBytes)} of cached thumbnails, API metadata, and temporary files? Downloaded manga and reading history are untouched.",
             confirmLabel = "Clear Cache",
             destructive = true,
             onDismiss = { showClearCacheConfirm = false },
@@ -1368,11 +1398,55 @@ fun SettingsTab(
                         container.apiCache.clearAll()
                     }
                     container.storageTree.clearImageCache()
+                    container.cacheHygieneManager.sweepAllTempAndOrphansNow()
                     cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
                     breakdownRefreshNonce++
-                    viewModel.showToast("Image cache cleared")
+                    viewModel.showToast("Cache cleared")
                 }
             }
+        )
+    }
+
+    if (showDiagnosticsSheet) {
+        DeveloperDiagnosticsSheet(
+            container = container,
+            settings = settings,
+            libDiagnostics = libDiagnostics,
+            indexedLocalItems = indexedLocalItems,
+            offlineCount = offlineGalleryIds.size,
+            allFilesGranted = allFilesGranted,
+            storageBreakdown = storageBreakdown,
+            cacheSizeBytes = cacheSizeBytes,
+            accountSignedIn = account.isSignedIn,
+            accountHasApiKey = account.hasValidApiKey,
+            currentDisplayVersion = currentDisplayVersion,
+            nativeDiagnosticSummary = nativeDiagnosticSummary,
+            onDismiss = { showDiagnosticsSheet = false },
+            onSweepTemp = {
+                scope.launch {
+                    val report = container.cacheHygieneManager.sweepAllTempAndOrphansNow()
+                    cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
+                    breakdownRefreshNonce++
+                    if (report.deletedFileCount > 0) {
+                        viewModel.showToast(
+                            "Cleaned ${report.deletedFileCount} temp file(s) (${FormattingUtils.formatByteSize(report.reclaimedBytes)})"
+                        )
+                    } else {
+                        viewModel.showToast("No temporary or orphan files to clean")
+                    }
+                }
+            },
+            onClearApiCacheOnly = {
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        container.apiCache.clearAll()
+                    }
+                    cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
+                    breakdownRefreshNonce++
+                    viewModel.showToast("API metadata cache cleared")
+                }
+            },
+            onToast = { msg -> viewModel.showToast(msg) }
         )
     }
 
@@ -1427,6 +1501,389 @@ private fun OtaUpdateSettingsRow(
             }
         }
     )
+}
+
+@Composable
+private fun HumanStorageSummaryCard(
+    metaTotalBytes: Long,
+    downloadedMangaBytes: Long,
+    downloadedGalleryCount: Int,
+    appCacheAndDataBytes: Long,
+    clearableCacheBytes: Long,
+    deviceFreeBytes: Long,
+    deviceTotalBytes: Long,
+    storageFoldersExpanded: Boolean,
+    onClearCache: () -> Unit,
+    onToggleStorageFolders: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val isLowSpace = deviceFreeBytes in 1L until TWO_GIB_BYTES
+    val barTotal = (metaTotalBytes + deviceFreeBytes).coerceAtLeast(1L).toFloat()
+    val dlFrac = (downloadedMangaBytes / barTotal).coerceIn(0f, 1f)
+    val cacheFrac = (appCacheAndDataBytes / barTotal).coerceIn(0f, 1f)
+    val freeFrac = (deviceFreeBytes / barTotal).coerceIn(0f, 1f)
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = fluent.sunken,
+        border = BorderStroke(1.dp, if (isLowSpace) fluent.warning else fluent.border)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Meta Total",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = fluent.textSecondary
+                    )
+                    Text(
+                        text = FormattingUtils.formatByteSize(metaTotalBytes),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = fluent.textPrimary
+                    )
+                }
+                if (deviceFreeBytes > 0L) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "Device Free Space",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isLowSpace) fluent.warning else fluent.textSecondary
+                        )
+                        Text(
+                            text = "${FormattingUtils.formatByteSize(deviceFreeBytes)} free",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isLowSpace) fluent.warning else fluent.success
+                        )
+                    }
+                }
+            }
+
+            if (isLowSpace) {
+                Text(
+                    text = "Low device storage (< 2 GB free). Clear cache or free space before starting large downloads.",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = fluent.warning
+                )
+            }
+
+            if (metaTotalBytes > 0L || deviceFreeBytes > 0L) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(fluent.border)
+                ) {
+                    if (dlFrac > 0.006f) {
+                        Box(
+                            modifier = Modifier
+                                .weight(dlFrac)
+                                .height(8.dp)
+                                .background(fluent.accent)
+                        )
+                    }
+                    if (cacheFrac > 0.006f) {
+                        Box(
+                            modifier = Modifier
+                                .weight(cacheFrac)
+                                .height(8.dp)
+                                .background(fluent.warning)
+                        )
+                    }
+                    if (freeFrac > 0.006f) {
+                        Box(
+                            modifier = Modifier
+                                .weight(freeFrac)
+                                .height(8.dp)
+                                .background(fluent.border.copy(alpha = 0.45f))
+                        )
+                    }
+                }
+            }
+
+            StorageBreakdownRow(
+                label = "Downloaded Manga ($downloadedGalleryCount)",
+                bytes = downloadedMangaBytes,
+                dotColor = fluent.accent
+            )
+            StorageBreakdownRow(
+                label = "App Cache & Data",
+                bytes = appCacheAndDataBytes,
+                dotColor = fluent.warning
+            )
+            if (deviceTotalBytes > 0L) {
+                Text(
+                    text = "Volume capacity: ${FormattingUtils.formatByteSize(deviceTotalBytes)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fluent.textTertiary
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onClearCache,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = fluent.accent,
+                        contentColor = fluent.onAccent
+                    )
+                ) {
+                    Text(
+                        text = "Clear Cache (${FormattingUtils.formatByteSize(clearableCacheBytes)})",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = onToggleStorageFolders,
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = if (storageFoldersExpanded) "Hide Folders" else "Storage Folder",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DeveloperDiagnosticsSheet(
+    container: com.kana.meta.data.MetaContainer,
+    settings: com.kana.meta.data.prefs.MetaSettingsSnapshot,
+    libDiagnostics: com.kana.meta.data.storage.LocalLibraryDiagnostics,
+    indexedLocalItems: List<com.kana.meta.core.model.LocalGalleryItem>,
+    offlineCount: Int,
+    allFilesGranted: Boolean,
+    storageBreakdown: StorageBreakdownSnapshot,
+    cacheSizeBytes: Long,
+    accountSignedIn: Boolean,
+    accountHasApiKey: Boolean,
+    currentDisplayVersion: String,
+    nativeDiagnosticSummary: String,
+    onDismiss: () -> Unit,
+    onSweepTemp: () -> Unit,
+    onClearApiCacheOnly: () -> Unit,
+    onToast: (String) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var rootBytesByPath by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+
+    LaunchedEffect(libDiagnostics.lastScanEpochMillis, libDiagnostics.roots, indexedLocalItems) {
+        val populatedPaths = libDiagnostics.roots
+            .filter { it.status == DownloadRootStatus.OK_WITH_ENTRIES }
+            .map { it.path.trimEnd('/', '\\') }
+        if (populatedPaths.isEmpty()) {
+            rootBytesByPath = emptyMap()
+        } else {
+            rootBytesByPath = withContext(Dispatchers.IO) {
+                val summedByParent = HashMap<String, Long>(populatedPaths.size * 2)
+                for (item in indexedLocalItems) {
+                    if (item.totalSizeBytes > 0L) {
+                        val parent = File(item.folderPath).parent?.trimEnd('/', '\\') ?: continue
+                        summedByParent[parent] = (summedByParent[parent] ?: 0L) + item.totalSizeBytes
+                    }
+                }
+                val computed = HashMap<String, Long>(populatedPaths.size * 2)
+                for (path in populatedPaths) {
+                    val fastSum = summedByParent[path] ?: 0L
+                    computed[path] = if (fastSum > 0L) {
+                        fastSum
+                    } else {
+                        container.storageTree.recursiveSize(File(path))
+                    }
+                }
+                computed
+            }
+        }
+    }
+
+    val fallbackProbeDirs = remember(settings.savePath, allFilesGranted) {
+        container.storageTree.resolveDownloadDirs().map { it.absolutePath }
+    }
+    val rawConfiguredPath = remember(settings.savePath) {
+        container.settingsStore.rawConfiguredSavePath()
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = fluent.surfaceElevated
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .heightIn(max = 560.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Diagnostics & Debug Info",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary
+                )
+                Button(
+                    onClick = {
+                        val report = buildString {
+                            appendLine("Meta $currentDisplayVersion [${BuildConfig.APPLICATION_ID}]")
+                            appendLine("Commit: ${BuildConfig.GIT_COMMIT_SHA} (${BuildConfig.GIT_COMMIT_FULL_SHA})")
+                            appendLine("UpdateChannel: ${if (settings.receiveBetaUpdates) "beta" else "stable"}")
+                            appendLine("Android SDK: ${Build.VERSION.SDK_INT} (${Build.MANUFACTURER} ${Build.MODEL})")
+                            appendLine("Theme: ${settings.themeMode.name}, ReadingMode: ${settings.readingMode.name}, RTL: ${settings.useRtl}")
+                            appendLine("DefaultSort: ${settings.defaultSortType.prefValue}, FeedLang: ${settings.feedLanguage.name}")
+                            appendLine("StorageRoot: ${settings.savePath}")
+                            appendLine("WriteDownloadDir: ${container.storageTree.downloadFolder.absolutePath}")
+                            appendLine("OfflineGalleriesIndexed: $offlineCount")
+                            appendLine("ScannedDownloadDirs: ${container.storageTree.resolveDownloadDirs().joinToString(" | ") { it.absolutePath }}")
+                            appendLine("CacheSize: ${FormattingUtils.formatByteSize(cacheSizeBytes)}")
+                            appendLine("Auth: signedIn=$accountSignedIn, apiKeyValid=$accountHasApiKey")
+                            appendLine("NativeEngine: $nativeDiagnosticSummary")
+                        }
+                        try {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("Meta Diagnostics", report))
+                            onToast("Diagnostic info copied to clipboard")
+                        } catch (_: Throwable) {
+                            onToast("Could not access system clipboard")
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = fluent.accent,
+                        contentColor = fluent.onAccent
+                    )
+                ) {
+                    Text("Copy Report")
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = fluent.sunken,
+                border = BorderStroke(1.dp, fluent.border)
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    val accessLabel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        if (allFilesGranted) "Granted" else "Not granted"
+                    } else {
+                        "Legacy SDK"
+                    }
+                    Text(
+                        text = "App ID: ${BuildConfig.APPLICATION_ID} · SDK ${Build.VERSION.SDK_INT} · All Files Access: $accessLabel",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary
+                    )
+                    Text(
+                        text = "Native Engine: $nativeDiagnosticSummary",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = fluent.textPrimary
+                    )
+                    Text(
+                        text = "Indexed: $offlineCount offline · Snapshot: ${libDiagnostics.snapshotEntryCount} records (${FormattingUtils.formatByteSize(libDiagnostics.snapshotFileBytes)})${if (libDiagnostics.snapshotWipePrevented) " · Wipe Guard Active" else ""}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = fluent.textPrimary
+                    )
+                    if (!libDiagnostics.warningMessage.isNullOrBlank()) {
+                        Text(
+                            text = libDiagnostics.warningMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = fluent.warning
+                        )
+                    }
+                    Text(
+                        text = "Active write folder: ${container.storageTree.downloadFolder.absolutePath}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = fluent.textSecondary
+                    )
+                    if (!rawConfiguredPath.isNullOrBlank() && rawConfiguredPath != settings.savePath) {
+                        Text(
+                            text = "Configured save_path (fallback active): $rawConfiguredPath",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = fluent.warning
+                        )
+                    }
+                    if (libDiagnostics.roots.isNotEmpty()) {
+                        Text(
+                            text = "Candidate download roots:",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.textSecondary
+                        )
+                        libDiagnostics.roots.forEach { root ->
+                            val sizeSuffix = rootBytesByPath[root.path]
+                                ?.takeIf { it > 0L }
+                                ?.let { " · ${FormattingUtils.formatByteSize(it)}" }
+                                .orEmpty()
+                            val primaryTag = if (root.isPrimaryWriteTarget) " [write]" else ""
+                            val statusColor = when (root.status) {
+                                DownloadRootStatus.ACCESS_DENIED -> fluent.danger
+                                DownloadRootStatus.OK_WITH_ENTRIES -> fluent.accent
+                                else -> fluent.textTertiary
+                            }
+                            Text(
+                                text = "${root.path}$primaryTag\n  -> ${root.statusSummary()}$sizeSuffix",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = statusColor
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "Candidate download roots:\n${fallbackProbeDirs.joinToString("\n")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = fluent.textTertiary
+                        )
+                    }
+                    Text(
+                        text = "Android App Info only bills /data/data/${BuildConfig.APPLICATION_ID} and app-UID files inside /Android/data/${BuildConfig.APPLICATION_ID}; shared /storage/emulated/0/NClientV3/Download folders are excluded by OS design.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fluent.textTertiary
+                    )
+                }
+            }
+
+            StorageBreakdownCard(
+                breakdown = storageBreakdown,
+                onSweepTempAndOrphans = onSweepTemp,
+                onClearApiCacheOnly = onClearApiCacheOnly
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+    }
 }
 
 @Composable

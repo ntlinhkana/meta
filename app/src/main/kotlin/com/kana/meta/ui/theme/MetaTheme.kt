@@ -11,12 +11,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontFamily
 import androidx.core.view.WindowCompat
 import com.kana.meta.core.model.ThemeMode
 
 @Composable
 fun MetaTheme(
     themeMode: ThemeMode,
+    fontFamily: FontFamily = FontFamily.SansSerif,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -40,10 +42,14 @@ fun MetaTheme(
         }
     }
 
+    val typography = remember(fontFamily) {
+        if (fontFamily == FontFamily.SansSerif) MetaTypography else buildMetaTypography(fontFamily)
+    }
+
     CompositionLocalProvider(LocalFluentColors provides tokens) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = MetaTypography,
+            typography = typography,
             content = content
         )
     }
