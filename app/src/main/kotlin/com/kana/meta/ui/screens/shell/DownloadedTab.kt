@@ -64,6 +64,7 @@ import com.kana.meta.core.model.DownloadStatus
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.ScrollFabVisibilityController
+import com.kana.meta.data.archive.GalleryExportFormat
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.DirectGalleryCodeBanner
 import com.kana.meta.ui.components.FluentEmptyKind
@@ -133,6 +134,7 @@ fun DownloadedTab(
 
     var filterText by remember { mutableStateOf(state.query) }
     var showSortSheet by remember { mutableStateOf(false) }
+    var showExportMenu by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showColdShimmer by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState(
@@ -239,13 +241,34 @@ fun DownloadedTab(
                             FluentIconButton(
                                 iconRes = R.drawable.ic_pdf,
                                 contentDescription = "Export PDF",
-                                onClick = { viewModel.exportSelectedDownloaded(asPdf = true) }
+                                onClick = { viewModel.exportSelectedDownloaded(GalleryExportFormat.PDF) }
                             )
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_archive,
-                                contentDescription = "Export ZIP",
-                                onClick = { viewModel.exportSelectedDownloaded(asPdf = false) }
-                            )
+                            Box {
+                                FluentIconButton(
+                                    iconRes = R.drawable.ic_archive,
+                                    contentDescription = "Export CBZ or ZIP",
+                                    onClick = { showExportMenu = true }
+                                )
+                                androidx.compose.material3.DropdownMenu(
+                                    expanded = showExportMenu,
+                                    onDismissRequest = { showExportMenu = false }
+                                ) {
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = { Text("Export as CBZ (.cbz)") },
+                                        onClick = {
+                                            showExportMenu = false
+                                            viewModel.exportSelectedDownloaded(GalleryExportFormat.CBZ)
+                                        }
+                                    )
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = { Text("Export as ZIP (.zip)") },
+                                        onClick = {
+                                            showExportMenu = false
+                                            viewModel.exportSelectedDownloaded(GalleryExportFormat.ZIP)
+                                        }
+                                    )
+                                }
+                            }
                             FluentIconButton(
                                 iconRes = R.drawable.ic_delete,
                                 contentDescription = "Delete selected",

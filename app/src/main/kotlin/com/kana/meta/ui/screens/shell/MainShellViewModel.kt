@@ -15,6 +15,8 @@ import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.LocalSortComparators
 import com.kana.meta.core.policy.OneShotScrollNonceTracker
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.archive.ArchiveDocumentEngine
+import com.kana.meta.data.archive.GalleryExportFormat
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.ui.components.MainShellTab
@@ -744,12 +746,14 @@ class MainShellViewModel(
                 }
             } else {
                 val downloadDirs = container.storageTree.resolveDownloadDirs(selectedFolder)
+                val extraArchives = container.storageTree.resolveArchiveScanDirs(selectedFolder)
                 val titleType = container.settingsStore.current.titleType
                 val result = container.localScanner.scanIncremental(
                     downloadDirs = downloadDirs,
                     existingByPath = container.localLibraryIndex.currentSnapshotMap(),
                     preferredTitle = titleType,
-                    forceFullVerify = userInitiated
+                    forceFullVerify = userInitiated,
+                    extraArchiveDirs = extraArchives
                 )
                 val uniqueScanned = result.items
                 withContext(Dispatchers.Default) {
@@ -901,12 +905,16 @@ class MainShellViewModel(
     }
 
     fun exportSelectedDownloaded(asPdf: Boolean) {
+        exportSelectedDownloaded(if (asPdf) GalleryExportFormat.PDF else GalleryExportFormat.ZIP)
+    }
+
+    fun exportSelectedDownloaded(format: GalleryExportFormat) {
         val current = _downloadedState.value
         val targets = current.items.filter { it.folderPath in current.selectedPaths }
         if (targets.isEmpty()) return
-        targets.forEach { container.downloadRepository.enqueueExport(it, asPdf) }
+        targets.forEach { container.downloadRepository.enqueueExport(it, format) }
         clearDownloadedSelection()
-        showToast("Exporting ${targets.size} gallery(ies) as ${if (asPdf) "PDF" else "ZIP"}")
+        showToast("Exporting ${targets.size} gallery(ies) as ${format.code.uppercase()}")
     }
 
     fun deleteSelectedDownloaded() {
@@ -916,6 +924,7 @@ class MainShellViewModel(
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 targets.forEach { item ->
+                    ArchiveDocumentEngine.closePdfSession(item.folderPath)
                     runCatching { File(item.folderPath).deleteRecursively() }
                     container.localScanner.invalidateCache(item.folderPath)
                     container.localLibraryIndex.onGalleryDeleted(item.id, item.folderPath)

@@ -10,6 +10,7 @@ import coil3.request.crossfade
 import coil3.size.Precision
 import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.data.archive.ArchivePageUri
 import com.kana.meta.data.network.NetworkMonitor
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -28,6 +29,7 @@ object CoverImageRequestFactory {
         return when {
             rawUrl.startsWith("http://") || rawUrl.startsWith("https://") -> rawUrl
             rawUrl.startsWith("file://") || rawUrl.startsWith("content://") -> rawUrl
+            ArchivePageUri.isArchiveUri(rawUrl) -> rawUrl
             else -> File(rawUrl)
         }
     }

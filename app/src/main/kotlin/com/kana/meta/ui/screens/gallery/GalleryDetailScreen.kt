@@ -99,6 +99,7 @@ import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.archive.GalleryExportFormat
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.ui.components.AnimatedFavoriteHeartButton
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
@@ -277,7 +278,11 @@ fun GalleryDetailScreen(
                     .background(fluent.canvas)
             ) {
                 FluentTopBar(
-                    title = if (currentDetail != null) "#${currentDetail.id}" else "Gallery",
+                    title = if (currentDetail != null) {
+                        if (currentDetail.id > 0) "#${currentDetail.id}" else currentDetail.displayTitle(settings.titleType)
+                    } else {
+                        "Gallery"
+                    },
                     onBack = onBack,
                     modifier = Modifier.animateTopChromeFade(),
                     actions = {
@@ -287,10 +292,12 @@ fun GalleryDetailScreen(
                                 onClick = { showRandomHistorySheet = true }
                             )
                         }
-                        AnimatedFavoriteHeartButton(
-                            isFavorite = isFavorite,
-                            onClick = { toggleFavorite() }
-                        )
+                        if (currentDetail == null || currentDetail.id > 0) {
+                            AnimatedFavoriteHeartButton(
+                                isFavorite = isFavorite,
+                                onClick = { toggleFavorite() }
+                            )
+                        }
                     }
                 )
             }
@@ -1047,30 +1054,32 @@ private fun HeroDetailCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     VectorLanguageFlag(language = detail.language)
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onCopyId),
-                        shape = RoundedCornerShape(8.dp),
-                        color = fluent.sunken,
-                        border = BorderStroke(1.dp, fluent.border)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    if (detail.id > 0) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onCopyId),
+                            shape = RoundedCornerShape(8.dp),
+                            color = fluent.sunken,
+                            border = BorderStroke(1.dp, fluent.border)
                         ) {
-                            Text(
-                                text = "#${detail.id}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = fluent.textSecondary
-                            )
-                            Icon(
-                                painter = painterResource(R.drawable.ic_content_copy),
-                                contentDescription = "Copy ID",
-                                tint = fluent.textTertiary,
-                                modifier = Modifier.size(12.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "#${detail.id}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = fluent.textSecondary
+                                )
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_content_copy),
+                                    contentDescription = "Copy ID",
+                                    tint = fluent.textTertiary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1227,6 +1236,7 @@ private fun DownloadActionTile(
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
+    var showExportMenu by remember { mutableStateOf(false) }
     val activeDownloadFlow = remember(container, detail.id) {
         container.downloadRepository.downloads
             .map { it[detail.id] }
@@ -1267,7 +1277,13 @@ private fun DownloadActionTile(
                             container.downloadRepository.togglePause(detail.id)
                         }
                         GalleryDownloadTileState.Phase.SAVED -> {
-                            container.statusFeedback.show("Gallery is saved offline")
+                            val localPath = detail.localFolderPath
+                                ?: (if (detail.id > 0) container.localLibraryIndex.getRecord(detail.id)?.directory?.absolutePath else null)
+                            if (!localPath.isNullOrBlank()) {
+                                showExportMenu = true
+                            } else {
+                                container.statusFeedback.show("Gallery is saved offline")
+                            }
                         }
                     }
                 },
@@ -1358,6 +1374,29 @@ private fun DownloadActionTile(
                 color = fluent.textPrimary,
                 maxLines = 1
             )
+            androidx.compose.material3.DropdownMenu(
+                expanded = showExportMenu,
+                onDismissRequest = { showExportMenu = false }
+            ) {
+                GalleryExportFormat.entries.forEach { fmt ->
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Export as ${fmt.displayLabel}") },
+                        onClick = {
+                            showExportMenu = false
+                            val path = detail.localFolderPath
+                                ?: (if (detail.id > 0) container.localLibraryIndex.getRecord(detail.id)?.directory?.absolutePath else null)
+                            if (!path.isNullOrBlank()) {
+                                val localItem = container.localLibraryIndex.items.value.firstOrNull { it.folderPath == path }
+                                    ?: container.localScanner.parseLocalFolder(File(path))
+                                if (localItem != null) {
+                                    container.downloadRepository.enqueueExport(localItem, fmt)
+                                    container.statusFeedback.show("Exporting ${fmt.code.uppercase()}...")
+                                }
+                            }
+                        }
+                    )
+                }
+            }
         }
     }
 }

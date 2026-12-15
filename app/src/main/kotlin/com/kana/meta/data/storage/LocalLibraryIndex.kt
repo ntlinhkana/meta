@@ -5,6 +5,8 @@ import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.Page
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.data.archive.ArchiveDocumentEngine
+import com.kana.meta.data.archive.ArchivePageUri
 import com.kana.meta.data.prefs.SettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -60,16 +62,17 @@ data class LocalGalleryRecord(
     val coverFile: File?,
     val pageFilesByNumber: Map<Int, File>,
     val expectedTotalPages: Int,
-    val localGalleryItem: LocalGalleryItem? = null
+    val localGalleryItem: LocalGalleryItem? = null,
+    val archivePageUrisByNumber: Map<Int, String> = emptyMap()
 ) {
     val downloadedPageCount: Int
-        get() = pageFilesByNumber.size
+        get() = if (archivePageUrisByNumber.isNotEmpty()) archivePageUrisByNumber.size else pageFilesByNumber.size
 
     val isComplete: Boolean
-        get() = expectedTotalPages > 0 && pageFilesByNumber.size >= expectedTotalPages
+        get() = expectedTotalPages > 0 && downloadedPageCount >= expectedTotalPages
 
     val isPartial: Boolean
-        get() = pageFilesByNumber.isNotEmpty() && !isComplete
+        get() = downloadedPageCount > 0 && !isComplete
 }
 
 class LocalLibraryIndex(
@@ -92,7 +95,7 @@ class LocalLibraryIndex(
     ) : this(
         downloadDirsProvider = { storageTree.resolveDownloadDirs() },
         primaryWriteDirProvider = { storageTree.downloadFolder },
-        findFolderById = { id -> storageTree.findGalleryFolder(id) },
+        findFolderById = { id -> storageTree.findGalleryContainer(id) },
         scanner = scanner,
         titleTypeProvider = { settingsStore.current.titleType },
         snapshotStore = snapshotStore,
@@ -475,11 +478,11 @@ class LocalLibraryIndex(
         if (galleryId <= 0) return@withContext null
         hydrateSnapshotIfNeeded()
         val existing = getRecord(galleryId)
-        if (existing != null && existing.directory.isDirectory) {
+        if (existing != null && (existing.directory.isDirectory || existing.directory.isFile)) {
             return@withContext existing
         }
         val probedDir = runCatching { findFolderById(galleryId) }.getOrNull()
-        if (probedDir != null && probedDir.isDirectory) {
+        if (probedDir != null && (probedDir.isDirectory || probedDir.isFile)) {
             val parsed = runCatching {
                 scanner.parseLocalFolderDetailed(probedDir, titleTypeProvider())
             }.getOrNull()
@@ -548,19 +551,28 @@ class LocalLibraryIndex(
         }
     }
 
-    fun onGalleryDownloadCompleted(galleryId: Int, folder: File) {
+    fun onGalleryDownloadCompleted(galleryId: Int, folder: File, detailOverride: GalleryDetail? = null) {
         if (galleryId <= 0) return
         scanner.invalidateCache(folder.absolutePath)
         val parsed = runCatching {
             scanner.parseLocalFolderDetailed(folder, titleTypeProvider())
         }.getOrNull() ?: return
+        val (effectiveItem, effectiveSnapshot) = if (detailOverride != null && parsed.item.containerFormat.isArchiveFile) {
+            ArchiveDocumentEngine.enrichSnapshotWithDetail(
+                snapshot = parsed.snapshot,
+                detail = detailOverride,
+                preferredTitle = titleTypeProvider()
+            )
+        } else {
+            parsed.item to parsed.snapshot
+        }
         val rec = buildRecordFromItem(
-            item = parsed.item,
-            expectedTotalPagesOverride = parsed.snapshot.expectedTotalPages,
+            item = effectiveItem,
+            expectedTotalPagesOverride = effectiveSnapshot.expectedTotalPages,
             trustPreScanned = true
         )
         if (rec != null) {
-            upsertRecord(rec, parsed.snapshot)
+            upsertRecord(rec, effectiveSnapshot)
         }
     }
 
@@ -658,7 +670,7 @@ class LocalLibraryIndex(
             }
             _records.value = nextMap
             _downloadedIds.value = nextMap.keys.toSet()
-            val coverPath = record.coverFile?.absolutePath ?: ""
+            val coverPath = record.coverFile?.absolutePath ?: record.archivePageUrisByNumber[1].orEmpty()
             if (_coverPathsById.value[record.galleryId] != coverPath) {
                 val nextCovers = HashMap(_coverPathsById.value)
                 nextCovers[record.galleryId] = coverPath
@@ -731,6 +743,32 @@ class LocalLibraryIndex(
         ): LocalGalleryRecord? {
             if (item.id <= 0) return null
             val dir = File(item.folderPath)
+            if (item.containerFormat.isArchiveFile) {
+                if (!trustPreScanned && (!dir.isFile || dir.length() <= 0L)) return null
+                val archiveUris = LinkedHashMap<Int, String>(item.pageFiles.size)
+                for (p in item.pageFiles) {
+                    val uri = p.localPath?.takeIf { ArchivePageUri.isArchiveUri(it) }
+                        ?: p.imageUrl.takeIf { ArchivePageUri.isArchiveUri(it) }
+                        ?: continue
+                    archiveUris[p.index + 1] = uri
+                }
+                if (archiveUris.isEmpty()) return null
+                val expectedTotal = maxOf(expectedTotalPagesOverride, item.detail?.pageCount ?: 0, archiveUris.size)
+                val cachedCover = item.coverFilePath
+                    .takeIf { it.isNotBlank() && !ArchivePageUri.isArchiveUri(it) }
+                    ?.let(::File)
+                    ?.takeIf { trustPreScanned || (it.isFile && it.length() > 0L) }
+                return LocalGalleryRecord(
+                    galleryId = item.id,
+                    directory = dir,
+                    nomediaFile = null,
+                    coverFile = cachedCover,
+                    pageFilesByNumber = emptyMap(),
+                    expectedTotalPages = expectedTotal,
+                    localGalleryItem = item,
+                    archivePageUrisByNumber = archiveUris
+                )
+            }
             if (!trustPreScanned && !dir.isDirectory) return null
             val pageMap = LinkedHashMap<Int, File>(item.pageFiles.size)
             var maxPageNum = 0
@@ -776,6 +814,49 @@ class LocalLibraryIndex(
             record: LocalGalleryRecord,
             verifyFilesOnDisk: Boolean = false
         ): GalleryDetail {
+            val archiveUris = record.archivePageUrisByNumber
+            if (archiveUris.isNotEmpty()) {
+                if (verifyFilesOnDisk && (!record.directory.isFile || record.directory.length() <= 0L)) {
+                    return base
+                }
+                val archivePages = record.localGalleryItem?.detail?.pages.orEmpty()
+                val mergedPages = if (base.pages.isNotEmpty() && base.pages.size == archiveUris.size) {
+                    base.pages.map { page ->
+                        val pageNum = page.index + 1
+                        val uri = archiveUris[pageNum]
+                        val archPage = archivePages.getOrNull(page.index)
+                        val nextW = if (page.width > 0) page.width else (archPage?.width ?: 0)
+                        val nextH = if (page.height > 0) page.height else (archPage?.height ?: 0)
+                        if (uri != null) {
+                            page.copy(imageUrl = uri, thumbUrl = uri, localPath = uri, width = nextW, height = nextH)
+                        } else {
+                            page
+                        }
+                    }
+                } else if (archivePages.isNotEmpty()) {
+                    archivePages
+                } else {
+                    base.pages
+                }
+                val localCoverPath = record.coverFile
+                    ?.takeIf { !verifyFilesOnDisk || (it.isFile && it.length() > 0L) }
+                    ?.absolutePath
+                    ?: archiveUris[1]
+                val resolvedTags = if (!base.tags.isEmpty()) {
+                    base.tags
+                } else {
+                    record.localGalleryItem?.tags ?: base.tags
+                }
+                return base.copy(
+                    coverUrl = localCoverPath ?: base.coverUrl,
+                    thumbnailUrl = localCoverPath ?: base.thumbnailUrl,
+                    pages = mergedPages,
+                    pageCount = maxOf(base.pageCount, mergedPages.size, record.expectedTotalPages),
+                    tags = resolvedTags,
+                    isLocal = true,
+                    localFolderPath = record.directory.absolutePath
+                )
+            }
             val localPages = record.pageFilesByNumber
             if (localPages.isEmpty()) return base
             val localDimsByPageNum: Map<Int, Pair<Int, Int>> = record.localGalleryItem?.pageFiles
@@ -838,7 +919,7 @@ class LocalLibraryIndex(
             if (records.isEmpty()) return emptyMap()
             val out = HashMap<Int, String>(records.size * 2)
             for ((id, rec) in records) {
-                out[id] = rec.coverFile?.absolutePath ?: ""
+                out[id] = rec.coverFile?.absolutePath ?: rec.archivePageUrisByNumber[1].orEmpty()
             }
             return out
         }

@@ -21,6 +21,7 @@ import com.kana.meta.core.policy.ReaderVisualPolicy
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.policy.ThemePolicy
 import com.kana.meta.core.util.UrlUtils
+import com.kana.meta.data.archive.GalleryDownloadFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -101,7 +102,9 @@ data class MetaSettingsSnapshot(
     val readerBrightnessLevel: Int = 0,
     val readerBleedCutout: Boolean = true,
     val readerAutoWebtoonDetect: Boolean = true,
-    val readerAutoScrollSpeedDp: Int = 95
+    val readerAutoScrollSpeedDp: Int = 95,
+    val downloadFormat: GalleryDownloadFormat = GalleryDownloadFormat.FOLDER,
+    val externalArchivesPath: String = ""
 ) {
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
@@ -563,6 +566,19 @@ class SettingsStore(private val appContext: Context) {
         _state.update { it.copy(savePath = effective) }
     }
 
+    fun setDownloadFormat(format: GalleryDownloadFormat) {
+        if (current.downloadFormat == format) return
+        prefs.edit().putInt(KEY_DOWNLOAD_FORMAT, format.storageKey).apply()
+        _state.update { it.copy(downloadFormat = format) }
+    }
+
+    fun setExternalArchivesPath(path: String) {
+        val cleaned = path.trim()
+        if (current.externalArchivesPath == cleaned) return
+        prefs.edit().putString(KEY_EXTERNAL_ARCHIVES_PATH, cleaned).apply()
+        _state.update { it.copy(externalArchivesPath = cleaned) }
+    }
+
     fun setSavedImageDestination(dest: SavedImageConfig.Destination) {
         val effective = SavedImageConfig.resolveEffectiveDestination(
             dest,
@@ -792,7 +808,9 @@ class SettingsStore(private val appContext: Context) {
             readerBrightnessLevel = readIntFrom(all, KEY_READER_BRIGHTNESS_LEVEL, 0).coerceIn(-75, 100),
             readerBleedCutout = readBooleanFrom(all, KEY_READER_BLEED_CUTOUT, true),
             readerAutoWebtoonDetect = readBooleanFrom(all, KEY_READER_AUTO_WEBTOON, true),
-            readerAutoScrollSpeedDp = readIntFrom(all, KEY_READER_AUTOSCROLL_SPEED, 95).coerceIn(30, 360)
+            readerAutoScrollSpeedDp = readIntFrom(all, KEY_READER_AUTOSCROLL_SPEED, 95).coerceIn(30, 360),
+            downloadFormat = GalleryDownloadFormat.fromStorageKey(readIntFrom(all, KEY_DOWNLOAD_FORMAT, 0)),
+            externalArchivesPath = readStringFrom(all, KEY_EXTERNAL_ARCHIVES_PATH, "")?.trim().orEmpty()
         )
     }
 
@@ -915,6 +933,8 @@ class SettingsStore(private val appContext: Context) {
         const val KEY_READER_BLEED_CUTOUT: String = "meta_reader_bleed_cutout"
         const val KEY_READER_AUTO_WEBTOON: String = "meta_reader_auto_webtoon"
         const val KEY_READER_AUTOSCROLL_SPEED: String = "meta_reader_autoscroll_speed"
+        const val KEY_DOWNLOAD_FORMAT: String = "meta_download_format"
+        const val KEY_EXTERNAL_ARCHIVES_PATH: String = "meta_external_archives_path"
         const val DEFAULT_RECEIVE_BETA_UPDATES: Boolean = false
     }
 }

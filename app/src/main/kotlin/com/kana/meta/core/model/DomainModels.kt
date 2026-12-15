@@ -1,6 +1,7 @@
 package com.kana.meta.core.model
 
 import androidx.compose.runtime.Immutable
+import com.kana.meta.data.archive.LocalContainerFormat
 import java.util.EnumMap
 import java.util.Locale
 
@@ -170,7 +171,8 @@ data class GallerySummary(
     val isLocal: Boolean = false,
     val localFolderPath: String? = null,
     val needsHydration: Boolean = false,
-    val searchTitles: String = ""
+    val searchTitles: String = "",
+    val formatBadge: String? = null
 ) {
     val authorDisplay: String?
         get() = tags.creatorAndGroupDisplay()
@@ -275,7 +277,8 @@ data class LocalGalleryItem(
     override val sortPageCount: Int,
     override val sortArtist: String,
     override val sortGroup: String,
-    val totalSizeBytes: Long = 0L
+    val totalSizeBytes: Long = 0L,
+    val containerFormat: LocalContainerFormat = LocalContainerFormat.FOLDER
 ) : SortableLocalItem {
     fun toSummary(): GallerySummary = GallerySummary(
         id = id,
@@ -293,7 +296,8 @@ data class LocalGalleryItem(
             detail?.titleJapanese,
             title,
             folderName
-        )
+        ),
+        formatBadge = containerFormat.badgeLabel
     )
 }
 

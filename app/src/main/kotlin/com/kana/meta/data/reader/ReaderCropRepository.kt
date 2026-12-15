@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.runtime.Immutable
 import coil3.ImageLoader
+import com.kana.meta.data.archive.ArchiveDocumentEngine
+import com.kana.meta.data.archive.ArchivePageUri
 import com.kana.meta.data.nativebridge.PascalEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
@@ -580,7 +582,8 @@ class ReaderCropRepository(
 
     suspend fun analyzePageSource(
         localFile: File?,
-        diskCacheKey: String
+        diskCacheKey: String,
+        cacheDir: File? = null
     ): PageCropMetrics {
         val canonicalKey = localFile?.absolutePath?.takeIf { it.isNotEmpty() } ?: diskCacheKey
         if (canonicalKey.isEmpty()) return PageCropMetrics.IDENTITY
@@ -591,6 +594,13 @@ class ReaderCropRepository(
             val computed = withContext(Dispatchers.IO) {
                 if (localFile != null && localFile.isFile && localFile.length() > 0L) {
                     analyzeImageFile(localFile)
+                } else if (ArchivePageUri.isArchiveUri(diskCacheKey) && cacheDir != null) {
+                    val tempFile = ArchiveDocumentEngine.materializeTempPageFile(cacheDir, diskCacheKey)
+                    if (tempFile != null && tempFile.isFile && tempFile.length() > 0L) {
+                        analyzeImageFile(tempFile)
+                    } else {
+                        null
+                    }
                 } else if (diskCacheKey.isNotEmpty()) {
                     val snapshot = runCatching {
                         imageLoaderProvider().diskCache?.openSnapshot(diskCacheKey)

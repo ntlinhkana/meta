@@ -47,7 +47,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -77,6 +79,9 @@ import com.kana.meta.core.policy.ReaderTapInvertMode
 import com.kana.meta.core.policy.ReaderTapZoneLayout
 import com.kana.meta.core.policy.ReaderTapZonePolicy
 import com.kana.meta.core.policy.SpreadSliceHalf
+import com.kana.meta.data.archive.ArchiveDocumentEngine
+import com.kana.meta.data.archive.ArchivePageUri
+import com.kana.meta.data.archive.ParsedArchiveUri
 import com.kana.meta.data.reader.ImageHeaderProber
 import com.kana.meta.data.reader.PageCropMetrics
 import com.kana.meta.data.reader.ReaderCropRepository
@@ -88,6 +93,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -205,7 +211,8 @@ fun ZoomableMangaPage(
         ReaderPageSourceResolver.resolve(galleryId, page, dataUsageType, localLibraryIndex)
     }
     val resolvedLocalFile = resolvedSource.localFile
-    val resolvedLocalPath = resolvedLocalFile?.absolutePath
+    val resolvedArchiveUri = resolvedSource.archiveUri
+    val resolvedLocalPath = resolvedLocalFile?.absolutePath ?: resolvedArchiveUri
     val hasLocalPath = !resolvedLocalPath.isNullOrBlank()
     val overrideUrl = resolvedSource.remoteUrl
 
@@ -259,11 +266,11 @@ fun ZoomableMangaPage(
     val needCropInspection = cropRepository != null &&
         (autoCropBorders || sliceHalf != null || currentOnRawCropAnalyzed != null)
 
-    LaunchedEffect(needCropInspection, galleryId, page.index, resolvedLocalFile, cacheKey, imageState) {
+    LaunchedEffect(needCropInspection, galleryId, page.index, resolvedLocalFile, resolvedArchiveUri, cacheKey, imageState) {
         if (!needCropInspection || cropRepository == null) return@LaunchedEffect
         val readyForCrop = hasLocalPath || imageState is AsyncImagePainter.State.Success
         if (!readyForCrop) return@LaunchedEffect
-        val analyzed = cropRepository.analyzePageSource(resolvedLocalFile, cacheKey)
+        val analyzed = cropRepository.analyzePageSource(resolvedLocalFile, cacheKey, context.cacheDir)
         localCropMetrics = analyzed
         currentOnRawCropAnalyzed?.invoke(page.index, analyzed)
     }
@@ -350,7 +357,8 @@ fun ZoomableMangaPage(
             localPath = resolvedLocalPath,
             diskCacheKey = cacheKey,
             imageLoader = SingletonImageLoader.get(context),
-            zoomedDeep = zoomedDeepInPaged
+            zoomedDeep = zoomedDeepInPaged,
+            cacheDir = context.cacheDir
         )
         if (plan != null) {
             tallPlan = plan
@@ -435,15 +443,65 @@ fun ZoomableMangaPage(
         currentOnLoadStateChanged?.invoke(page.index, isReady, isFailed)
     }
 
-    val request = remember(context, galleryId, page.index, page.imageUrl, resolvedLocalFile, overrideUrl, retryNonce) {
+    val request = remember(context, galleryId, page.index, page.imageUrl, resolvedLocalFile, resolvedArchiveUri, overrideUrl, retryNonce) {
         ReaderImageRequestFactory.buildRequest(
             context = context,
             galleryId = galleryId,
             page = page,
             overrideUrl = overrideUrl,
             bypassMemoryCache = retryNonce > 0,
-            resolvedLocalFile = resolvedLocalFile
+            resolvedLocalFile = resolvedLocalFile,
+            resolvedArchiveUri = resolvedArchiveUri
         )
+    }
+
+    val pdfRef = remember(resolvedArchiveUri) {
+        ArchivePageUri.parse(resolvedArchiveUri) as? ParsedArchiveUri.PdfPageRef
+    }
+    var pdfZoomOverlay by remember(galleryId, page.index, retryNonce) { mutableStateOf<ImageBitmap?>(null) }
+    var pdfZoomScale by remember(galleryId, page.index, retryNonce) { mutableFloatStateOf(1f) }
+    var pdfZoomOx by remember(galleryId, page.index, retryNonce) { mutableFloatStateOf(0f) }
+    var pdfZoomOy by remember(galleryId, page.index, retryNonce) { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(
+        pdfRef,
+        webtoonMode,
+        sliceHalf,
+        autoCropBorders,
+        currentScale,
+        offsetX,
+        offsetY,
+        viewportSize,
+        fillWidthLayout,
+        isTransformPausedNow
+    ) {
+        if (pdfRef == null || webtoonMode || sliceHalf != null || autoCropBorders || currentScale <= 1.55f) {
+            pdfZoomOverlay = null
+            return@LaunchedEffect
+        }
+        if (isTransformPausedNow || viewportSize.width < 32 || viewportSize.height < 32) {
+            return@LaunchedEffect
+        }
+        val targetScale = currentScale
+        val targetOx = offsetX
+        val targetOy = offsetY
+        delay(90L)
+        val rendered = ArchiveDocumentEngine.renderPdfZoomViewport(
+            pdfFile = File(pdfRef.filePath),
+            pageZeroBased = pdfRef.pageZeroBased,
+            viewportWidth = viewportSize.width,
+            viewportHeight = viewportSize.height,
+            scale = targetScale,
+            offsetX = targetOx,
+            offsetY = targetOy,
+            fillWidthLayout = fillWidthLayout
+        )
+        if (rendered != null) {
+            pdfZoomScale = targetScale
+            pdfZoomOx = targetOx
+            pdfZoomOy = targetOy
+            pdfZoomOverlay = rendered.asImageBitmap()
+        }
     }
 
     val backBezelPx = with(density) { 24.dp.toPx() }
@@ -923,6 +981,25 @@ fun ZoomableMangaPage(
             }
         }
 
+        val activePdfZoom = pdfZoomOverlay
+        if (activePdfZoom != null &&
+            !webtoonMode &&
+            !hasSubCrop &&
+            !isTransformPausedNow &&
+            currentScale > 1.55f &&
+            abs(currentScale - pdfZoomScale) <= 0.02f &&
+            abs(offsetX - pdfZoomOx) <= 2.5f &&
+            abs(offsetY - pdfZoomOy) <= 2.5f
+        ) {
+            Image(
+                bitmap = activePdfZoom,
+                contentDescription = "Page ${page.index + 1} high-DPI PDF render",
+                colorFilter = pageColorFilter,
+                contentScale = ContentScale.FillBounds,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
         val showLoadingOverlay = activePlan == null &&
             (imageState is AsyncImagePainter.State.Loading || imageState is AsyncImagePainter.State.Empty)
         if (showLoadingOverlay) {
@@ -1007,7 +1084,8 @@ fun DoublePairMangaSpread(
             galleryId = galleryId,
             page = leftPage,
             overrideUrl = leftSource.remoteUrl,
-            resolvedLocalFile = leftSource.localFile
+            resolvedLocalFile = leftSource.localFile,
+            resolvedArchiveUri = leftSource.archiveUri
         )
     }
     val rightReq = remember(context, galleryId, rightPage.index, rightSource) {
@@ -1016,7 +1094,8 @@ fun DoublePairMangaSpread(
             galleryId = galleryId,
             page = rightPage,
             overrideUrl = rightSource.remoteUrl,
-            resolvedLocalFile = rightSource.localFile
+            resolvedLocalFile = rightSource.localFile,
+            resolvedArchiveUri = rightSource.archiveUri
         )
     }
 

@@ -137,7 +137,8 @@ fun FluentGalleryCard(
                 )
             }
 
-            if (gallery.pageCount > 0 || isDownloaded) {
+            val hasFormatBadge = !gallery.formatBadge.isNullOrBlank()
+            if (gallery.pageCount > 0 || isDownloaded || hasFormatBadge) {
                 Surface(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -156,6 +157,14 @@ fun FluentGalleryCard(
                                 contentDescription = "Downloaded offline",
                                 tint = fluent.success,
                                 modifier = Modifier.size(12.dp)
+                            )
+                        }
+                        if (hasFormatBadge) {
+                            Text(
+                                text = gallery.formatBadge.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = fluent.accent
                             )
                         }
                         if (gallery.pageCount > 0) {

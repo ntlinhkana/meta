@@ -3,6 +3,7 @@ package com.kana.meta.data.storage
 import android.content.Context
 import android.os.Build
 import android.os.Environment
+import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.prefs.SettingsStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -127,6 +128,61 @@ class StorageTree(
         return resolveDownloadDirs().filter { dir ->
             runCatching { dir.isDirectory && dir.canRead() }.getOrDefault(false)
         }
+    }
+
+    fun resolveArchiveScanDirs(selectedRootPath: String? = null): List<File> {
+        val seen = LinkedHashSet<String>()
+        val out = ArrayList<File>()
+        fun addUniqueIfReadable(dir: File?) {
+            if (dir == null) return
+            val readable = runCatching { dir.isDirectory && dir.canRead() }.getOrDefault(false)
+            if (!readable) return
+            val key = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }.trimEnd('/', '\\')
+            if (key.isNotEmpty() && seen.add(key)) {
+                out.add(dir)
+            }
+        }
+        for (dlDir in resolveDownloadDirs(selectedRootPath)) {
+            addUniqueIfReadable(dlDir)
+        }
+        if (!selectedRootPath.isNullOrBlank()) {
+            val selectedRoot = File(selectedRootPath)
+            val main = mainFolderForRoot(selectedRoot)
+            addUniqueIfReadable(File(main, "ZIP"))
+            addUniqueIfReadable(File(main, "PDF"))
+            return out
+        }
+        addUniqueIfReadable(zipFolder)
+        addUniqueIfReadable(pdfFolder)
+        val extPath = settingsStore.current.externalArchivesPath.trim()
+        if (extPath.isNotEmpty()) {
+            val extDir = File(extPath)
+            addUniqueIfReadable(extDir)
+            runCatching { extDir.listFiles() }.getOrNull()?.forEach { child ->
+                if (child.isDirectory && !child.name.startsWith(".")) {
+                    addUniqueIfReadable(child)
+                }
+            }
+        }
+        return out
+    }
+
+    fun findGalleryContainer(galleryId: Int, fallbackTitle: String? = null): File? {
+        findGalleryFolder(galleryId, fallbackTitle)?.let { return it }
+        if (galleryId <= 0) return null
+        val bracketToken = "[$galleryId]"
+        val parenToken = "($galleryId)"
+        for (dir in resolveArchiveScanDirs()) {
+            val files = runCatching { dir.listFiles() }.getOrNull() ?: continue
+            for (file in files) {
+                if (!file.isFile || !ArchiveDocumentEngine.isSupportedArchiveFileName(file.name)) continue
+                val stem = file.nameWithoutExtension
+                if (stem.contains(bracketToken) || stem.contains(parenToken)) {
+                    return file
+                }
+            }
+        }
+        return null
     }
 
     fun isExternalStorageManager(): Boolean {
@@ -266,7 +322,8 @@ class StorageTree(
             "coil_image_cache",
             "image_manager_disk_cache",
             "meta_api_cache",
-            "shared_pages"
+            "shared_pages",
+            "meta_archive_pages"
         )
 
         fun mainFolderForRoot(root: File): File {

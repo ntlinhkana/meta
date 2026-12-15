@@ -9,6 +9,7 @@ import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.Page
 import com.kana.meta.core.policy.ChapterPreloadPlanner
+import com.kana.meta.data.archive.ArchivePageUri
 import com.kana.meta.data.network.NetworkMonitor
 import com.kana.meta.data.network.TransportKind
 import com.kana.meta.ui.screens.reader.ReaderImageRequestFactory
@@ -216,6 +217,13 @@ class ChapterPreloadManager(
         }
     }
 
+    private fun isPageAlreadyLocal(galleryId: Int, page: Page): Boolean {
+        if (ArchivePageUri.isArchiveUri(page.localPath) || ArchivePageUri.isArchiveUri(page.imageUrl)) {
+            return true
+        }
+        return resolveExistingLocalPageFile(galleryId, page) != null
+    }
+
     private fun resolveExistingLocalPageFile(galleryId: Int, page: Page): File? {
         val indexed = localPageFileProvider(galleryId, page.index + 1)
         if (indexed != null && indexed.isFile && indexed.length() > 0L) {
@@ -255,7 +263,7 @@ class ChapterPreloadManager(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val localPageNums = HashSet<Int>(totalPages)
             for (page in detail.pages) {
-                if (resolveExistingLocalPageFile(detail.id, page) != null) {
+                if (isPageAlreadyLocal(detail.id, page)) {
                     localPageNums.add(page.index + 1)
                 }
             }
@@ -297,7 +305,7 @@ class ChapterPreloadManager(
                                 if (idx >= tier1Pages.size) break
                                 val pageNum = tier1Pages[idx]
                                 val page = detail.pages.getOrNull(pageNum - 1) ?: continue
-                                if (resolveExistingLocalPageFile(detail.id, page) != null) {
+                                if (isPageAlreadyLocal(detail.id, page)) {
                                     completedSet.add(pageNum)
                                     publishStatus(detail.id, completedSet.size, totalPages, isActive = completedSet.size < totalPages, allOffline = false)
                                     continue
@@ -337,7 +345,7 @@ class ChapterPreloadManager(
                                 val pageNum = tier2Pages[idx]
                                 if (pageNum in completedSet) continue
                                 val page = detail.pages.getOrNull(pageNum - 1) ?: continue
-                                if (resolveExistingLocalPageFile(detail.id, page) != null) {
+                                if (isPageAlreadyLocal(detail.id, page)) {
                                     completedSet.add(pageNum)
                                     publishStatus(detail.id, completedSet.size, totalPages, isActive = completedSet.size < totalPages, allOffline = false)
                                     continue

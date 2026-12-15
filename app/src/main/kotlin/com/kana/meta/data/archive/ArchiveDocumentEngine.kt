@@ -1,0 +1,1288 @@
+package com.kana.meta.data.archive
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.util.Xml
+import androidx.compose.runtime.Immutable
+import coil3.ImageLoader
+import coil3.asImage
+import coil3.decode.DataSource
+import coil3.decode.ImageSource
+import coil3.fetch.FetchResult
+import coil3.fetch.Fetcher
+import coil3.fetch.ImageFetchResult
+import coil3.fetch.SourceFetchResult
+import coil3.request.Options
+import coil3.size.Dimension
+import com.kana.meta.core.model.GalleryDetail
+import com.kana.meta.core.model.Language
+import com.kana.meta.core.model.LocalGalleryItem
+import com.kana.meta.core.model.Page
+import com.kana.meta.core.model.Size
+import com.kana.meta.core.model.Tag
+import com.kana.meta.core.model.TagList
+import com.kana.meta.core.model.TagStatus
+import com.kana.meta.core.model.TagType
+import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.LocalSortComparators
+import com.kana.meta.core.policy.SavedImageConfig
+import com.kana.meta.core.util.MetaLog
+import com.kana.meta.data.storage.LocalLibrarySnapshotEntry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okio.Buffer
+import okio.FileSystem
+import okio.Path.Companion.toOkioPath
+import org.json.JSONArray
+import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
+import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.zip.ZipFile
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+enum class LocalContainerFormat(val badgeLabel: String?) {
+    FOLDER(null),
+    CBZ("CBZ"),
+    ZIP("ZIP"),
+    PDF("PDF");
+
+    val isArchiveFile: Boolean
+        get() = this != FOLDER
+}
+
+enum class GalleryDownloadFormat(val storageKey: Int, val displayLabel: String, val extension: String?) {
+    FOLDER(0, "Folder (NClientV3 Compatible)", null),
+    CBZ(1, "CBZ Archive (.cbz)", "cbz"),
+    ZIP(2, "ZIP Archive (.zip)", "zip");
+
+    companion object {
+        fun fromStorageKey(key: Int): GalleryDownloadFormat =
+            entries.firstOrNull { it.storageKey == key } ?: FOLDER
+    }
+}
+
+enum class GalleryExportFormat(val code: String, val displayLabel: String, val extension: String, val mimeType: String) {
+    CBZ("cbz", "CBZ Comic Archive", "cbz", "application/vnd.comicbook+zip"),
+    ZIP("zip", "ZIP Archive", "zip", "application/zip"),
+    PDF("pdf", "PDF Document", "pdf", "application/pdf");
+
+    companion object {
+        fun fromCode(code: String?): GalleryExportFormat =
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: ZIP
+    }
+}
+
+sealed interface ParsedArchiveUri {
+    val filePath: String
+
+    data class ZipEntryRef(
+        override val filePath: String,
+        val entryName: String
+    ) : ParsedArchiveUri
+
+    data class PdfPageRef(
+        override val filePath: String,
+        val pageZeroBased: Int
+    ) : ParsedArchiveUri
+}
+
+object ArchivePageUri {
+    const val SCHEME: String = "meta-archive"
+    private const val HOST_ZIP: String = "zip"
+    private const val HOST_PDF: String = "pdf"
+
+    fun isArchiveUri(raw: String?): Boolean {
+        return raw != null && raw.startsWith("$SCHEME://")
+    }
+
+    fun forZipEntry(archivePath: String, entryName: String): String {
+        return Uri.Builder()
+            .scheme(SCHEME)
+            .authority(HOST_ZIP)
+            .appendQueryParameter("file", archivePath)
+            .appendQueryParameter("entry", entryName)
+            .build()
+            .toString()
+    }
+
+    fun forPdfPage(pdfPath: String, pageZeroBased: Int): String {
+        return Uri.Builder()
+            .scheme(SCHEME)
+            .authority(HOST_PDF)
+            .appendQueryParameter("file", pdfPath)
+            .appendQueryParameter("page", pageZeroBased.coerceAtLeast(0).toString())
+            .build()
+            .toString()
+    }
+
+    fun parse(raw: String?): ParsedArchiveUri? {
+        if (!isArchiveUri(raw)) return null
+        return try {
+            val uri = Uri.parse(raw)
+            if (uri.scheme != SCHEME) return null
+            val file = uri.getQueryParameter("file")?.takeIf { it.isNotBlank() } ?: return null
+            when (uri.host) {
+                HOST_ZIP -> {
+                    val entry = uri.getQueryParameter("entry")?.takeIf { it.isNotEmpty() } ?: return null
+                    ParsedArchiveUri.ZipEntryRef(filePath = file, entryName = entry)
+                }
+                HOST_PDF -> {
+                    val page = uri.getQueryParameter("page")?.toIntOrNull()?.coerceAtLeast(0) ?: return null
+                    ParsedArchiveUri.PdfPageRef(filePath = file, pageZeroBased = page)
+                }
+                else -> null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+}
+
+object NaturalPathComparator : Comparator<String> {
+    override fun compare(a: String?, b: String?): Int {
+        if (a === b) return 0
+        if (a == null) return -1
+        if (b == null) return 1
+        var ia = 0
+        var ib = 0
+        val na = a.length
+        val nb = b.length
+        while (ia < na && ib < nb) {
+            val ca = normalizeSlash(a[ia])
+            val cb = normalizeSlash(b[ib])
+            if (ca == '/' && cb != '/') return -1
+            if (cb == '/' && ca != '/') return 1
+            if (ca in '0'..'9' && cb in '0'..'9') {
+                var za = ia
+                while (za < na && a[za] == '0') za++
+                var ea = za
+                while (ea < na && a[ea] in '0'..'9') ea++
+
+                var zb = ib
+                while (zb < nb && b[zb] == '0') zb++
+                var eb = zb
+                while (eb < nb && b[eb] in '0'..'9') eb++
+
+                val lenA = ea - za
+                val lenB = eb - zb
+                if (lenA != lenB) return lenA.compareTo(lenB)
+                for (k in 0 until lenA) {
+                    val diff = a[za + k].compareTo(b[zb + k])
+                    if (diff != 0) return diff
+                }
+                val rawRunDiff = (ea - ia).compareTo(eb - ib)
+                if (rawRunDiff != 0) return rawRunDiff
+                ia = ea
+                ib = eb
+            } else {
+                val la = ca.lowercaseChar()
+                val lb = cb.lowercaseChar()
+                if (la != lb) return la.compareTo(lb)
+                ia++
+                ib++
+            }
+        }
+        return (na - ia).compareTo(nb - ib)
+    }
+
+    private fun normalizeSlash(c: Char): Char = if (c == '\\') '/' else c
+}
+
+@Immutable
+data class ComicInfoMetadata(
+    val galleryId: Int = -1,
+    val title: String = "",
+    val tags: TagList = TagList(),
+    val language: Language = Language.UNKNOWN,
+    val pageCount: Int = 0
+)
+
+object ComicInfoXmlCodec {
+    private val NHENTAI_ID_REGEX = Regex("""/g/(\d{1,8})""")
+
+    fun parse(input: InputStream): ComicInfoMetadata? {
+        return try {
+            val parser = Xml.newPullParser()
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+            parser.setInput(input, "UTF-8")
+
+            var title = ""
+            var series = ""
+            var number = ""
+            var pageCount = 0
+            var webUrl = ""
+            var notes = ""
+            var langIso = ""
+            val flatTags = ArrayList<Tag>(16)
+            var nextSyntheticTagId = -1000
+
+            fun addCsvTags(csv: String, type: TagType) {
+                if (csv.isBlank()) return
+                val parts = csv.split(',', ';')
+                for (raw in parts) {
+                    val clean = raw.trim()
+                    if (clean.isNotEmpty()) {
+                        flatTags.add(
+                            Tag(
+                                id = nextSyntheticTagId--,
+                                name = clean.lowercase(Locale.ROOT),
+                                count = 0,
+                                type = type,
+                                status = TagStatus.DEFAULT
+                            )
+                        )
+                    }
+                }
+            }
+
+            var currentTag = ""
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                when (event) {
+                    XmlPullParser.START_TAG -> currentTag = parser.name.orEmpty()
+                    XmlPullParser.TEXT -> {
+                        val text = parser.text?.trim().orEmpty()
+                        if (text.isNotEmpty() && currentTag.isNotEmpty()) {
+                            when (currentTag.lowercase(Locale.ROOT)) {
+                                "title" -> if (title.isEmpty()) title = text
+                                "series" -> if (series.isEmpty()) series = text
+                                "number" -> if (number.isEmpty()) number = text
+                                "writer", "penciller", "inker" -> addCsvTags(text, TagType.ARTIST)
+                                "publisher", "imprint" -> addCsvTags(text, TagType.GROUP)
+                                "seriesgroup" -> addCsvTags(text, TagType.PARODY)
+                                "characters" -> addCsvTags(text, TagType.CHARACTER)
+                                "genre", "tags" -> addCsvTags(text, TagType.TAG)
+                                "languageiso" -> if (langIso.isEmpty()) langIso = text.lowercase(Locale.ROOT)
+                                "pagecount" -> pageCount = text.toIntOrNull()?.coerceAtLeast(0) ?: pageCount
+                                "web" -> if (webUrl.isEmpty()) webUrl = text
+                                "notes" -> if (notes.isEmpty()) notes = text
+                            }
+                        }
+                    }
+                    XmlPullParser.END_TAG -> currentTag = ""
+                }
+                event = parser.next()
+            }
+
+            val resolvedLang = when {
+                langIso.startsWith("en") -> Language.ENGLISH
+                langIso.startsWith("ja") || langIso.startsWith("jp") -> Language.JAPANESE
+                langIso.startsWith("zh") || langIso.startsWith("cn") -> Language.CHINESE
+                else -> Language.UNKNOWN
+            }
+            if (resolvedLang != Language.UNKNOWN && resolvedLang != Language.ALL) {
+                flatTags.add(
+                    Tag(
+                        id = nextSyntheticTagId--,
+                        name = resolvedLang.name.lowercase(Locale.ROOT),
+                        count = 0,
+                        type = TagType.LANGUAGE
+                    )
+                )
+            }
+
+            val resolvedTitle = when {
+                title.isNotEmpty() -> title
+                series.isNotEmpty() && number.isNotEmpty() -> "$series #$number"
+                series.isNotEmpty() -> series
+                else -> ""
+            }
+            val parsedId = NHENTAI_ID_REGEX.find(webUrl)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: NHENTAI_ID_REGEX.find(notes)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: -1
+
+            ComicInfoMetadata(
+                galleryId = parsedId,
+                title = resolvedTitle,
+                tags = TagList.fromFlatList(flatTags),
+                language = resolvedLang,
+                pageCount = pageCount
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun encode(detail: GalleryDetail, titleType: TitleType = TitleType.PRETTY): ByteArray {
+        val displayTitle = detail.displayTitle(titleType)
+        val artists = detail.tags.forType(TagType.ARTIST).joinToString(", ") { it.name }
+        val groups = detail.tags.forType(TagType.GROUP).joinToString(", ") { it.name }
+        val parodies = detail.tags.forType(TagType.PARODY).joinToString(", ") { it.name }
+        val characters = detail.tags.forType(TagType.CHARACTER).joinToString(", ") { it.name }
+        val contentTags = detail.tags.forType(TagType.TAG).joinToString(", ") { it.name }
+        val categories = detail.tags.forType(TagType.CATEGORY).joinToString(", ") { it.name }
+        val langIso = when (detail.language) {
+            Language.ENGLISH -> "en"
+            Language.JAPANESE -> "ja"
+            Language.CHINESE -> "zh"
+            else -> ""
+        }
+        val sb = StringBuilder(512)
+        sb.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+        sb.append("<ComicInfo xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\n")
+        appendXmlTag(sb, "Title", displayTitle)
+        if (parodies.isNotEmpty()) {
+            appendXmlTag(sb, "Series", parodies)
+            appendXmlTag(sb, "SeriesGroup", parodies)
+        }
+        if (artists.isNotEmpty()) appendXmlTag(sb, "Writer", artists)
+        if (groups.isNotEmpty()) appendXmlTag(sb, "Publisher", groups)
+        if (categories.isNotEmpty()) appendXmlTag(sb, "Genre", categories)
+        if (characters.isNotEmpty()) appendXmlTag(sb, "Characters", characters)
+        if (contentTags.isNotEmpty()) appendXmlTag(sb, "Tags", contentTags)
+        if (langIso.isNotEmpty()) appendXmlTag(sb, "LanguageISO", langIso)
+        if (detail.pageCount > 0) appendXmlTag(sb, "PageCount", detail.pageCount.toString())
+        if (detail.id > 0) appendXmlTag(sb, "Web", "https://nhentai.net/g/${detail.id}/")
+        sb.append("</ComicInfo>\n")
+        return sb.toString().toByteArray(StandardCharsets.UTF_8)
+    }
+
+    private fun appendXmlTag(sb: StringBuilder, tag: String, value: String) {
+        if (value.isBlank()) return
+        sb.append("  <").append(tag).append('>')
+        for (c in value) {
+            when (c) {
+                '&' -> sb.append("&amp;")
+                '<' -> sb.append("&lt;")
+                '>' -> sb.append("&gt;")
+                '"' -> sb.append("&quot;")
+                '\'' -> sb.append("&apos;")
+                else -> sb.append(c)
+            }
+        }
+        sb.append("</").append(tag).append(">\n")
+    }
+}
+
+object ArchiveDocumentEngine {
+    private const val MAX_OPEN_PDF_SESSIONS = 3
+    private const val MAX_TEMP_ARCHIVE_PAGES = 24
+    private const val MAX_IN_MEMORY_ENTRY_BYTES = 32L * 1024L * 1024L
+    private val TRAILING_BRACKET_ID_REGEX = Regex("""\[#?(\d{1,8})\]\s*$""")
+    private val BRACKET_ID_REGEX = Regex("""(?:\[|\()(\d{5,7})(?:\]|\))""")
+
+    private class PdfSession(
+        val filePath: String,
+        val fileMtime: Long,
+        val pfd: ParcelFileDescriptor,
+        val renderer: PdfRenderer
+    ) {
+        val renderMutex = Mutex()
+
+        @Volatile
+        var closed: Boolean = false
+
+        fun closeQuietly() {
+            if (closed) return
+            closed = true
+            runCatching { renderer.close() }
+            runCatching { pfd.close() }
+        }
+    }
+
+    private val pdfPoolLock = Any()
+    private val pdfPool = LinkedHashMap<String, PdfSession>(4, 0.75f, true)
+    private val tempFileLock = Any()
+
+    fun detectContainerFormat(path: String): LocalContainerFormat {
+        val lower = path.trimEnd('/', '\\').lowercase(Locale.ROOT)
+        return when {
+            lower.endsWith(".cbz") -> LocalContainerFormat.CBZ
+            lower.endsWith(".zip") -> LocalContainerFormat.ZIP
+            lower.endsWith(".pdf") -> LocalContainerFormat.PDF
+            else -> LocalContainerFormat.FOLDER
+        }
+    }
+
+    fun isSupportedArchiveFileName(name: String): Boolean {
+        val dot = name.lastIndexOf('.')
+        if (dot <= 0 || dot >= name.length - 1) return false
+        val ext = name.substring(dot + 1).lowercase(Locale.ROOT)
+        return ext == "cbz" || ext == "zip" || ext == "pdf"
+    }
+
+    fun isSupportedImageEntryName(entryName: String): Boolean {
+        val clean = entryName.replace('\\', '/')
+        if (clean.endsWith("/") || clean.startsWith("__MACOSX/") || clean.contains("/__MACOSX/")) {
+            return false
+        }
+        val baseName = clean.substringAfterLast('/')
+        if (baseName.isEmpty() || baseName.startsWith(".")) return false
+        val dot = baseName.lastIndexOf('.')
+        if (dot <= 0 || dot >= baseName.length - 1) return false
+        return when (baseName.substring(dot + 1).lowercase(Locale.ROOT)) {
+            "jpg", "jpeg", "png", "webp", "gif" -> true
+            else -> false
+        }
+    }
+
+    fun closePdfSession(filePath: String) {
+        val removed = synchronized(pdfPoolLock) { pdfPool.remove(filePath) }
+        removed?.closeQuietly()
+    }
+
+    fun closeAllPdfSessions() {
+        val all = synchronized(pdfPoolLock) {
+            val copy = pdfPool.values.toList()
+            pdfPool.clear()
+            copy
+        }
+        for (s in all) {
+            s.closeQuietly()
+        }
+    }
+
+    private fun acquirePdfSession(pdfFile: File): PdfSession? {
+        if (!pdfFile.isFile || pdfFile.length() <= 16L) return null
+        val path = pdfFile.absolutePath
+        val mtime = pdfFile.lastModified()
+        var toClose: PdfSession? = null
+        synchronized(pdfPoolLock) {
+            val existing = pdfPool[path]
+            if (existing != null && !existing.closed && existing.fileMtime == mtime) {
+                return existing
+            }
+            if (existing != null) {
+                pdfPool.remove(path)
+                toClose = existing
+            }
+        }
+        toClose?.closeQuietly()
+
+        val created = try {
+            val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            val renderer = try {
+                PdfRenderer(pfd)
+            } catch (t: Throwable) {
+                runCatching { pfd.close() }
+                throw t
+            }
+            PdfSession(path, mtime, pfd, renderer)
+        } catch (_: Throwable) {
+            return null
+        }
+
+        var evicted: PdfSession? = null
+        synchronized(pdfPoolLock) {
+            val race = pdfPool[path]
+            if (race != null && !race.closed && race.fileMtime == mtime) {
+                created.closeQuietly()
+                return race
+            }
+            if (pdfPool.size >= MAX_OPEN_PDF_SESSIONS) {
+                val eldestKey = pdfPool.keys.firstOrNull()
+                if (eldestKey != null) {
+                    evicted = pdfPool.remove(eldestKey)
+                }
+            }
+            pdfPool[path] = created
+        }
+        if (evicted != null) {
+            CoroutineScope(Dispatchers.IO).launch {
+                evicted!!.renderMutex.withLock {
+                    evicted!!.closeQuietly()
+                }
+            }
+        }
+        return created
+    }
+
+    suspend fun renderPdfPageBitmap(
+        pdfFile: File,
+        pageZeroBased: Int,
+        maxWidthPx: Int,
+        maxHeightPx: Int
+    ): Bitmap? {
+        val session = acquirePdfSession(pdfFile) ?: return null
+        return session.renderMutex.withLock {
+            if (session.closed || pageZeroBased !in 0 until session.renderer.pageCount) {
+                return@withLock null
+            }
+            var bmp: Bitmap? = null
+            try {
+                session.renderer.openPage(pageZeroBased).use { page ->
+                    val pw = page.width.coerceAtLeast(1)
+                    val ph = page.height.coerceAtLeast(1)
+                    val boundW = maxWidthPx.coerceIn(128, 3072)
+                    val boundH = maxHeightPx.coerceIn(128, 3840)
+                    val scale = min(boundW.toFloat() / pw.toFloat(), boundH.toFloat() / ph.toFloat())
+                        .coerceIn(0.10f, 4.0f)
+                    val targetW = (pw * scale).roundToInt().coerceIn(1, boundW)
+                    val targetH = (ph * scale).roundToInt().coerceIn(1, boundH)
+                    val created = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                    created.eraseColor(Color.WHITE)
+                    bmp = created
+                    page.render(created, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    created
+                }
+            } catch (_: Throwable) {
+                bmp?.let { if (!it.isRecycled) it.recycle() }
+                null
+            }
+        }
+    }
+
+    suspend fun renderPdfZoomViewport(
+        pdfFile: File,
+        pageZeroBased: Int,
+        viewportWidth: Int,
+        viewportHeight: Int,
+        scale: Float,
+        offsetX: Float,
+        offsetY: Float,
+        fillWidthLayout: Boolean
+    ): Bitmap? {
+        if (viewportWidth < 32 || viewportHeight < 32 || scale <= 1.50f) return null
+        val session = acquirePdfSession(pdfFile) ?: return null
+        return session.renderMutex.withLock {
+            if (session.closed || pageZeroBased !in 0 until session.renderer.pageCount) {
+                return@withLock null
+            }
+            var bmp: Bitmap? = null
+            try {
+                session.renderer.openPage(pageZeroBased).use { page ->
+                    val pw = page.width.coerceAtLeast(1).toFloat()
+                    val ph = page.height.coerceAtLeast(1).toFloat()
+                    val vw = viewportWidth.coerceAtMost(2400)
+                    val vh = viewportHeight.coerceAtMost(3200)
+                    val downFactorX = vw.toFloat() / viewportWidth.toFloat()
+                    val downFactorY = vh.toFloat() / viewportHeight.toFloat()
+                    val downFactor = min(downFactorX, downFactorY)
+
+                    val pageRatio = pw / ph
+                    val fitW: Float
+                    val fitH: Float
+                    val fitLeft: Float
+                    val fitTop: Float
+                    if (fillWidthLayout) {
+                        fitW = viewportWidth.toFloat()
+                        fitH = fitW / pageRatio
+                        fitLeft = 0f
+                        fitTop = 0f
+                    } else {
+                        val viewRatio = viewportWidth.toFloat() / viewportHeight.toFloat()
+                        if (pageRatio >= viewRatio) {
+                            fitW = viewportWidth.toFloat()
+                            fitH = fitW / pageRatio
+                            fitLeft = 0f
+                            fitTop = (viewportHeight - fitH) * 0.5f
+                        } else {
+                            fitH = viewportHeight.toFloat()
+                            fitW = fitH * pageRatio
+                            fitLeft = (viewportWidth - fitW) * 0.5f
+                            fitTop = 0f
+                        }
+                    }
+
+                    val created = Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888)
+                    created.eraseColor(Color.WHITE)
+                    bmp = created
+
+                    val matrix = Matrix().apply {
+                        val sx = (fitW / pw) * scale * downFactor
+                        val sy = (fitH / ph) * scale * downFactor
+                        postScale(sx, sy)
+                        postTranslate(
+                            (fitLeft * scale + offsetX) * downFactor,
+                            (fitTop * scale + offsetY) * downFactor
+                        )
+                    }
+                    page.render(created, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    created
+                }
+            } catch (_: Throwable) {
+                bmp?.let { if (!it.isRecycled) it.recycle() }
+                null
+            }
+        }
+    }
+
+    suspend fun openArchivePageStream(uriString: String): Pair<InputStream, String>? {
+        val parsed = ArchivePageUri.parse(uriString) ?: return null
+        return when (parsed) {
+            is ParsedArchiveUri.ZipEntryRef -> {
+                val archive = File(parsed.filePath)
+                if (!archive.isFile) return null
+                val ext = SavedImageConfig.normalizeExtension(parsed.entryName)
+                val bytes = try {
+                    ZipFile(archive).use { zf ->
+                        val entry = zf.getEntry(parsed.entryName) ?: return null
+                        if (entry.size > MAX_IN_MEMORY_ENTRY_BYTES) return null
+                        zf.getInputStream(entry).use { it.readBytes() }
+                    }
+                } catch (_: Throwable) {
+                    return null
+                }
+                if (bytes.isEmpty()) null else ByteArrayInputStream(bytes) to ext
+            }
+            is ParsedArchiveUri.PdfPageRef -> {
+                val pdf = File(parsed.filePath)
+                val bmp = renderPdfPageBitmap(pdf, parsed.pageZeroBased, 2048, 2880) ?: return null
+                val pngBytes = try {
+                    val out = ByteArrayOutputStream(256 * 1024)
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    out.toByteArray()
+                } finally {
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+                if (pngBytes.isEmpty()) null else ByteArrayInputStream(pngBytes) to "png"
+            }
+        }
+    }
+
+    suspend fun materializeTempPageFile(cacheDir: File, uriString: String): File? {
+        val parsed = ArchivePageUri.parse(uriString) ?: return null
+        val tempDir = File(cacheDir, "meta_archive_pages").apply { mkdirs() }
+        val hash = sha1Hex(uriString)
+        return when (parsed) {
+            is ParsedArchiveUri.ZipEntryRef -> {
+                val ext = SavedImageConfig.normalizeExtension(parsed.entryName)
+                val outFile = File(tempDir, "$hash.$ext")
+                if (outFile.isFile && outFile.length() > 0L) {
+                    outFile.setLastModified(System.currentTimeMillis())
+                    return outFile
+                }
+                val archive = File(parsed.filePath)
+                if (!archive.isFile) return null
+                val tmp = File(tempDir, "$hash.$ext.tmp")
+                val ok = try {
+                    ZipFile(archive).use { zf ->
+                        val entry = zf.getEntry(parsed.entryName) ?: return null
+                        zf.getInputStream(entry).use { input ->
+                            BufferedOutputStream(FileOutputStream(tmp), 64 * 1024).use { out ->
+                                val buf = ByteArray(64 * 1024)
+                                var total = 0L
+                                while (true) {
+                                    val r = input.read(buf)
+                                    if (r <= 0) break
+                                    out.write(buf, 0, r)
+                                    total += r
+                                }
+                                out.flush()
+                                total > 0L
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!ok) {
+                    runCatching { tmp.delete() }
+                    return null
+                }
+                synchronized(tempFileLock) {
+                    if (!tmp.renameTo(outFile)) {
+                        runCatching { tmp.copyTo(outFile, overwrite = true); tmp.delete() }
+                    }
+                    pruneDirectoryLru(tempDir, MAX_TEMP_ARCHIVE_PAGES)
+                }
+                if (outFile.isFile && outFile.length() > 0L) outFile else null
+            }
+            is ParsedArchiveUri.PdfPageRef -> {
+                val outFile = File(tempDir, "$hash.png")
+                if (outFile.isFile && outFile.length() > 0L) {
+                    outFile.setLastModified(System.currentTimeMillis())
+                    return outFile
+                }
+                val bmp = renderPdfPageBitmap(File(parsed.filePath), parsed.pageZeroBased, 512, 768) ?: return null
+                val tmp = File(tempDir, "$hash.png.tmp")
+                val ok = try {
+                    BufferedOutputStream(FileOutputStream(tmp), 32 * 1024).use { out ->
+                        bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+                    }
+                } catch (_: Throwable) {
+                    false
+                } finally {
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+                if (!ok) {
+                    runCatching { tmp.delete() }
+                    return null
+                }
+                synchronized(tempFileLock) {
+                    if (!tmp.renameTo(outFile)) {
+                        runCatching { tmp.copyTo(outFile, overwrite = true); tmp.delete() }
+                    }
+                    pruneDirectoryLru(tempDir, MAX_TEMP_ARCHIVE_PAGES)
+                }
+                if (outFile.isFile && outFile.length() > 0L) outFile else null
+            }
+        }
+    }
+
+    fun scanArchiveFileSync(
+        archiveFile: File,
+        cacheDir: File,
+        preferredTitle: TitleType,
+        noXmlSentinels: MutableMap<String, Long>? = null
+    ): Pair<LocalGalleryItem, LocalLibrarySnapshotEntry>? {
+        if (!archiveFile.isFile) return null
+        val fileSize = archiveFile.length()
+        if (fileSize < 32L) return null
+        val absPath = archiveFile.absolutePath
+        val format = detectContainerFormat(absPath)
+        if (format == LocalContainerFormat.FOLDER) return null
+        val mtimeMs = archiveFile.lastModified()
+        val mtimeSec = if (mtimeMs > 0L) mtimeMs / 1000L else 0L
+
+        return when (format) {
+            LocalContainerFormat.CBZ, LocalContainerFormat.ZIP ->
+                scanZipOrCbzSync(archiveFile, absPath, fileSize, mtimeSec, cacheDir, preferredTitle, noXmlSentinels)
+            LocalContainerFormat.PDF ->
+                scanPdfSync(archiveFile, absPath, fileSize, mtimeSec, cacheDir, preferredTitle)
+            LocalContainerFormat.FOLDER -> null
+        }
+    }
+
+    private fun scanZipOrCbzSync(
+        archiveFile: File,
+        absPath: String,
+        fileSize: Long,
+        mtimeSec: Long,
+        cacheDir: File,
+        preferredTitle: TitleType,
+        noXmlSentinels: MutableMap<String, Long>?
+    ): Pair<LocalGalleryItem, LocalLibrarySnapshotEntry>? {
+        return try {
+            ZipFile(archiveFile).use { zf ->
+                val imageEntries = ArrayList<String>(64)
+                var comicInfoEntryName: String? = null
+                var nomediaEntryName: String? = null
+                var markerId = extractBracketGalleryId(archiveFile.nameWithoutExtension)
+
+                val entries = zf.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (entry.isDirectory) continue
+                    val name = entry.name ?: continue
+                    val base = name.replace('\\', '/').substringAfterLast('/')
+                    if (base.equals("ComicInfo.xml", ignoreCase = true)) {
+                        if (comicInfoEntryName == null || !name.contains('/')) {
+                            comicInfoEntryName = name
+                        }
+                        continue
+                    }
+                    if (base == ".nomedia") {
+                        if (nomediaEntryName == null || !name.contains('/')) {
+                            nomediaEntryName = name
+                        }
+                        continue
+                    }
+                    if (markerId <= 0 && base.startsWith(".") && base.length in 2..9) {
+                        val maybeId = base.substring(1).toIntOrNull()
+                        if (maybeId != null && maybeId > 0) {
+                            markerId = maybeId
+                        }
+                        continue
+                    }
+                    if (entry.size != 0L && isSupportedImageEntryName(name)) {
+                        imageEntries.add(name)
+                    }
+                }
+
+                if (imageEntries.isEmpty()) return null
+                imageEntries.sortWith(NaturalPathComparator)
+
+                val baseStem = stripBracketGalleryId(archiveFile.nameWithoutExtension).ifBlank { archiveFile.nameWithoutExtension }
+                var galleryId = markerId
+                var mediaId = 0
+                var uploadMillis = mtimeSec * 1000L
+                var favCount = 0
+                var titlePretty = baseStem
+                var titleEnglish = baseStem
+                var titleJapanese = ""
+                var tags = TagList()
+                var hasMetadata = false
+                val pageCount = imageEntries.size
+                val widths = IntArray(pageCount)
+                val heights = IntArray(pageCount)
+
+                if (nomediaEntryName != null) {
+                    val rawJson = runCatching {
+                        zf.getInputStream(zf.getEntry(nomediaEntryName)).use {
+                            it.readBytes().toString(StandardCharsets.UTF_8)
+                        }
+                    }.getOrDefault("").trim()
+                    if (rawJson.startsWith("{")) {
+                        runCatching {
+                            val json = JSONObject(rawJson)
+                            val jId = json.optInt("id", -1)
+                            if (jId > 0) galleryId = jId
+                            mediaId = json.optString("media_id").toIntOrNull() ?: json.optInt("media_id", 0)
+                            val rawUp = json.optLong("upload_date", 0L)
+                            if (rawUp > 0L) {
+                                uploadMillis = if (rawUp < 10_000_000_000L) rawUp * 1000L else rawUp
+                            }
+                            favCount = json.optInt("num_favorites", 0)
+                            json.optJSONObject("title")?.let { tObj ->
+                                tObj.optString("pretty").trim().takeIf { it.isNotEmpty() }?.let { titlePretty = it }
+                                tObj.optString("english").trim().takeIf { it.isNotEmpty() }?.let { titleEnglish = it }
+                                tObj.optString("japanese").trim().takeIf { it.isNotEmpty() }?.let { titleJapanese = it }
+                            }
+                            val tagArr = json.optJSONArray("tags")
+                            if (tagArr != null && tagArr.length() > 0) {
+                                val parsed = ArrayList<Tag>(tagArr.length())
+                                for (t in 0 until tagArr.length()) {
+                                    val obj = tagArr.optJSONObject(t) ?: continue
+                                    val tname = obj.optString("name").trim()
+                                    if (tname.isEmpty()) continue
+                                    parsed.add(
+                                        Tag(
+                                            id = obj.optInt("id", -1),
+                                            name = tname,
+                                            count = obj.optInt("count", 0),
+                                            type = TagType.fromSingleName(obj.optString("type")),
+                                            status = TagStatus.DEFAULT
+                                        )
+                                    )
+                                }
+                                tags = TagList.fromFlatList(parsed)
+                            }
+                            val pagesArr = json.optJSONObject("images")?.optJSONArray("pages")
+                            if (pagesArr != null) {
+                                val lim = min(pageCount, pagesArr.length())
+                                for (p in 0 until lim) {
+                                    val pObj = pagesArr.optJSONObject(p) ?: continue
+                                    val jw = pObj.optInt("w", 0)
+                                    val jh = pObj.optInt("h", 0)
+                                    if (jw in 1..65535 && jh in 1..65535) {
+                                        widths[p] = jw
+                                        heights[p] = jh
+                                    }
+                                }
+                            }
+                            hasMetadata = true
+                        }
+                    }
+                } else if (comicInfoEntryName != null) {
+                    val knownNoXml = noXmlSentinels?.get(absPath) == mtimeSec
+                    if (!knownNoXml) {
+                        val parsedCi = runCatching {
+                            zf.getInputStream(zf.getEntry(comicInfoEntryName)).use { ComicInfoXmlCodec.parse(it) }
+                        }.getOrNull()
+                        if (parsedCi != null) {
+                            if (galleryId <= 0 && parsedCi.galleryId > 0) galleryId = parsedCi.galleryId
+                            if (parsedCi.title.isNotBlank()) {
+                                titlePretty = parsedCi.title
+                                titleEnglish = parsedCi.title
+                            }
+                            if (!parsedCi.tags.isEmpty()) tags = parsedCi.tags
+                            hasMetadata = true
+                        }
+                    }
+                } else {
+                    noXmlSentinels?.put(absPath, mtimeSec)
+                }
+
+                val coverDir = File(cacheDir, "meta_archive_covers").apply { mkdirs() }
+                val coverFile = File(coverDir, "${sha1Hex("$absPath|$mtimeSec|$fileSize")}.jpg")
+                if (!coverFile.isFile || coverFile.length() <= 0L) {
+                    runCatching {
+                        val firstEntry = zf.getEntry(imageEntries[0])
+                        if (firstEntry != null && firstEntry.size <= MAX_IN_MEMORY_ENTRY_BYTES) {
+                            val rawBytes = zf.getInputStream(firstEntry).use { it.readBytes() }
+                            writeDownsampledCoverJpeg(rawBytes, coverFile)
+                        }
+                    }
+                }
+
+                val pageNums = IntArray(pageCount) { it + 1 }
+                val snapshot = LocalLibrarySnapshotEntry(
+                    dirPath = absPath,
+                    dirMtimeSec = mtimeSec,
+                    nomediaMtimeSec = mtimeSec,
+                    galleryId = galleryId.coerceAtLeast(0),
+                    mediaId = mediaId,
+                    uploadDateMillis = uploadMillis,
+                    favoriteCount = favCount,
+                    expectedTotalPages = pageCount,
+                    hasNomediaMetadata = hasMetadata,
+                    titlePretty = titlePretty,
+                    titleEnglish = titleEnglish,
+                    titleJapanese = titleJapanese,
+                    coverRelativeName = if (coverFile.isFile && coverFile.length() > 0L) coverFile.absolutePath else "",
+                    pageNumbers = pageNums,
+                    pageRelativeNames = imageEntries,
+                    tags = tags,
+                    totalSizeBytes = fileSize,
+                    pageWidths = widths,
+                    pageHeights = heights
+                )
+                snapshot.toLocalGalleryItem(preferredTitle) to snapshot
+            }
+        } catch (t: Throwable) {
+            MetaLog.w("Skipping unreadable archive ${archiveFile.name}", t)
+            null
+        }
+    }
+
+    private fun scanPdfSync(
+        pdfFile: File,
+        absPath: String,
+        fileSize: Long,
+        mtimeSec: Long,
+        cacheDir: File,
+        preferredTitle: TitleType
+    ): Pair<LocalGalleryItem, LocalLibrarySnapshotEntry>? {
+        var pfd: ParcelFileDescriptor? = null
+        var renderer: PdfRenderer? = null
+        return try {
+            pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            renderer = PdfRenderer(pfd)
+            val pageCount = renderer.pageCount
+            if (pageCount <= 0) return null
+
+            val widths = IntArray(pageCount)
+            val heights = IntArray(pageCount)
+            var firstW = 0
+            var firstH = 0
+
+            val coverDir = File(cacheDir, "meta_archive_covers").apply { mkdirs() }
+            val coverFile = File(coverDir, "${sha1Hex("$absPath|$mtimeSec|$fileSize")}.jpg")
+            val needCover = !coverFile.isFile || coverFile.length() <= 0L
+
+            renderer.openPage(0).use { firstPage ->
+                firstW = firstPage.width.coerceIn(1, 65535)
+                firstH = firstPage.height.coerceIn(1, 65535)
+                if (needCover) {
+                    val scale = (380f / firstW.toFloat()).coerceIn(0.2f, 2.0f)
+                    val cw = (firstW * scale).roundToInt().coerceAtLeast(1)
+                    val ch = (firstH * scale).roundToInt().coerceAtLeast(1)
+                    val bmp = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
+                    try {
+                        bmp.eraseColor(Color.WHITE)
+                        firstPage.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        BufferedOutputStream(FileOutputStream(coverFile), 16 * 1024).use { out ->
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 86, out)
+                        }
+                    } finally {
+                        if (!bmp.isRecycled) bmp.recycle()
+                    }
+                }
+            }
+            for (i in 0 until pageCount) {
+                widths[i] = firstW
+                heights[i] = firstH
+            }
+
+            val detectedId = extractBracketGalleryId(pdfFile.nameWithoutExtension).coerceAtLeast(0)
+            val baseStem = stripBracketGalleryId(pdfFile.nameWithoutExtension).ifBlank { pdfFile.nameWithoutExtension }
+            val pageNums = IntArray(pageCount) { it + 1 }
+            val pageRelNames = List(pageCount) { it.toString() }
+
+            val snapshot = LocalLibrarySnapshotEntry(
+                dirPath = absPath,
+                dirMtimeSec = mtimeSec,
+                nomediaMtimeSec = mtimeSec,
+                galleryId = detectedId,
+                mediaId = 0,
+                uploadDateMillis = mtimeSec * 1000L,
+                favoriteCount = 0,
+                expectedTotalPages = pageCount,
+                hasNomediaMetadata = false,
+                titlePretty = baseStem,
+                titleEnglish = baseStem,
+                titleJapanese = "",
+                coverRelativeName = if (coverFile.isFile && coverFile.length() > 0L) coverFile.absolutePath else "",
+                pageNumbers = pageNums,
+                pageRelativeNames = pageRelNames,
+                tags = TagList(),
+                totalSizeBytes = fileSize,
+                pageWidths = widths,
+                pageHeights = heights
+            )
+            snapshot.toLocalGalleryItem(preferredTitle) to snapshot
+        } catch (t: Throwable) {
+            MetaLog.w("Skipping unreadable PDF ${pdfFile.name}", t)
+            null
+        } finally {
+            runCatching { renderer?.close() }
+            runCatching { pfd?.close() }
+        }
+    }
+
+    private fun writeDownsampledCoverJpeg(rawBytes: ByteArray, destFile: File) {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= 380) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts) ?: return
+        try {
+            val outBmp = if (decoded.hasAlpha()) {
+                val flattened = Bitmap.createBitmap(decoded.width, decoded.height, Bitmap.Config.ARGB_8888)
+                flattened.eraseColor(Color.WHITE)
+                android.graphics.Canvas(flattened).drawBitmap(decoded, 0f, 0f, null)
+                flattened
+            } else {
+                decoded
+            }
+            try {
+                BufferedOutputStream(FileOutputStream(destFile), 16 * 1024).use { out ->
+                    outBmp.compress(Bitmap.CompressFormat.JPEG, 86, out)
+                }
+            } finally {
+                if (outBmp !== decoded && !outBmp.isRecycled) outBmp.recycle()
+            }
+        } finally {
+            if (!decoded.isRecycled) decoded.recycle()
+        }
+    }
+
+    fun enrichSnapshotWithDetail(
+        snapshot: LocalLibrarySnapshotEntry,
+        detail: GalleryDetail,
+        preferredTitle: TitleType
+    ): Pair<LocalGalleryItem, LocalLibrarySnapshotEntry> {
+        val count = snapshot.pageRelativeNames.size
+        val widths = snapshot.pageWidths.copyOf(count)
+        val heights = snapshot.pageHeights.copyOf(count)
+        val lim = min(count, detail.pages.size)
+        for (i in 0 until lim) {
+            if (widths[i] <= 0 || heights[i] <= 0) {
+                val dp = detail.pages[i]
+                if (dp.width in 1..65535 && dp.height in 1..65535) {
+                    widths[i] = dp.width
+                    heights[i] = dp.height
+                }
+            }
+        }
+        val enriched = snapshot.copy(
+            galleryId = if (detail.id > 0) detail.id else snapshot.galleryId,
+            mediaId = if (detail.mediaId > 0) detail.mediaId else snapshot.mediaId,
+            uploadDateMillis = if (detail.uploadDateMillis > 0L) detail.uploadDateMillis else snapshot.uploadDateMillis,
+            favoriteCount = maxOf(detail.favoriteCount, snapshot.favoriteCount),
+            expectedTotalPages = maxOf(snapshot.expectedTotalPages, count),
+            hasNomediaMetadata = true,
+            titlePretty = detail.titlePretty.ifBlank { snapshot.titlePretty },
+            titleEnglish = detail.titleEnglish.ifBlank { snapshot.titleEnglish },
+            titleJapanese = detail.titleJapanese.ifBlank { snapshot.titleJapanese },
+            tags = if (!detail.tags.isEmpty()) detail.tags else snapshot.tags,
+            pageWidths = widths,
+            pageHeights = heights
+        )
+        return enriched.toLocalGalleryItem(preferredTitle) to enriched
+    }
+
+    private fun extractBracketGalleryId(nameStem: String): Int {
+        TRAILING_BRACKET_ID_REGEX.find(nameStem)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { id ->
+            if (id > 0) return id
+        }
+        val allMatches = BRACKET_ID_REGEX.findAll(nameStem).toList()
+        if (allMatches.isEmpty()) return -1
+        return allMatches.last().groupValues.getOrNull(1)?.toIntOrNull() ?: -1
+    }
+
+    private fun stripBracketGalleryId(nameStem: String): String {
+        val withoutTrailing = TRAILING_BRACKET_ID_REGEX.replace(nameStem, "").trim()
+        return BRACKET_ID_REGEX.replace(withoutTrailing, "").trim()
+    }
+
+    private fun pruneDirectoryLru(dir: File, maxFiles: Int) {
+        val files = dir.listFiles() ?: return
+        if (files.size <= maxFiles) return
+        files.sortBy { it.lastModified() }
+        val drop = files.size - maxFiles
+        for (i in 0 until drop) {
+            runCatching { files[i].delete() }
+        }
+    }
+
+    private fun sha1Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-1").digest(input.toByteArray(StandardCharsets.UTF_8))
+        val chars = CharArray(digest.size * 2)
+        val hex = "0123456789abcdef"
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            chars[i * 2] = hex[v ushr 4]
+            chars[i * 2 + 1] = hex[v and 0x0F]
+        }
+        return String(chars)
+    }
+}
+
+class ArchiveCoilFetcherFactory(
+    private val appContext: Context
+) : Fetcher.Factory<coil3.Uri> {
+    override fun create(
+        data: coil3.Uri,
+        options: Options,
+        imageLoader: ImageLoader
+    ): Fetcher? {
+        if (data.scheme != ArchivePageUri.SCHEME) return null
+        val parsed = ArchivePageUri.parse(data.toString()) ?: return null
+        return ArchiveCoilFetcher(appContext, data.toString(), parsed, options)
+    }
+}
+
+private class ArchiveCoilFetcher(
+    private val appContext: Context,
+    private val rawUri: String,
+    private val parsed: ParsedArchiveUri,
+    private val options: Options
+) : Fetcher {
+    override suspend fun fetch(): FetchResult {
+        return when (parsed) {
+            is ParsedArchiveUri.ZipEntryRef -> {
+                val archiveFile = File(parsed.filePath)
+                if (!archiveFile.isFile) {
+                    throw java.io.FileNotFoundException("Archive missing: ${parsed.filePath}")
+                }
+                val ext = SavedImageConfig.normalizeExtension(parsed.entryName)
+                val mime = SavedImageConfig.mimeTypeForExtension(ext)
+                ZipFile(archiveFile).use { zf ->
+                    val entry = zf.getEntry(parsed.entryName)
+                        ?: throw java.io.FileNotFoundException("Missing entry ${parsed.entryName}")
+                    if (entry.size in 0L..(32L * 1024L * 1024L)) {
+                        val buffer = Buffer()
+                        zf.getInputStream(entry).use { input ->
+                            val chunk = ByteArray(32 * 1024)
+                            while (true) {
+                                val r = input.read(chunk)
+                                if (r <= 0) break
+                                buffer.write(chunk, 0, r)
+                            }
+                        }
+                        SourceFetchResult(
+                            source = ImageSource(source = buffer, fileSystem = FileSystem.SYSTEM),
+                            mimeType = mime,
+                            dataSource = DataSource.DISK
+                        )
+                    } else {
+                        val tempFile = ArchiveDocumentEngine.materializeTempPageFile(appContext.cacheDir, rawUri)
+                            ?: throw java.io.IOException("Failed materializing large archive entry")
+                        SourceFetchResult(
+                            source = ImageSource(file = tempFile.toOkioPath(), fileSystem = FileSystem.SYSTEM),
+                            mimeType = mime,
+                            dataSource = DataSource.DISK
+                        )
+                    }
+                }
+            }
+            is ParsedArchiveUri.PdfPageRef -> {
+                val maxW = (options.size.width as? Dimension.Pixels)?.px ?: 2048
+                val maxH = (options.size.height as? Dimension.Pixels)?.px ?: 3840
+                val bmp = ArchiveDocumentEngine.renderPdfPageBitmap(
+                    pdfFile = File(parsed.filePath),
+                    pageZeroBased = parsed.pageZeroBased,
+                    maxWidthPx = maxW,
+                    maxHeightPx = maxH
+                ) ?: throw java.io.IOException("Unable to render PDF page ${parsed.pageZeroBased + 1}")
+                ImageFetchResult(
+                    image = bmp.asImage(),
+                    isSampled = true,
+                    dataSource = DataSource.DISK
+                )
+            }
+        }
+    }
+}
+
+class ArchiveResumeStore(
+    private val file: File,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+) {
+    constructor(appContext: Context) : this(File(appContext.filesDir, FILE_NAME))
+
+    private val lock = Any()
+    private val writeMutex = Mutex()
+    private val _pagesByPath = MutableStateFlow<Map<String, Int>>(loadSync())
+    val pagesByPath: StateFlow<Map<String, Int>> = _pagesByPath.asStateFlow()
+
+    fun getResumePage(archivePath: String?): Int {
+        if (archivePath.isNullOrBlank()) return 0
+        return _pagesByPath.value[archivePath] ?: 0
+    }
+
+    fun setResumePage(archivePath: String?, pageOneBased: Int) {
+        if (archivePath.isNullOrBlank() || pageOneBased <= 0) return
+        val snapshot = synchronized(lock) {
+            if (_pagesByPath.value[archivePath] == pageOneBased) return
+            val next = LinkedHashMap(_pagesByPath.value)
+            next[archivePath] = pageOneBased
+            while (next.size > MAX_ENTRIES) {
+                val firstKey = next.keys.firstOrNull() ?: break
+                next.remove(firstKey)
+            }
+            _pagesByPath.value = next
+            HashMap(next)
+        }
+        scope.launch {
+            writeMutex.withLock {
+                saveSync(snapshot)
+            }
+        }
+    }
+
+    private fun loadSync(): Map<String, Int> {
+        if (!file.isFile || file.length() <= 2L) return emptyMap()
+        return try {
+            val arr = JSONObject(file.readText(StandardCharsets.UTF_8)).optJSONArray("items") ?: return emptyMap()
+            val out = LinkedHashMap<String, Int>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val p = obj.optString("path")
+                val pg = obj.optInt("page", 0)
+                if (p.isNotEmpty() && pg > 0) out[p] = pg
+            }
+            out
+        } catch (_: Throwable) {
+            emptyMap()
+        }
+    }
+
+    private fun saveSync(entries: Map<String, Int>) {
+        val parent = file.parentFile
+        if (parent != null && !parent.exists()) parent.mkdirs()
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        try {
+            val arr = JSONArray()
+            for ((path, page) in entries) {
+                arr.put(JSONObject().put("path", path).put("page", page))
+            }
+            tmp.writeText(JSONObject().put("version", 1).put("items", arr).toString(), StandardCharsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                if (file.exists()) file.delete()
+                if (!tmp.renameTo(file)) {
+                    tmp.copyTo(file, overwrite = true)
+                    tmp.delete()
+                }
+            }
+        } catch (_: Throwable) {
+            runCatching { tmp.delete() }
+        }
+    }
+
+    companion object {
+        const val FILE_NAME: String = "meta_archive_resume.json"
+        private const val MAX_ENTRIES = 4096
+    }
+}

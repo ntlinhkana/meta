@@ -31,6 +31,11 @@ import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.archive.ArchiveDocumentEngine
+import com.kana.meta.data.archive.ArchivePageUri
+import com.kana.meta.data.archive.ComicInfoXmlCodec
+import com.kana.meta.data.archive.GalleryDownloadFormat
+import com.kana.meta.data.archive.GalleryExportFormat
 import com.kana.meta.data.db.MetaDatabase
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.prefs.SettingsStore
@@ -56,18 +61,23 @@ import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 class MetaNotificationHelper(
@@ -364,11 +374,9 @@ class DownloadRepository(
         }
         cachedDetails[id] = detail
 
-        val title = detail.displayTitle(settingsStore.current.titleType)
+        val titleType = settingsStore.current.titleType
+        val title = detail.displayTitle(titleType)
         val sanitized = UrlUtils.sanitizeFolderName(title, id)
-        val folder = storageTree.allocateDownloadFolder(sanitized, id)
-        scanner.writeNomediaMetadata(folder, detail)
-
         val maxPageIdx = (detail.pages.size - 1).coerceAtLeast(0)
         val (startIdx, endIdx) = resolveZeroBasedRangeBounds(
             totalPages = detail.pages.size,
@@ -384,6 +392,24 @@ class DownloadRepository(
             _downloads.update { it - id }
             return
         }
+
+        val dlFormat = settingsStore.current.downloadFormat
+        if (dlFormat == GalleryDownloadFormat.CBZ || dlFormat == GalleryDownloadFormat.ZIP) {
+            runArchiveGalleryDownload(
+                id = id,
+                detail = detail,
+                title = title,
+                titleType = titleType,
+                sanitized = sanitized,
+                targetPages = targetPages,
+                isFullGallery = startIdx == 0 && endIdx == maxPageIdx,
+                format = dlFormat
+            )
+            return
+        }
+
+        val folder = storageTree.allocateDownloadFolder(sanitized, id)
+        scanner.writeNomediaMetadata(folder, detail)
 
         val notifId = notifications.nextId()
         val doneCounter = AtomicInteger(0)
@@ -511,6 +537,330 @@ class DownloadRepository(
         notifications.notifySafe(notifications.nextId(), doneNotif)
     }
 
+    private suspend fun runArchiveGalleryDownload(
+        id: Int,
+        detail: GalleryDetail,
+        title: String,
+        titleType: com.kana.meta.core.model.TitleType,
+        sanitized: String,
+        targetPages: List<com.kana.meta.core.model.Page>,
+        isFullGallery: Boolean,
+        format: GalleryDownloadFormat
+    ) {
+        val ext = format.extension ?: "cbz"
+        storageTree.ensureDirectories()
+        val downloadDir = storageTree.downloadFolder
+        val finalArchiveFile = File(downloadDir, "$sanitized [$id].$ext")
+        val streamPartFile = File(downloadDir, "${finalArchiveFile.name}.part")
+        val stagingDir = File(downloadDir, ".staging_$id")
+        val totalCount = targetPages.size
+        val notifId = notifications.nextId()
+        val lastPublishMs = AtomicLong(0L)
+
+        fun publishArchiveProgress(doneUnits: Int, force: Boolean = false) {
+            val clamped = doneUnits.coerceIn(0, totalCount)
+            if (!force && clamped < totalCount) {
+                val now = SystemClock.elapsedRealtime()
+                val prev = lastPublishMs.get()
+                if (now - prev < PROGRESS_THROTTLE_MS || !lastPublishMs.compareAndSet(prev, now)) {
+                    return
+                }
+            } else {
+                lastPublishMs.set(SystemClock.elapsedRealtime())
+            }
+            _downloads.update { map ->
+                val cur = map[id] ?: return@update map
+                if (pausedIds.contains(id) || canceledIds.contains(id)) {
+                    map
+                } else {
+                    map + (id to cur.copy(
+                        title = title,
+                        status = DownloadStatus.DOWNLOADING,
+                        downloadedPages = maxOf(cur.downloadedPages, clamped),
+                        totalPages = totalCount
+                    ))
+                }
+            }
+            val n = NotificationCompat.Builder(appContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
+                .setSmallIcon(R.drawable.ic_meta_download)
+                .setContentTitle(title)
+                .setContentText("$clamped / $totalCount (${ext.uppercase(Locale.ROOT)})")
+                .setProgress(totalCount, clamped, false)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .build()
+            notifications.notifySafe(notifId, n)
+        }
+
+        publishArchiveProgress(0, force = true)
+
+        var officialStreamSucceeded = false
+        if (isFullGallery && !stagingDir.isDirectory && !pausedIds.contains(id) && !canceledIds.contains(id)) {
+            val signedUrl = api.requestGalleryArchiveDownloadUrl(id, ext)
+            if (!signedUrl.isNullOrBlank()) {
+                officialStreamSucceeded = streamOfficialArchiveToFile(
+                    galleryId = id,
+                    signedUrl = signedUrl,
+                    partFile = streamPartFile,
+                    finalFile = finalArchiveFile,
+                    totalPages = totalCount,
+                    onProgressPages = { estPages -> publishArchiveProgress(estPages) }
+                )
+            }
+        }
+
+        if (!officialStreamSucceeded && !pausedIds.contains(id) && !canceledIds.contains(id)) {
+            stagingDir.mkdirs()
+            val doneCounter = AtomicInteger(0)
+            val existingFiles = HashMap<String, Long>()
+            stagingDir.listFiles()?.forEach { f ->
+                if (f.isFile) existingFiles[f.name] = f.length()
+            }
+            val pendingPages = ArrayList<com.kana.meta.core.model.Page>(totalCount)
+            for (page in targetPages) {
+                val pExt = SavedImageConfig.normalizeExtension(page.imageUrl)
+                val fileName = formatPageFileName(page.index + 1, pExt)
+                if ((existingFiles[fileName] ?: 0L) > 0L) {
+                    doneCounter.incrementAndGet()
+                } else {
+                    pendingPages.add(page)
+                }
+            }
+            publishArchiveProgress(doneCounter.get(), force = true)
+
+            val anyFailed = AtomicBoolean(false)
+            if (pendingPages.isNotEmpty()) {
+                val workers = DownloadConcurrencyPolicy.resolveWorkerCount(pendingPages.size)
+                val cursor = AtomicInteger(0)
+                coroutineScope {
+                    val jobs = ArrayList<Job>(workers)
+                    repeat(workers) {
+                        jobs.add(
+                            launch(Dispatchers.IO) {
+                                while (true) {
+                                    if (pausedIds.contains(id) || canceledIds.contains(id)) break
+                                    val idx = cursor.getAndIncrement()
+                                    if (idx >= pendingPages.size) break
+                                    val pageItem = pendingPages[idx]
+                                    val savedFile = downloadSinglePage(stagingDir, pageItem, id)
+                                    if (savedFile != null) {
+                                        val done = doneCounter.incrementAndGet()
+                                        publishArchiveProgress(done, force = done >= totalCount)
+                                    } else if (!pausedIds.contains(id) && !canceledIds.contains(id)) {
+                                        anyFailed.set(true)
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    jobs.joinAll()
+                }
+            }
+
+            if (canceledIds.contains(id)) {
+                activeCalls.remove(id)
+                notifications.cancel(notifId)
+                runCatching { stagingDir.deleteRecursively() }
+                runCatching { streamPartFile.delete() }
+                cachedDetails.remove(id)
+                database.removePendingDownload(id)
+                _downloads.update { it - id }
+                return
+            }
+
+            if (pausedIds.contains(id) || anyFailed.get() || doneCounter.get() < totalCount) {
+                activeCalls.remove(id)
+                notifications.cancel(notifId)
+                pausedIds.add(id)
+                _downloads.update { map ->
+                    val cur = map[id] ?: return@update map
+                    map + (id to cur.copy(
+                        status = DownloadStatus.PAUSED,
+                        downloadedPages = doneCounter.get(),
+                        totalPages = totalCount
+                    ))
+                }
+                return
+            }
+
+            val packedOk = packStagedFolderToStoredArchive(
+                stagingDir = stagingDir,
+                targetPages = targetPages,
+                detail = detail,
+                titleType = titleType,
+                partFile = streamPartFile,
+                finalFile = finalArchiveFile
+            )
+            if (!packedOk) {
+                activeCalls.remove(id)
+                notifications.cancel(notifId)
+                pausedIds.add(id)
+                _downloads.update { map ->
+                    val cur = map[id] ?: return@update map
+                    map + (id to cur.copy(status = DownloadStatus.PAUSED, downloadedPages = doneCounter.get(), totalPages = totalCount))
+                }
+                return
+            }
+            runCatching { stagingDir.deleteRecursively() }
+        }
+
+        activeCalls.remove(id)
+        notifications.cancel(notifId)
+
+        if (canceledIds.contains(id)) {
+            runCatching { streamPartFile.delete() }
+            runCatching { stagingDir.deleteRecursively() }
+            cachedDetails.remove(id)
+            database.removePendingDownload(id)
+            _downloads.update { it - id }
+            return
+        }
+        if (pausedIds.contains(id) || !finalArchiveFile.isFile) {
+            pausedIds.add(id)
+            _downloads.update { map ->
+                val cur = map[id] ?: return@update map
+                map + (id to cur.copy(status = DownloadStatus.PAUSED))
+            }
+            return
+        }
+
+        runCatching { database.upsertGallery(detail) }
+        cachedDetails.remove(id)
+        scanner.invalidateCache(finalArchiveFile.absolutePath)
+        storageTree.invalidateDirectoryCache(downloadDir)
+        localLibraryIndex?.onGalleryDownloadCompleted(id, finalArchiveFile, detailOverride = detail)
+        database.removePendingDownload(id)
+        _downloads.update { it - id }
+        _completedLibraryVersion.update { it + 1 }
+        val doneNotif = NotificationCompat.Builder(appContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
+            .setSmallIcon(R.drawable.ic_check)
+            .setContentTitle(title)
+            .setContentText("${ext.uppercase(Locale.ROOT)} saved ($totalCount pages)")
+            .setAutoCancel(true)
+            .build()
+        notifications.notifySafe(notifications.nextId(), doneNotif)
+    }
+
+    private fun streamOfficialArchiveToFile(
+        galleryId: Int,
+        signedUrl: String,
+        partFile: File,
+        finalFile: File,
+        totalPages: Int,
+        onProgressPages: (Int) -> Unit
+    ): Boolean {
+        val callSet = activeCalls.computeIfAbsent(galleryId) { ConcurrentHashMap.newKeySet() }
+        val req = Request.Builder().url(signedUrl).get().build()
+        val call = imageClient.newCall(req)
+        callSet.add(call)
+        try {
+            if (pausedIds.contains(galleryId) || canceledIds.contains(galleryId)) {
+                call.cancel()
+                return false
+            }
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) return false
+                val totalBytes = resp.body.contentLength()
+                var readBytes = 0L
+                val buf = ByteArray(IO_BUFFER_BYTES)
+                resp.body.byteStream().use { input ->
+                    BufferedOutputStream(FileOutputStream(partFile), IO_BUFFER_BYTES).use { out ->
+                        while (true) {
+                            if (pausedIds.contains(galleryId) || canceledIds.contains(galleryId)) {
+                                call.cancel()
+                                throw java.io.IOException("Official archive stream interrupted")
+                            }
+                            val r = input.read(buf)
+                            if (r < 0) break
+                            out.write(buf, 0, r)
+                            readBytes += r
+                            if (totalBytes > 0L && totalPages > 0) {
+                                val est = ((readBytes.toDouble() / totalBytes.toDouble()) * totalPages.toDouble())
+                                    .toInt()
+                                    .coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+                                onProgressPages(est)
+                            }
+                        }
+                        out.flush()
+                    }
+                }
+            }
+            if (!verifyArchiveHasImages(partFile)) {
+                runCatching { partFile.delete() }
+                return false
+            }
+            if (finalFile.exists()) finalFile.delete()
+            if (!partFile.renameTo(finalFile)) {
+                partFile.copyTo(finalFile, overwrite = true)
+                partFile.delete()
+            }
+            return finalFile.isFile && finalFile.length() > 32L
+        } catch (_: Throwable) {
+            runCatching { partFile.delete() }
+            return false
+        } finally {
+            callSet.remove(call)
+        }
+    }
+
+    private fun verifyArchiveHasImages(file: File): Boolean {
+        if (!file.isFile || file.length() < 32L) return false
+        return try {
+            ZipFile(file).use { zf ->
+                val entries = zf.entries()
+                while (entries.hasMoreElements()) {
+                    val e = entries.nextElement()
+                    if (!e.isDirectory && e.size != 0L && ArchiveDocumentEngine.isSupportedImageEntryName(e.name.orEmpty())) {
+                        return@use true
+                    }
+                }
+                false
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun packStagedFolderToStoredArchive(
+        stagingDir: File,
+        targetPages: List<com.kana.meta.core.model.Page>,
+        detail: GalleryDetail,
+        titleType: com.kana.meta.core.model.TitleType,
+        partFile: File,
+        finalFile: File
+    ): Boolean {
+        return try {
+            val buf = ByteArray(IO_BUFFER_BYTES)
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(partFile), IO_BUFFER_BYTES)).use { zos ->
+                zos.setMethod(ZipOutputStream.STORED)
+                zos.setLevel(Deflater.NO_COMPRESSION)
+
+                val comicInfoBytes = ComicInfoXmlCodec.encode(detail, titleType)
+                writeStoredBytesEntry(zos, "ComicInfo.xml", comicInfoBytes)
+
+                val nomediaBytes = encodeNomediaMetadataBytes(detail)
+                writeStoredBytesEntry(zos, ".nomedia", nomediaBytes)
+
+                for (page in targetPages) {
+                    val pExt = SavedImageConfig.normalizeExtension(page.imageUrl)
+                    val fileName = formatPageFileName(page.index + 1, pExt)
+                    val pageFile = File(stagingDir, fileName)
+                    if (!pageFile.isFile || pageFile.length() <= 0L) continue
+                    writeStoredFileEntry(zos, fileName, pageFile, buf)
+                }
+            }
+            if (finalFile.exists()) finalFile.delete()
+            if (!partFile.renameTo(finalFile)) {
+                partFile.copyTo(finalFile, overwrite = true)
+                partFile.delete()
+            }
+            finalFile.isFile && finalFile.length() > 32L
+        } catch (t: Throwable) {
+            MetaLog.w("Failed packing stored archive for ${detail.id}", t)
+            runCatching { partFile.delete() }
+            false
+        }
+    }
     private suspend fun downloadSinglePage(folder: File, page: com.kana.meta.core.model.Page, galleryId: Int): File? {
         val ext = SavedImageConfig.normalizeExtension(page.imageUrl)
         val finalFile = File(folder, formatPageFileName(page.index + 1, ext))
@@ -634,10 +984,15 @@ class DownloadRepository(
     }
 
     fun enqueueExport(item: LocalGalleryItem, asPdf: Boolean) {
+        enqueueExport(item, if (asPdf) GalleryExportFormat.PDF else GalleryExportFormat.ZIP)
+    }
+
+    fun enqueueExport(item: LocalGalleryItem, format: GalleryExportFormat) {
         val data = Data.Builder()
             .putString(MetaExportWorker.KEY_FOLDER_PATH, item.folderPath)
             .putString(MetaExportWorker.KEY_TITLE, item.title)
-            .putBoolean(MetaExportWorker.KEY_AS_PDF, asPdf)
+            .putBoolean(MetaExportWorker.KEY_AS_PDF, format == GalleryExportFormat.PDF)
+            .putString(MetaExportWorker.KEY_EXPORT_FORMAT, format.code)
             .build()
         val req = OneTimeWorkRequestBuilder<MetaExportWorker>().setInputData(data).build()
         WorkManager.getInstance(appContext).enqueue(req)
@@ -646,6 +1001,80 @@ class DownloadRepository(
     companion object {
         private const val PROGRESS_THROTTLE_MS = 250L
         private const val IO_BUFFER_BYTES = 64 * 1024
+
+        internal fun writeStoredBytesEntry(zos: ZipOutputStream, entryName: String, bytes: ByteArray) {
+            val crc = CRC32().apply { update(bytes) }.value
+            val entry = ZipEntry(entryName).apply {
+                method = ZipEntry.STORED
+                size = bytes.size.toLong()
+                compressedSize = bytes.size.toLong()
+                this.crc = crc
+            }
+            zos.putNextEntry(entry)
+            zos.write(bytes)
+            zos.closeEntry()
+        }
+
+        internal fun writeStoredFileEntry(zos: ZipOutputStream, entryName: String, file: File, buf: ByteArray) {
+            val crc = CRC32()
+            var sizeBytes = 0L
+            FileInputStream(file).use { input ->
+                while (true) {
+                    val r = input.read(buf)
+                    if (r < 0) break
+                    if (r > 0) {
+                        crc.update(buf, 0, r)
+                        sizeBytes += r
+                    }
+                }
+            }
+            val entry = ZipEntry(entryName).apply {
+                method = ZipEntry.STORED
+                size = sizeBytes
+                compressedSize = sizeBytes
+                this.crc = crc.value
+            }
+            zos.putNextEntry(entry)
+            FileInputStream(file).use { input ->
+                while (true) {
+                    val r = input.read(buf)
+                    if (r < 0) break
+                    if (r > 0) zos.write(buf, 0, r)
+                }
+            }
+            zos.closeEntry()
+        }
+
+        internal fun encodeNomediaMetadataBytes(detail: GalleryDetail): ByteArray {
+            val root = JSONObject().apply {
+                put("id", detail.id)
+                put("media_id", detail.mediaId.toString())
+                put("upload_date", detail.uploadDateMillis / 1000L)
+                put("num_favorites", detail.favoriteCount)
+                put("num_pages", detail.pageCount)
+                put(
+                    "title",
+                    JSONObject().apply {
+                        put("pretty", detail.titlePretty)
+                        put("english", detail.titleEnglish)
+                        put("japanese", detail.titleJapanese)
+                    }
+                )
+                val tagsJson = JSONArray()
+                for (tag in detail.tags.allTags) {
+                    tagsJson.put(
+                        JSONObject().apply {
+                            put("id", tag.id)
+                            put("name", tag.name)
+                            put("type", tag.type.single)
+                            put("count", tag.count)
+                        }
+                    )
+                }
+                put("tags", tagsJson)
+            }
+            return root.toString().toByteArray(StandardCharsets.UTF_8)
+        }
     }
 }
 
@@ -667,44 +1096,72 @@ class MetaExportWorker(
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val folderPath = inputData.getString(KEY_FOLDER_PATH) ?: return@withContext Result.failure()
         val title = inputData.getString(KEY_TITLE) ?: "gallery"
-        val asPdf = inputData.getBoolean(KEY_AS_PDF, false)
+        val formatCode = inputData.getString(KEY_EXPORT_FORMAT)
+        val format = if (!formatCode.isNullOrBlank()) {
+            GalleryExportFormat.fromCode(formatCode)
+        } else if (inputData.getBoolean(KEY_AS_PDF, false)) {
+            GalleryExportFormat.PDF
+        } else {
+            GalleryExportFormat.ZIP
+        }
         val container = MetaContainer.get(applicationContext)
         val storage = container.storageTree
         storage.ensureDirectories()
-        val local = container.localScanner.parseLocalFolder(File(folderPath)) ?: return@withContext Result.failure()
+        val local = container.localScanner.parseLocalFolder(File(folderPath), container.settingsStore.current.titleType)
+            ?: return@withContext Result.failure()
         val sanitized = UrlUtils.sanitizeFolderName(title, local.id)
+        val fileStem = if (local.id > 0) "$sanitized [${local.id}]" else sanitized
         val notifId = container.notifications.nextId()
 
         try {
-            val outFile = if (asPdf) {
-                storage.pdfFolder.mkdirs()
-                File(storage.pdfFolder, "$sanitized.pdf")
-            } else {
-                storage.zipFolder.mkdirs()
-                File(storage.zipFolder, "$sanitized.zip")
+            val outFile = when (format) {
+                GalleryExportFormat.PDF -> {
+                    storage.pdfFolder.mkdirs()
+                    File(storage.pdfFolder, "$fileStem.pdf")
+                }
+                GalleryExportFormat.CBZ -> {
+                    storage.zipFolder.mkdirs()
+                    File(storage.zipFolder, "$fileStem.cbz")
+                }
+                GalleryExportFormat.ZIP -> {
+                    storage.zipFolder.mkdirs()
+                    File(storage.zipFolder, "$fileStem.zip")
+                }
             }
 
-            if (asPdf) {
+            if (format == GalleryExportFormat.PDF) {
                 val doc = PdfDocument()
                 try {
                     local.pageFiles.forEachIndexed { idx, page ->
-                        val path = page.localPath ?: return@forEachIndexed
-                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeFile(path, bounds)
-                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@forEachIndexed
-                        var sample = 1
-                        while ((bounds.outWidth / sample) > MAX_PDF_DIM_PX || (bounds.outHeight / sample) > MAX_PDF_DIM_PX) {
-                            sample = sample shl 1
-                        }
-                        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-                        val bmp = BitmapFactory.decodeFile(path, decodeOpts) ?: return@forEachIndexed
+                        val rawPath = page.localPath ?: page.imageUrl
+                        val bmp = if (ArchivePageUri.isArchiveUri(rawPath)) {
+                            val opened = ArchiveDocumentEngine.openArchivePageStream(rawPath) ?: return@forEachIndexed
+                            val bytes = opened.first.use { it.readBytes() }
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@forEachIndexed
+                            var sample = 1
+                            while ((bounds.outWidth / sample) > MAX_PDF_DIM_PX || (bounds.outHeight / sample) > MAX_PDF_DIM_PX) {
+                                sample = sample shl 1
+                            }
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                        } else {
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeFile(rawPath, bounds)
+                            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@forEachIndexed
+                            var sample = 1
+                            while ((bounds.outWidth / sample) > MAX_PDF_DIM_PX || (bounds.outHeight / sample) > MAX_PDF_DIM_PX) {
+                                sample = sample shl 1
+                            }
+                            BitmapFactory.decodeFile(rawPath, BitmapFactory.Options().apply { inSampleSize = sample })
+                        } ?: return@forEachIndexed
                         try {
                             val pageInfo = PdfDocument.PageInfo.Builder(bmp.width, bmp.height, idx + 1).create()
                             val pdfPage = doc.startPage(pageInfo)
                             pdfPage.canvas.drawBitmap(bmp, 0f, 0f, null)
                             doc.finishPage(pdfPage)
                         } finally {
-                            bmp.recycle()
+                            if (!bmp.isRecycled) bmp.recycle()
                         }
                     }
                     BufferedOutputStream(FileOutputStream(outFile), EXPORT_BUFFER_BYTES).use { out ->
@@ -717,27 +1174,34 @@ class MetaExportWorker(
             } else {
                 val buf = ByteArray(EXPORT_BUFFER_BYTES)
                 ZipOutputStream(BufferedOutputStream(FileOutputStream(outFile), EXPORT_BUFFER_BYTES)).use { zos ->
+                    zos.setMethod(ZipOutputStream.STORED)
                     zos.setLevel(Deflater.NO_COMPRESSION)
+                    local.detail?.let { det ->
+                        val comicBytes = ComicInfoXmlCodec.encode(det, container.settingsStore.current.titleType)
+                        DownloadRepository.writeStoredBytesEntry(zos, "ComicInfo.xml", comicBytes)
+                    }
                     for (page in local.pageFiles) {
-                        val f = page.localPath?.let(::File) ?: continue
-                        if (!f.isFile) continue
-                        zos.putNextEntry(ZipEntry(f.name))
-                        FileInputStream(f).use { input ->
-                            while (true) {
-                                val read = input.read(buf)
-                                if (read < 0) break
-                                zos.write(buf, 0, read)
-                            }
+                        val rawPath = page.localPath ?: page.imageUrl
+                        if (ArchivePageUri.isArchiveUri(rawPath)) {
+                            val opened = ArchiveDocumentEngine.openArchivePageStream(rawPath) ?: continue
+                            val bytes = opened.first.use { it.readBytes() }
+                            if (bytes.isEmpty()) continue
+                            val entryName = String.format(Locale.US, "%03d.%s", page.index + 1, opened.second)
+                            DownloadRepository.writeStoredBytesEntry(zos, entryName, bytes)
+                        } else {
+                            val f = File(rawPath)
+                            if (!f.isFile || f.length() <= 0L) continue
+                            DownloadRepository.writeStoredFileEntry(zos, f.name, f, buf)
                         }
-                        zos.closeEntry()
                     }
                 }
             }
 
-            val mime = if (asPdf) "application/pdf" else "application/zip"
+            container.localLibraryIndex.refreshIncrementalAsync()
+
             val uri = FileProvider.getUriForFile(applicationContext, "${applicationContext.packageName}.provider", outFile)
             val openIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, mime)
+                setDataAndType(uri, format.mimeType)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             val pending = PendingIntent.getActivity(
@@ -748,7 +1212,7 @@ class MetaExportWorker(
             )
             val doneNotif = NotificationCompat.Builder(applicationContext, MetaNotificationHelper.CHANNEL_EXPORTS)
                 .setSmallIcon(R.drawable.ic_check)
-                .setContentTitle(if (asPdf) "PDF Created" else "ZIP Created")
+                .setContentTitle("${format.code.uppercase(Locale.ROOT)} Created")
                 .setContentText(outFile.name)
                 .setContentIntent(pending)
                 .setAutoCancel(true)
@@ -765,6 +1229,7 @@ class MetaExportWorker(
         const val KEY_FOLDER_PATH: String = "folder_path"
         const val KEY_TITLE: String = "title"
         const val KEY_AS_PDF: String = "as_pdf"
+        const val KEY_EXPORT_FORMAT: String = "export_format"
         private const val EXPORT_BUFFER_BYTES: Int = 64 * 1024
         private const val MAX_PDF_DIM_PX: Int = 2400
     }

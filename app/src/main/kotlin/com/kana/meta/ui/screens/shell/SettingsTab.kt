@@ -83,6 +83,7 @@ import com.kana.meta.core.policy.ReaderTapZoneLayout
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.policy.SettingsSearchIndex
 import com.kana.meta.core.util.FormattingUtils
+import com.kana.meta.data.archive.GalleryDownloadFormat
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.storage.DownloadRootStatus
 import com.kana.meta.data.sync.MetaScrapeTagsWorker
@@ -164,6 +165,7 @@ fun SettingsTab(
     var showClearCacheConfirm by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var customPathInput by remember(settings.savePath) { mutableStateOf(settings.savePath) }
+    var externalArchivesInput by remember(settings.externalArchivesPath) { mutableStateOf(settings.externalArchivesPath) }
     var allFilesGranted by remember { mutableStateOf(container.storageTree.isExternalStorageManager()) }
     var cacheSizeBytes by remember { mutableLongStateOf(0L) }
 
@@ -828,6 +830,74 @@ fun SettingsTab(
                                 ) {
                                     Text("Apply")
                                 }
+                            }
+                        }
+                        SettingsDivider()
+                        SettingsSubheading("Download Container Format")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            GalleryDownloadFormat.entries.forEach { fmt ->
+                                FluentChip(
+                                    label = fmt.displayLabel,
+                                    selected = settings.downloadFormat == fmt,
+                                    onClick = {
+                                        container.settingsStore.setDownloadFormat(fmt)
+                                        viewModel.showToast("Download format: ${fmt.displayLabel}")
+                                    }
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Folder keeps 100% NClientV3 directory compatibility. CBZ and ZIP stream official pre-built archives when signed in, falling back to zero-recompression stored archives with ComicInfo.xml.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fluent.textTertiary
+                        )
+                        SettingsDivider()
+                        SettingsSubheading("External Local Archives Folder (.cbz / .zip / .pdf)")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = externalArchivesInput,
+                                onValueChange = { externalArchivesInput = it },
+                                singleLine = true,
+                                label = { Text("Optional .cbz / .zip / .pdf directory") },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .registerFocusedTextFieldBounds(),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            Button(
+                                onClick = {
+                                    val trimmed = externalArchivesInput.trim()
+                                    if (trimmed.isEmpty()) {
+                                        container.settingsStore.setExternalArchivesPath("")
+                                        container.localLibraryIndex.onSavePathChanged()
+                                        viewModel.loadDownloaded(forceRescan = true)
+                                        viewModel.showToast("External archives folder cleared")
+                                    } else {
+                                        val dir = File(trimmed)
+                                        if (dir.isDirectory && dir.canRead()) {
+                                            container.settingsStore.setExternalArchivesPath(trimmed)
+                                            container.localLibraryIndex.onSavePathChanged()
+                                            viewModel.loadDownloaded(forceRescan = true)
+                                            viewModel.showToast("External archives folder linked")
+                                        } else {
+                                            viewModel.showToast("Folder not readable. Grant All Files Access or check path.")
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = fluent.accent,
+                                    contentColor = fluent.onAccent
+                                )
+                            ) {
+                                Text(if (externalArchivesInput.trim().isEmpty()) "Clear" else "Apply")
                             }
                         }
                         SettingsDivider()

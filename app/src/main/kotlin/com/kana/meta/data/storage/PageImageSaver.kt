@@ -17,6 +17,8 @@ import com.kana.meta.core.policy.PageSourceResolution
 import com.kana.meta.core.policy.ReaderLongPressPolicy
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.util.MetaLog
+import com.kana.meta.data.archive.ArchiveDocumentEngine
+import com.kana.meta.data.archive.ArchivePageUri
 import com.kana.meta.data.cache.DISK_ONLY_PRELOAD_EXTRA
 import com.kana.meta.data.prefs.SettingsStore
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +55,15 @@ class PageImageSaver(
 
     suspend fun inspectPageSource(page: Page, resolvedLocalFile: File? = null): PageSourceResolution =
         withContext(Dispatchers.IO) {
+            val archiveUri = resolveArchivePageUri(page)
+            if (archiveUri != null) {
+                return@withContext ReaderLongPressPolicy.resolveSourcePriority(
+                    localFileExists = true,
+                    localPath = archiveUri,
+                    inDiskCache = false,
+                    remoteUrl = null
+                )
+            }
             val localCandidate = resolveExistingLocalFile(page, resolvedLocalFile)
             val remoteUrl = page.imageUrl.takeIf { it.isNotBlank() }
             val inDiskCache = if (localCandidate == null && remoteUrl != null) {
@@ -187,12 +198,17 @@ class PageImageSaver(
         return prepareShareFile(galleryId, page)?.uri
     }
 
+    private fun resolveArchivePageUri(page: Page): String? {
+        return page.localPath?.takeIf { ArchivePageUri.isArchiveUri(it) }
+            ?: page.imageUrl.takeIf { ArchivePageUri.isArchiveUri(it) }
+    }
+
     private fun resolveExistingLocalFile(page: Page, overrideFile: File?): File? {
         if (overrideFile != null && overrideFile.isFile && overrideFile.length() > 0L) {
             return overrideFile
         }
         val localPath = page.localPath
-        if (!localPath.isNullOrBlank()) {
+        if (!localPath.isNullOrBlank() && !ArchivePageUri.isArchiveUri(localPath)) {
             val f = File(localPath)
             if (f.isFile && f.length() > 0L) {
                 return f
@@ -237,6 +253,13 @@ class PageImageSaver(
         if (localFile != null) {
             return runCatching {
                 FileInputStream(localFile).use { input -> consumer(input) }
+            }.getOrNull()
+        }
+        val archiveUri = resolveArchivePageUri(page)
+        if (archiveUri != null) {
+            val opened = ArchiveDocumentEngine.openArchivePageStream(archiveUri) ?: return null
+            return runCatching {
+                opened.first.use { input -> consumer(input) }
             }.getOrNull()
         }
         val url = page.imageUrl

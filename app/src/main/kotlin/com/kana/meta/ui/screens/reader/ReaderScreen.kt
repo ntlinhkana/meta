@@ -372,7 +372,11 @@ fun ReaderScreen(
             } else {
                 null
             }
-            val dbResume = (badges?.resumePage ?: if (d.id > 0) container.database.getResumePage(d.id) else 0).coerceAtLeast(0)
+            val dbResume = if (d.id > 0) {
+                (badges?.resumePage ?: container.database.getResumePage(d.id)).coerceAtLeast(0)
+            } else {
+                container.archiveResumeStore.getResumePage(d.localFolderPath ?: localPath).coerceAtLeast(0)
+            }
             isFavorited = badges?.isFavorite ?: false
             isCompletedStatus = badges?.currentStatus?.name?.equals(COMPLETED_STATUS_NAME, ignoreCase = true) == true
             bookmarkedPage = dbResume
@@ -549,6 +553,13 @@ fun ReaderScreen(
                     container.galleryDetailCache.updateBadges(galleryId = d.id, resumePage = savePage)
                     container.persistResumePageAsync(d.id, savePage)
                 }
+            } else if (d != null && session != null) {
+                val archivePath = d.localFolderPath ?: localPath
+                if (!archivePath.isNullOrBlank()) {
+                    val savePage = ResumeProgressPolicy.resolveFinalResumeOnExit(session)
+                        .coerceIn(1, d.pages.size.coerceAtLeast(1))
+                    container.archiveResumeStore.setResumePage(archivePath, savePage)
+                }
             }
         }
     }
@@ -700,7 +711,7 @@ fun ReaderScreen(
             container.chapterPreloadManager.onPageChanged(d.id, newPageOneBased)
         }
         val session = resumeSession ?: return@LaunchedEffect
-        if (d.id > 0 && !isScrubbing) {
+        if (!isScrubbing) {
             val decision = ResumeProgressPolicy.evaluateInReaderPageChange(
                 state = session,
                 newPage = newPageOneBased,
@@ -710,9 +721,16 @@ fun ReaderScreen(
             resumeSession = decision.nextState
             if (decision is ResumeUpdateDecision.CommitNewResume) {
                 bookmarkedPage = decision.newResumePage
-                container.galleryDetailCache.updateBadges(galleryId = d.id, resumePage = decision.newResumePage)
-                delay(450L)
-                container.database.setResumePage(d.id, decision.newResumePage)
+                if (d.id > 0) {
+                    container.galleryDetailCache.updateBadges(galleryId = d.id, resumePage = decision.newResumePage)
+                    delay(450L)
+                    container.database.setResumePage(d.id, decision.newResumePage)
+                } else {
+                    val archivePath = d.localFolderPath ?: localPath
+                    if (!archivePath.isNullOrBlank()) {
+                        container.archiveResumeStore.setResumePage(archivePath, decision.newResumePage)
+                    }
+                }
             }
         }
     }

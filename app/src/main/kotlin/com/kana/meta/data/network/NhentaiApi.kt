@@ -132,6 +132,31 @@ class NhentaiApi(
             detail.copy(related = hydratedRelated)
         }
 
+    suspend fun requestGalleryArchiveDownloadUrl(
+        galleryId: Int,
+        formatExtension: String
+    ): String? = withContext(Dispatchers.IO) {
+        if (galleryId <= 0) return@withContext null
+        val fmt = formatExtension.lowercase(java.util.Locale.ROOT)
+        if (fmt != "cbz" && fmt != "zip") return@withContext null
+        val url = "${UrlUtils.apiBaseUrl()}galleries/$galleryId/download".toHttpUrl().newBuilder()
+            .addQueryParameter("format", fmt)
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .post("".toRequestBody(null))
+            .build()
+        runCatching {
+            executeCall(req).use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body.string()
+                if (body.isBlank()) return@use null
+                val signedUrl = JSONObject(body).optString("url").trim()
+                signedUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            }
+        }.getOrNull()
+    }
+
     suspend fun fetchRandomGallery(): GalleryDetail = withContext(Dispatchers.IO) {
         val randomBody = executeStringGet("${UrlUtils.apiBaseUrl()}galleries/random")
         val id = JSONObject(randomBody).optInt("id", -1)

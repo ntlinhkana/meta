@@ -12,6 +12,10 @@ import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.LocalSortComparators
 import com.kana.meta.core.util.MetaLog
+import com.kana.meta.data.archive.ArchiveDocumentEngine
+import com.kana.meta.data.archive.ArchivePageUri
+import com.kana.meta.data.archive.LocalContainerFormat
+import com.kana.meta.data.archive.ParsedArchiveUri
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
@@ -44,7 +48,8 @@ data class LocalLibrarySnapshotEntry(
 ) {
     fun toLocalGalleryItem(preferredTitle: TitleType): LocalGalleryItem {
         val dir = File(dirPath)
-        val folderName = dir.name
+        val containerFormat = ArchiveDocumentEngine.detectContainerFormat(dirPath)
+        val folderName = if (containerFormat.isArchiveFile) dir.nameWithoutExtension.ifBlank { dir.name } else dir.name
         val cleanBase = dirPath.trimEnd('/', '\\')
         val sep = File.separatorChar
         val pages = ArrayList<Page>(pageRelativeNames.size)
@@ -55,8 +60,6 @@ data class LocalLibrarySnapshotEntry(
         var hasDims = false
         for (i in pageRelativeNames.indices) {
             val relName = pageRelativeNames[i]
-            val absPath = "$cleanBase$sep$relName"
-            val fileUri = LocalLibraryScanner.fileUrlFromPath(absPath)
             val w = if (i < pageWidths.size) pageWidths[i].coerceAtLeast(0) else 0
             val h = if (i < pageHeights.size) pageHeights[i].coerceAtLeast(0) else 0
             if (w > 0 && h > 0) {
@@ -66,21 +69,62 @@ data class LocalLibrarySnapshotEntry(
                 if (w < minW) minW = w
                 if (h < minH) minH = h
             }
-            pages.add(
-                Page(
-                    index = i,
-                    imageUrl = fileUri,
-                    thumbUrl = fileUri,
-                    width = w,
-                    height = h,
-                    localPath = absPath
-                )
-            )
+            when (containerFormat) {
+                LocalContainerFormat.FOLDER -> {
+                    val absPath = "$cleanBase$sep$relName"
+                    val fileUri = LocalLibraryScanner.fileUrlFromPath(absPath)
+                    pages.add(
+                        Page(
+                            index = i,
+                            imageUrl = fileUri,
+                            thumbUrl = fileUri,
+                            width = w,
+                            height = h,
+                            localPath = absPath
+                        )
+                    )
+                }
+                LocalContainerFormat.CBZ, LocalContainerFormat.ZIP -> {
+                    val archiveUri = ArchivePageUri.forZipEntry(dirPath, relName)
+                    pages.add(
+                        Page(
+                            index = i,
+                            imageUrl = archiveUri,
+                            thumbUrl = archiveUri,
+                            width = w,
+                            height = h,
+                            localPath = archiveUri
+                        )
+                    )
+                }
+                LocalContainerFormat.PDF -> {
+                    val pageZero = relName.toIntOrNull() ?: i
+                    val archiveUri = ArchivePageUri.forPdfPage(dirPath, pageZero)
+                    pages.add(
+                        Page(
+                            index = i,
+                            imageUrl = archiveUri,
+                            thumbUrl = archiveUri,
+                            width = w,
+                            height = h,
+                            localPath = archiveUri
+                        )
+                    )
+                }
+            }
         }
-        val coverPath = if (coverRelativeName.isNotEmpty()) {
-            "$cleanBase$sep$coverRelativeName"
-        } else {
-            pages.firstOrNull()?.localPath.orEmpty()
+        val coverPath = when (containerFormat) {
+            LocalContainerFormat.FOLDER -> {
+                if (coverRelativeName.isNotEmpty()) {
+                    "$cleanBase$sep$coverRelativeName"
+                } else {
+                    pages.firstOrNull()?.localPath.orEmpty()
+                }
+            }
+            LocalContainerFormat.CBZ, LocalContainerFormat.ZIP, LocalContainerFormat.PDF -> {
+                val cachedCover = coverRelativeName.takeIf { it.isNotEmpty() && File(it).isFile }
+                cachedCover ?: pages.firstOrNull()?.imageUrl.orEmpty()
+            }
         }
         val lang = tags.language()
         val resolvedPageCount = maxOf(expectedTotalPages, pages.size)
@@ -127,7 +171,8 @@ data class LocalLibrarySnapshotEntry(
             sortPageCount = pages.size,
             sortArtist = LocalSortComparators.normalizeKey(firstArtist),
             sortGroup = LocalSortComparators.normalizeKey(firstGroup),
-            totalSizeBytes = totalSizeBytes
+            totalSizeBytes = totalSizeBytes,
+            containerFormat = containerFormat
         )
     }
 
@@ -139,6 +184,7 @@ data class LocalLibrarySnapshotEntry(
             expectedTotalPages: Int
         ): LocalLibrarySnapshotEntry {
             val detail = item.detail
+            val isArchive = item.containerFormat.isArchiveFile
             val pageCount = item.pageFiles.size
             val nums = IntArray(pageCount)
             val widths = IntArray(pageCount)
@@ -147,14 +193,23 @@ data class LocalLibrarySnapshotEntry(
             for (i in 0 until pageCount) {
                 val p = item.pageFiles[i]
                 val path = p.localPath.orEmpty()
-                val rel = extractFileName(path)
-                val parsed = LocalLibraryScanner.parsePageNumber(rel)
+                val parsedUri = if (isArchive) ArchivePageUri.parse(path.ifEmpty { p.imageUrl }) else null
+                val rel = when (parsedUri) {
+                    is ParsedArchiveUri.ZipEntryRef -> parsedUri.entryName
+                    is ParsedArchiveUri.PdfPageRef -> parsedUri.pageZeroBased.toString()
+                    null -> extractFileName(path)
+                }
+                val parsed = if (isArchive) i + 1 else LocalLibraryScanner.parsePageNumber(rel)
                 nums[i] = if (parsed > 0) parsed else i + 1
                 widths[i] = p.width.coerceIn(0, 65535)
                 heights[i] = p.height.coerceIn(0, 65535)
                 relNames.add(rel)
             }
-            val coverRel = extractFileName(item.coverFilePath)
+            val coverRel = if (isArchive) {
+                if (ArchivePageUri.isArchiveUri(item.coverFilePath)) "" else item.coverFilePath
+            } else {
+                extractFileName(item.coverFilePath)
+            }
             val resolvedMtimeSec = if (dirMtimeSec > 0L) {
                 dirMtimeSec
             } else if (item.lastModifiedMillis > 0L) {
@@ -441,6 +496,6 @@ class LocalLibrarySnapshotStore(
         private const val MAX_PAGES_PER_ENTRY: Int = 32_768
         private const val MAX_TAGS_PER_ENTRY: Int = 4_096
         private const val MAX_STRING_BYTES: Int = 65_536
-        private const val MAX_FILENAME_BYTES: Int = 1_024
+        private const val MAX_FILENAME_BYTES: Int = 2_048
     }
 }

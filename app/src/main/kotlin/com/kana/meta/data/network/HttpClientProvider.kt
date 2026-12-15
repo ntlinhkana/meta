@@ -23,6 +23,7 @@ import com.kana.meta.core.policy.HostSecurityPolicy
 import com.kana.meta.core.policy.RefreshHttpResult
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.core.util.UrlUtils
+import com.kana.meta.data.archive.ArchiveCoilFetcherFactory
 import com.kana.meta.data.cache.NoOpDiskOnlyDecoder
 import com.kana.meta.data.prefs.MetaAuthStore
 import kotlinx.coroutines.runBlocking
@@ -237,6 +238,7 @@ class HttpClientProvider(
         return ImageLoader.Builder(appContext)
             .components {
                 add(NoOpDiskOnlyDecoder.Factory())
+                add(ArchiveCoilFetcherFactory(appContext))
                 add(OkHttpNetworkFetcherFactory(callFactory = { imageClient }))
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     add(AnimatedImageDecoder.Factory())

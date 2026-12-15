@@ -6,6 +6,8 @@ import com.kana.meta.BuildConfig
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.policy.HistoryPruningPolicy
 import com.kana.meta.core.policy.OnboardingDefaults
+import com.kana.meta.data.archive.ArchiveDocumentEngine
+import com.kana.meta.data.archive.ArchiveResumeStore
 import com.kana.meta.data.auth.DefaultPoWSolver
 import com.kana.meta.data.auth.PascalPoWSolver
 import com.kana.meta.data.auth.PoWSolver
@@ -60,6 +62,9 @@ class MetaContainer private constructor(val appContext: Context) {
     val randomHistoryStore: RandomHistoryStore = RandomHistoryStore(appContext, asyncScope = appScope)
     val readerOverridesStore: ReaderOverridesStore by lazy {
         ReaderOverridesStore(File(appContext.filesDir, ReaderOverridesStore.FILE_NAME), scope = appScope)
+    }
+    val archiveResumeStore: ArchiveResumeStore by lazy {
+        ArchiveResumeStore(File(appContext.filesDir, ArchiveResumeStore.FILE_NAME), scope = appScope)
     }
     val storageTree: StorageTree = StorageTree(appContext, settingsStore)
 
@@ -120,7 +125,10 @@ class MetaContainer private constructor(val appContext: Context) {
             authClient = httpProvider.authRefreshClient
         )
     }
-    val localScanner: LocalLibraryScanner = LocalLibraryScanner(storageTree)
+    val localScanner: LocalLibraryScanner = LocalLibraryScanner(
+        storageTree = storageTree,
+        cacheDirProvider = { appContext.cacheDir }
+    )
     val localSnapshotStore: LocalLibrarySnapshotStore = LocalLibrarySnapshotStore(appContext)
     val localLibraryIndex: LocalLibraryIndex by lazy {
         LocalLibraryIndex(
@@ -235,6 +243,7 @@ class MetaContainer private constructor(val appContext: Context) {
             apiCache.clearMemoryOnly()
             galleryDetailCache.clear()
             readerCropRepository.clearCache()
+            ArchiveDocumentEngine.closeAllPdfSessions()
             synchronized(previewLock) {
                 gallerySummaryPreviews.clear()
             }

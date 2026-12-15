@@ -344,35 +344,48 @@ class GalleryDetailViewModel(
             }
 
             resolved.onSuccess { loaded ->
-                val badges = container.database.loadGalleryBadges(loaded.id)
-                val isFav = badges.isFavorite || loaded.onlineFavorite
-                val resume = badges.resumePage
-                val status = badges.currentStatus
-                val statuses = badges.allStatuses
-                val pendingDl = badges.isPendingDownload
-                val activeLocalRecord = if (!onlineOverride) {
+                val resolvedLocalPath = loaded.localFolderPath ?: localPath
+                val badges = if (loaded.id > 0) {
+                    container.database.loadGalleryBadges(loaded.id)
+                } else {
+                    null
+                }
+                val isFav = (badges?.isFavorite ?: false) || loaded.onlineFavorite
+                val resume = if (loaded.id > 0) {
+                    badges?.resumePage ?: 0
+                } else {
+                    container.archiveResumeStore.getResumePage(resolvedLocalPath)
+                }
+                val status = badges?.currentStatus
+                val statuses = badges?.allStatuses.orEmpty()
+                val pendingDl = badges?.isPendingDownload ?: false
+                val activeLocalRecord = if (loaded.id <= 0) {
+                    null
+                } else if (!onlineOverride) {
                     probedLocal ?: container.localLibraryIndex.getRecord(loaded.id)
                 } else {
                     container.localLibraryIndex.getRecord(loaded.id)
                 }
                 val diskCount = activeLocalRecord?.downloadedPageCount ?: resolveDiskPageCount(loaded)
 
-                container.galleryDetailCache.put(
-                    CachedGallerySnapshot(
-                        detail = loaded,
-                        isFavorite = isFav,
-                        readingStatus = status,
-                        resumePage = resume,
-                        commentCount = -1,
-                        onDiskPageCount = diskCount,
-                        hasPendingDbDownload = pendingDl
+                if (loaded.id > 0) {
+                    container.galleryDetailCache.put(
+                        CachedGallerySnapshot(
+                            detail = loaded,
+                            isFavorite = isFav,
+                            readingStatus = status,
+                            resumePage = resume,
+                            commentCount = -1,
+                            onDiskPageCount = diskCount,
+                            hasPendingDbDownload = pendingDl
+                        )
                     )
-                )
+                }
 
                 _uiState.update {
                     it.copy(
                         activeId = loaded.id,
-                        activeLocalPath = loaded.localFolderPath ?: localPath,
+                        activeLocalPath = resolvedLocalPath,
                         detail = loaded,
                         related = loaded.related.toImmutableList(),
                         loading = false,
@@ -389,7 +402,9 @@ class GalleryDetailViewModel(
 
                 container.chapterPreloadManager.startFromDetail(loaded, resume.coerceAtLeast(1))
                 fetchBackgroundMeta(loaded)
-                persistLoadedGalleryAsync(loaded, titleType)
+                if (loaded.id > 0) {
+                    persistLoadedGalleryAsync(loaded, titleType)
+                }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
@@ -432,6 +447,15 @@ class GalleryDetailViewModel(
     }
 
     private fun refreshBadgesSilently(loaded: GalleryDetail) {
+        if (loaded.id <= 0) {
+            val archivePath = loaded.localFolderPath ?: _uiState.value.activeLocalPath
+            val archiveResume = container.archiveResumeStore.getResumePage(archivePath)
+            _uiState.update { prev ->
+                if (prev.activeLocalPath != archivePath && prev.detail !== loaded) return@update prev
+                prev.copy(resumePage = archiveResume)
+            }
+            return
+        }
         viewModelScope.launch {
             val badges = container.database.loadGalleryBadges(loaded.id)
             val isFav = badges.isFavorite || loaded.onlineFavorite
@@ -520,6 +544,10 @@ class GalleryDetailViewModel(
 
     fun toggleFavorite(onToast: (String) -> Unit) {
         val d = _uiState.value.detail ?: return
+        if (d.id <= 0) {
+            onToast("External archive has no online gallery ID")
+            return
+        }
         val next = !_uiState.value.isFavorite
         _uiState.update { it.copy(isFavorite = next) }
         container.galleryDetailCache.updateBadges(galleryId = d.id, isFavorite = next)
