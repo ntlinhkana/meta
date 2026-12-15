@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import coil3.compose.AsyncImage
@@ -43,6 +44,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -1118,6 +1120,261 @@ fun BackupMigrationSheet(
             }
             Spacer(Modifier.height(6.dp))
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BackupRestoreDiffPreviewSheet(
+    preview: com.kana.meta.data.storage.BackupDiffPreview,
+    selectedMode: BackupRestoreMode,
+    onSelectMode: (BackupRestoreMode) -> Unit,
+    restoring: Boolean,
+    onDismiss: () -> Unit,
+    onConfirmRestore: (BackupRestoreMode) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val isLargeFont = LocalDensity.current.fontScale >= 1.35f
+    ModalBottomSheet(
+        onDismissRequest = {
+            if (!restoring) onDismiss()
+        },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = fluent.surfaceElevated,
+        contentColor = fluent.textPrimary,
+        dragHandle = { FluentSheetDragHandle() },
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = "Confirm Backup Restore",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = fluent.textPrimary
+                )
+                Text(
+                    text = "${preview.displayName} · ${FormattingUtils.formatByteSize(preview.sizeBytes)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = fluent.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = fluent.surface,
+                    border = BorderStroke(1.dp, fluent.border)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Data Category",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textSecondary,
+                                modifier = Modifier.weight(1.3f)
+                            )
+                            Text(
+                                text = "Backup ZIP",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.accent,
+                                modifier = Modifier.weight(0.85f)
+                            )
+                            Text(
+                                text = "This Device",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textSecondary,
+                                modifier = Modifier.weight(0.85f)
+                            )
+                        }
+                        HorizontalDivider(color = fluent.border)
+                        BackupDiffMetricRow(
+                            label = "Favorites",
+                            backupValue = preview.backupCounts.favorites.toString(),
+                            deviceValue = preview.deviceCounts.favorites.toString()
+                        )
+                        BackupDiffMetricRow(
+                            label = "Reading History",
+                            backupValue = preview.backupCounts.history.toString(),
+                            deviceValue = preview.deviceCounts.history.toString()
+                        )
+                        BackupDiffMetricRow(
+                            label = "Reading Statuses",
+                            backupValue = preview.backupCounts.statuses.toString(),
+                            deviceValue = preview.deviceCounts.statuses.toString()
+                        )
+                        BackupDiffMetricRow(
+                            label = "Notes & Stats",
+                            backupValue = "${preview.backupCounts.notesAndBookmarks} / ${preview.backupCounts.insightsDays}d",
+                            deviceValue = "${preview.deviceCounts.notesAndBookmarks} / ${preview.deviceCounts.insightsDays}d"
+                        )
+                    }
+                }
+
+                BackupRestoreMode.entries.forEach { mode ->
+                    val selected = selectedMode == mode
+                    val isReplace = mode == BackupRestoreMode.REPLACE
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = !restoring) { onSelectMode(mode) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = when {
+                            selected && isReplace -> fluent.danger.copy(alpha = 0.12f)
+                            selected -> fluent.accentContainer
+                            else -> fluent.surface
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            when {
+                                selected && isReplace -> fluent.danger
+                                selected -> fluent.accent
+                                else -> fluent.border
+                            }
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = when {
+                                    selected && isReplace -> fluent.danger
+                                    selected -> fluent.accent
+                                    else -> fluent.textPrimary
+                                }
+                            )
+                            Text(
+                                text = mode.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fluent.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            val confirmText = when {
+                restoring -> "Restoring..."
+                selectedMode == BackupRestoreMode.MERGE -> "Merge Backup"
+                else -> "Replace All Data"
+            }
+            val confirmColors = ButtonDefaults.buttonColors(
+                containerColor = if (selectedMode == BackupRestoreMode.REPLACE) fluent.danger else fluent.accent,
+                contentColor = fluent.onAccent
+            )
+            if (isLargeFont) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { onConfirmRestore(selectedMode) },
+                        enabled = !restoring,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = confirmColors
+                    ) {
+                        Text(confirmText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        enabled = !restoring,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Cancel", maxLines = 1)
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        enabled = !restoring,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Cancel", maxLines = 1)
+                    }
+                    Button(
+                        onClick = { onConfirmRestore(selectedMode) },
+                        enabled = !restoring,
+                        modifier = Modifier.weight(1.25f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = confirmColors
+                    ) {
+                        Text(confirmText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+    }
+}
+
+@Composable
+private fun BackupDiffMetricRow(
+    label: String,
+    backupValue: String,
+    deviceValue: String
+) {
+    val fluent = LocalFluentColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = fluent.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1.3f)
+        )
+        Text(
+            text = backupValue,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = fluent.accent,
+            maxLines = 1,
+            modifier = Modifier.weight(0.85f)
+        )
+        Text(
+            text = deviceValue,
+            style = MaterialTheme.typography.labelLarge,
+            color = fluent.textPrimary,
+            maxLines = 1,
+            modifier = Modifier.weight(0.85f)
+        )
     }
 }
 

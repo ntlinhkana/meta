@@ -93,8 +93,17 @@ data class GalleryVerifyRepairResult(
     val expectedTotalPages: Int,
     val corruptDeletedCount: Int,
     val missingCount: Int,
+    val missingPages: List<Int> = emptyList(),
     val repairQueued: Boolean,
     val message: String
+)
+
+data class PartialDownloadDiagnostic(
+    val expectedTotal: Int,
+    val intactCount: Int,
+    val missingOrCorruptPages: List<Int>,
+    val corruptCount: Int,
+    val hasLocalFolder: Boolean
 )
 
 class MetaNotificationHelper(
@@ -352,8 +361,8 @@ class DownloadRepository(
         }
         scope.launch {
             try {
-                val detail = cachedDetails[galleryId]
-                    ?: database.getGalleryById(galleryId)?.takeIf { it.pages.isNotEmpty() }
+                val detail = cachedDetails[galleryId]?.takeIf { hasCompleteRemotePageUrls(it, it.pageCount) }
+                    ?: database.getGalleryById(galleryId)?.takeIf { hasCompleteRemotePageUrls(it, it.pageCount) }
                     ?: api.fetchGalleryDetail(galleryId)
                 cachedDetails[galleryId] = detail
                 database.addPendingDownload(detail, -1, -1)
@@ -540,12 +549,123 @@ class DownloadRepository(
         }
     }
 
+    private fun hasCompleteRemotePageUrls(detail: GalleryDetail, expectedTotal: Int): Boolean {
+        val targetCount = expectedTotal.coerceAtLeast(detail.pageCount)
+        return detail.pages.isNotEmpty() &&
+            detail.pages.size >= targetCount &&
+            detail.pages.all { page ->
+                page.imageUrl.startsWith("http://", ignoreCase = true) ||
+                    page.imageUrl.startsWith("https://", ignoreCase = true)
+            }
+    }
+
+    private fun enqueueRepairTarget(detail: GalleryDetail, expectedTotal: Int) {
+        val id = detail.id
+        if (id <= 0) return
+        if (hasCompleteRemotePageUrls(detail, expectedTotal)) {
+            enqueue(detail)
+        } else {
+            cachedDetails.remove(id)
+            enqueueById(
+                galleryId = id,
+                title = detail.displayTitle(settingsStore.current.titleType),
+                thumbnailUrl = detail.thumbnailUrl.ifBlank { detail.coverUrl }
+            )
+        }
+    }
+
+    suspend fun inspectMissingOrCorruptPages(
+        detail: GalleryDetail,
+        localPathOverride: String? = null
+    ): PartialDownloadDiagnostic = withContext(Dispatchers.IO) {
+        val id = detail.id
+        val recordExpected = if (id > 0) localLibraryIndex?.getRecord(id)?.expectedTotalPages ?: 0 else 0
+        val expectedTotal = maxOf(detail.pages.size, detail.pageCount, recordExpected)
+        if (expectedTotal <= 0) {
+            return@withContext PartialDownloadDiagnostic(
+                expectedTotal = 0,
+                intactCount = 0,
+                missingOrCorruptPages = emptyList(),
+                corruptCount = 0,
+                hasLocalFolder = false
+            )
+        }
+        val folder = localPathOverride?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isDirectory }
+            ?: (if (id > 0) localLibraryIndex?.getRecord(id)?.directory?.takeIf { it.isDirectory } else null)
+            ?: (if (id > 0) storageTree.findGalleryFolder(id, detail.displayTitle(settingsStore.current.titleType)) else null)
+        if (folder == null || !folder.isDirectory || !folder.exists()) {
+            return@withContext PartialDownloadDiagnostic(
+                expectedTotal = expectedTotal,
+                intactCount = 0,
+                missingOrCorruptPages = emptyList(),
+                corruptCount = 0,
+                hasLocalFolder = false
+            )
+        }
+        val children = try {
+            folder.listFiles()
+        } catch (_: SecurityException) {
+            null
+        }
+        if (children.isNullOrEmpty()) {
+            return@withContext PartialDownloadDiagnostic(
+                expectedTotal = expectedTotal,
+                intactCount = 0,
+                missingOrCorruptPages = emptyList(),
+                corruptCount = 0,
+                hasLocalFolder = false
+            )
+        }
+        val validPageNums = HashSet<Int>(children.size)
+        var corruptCount = 0
+        var sawMediaEntry = false
+        for (f in children) {
+            if (!f.isFile || f.name == ".nomedia") continue
+            if (f.name.endsWith(".part", ignoreCase = true)) {
+                sawMediaEntry = true
+                continue
+            }
+            val pageNum = f.nameWithoutExtension.toIntOrNull() ?: continue
+            if (pageNum !in 1..expectedTotal) continue
+            sawMediaEntry = true
+            val ext = f.extension.lowercase(Locale.ROOT)
+            if (f.length() > 32L && verifyImageFile(f, ext)) {
+                validPageNums.add(pageNum)
+            } else {
+                corruptCount++
+            }
+        }
+        if (!sawMediaEntry && validPageNums.isEmpty()) {
+            return@withContext PartialDownloadDiagnostic(
+                expectedTotal = expectedTotal,
+                intactCount = 0,
+                missingOrCorruptPages = emptyList(),
+                corruptCount = 0,
+                hasLocalFolder = false
+            )
+        }
+        val missing = ArrayList<Int>((expectedTotal - validPageNums.size).coerceAtLeast(0))
+        for (p in 1..expectedTotal) {
+            if (p !in validPageNums) {
+                missing.add(p)
+            }
+        }
+        PartialDownloadDiagnostic(
+            expectedTotal = expectedTotal,
+            intactCount = validPageNums.size,
+            missingOrCorruptPages = missing,
+            corruptCount = corruptCount,
+            hasLocalFolder = true
+        )
+    }
+
     suspend fun verifyAndRepairLocalGallery(
         detail: GalleryDetail,
         localPathOverride: String? = null
     ): GalleryVerifyRepairResult = withContext(Dispatchers.IO) {
         val id = detail.id
-        val expectedTotal = detail.pages.size.coerceAtLeast(detail.pageCount)
+        val recordExpected = if (id > 0) localLibraryIndex?.getRecord(id)?.expectedTotalPages ?: 0 else 0
+        val expectedTotal = maxOf(detail.pages.size, detail.pageCount, recordExpected)
         val containerFile = localPathOverride?.takeIf { it.isNotBlank() }?.let(::File)
             ?: (if (id > 0) localLibraryIndex?.getRecord(id)?.directory else null)
             ?: (if (id > 0) storageTree.findGalleryContainer(id, detail.displayTitle(settingsStore.current.titleType)) else null)
@@ -562,17 +682,21 @@ class DownloadRepository(
                     message = "Verified archive ${containerFile.name} intact"
                 )
             } else {
-                runCatching { containerFile.delete() }
+                try {
+                    containerFile.delete()
+                } catch (_: SecurityException) {
+                }
                 scanner.invalidateCache(containerFile.absolutePath)
                 storageTree.invalidateDirectoryCache(containerFile.parentFile)
                 localLibraryIndex?.rescanAsync(forceFullVerify = true, userInitiated = false)
-                if (id > 0 && detail.pages.isNotEmpty()) {
-                    enqueue(detail)
+                if (id > 0 && expectedTotal > 0) {
+                    enqueueRepairTarget(detail, expectedTotal)
                     GalleryVerifyRepairResult(
                         verifiedIntactPages = 0,
                         expectedTotalPages = expectedTotal,
                         corruptDeletedCount = 1,
                         missingCount = expectedTotal,
+                        missingPages = (1..expectedTotal).toList(),
                         repairQueued = true,
                         message = "Corrupted archive removed · Re-downloading $expectedTotal pages"
                     )
@@ -591,13 +715,14 @@ class DownloadRepository(
 
         val folder = containerFile?.takeIf { it.isDirectory }
         if (folder == null || !folder.exists()) {
-            return@withContext if (id > 0 && detail.pages.isNotEmpty()) {
-                enqueue(detail)
+            return@withContext if (id > 0 && expectedTotal > 0) {
+                enqueueRepairTarget(detail, expectedTotal)
                 GalleryVerifyRepairResult(
                     verifiedIntactPages = 0,
                     expectedTotalPages = expectedTotal,
                     corruptDeletedCount = 0,
                     missingCount = expectedTotal,
+                    missingPages = (1..expectedTotal).toList(),
                     repairQueued = true,
                     message = "Folder missing · Queued full download ($expectedTotal pages)"
                 )
@@ -615,41 +740,65 @@ class DownloadRepository(
 
         val filesByPageNumber = HashMap<Int, File>()
         var corruptDeleted = 0
-        folder.listFiles()?.forEach { f ->
+        val children = try {
+            folder.listFiles()
+        } catch (_: SecurityException) {
+            null
+        }
+        children?.forEach { f ->
             if (!f.isFile || f.name == ".nomedia") return@forEach
             if (f.name.endsWith(".part", ignoreCase = true)) {
+                try {
+                    f.delete()
+                } catch (_: SecurityException) {
+                }
                 return@forEach
             }
             val stem = f.nameWithoutExtension
             val pageNum = stem.toIntOrNull() ?: return@forEach
             val ext = f.extension.lowercase(Locale.ROOT)
-            if (verifyImageFile(f, ext)) {
+            if (f.length() > 32L && verifyImageFile(f, ext)) {
                 filesByPageNumber[pageNum] = f
             } else {
-                runCatching { f.delete() }
+                try {
+                    f.delete()
+                } catch (_: SecurityException) {
+                }
                 corruptDeleted++
             }
         }
 
+        val missingPages = ArrayList<Int>()
+        for (p in 1..expectedTotal) {
+            if (!filesByPageNumber.containsKey(p)) {
+                missingPages.add(p)
+            }
+        }
         val intactCount = filesByPageNumber.size
-        val missingCount = (expectedTotal - intactCount).coerceAtLeast(0)
+        val missingCount = missingPages.size
         if (corruptDeleted > 0) {
             scanner.invalidateCache(folder.absolutePath)
             storageTree.invalidateDirectoryCache(folder.parentFile)
             localLibraryIndex?.rescanAsync(forceFullVerify = true, userInitiated = false)
         }
 
-        if ((corruptDeleted > 0 || missingCount > 0) && id > 0 && detail.pages.isNotEmpty()) {
-            enqueue(detail)
+        if ((corruptDeleted > 0 || missingCount > 0) && id > 0 && expectedTotal > 0) {
+            enqueueRepairTarget(detail, expectedTotal)
+            val summary = formatMissingPagesSummary(missingPages, maxListed = 6)
             val msg = buildString {
-                if (corruptDeleted > 0) append("Removed $corruptDeleted damaged page(s) · ")
-                append("Repairing ${missingCount.coerceAtLeast(corruptDeleted)} missing page(s)")
+                if (corruptDeleted > 0) append("Removed $corruptDeleted damaged · ")
+                if (summary.isNotEmpty()) {
+                    append("Queued repair (${summary.lowercase(Locale.ROOT)})")
+                } else {
+                    append("Repairing ${missingCount.coerceAtLeast(corruptDeleted)} missing page(s)")
+                }
             }
             GalleryVerifyRepairResult(
                 verifiedIntactPages = intactCount,
                 expectedTotalPages = expectedTotal,
                 corruptDeletedCount = corruptDeleted,
                 missingCount = missingCount,
+                missingPages = missingPages,
                 repairQueued = true,
                 message = msg
             )
@@ -659,6 +808,7 @@ class DownloadRepository(
                 expectedTotalPages = expectedTotal,
                 corruptDeletedCount = corruptDeleted,
                 missingCount = missingCount,
+                missingPages = missingPages,
                 repairQueued = false,
                 message = "Verified all $intactCount page(s) intact"
             )
@@ -702,8 +852,8 @@ class DownloadRepository(
         onForegroundProgress: ((String, String, Int, Int) -> Unit)?
     ) {
         val id = entry.galleryId
-        val detail = cachedDetails[id] ?: try {
-            val resolved = database.getGalleryById(id)?.takeIf { it.pages.isNotEmpty() }
+        val detail = cachedDetails[id]?.takeIf { hasCompleteRemotePageUrls(it, it.pageCount) } ?: try {
+            val resolved = database.getGalleryById(id)?.takeIf { hasCompleteRemotePageUrls(it, it.pageCount) }
                 ?: api.fetchGalleryDetail(id)
             runCatching { database.addPendingDownload(resolved, entry.rangeStart, entry.rangeEnd) }
             resolved
@@ -759,8 +909,10 @@ class DownloadRepository(
             return
         }
 
+        val existingFolder = storageTree.findGalleryFolder(id, title)
+            ?.takeIf { it.isDirectory && it.exists() }
         val dlFormat = settingsStore.current.downloadFormat
-        if (dlFormat == GalleryDownloadFormat.CBZ || dlFormat == GalleryDownloadFormat.ZIP) {
+        if (existingFolder == null && (dlFormat == GalleryDownloadFormat.CBZ || dlFormat == GalleryDownloadFormat.ZIP)) {
             runArchiveGalleryDownload(
                 id = id,
                 detail = detail,
@@ -775,7 +927,7 @@ class DownloadRepository(
             return
         }
 
-        val folder = storageTree.allocateDownloadFolder(sanitized, id)
+        val folder = existingFolder ?: storageTree.allocateDownloadFolder(sanitized, id)
         scanner.writeNomediaMetadata(folder, detail)
 
         val notifId = notifications.nextId()
@@ -1697,6 +1849,20 @@ class DownloadRepository(
                 put("tags", tagsJson)
             }
             return root.toString().toByteArray(StandardCharsets.UTF_8)
+        }
+
+        fun formatMissingPagesSummary(missingPages: List<Int>, maxListed: Int = 8): String {
+            if (missingPages.isEmpty()) return ""
+            return when {
+                missingPages.size == 1 -> "Missing 1 page: ${missingPages[0]}"
+                missingPages.size <= maxListed ->
+                    "Missing ${missingPages.size} pages: ${missingPages.joinToString(", ")}"
+                else -> {
+                    val shown = missingPages.take(maxListed).joinToString(", ")
+                    val rest = missingPages.size - maxListed
+                    "Missing ${missingPages.size} pages: $shown (+$rest more)"
+                }
+            }
         }
     }
 }

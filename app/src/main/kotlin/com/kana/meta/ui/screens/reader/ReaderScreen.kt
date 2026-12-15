@@ -1061,11 +1061,11 @@ fun ReaderScreen(
         scope.launch {
             if (nextFav) {
                 container.database.addFavorite(d)
-                container.statusFeedback.show("Added to Favorites")
             } else {
                 container.database.removeFavorite(d.id)
-                container.statusFeedback.show("Removed from Favorites")
             }
+            val report = container.favoriteSyncEngine.syncOrQueueSingleFavorite(d.id, nextFav)
+            container.statusFeedback.show(report.userMessage)
         }
     }
 

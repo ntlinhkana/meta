@@ -986,12 +986,18 @@ class MainShellViewModel(
         clearFavoriteSelection()
         viewModelScope.launch {
             container.database.removeFavorites(ids)
+            container.favoriteSyncEngine.enqueueBatchFavoriteIntents(ids, favorite = false)
             cachedAllFavorites = emptyList()
             cachedFavCount = -1
             cachedFavHeadId = -1
             refreshFavoriteIdsSet()
             loadFavorites(page = _favoriteState.value.page, query = _favoriteState.value.query, scrollToTop = false)
-            showToast("Removed ${ids.size} ${if (ids.size == 1) "favorite" else "favorites"}")
+            val syncHint = if (container.loginManager.accountState.value.canSyncFavorites && !container.networkMonitor.isOnline) {
+                " · Offline - queued for next sync"
+            } else {
+                ""
+            }
+            showToast("Removed ${ids.size} ${if (ids.size == 1) "favorite" else "favorites"}$syncHint")
         }
     }
 
@@ -1330,15 +1336,24 @@ class MainShellViewModel(
         showToast("Exporting ${targets.size} gallery(ies) as ${format.code.uppercase()}")
     }
 
-    fun deleteSelectedDownloaded() {
-        val current = _downloadedState.value
-        val targets = current.items.filter { it.folderPath in current.selectedPaths }
-        if (targets.isEmpty()) return
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                targets.forEach { item ->
-                    ArchiveDocumentEngine.closePdfSession(item.folderPath)
-                    runCatching { File(item.folderPath).deleteRecursively() }
+    suspend fun deleteLocalDownloadedItems(targets: List<LocalGalleryItem>): Pair<Int, Long> {
+        if (targets.isEmpty()) return 0 to 0L
+        var deletedCount = 0
+        var reclaimedBytes = 0L
+        withContext(Dispatchers.IO) {
+            for (item in targets) {
+                ArchiveDocumentEngine.closePdfSession(item.folderPath)
+                val targetFile = File(item.folderPath)
+                val existed = targetFile.exists()
+                val approxBytes = item.totalSizeBytes.coerceAtLeast(0L)
+                val removed = try {
+                    if (existed) targetFile.deleteRecursively() else true
+                } catch (_: SecurityException) {
+                    false
+                }
+                if (removed || !targetFile.exists()) {
+                    deletedCount++
+                    reclaimedBytes += approxBytes
                     container.localScanner.invalidateCache(item.folderPath)
                     container.localLibraryIndex.onGalleryDeleted(item.id, item.folderPath)
                     if (item.id > 0) {
@@ -1346,13 +1361,31 @@ class MainShellViewModel(
                         container.database.removePendingDownload(item.id)
                     }
                 }
-                container.storageTree.invalidateDirectoryCache()
             }
+            container.storageTree.invalidateDirectoryCache()
+        }
+        val deletedPathSet = targets.mapTo(HashSet()) { it.folderPath }
+        _downloadedState.update { prev ->
+            if (prev.selectedPaths.none { it in deletedPathSet }) {
+                prev
+            } else {
+                prev.copy(selectedPaths = (prev.selectedPaths - deletedPathSet).toImmutableSet())
+            }
+        }
+        if (_downloadedState.value.selectedFolder != null) {
+            loadDownloaded(forceRescan = true)
+        }
+        return deletedCount to reclaimedBytes
+    }
+
+    fun deleteSelectedDownloaded() {
+        val current = _downloadedState.value
+        val targets = current.items.filter { it.folderPath in current.selectedPaths }
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            val (deletedCount, _) = deleteLocalDownloadedItems(targets)
             clearDownloadedSelection()
-            if (_downloadedState.value.selectedFolder != null) {
-                loadDownloaded(forceRescan = true)
-            }
-            showToast("Deleted ${targets.size} downloaded gallery(ies)")
+            showToast("Deleted $deletedCount downloaded gallery(ies)")
         }
     }
 

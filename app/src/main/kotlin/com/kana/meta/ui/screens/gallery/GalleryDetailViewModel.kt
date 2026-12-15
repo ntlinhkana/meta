@@ -629,22 +629,8 @@ class GalleryDetailViewModel(
         container.galleryDetailCache.updateBadges(galleryId = d.id, isFavorite = next)
         viewModelScope.launch {
             if (next) container.database.addFavorite(d) else container.database.removeFavorite(d.id)
-            var syncedOnline = true
-            if (container.loginManager.accountState.value.canSyncFavorites && d.id > 0) {
-                syncedOnline = try {
-                    container.api.setOnlineFavorite(d.id, next)
-                    true
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    false
-                }
-            }
-            if (!syncedOnline) {
-                onToast(if (next) "Saved to local Favorites (offline · syncs later)" else "Removed locally (offline · syncs later)")
-            } else {
-                onToast(if (next) "Added to Favorites" else "Removed from Favorites")
-            }
+            val report = container.favoriteSyncEngine.syncOrQueueSingleFavorite(d.id, next)
+            onToast(report.userMessage)
         }
     }
 

@@ -48,6 +48,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesomeMosaic
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -62,6 +64,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -89,6 +92,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kana.meta.R
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.DownloadStatus
 import com.kana.meta.core.model.Page
 import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.model.Tag
@@ -102,6 +106,8 @@ import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.archive.GalleryExportFormat
+import com.kana.meta.data.download.DownloadRepository
+import com.kana.meta.data.download.PartialDownloadDiagnostic
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.prefs.GalleryAnnotation
 import com.kana.meta.data.prefs.GalleryNotesAndBookmarksStore
@@ -256,6 +262,50 @@ fun GalleryDetailScreen(
 
     val currentDetail = uiState.detail
     val activeId = uiState.activeId
+    var partialRepairNonce by remember { mutableIntStateOf(0) }
+    val detailActiveDownloadFlow = remember(container, currentDetail?.id) {
+        val gid = currentDetail?.id ?: -1
+        container.downloadRepository.downloads
+            .map { if (gid > 0) it[gid] else null }
+            .distinctUntilChanged()
+    }
+    val detailActiveDownload by detailActiveDownloadFlow.collectAsState(
+        initial = currentDetail?.id?.let { container.downloadRepository.downloads.value[it] }
+    )
+    val partialDownloadDiagnostic by produceState<PartialDownloadDiagnostic?>(
+        initialValue = null,
+        currentDetail?.id,
+        currentDetail?.localFolderPath,
+        currentDetail?.pageCount,
+        uiState.onDiskPageCount,
+        detailActiveDownload?.status,
+        detailActiveDownload?.downloadedPages,
+        partialRepairNonce
+    ) {
+        val det = currentDetail
+        val activeStatus = detailActiveDownload?.status
+        if (det == null ||
+            det.id <= 0 ||
+            activeStatus == DownloadStatus.DOWNLOADING ||
+            activeStatus == DownloadStatus.NOT_STARTED
+        ) {
+            value = null
+            return@produceState
+        }
+        val mayHavePartialFolder = (uiState.onDiskPageCount in 1 until det.pageCount) ||
+            !det.localFolderPath.isNullOrBlank() ||
+            activeStatus == DownloadStatus.PAUSED ||
+            activeStatus == DownloadStatus.CANCELED ||
+            (det.isLocal && det.pages.any { it.localPath.isNullOrBlank() })
+        value = if (mayHavePartialFolder) {
+            container.downloadRepository.inspectMissingOrCorruptPages(
+                detail = det,
+                localPathOverride = uiState.activeLocalPath ?: det.localFolderPath
+            ).takeIf { it.hasLocalFolder && it.missingOrCorruptPages.isNotEmpty() }
+        } else {
+            null
+        }
+    }
 
     LaunchedEffect(currentDetail?.id, currentDetail?.localFolderPath, offlineItems, settings.titleType) {
         val anchor = currentDetail
@@ -585,6 +635,7 @@ fun GalleryDetailScreen(
                                     onDownloadLongClick = { showRangeSheet = true },
                                     onVerifyAndRepair = {
                                         viewModel.verifyAndRepairCurrentGallery { msg ->
+                                            partialRepairNonce++
                                             container.statusFeedback.show(msg, 2600L)
                                         }
                                     },
@@ -608,6 +659,26 @@ fun GalleryDetailScreen(
                                         }
                                     }
                                 )
+                            }
+
+                            val activePartialDiag = partialDownloadDiagnostic
+                            if (activePartialDiag != null && activePartialDiag.missingOrCorruptPages.isNotEmpty()) {
+                                item(
+                                    span = { GridItemSpan(maxLineSpan) },
+                                    key = "partial_download_repair_card",
+                                    contentType = "partial_repair"
+                                ) {
+                                    PartialDownloadRepairCard(
+                                        diagnostic = activePartialDiag,
+                                        onDownloadMissing = {
+                                            viewModel.verifyAndRepairCurrentGallery { msg ->
+                                                partialRepairNonce++
+                                                viewModel.markDownloadPending()
+                                                container.statusFeedback.show(msg, 2600L)
+                                            }
+                                        }
+                                    )
+                                }
                             }
 
                             val activeAnnotation = GalleryNotesAndBookmarksStore
@@ -1885,6 +1956,67 @@ private fun DownloadActionTile(
                         }
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PartialDownloadRepairCard(
+    diagnostic: PartialDownloadDiagnostic,
+    onDownloadMissing: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val missingCount = diagnostic.missingOrCorruptPages.size
+    val summaryLine = remember(diagnostic.missingOrCorruptPages) {
+        DownloadRepository.formatMissingPagesSummary(diagnostic.missingOrCorruptPages, maxListed = 8)
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = fluent.warning.copy(alpha = 0.11f),
+        border = BorderStroke(1.dp, fluent.warning.copy(alpha = 0.65f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val statusHeader = buildString {
+                append("Partial offline download (${diagnostic.intactCount}/${diagnostic.expectedTotal} intact")
+                if (diagnostic.corruptCount > 0) {
+                    append(" · ${diagnostic.corruptCount} damaged")
+                }
+                append(")")
+            }
+            Text(
+                text = statusHeader,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = fluent.warning
+            )
+            if (summaryLine.isNotEmpty()) {
+                Text(
+                    text = summaryLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = fluent.textPrimary
+                )
+            }
+            Button(
+                onClick = onDownloadMissing,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(11.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = fluent.accent,
+                    contentColor = fluent.onAccent
+                )
+            ) {
+                Text(
+                    text = "Download Missing ($missingCount)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

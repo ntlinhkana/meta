@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -46,6 +47,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -87,6 +89,7 @@ import com.kana.meta.BuildConfig
 import com.kana.meta.R
 import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.Language
+import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
@@ -109,16 +112,19 @@ import com.kana.meta.data.storage.StorageBreakdownSnapshot
 import com.kana.meta.data.sync.MetaScrapeTagsWorker
 import com.kana.meta.data.update.OtaPhase
 import com.kana.meta.ui.components.BackupMigrationSheet
+import com.kana.meta.ui.components.BackupRestoreDiffPreviewSheet
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineSearchBar
+import com.kana.meta.ui.components.FluentSheetDragHandle
 import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentSwitch
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.LiveTypographyPreviewCard
 import com.kana.meta.ui.components.MiniMangaVisualPreviewCard
+import com.kana.meta.data.storage.BackupDiffPreview
 import com.kana.meta.data.storage.BackupManager
 import com.kana.meta.data.storage.BackupRestoreMode
 import com.kana.meta.data.storage.LocalBackupEntry
@@ -198,6 +204,9 @@ fun SettingsTab(
     var showCustomIconShortcutSheet by remember { mutableStateOf(false) }
     var customIconSourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var backupRestoreMode by remember { mutableStateOf(BackupRestoreMode.MERGE) }
+    var pendingBackupPreview by remember { mutableStateOf<BackupDiffPreview?>(null) }
+    var backupRestoreBusy by remember { mutableStateOf(false) }
+    var showFreeUpSpaceSheet by remember { mutableStateOf(false) }
     var localBackupEntries by remember { mutableStateOf<List<LocalBackupEntry>>(emptyList()) }
     var localBackupRefreshNonce by remember { mutableIntStateOf(0) }
     var showClearCacheConfirm by remember { mutableStateOf(false) }
@@ -318,11 +327,13 @@ fun SettingsTab(
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val res = container.backupManager.importFromUri(uri, mode = backupRestoreMode)
-                viewModel.showToast(res.message)
-                localBackupRefreshNonce++
-                viewModel.loadFavorites(page = 1)
-                viewModel.loadDownloaded(forceRescan = true)
+                val inspected = container.backupManager.inspectFromUri(uri)
+                inspected.onSuccess { preview ->
+                    container.backupManager.discardPreview(pendingBackupPreview)
+                    pendingBackupPreview = preview
+                }.onFailure { err ->
+                    viewModel.showToast(err.message ?: "Invalid or corrupted backup ZIP")
+                }
             }
         }
     }
@@ -1131,13 +1142,14 @@ fun SettingsTab(
                         HumanStorageSummaryCard(
                             metaTotalBytes = storageBreakdown.grandTotalBytes,
                             downloadedMangaBytes = storageBreakdown.offlineLibraryBytes,
-                            downloadedGalleryCount = offlineGalleryIds.size,
+                            downloadedGalleryCount = indexedLocalItems.size.coerceAtLeast(offlineGalleryIds.size),
                             appCacheAndDataBytes = appCacheAndDataBytes,
                             clearableCacheBytes = clearableCacheBytes,
                             deviceFreeBytes = deviceFreeBytes,
                             deviceTotalBytes = deviceTotalBytes,
                             storageFoldersExpanded = foldersExpanded,
                             onClearCache = { showClearCacheConfirm = true },
+                            onFreeUpSpace = { showFreeUpSpaceSheet = true },
                             onToggleStorageFolders = { showStorageFoldersEditor = !foldersExpanded }
                         )
 
@@ -1589,12 +1601,71 @@ fun SettingsTab(
             },
             localBackups = localBackupEntries,
             onRestoreLocalBackup = { entry, chosenMode ->
+                backupRestoreMode = chosenMode
                 scope.launch {
-                    val res = container.backupManager.importFromFile(entry.file, mode = chosenMode)
-                    localBackupRefreshNonce++
-                    viewModel.showToast(res.message)
-                    viewModel.loadFavorites(page = 1)
-                    viewModel.loadDownloaded(forceRescan = true)
+                    val inspected = container.backupManager.inspectFromFile(entry.file)
+                    inspected.onSuccess { preview ->
+                        container.backupManager.discardPreview(pendingBackupPreview)
+                        pendingBackupPreview = preview
+                    }.onFailure { err ->
+                        viewModel.showToast(err.message ?: "Invalid or corrupted local backup ZIP")
+                    }
+                }
+            }
+        )
+    }
+
+    pendingBackupPreview?.let { activePreview ->
+        BackupRestoreDiffPreviewSheet(
+            preview = activePreview,
+            selectedMode = backupRestoreMode,
+            onSelectMode = { backupRestoreMode = it },
+            restoring = backupRestoreBusy,
+            onDismiss = {
+                if (!backupRestoreBusy) {
+                    container.backupManager.discardPreview(activePreview)
+                    pendingBackupPreview = null
+                }
+            },
+            onConfirmRestore = { chosenMode ->
+                if (!backupRestoreBusy) {
+                    backupRestoreBusy = true
+                    scope.launch {
+                        try {
+                            val res = container.backupManager.executeConfirmedRestore(activePreview, chosenMode)
+                            pendingBackupPreview = null
+                            localBackupRefreshNonce++
+                            breakdownRefreshNonce++
+                            viewModel.showToast(res.message)
+                            if (res.success) {
+                                viewModel.loadFavorites(page = 1)
+                                viewModel.loadDownloaded(forceRescan = true)
+                            }
+                        } finally {
+                            backupRestoreBusy = false
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    if (showFreeUpSpaceSheet) {
+        FreeUpSpaceSheet(
+            container = container,
+            localItems = indexedLocalItems,
+            onDismiss = { showFreeUpSpaceSheet = false },
+            onDeleteTargets = { selectedTargets ->
+                val (deletedCount, freedBytes) = viewModel.deleteLocalDownloadedItems(selectedTargets)
+                cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
+                breakdownRefreshNonce++
+                showFreeUpSpaceSheet = false
+                if (deletedCount > 0) {
+                    viewModel.showToast(
+                        "Freed ${FormattingUtils.formatByteSize(freedBytes)} across $deletedCount ${if (deletedCount == 1) "gallery" else "galleries"} · library metadata preserved"
+                    )
+                } else {
+                    viewModel.showToast("Could not delete selected local files")
                 }
             }
         )
@@ -1758,6 +1829,7 @@ private fun HumanStorageSummaryCard(
     deviceTotalBytes: Long,
     storageFoldersExpanded: Boolean,
     onClearCache: () -> Unit,
+    onFreeUpSpace: () -> Unit,
     onToggleStorageFolders: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
@@ -1905,7 +1977,299 @@ private fun HumanStorageSummaryCard(
                     )
                 }
             }
+            if (downloadedGalleryCount > 0) {
+                OutlinedButton(
+                    onClick = onFreeUpSpace,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = "Free Up Space (Completed & Largest)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
+    }
+}
+
+private data class ReclaimCandidateRow(
+    val item: LocalGalleryItem,
+    val isCompleted: Boolean,
+    val statusLabel: String?
+)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun FreeUpSpaceSheet(
+    container: com.kana.meta.data.MetaContainer,
+    localItems: List<LocalGalleryItem>,
+    onDismiss: () -> Unit,
+    onDeleteTargets: suspend (List<LocalGalleryItem>) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val scope = rememberCoroutineScope()
+    val resumePagesById by container.resumePagesById.collectAsState()
+    var statusNamesById by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
+    var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showConfirmDelete by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+
+    LaunchedEffect(localItems) {
+        val ids = localItems.mapNotNull { it.id.takeIf { gid -> gid > 0 } }
+        statusNamesById = if (ids.isEmpty()) {
+            emptyMap()
+        } else {
+            try {
+                container.database.getStatusesForGalleries(ids).mapValues { it.value.name }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                emptyMap()
+            }
+        }
+    }
+
+    val candidates = remember(localItems, statusNamesById, resumePagesById) {
+        localItems.map { item ->
+            val stName = if (item.id > 0) statusNamesById[item.id] else null
+            val resumePage = if (item.id > 0) {
+                resumePagesById[item.id] ?: 0
+            } else {
+                container.archiveResumeStore.getResumePage(item.folderPath)
+            }
+            val totalPages = item.sortPageCount.coerceAtLeast(item.pageFiles.size)
+            val completedByStatus = stName?.equals("Completed", ignoreCase = true) == true
+            val completedByProgress = totalPages > 0 && resumePage >= totalPages
+            val isCompleted = completedByStatus || completedByProgress
+            ReclaimCandidateRow(
+                item = item,
+                isCompleted = isCompleted,
+                statusLabel = when {
+                    isCompleted -> "Completed"
+                    !stName.isNullOrBlank() -> stName
+                    resumePage > 1 -> "P.$resumePage/$totalPages"
+                    else -> null
+                }
+            )
+        }.sortedWith(
+            compareByDescending<ReclaimCandidateRow> { it.isCompleted }
+                .thenByDescending { it.item.totalSizeBytes }
+                .thenBy { it.item.title.lowercase() }
+        )
+    }
+
+    LaunchedEffect(candidates.size) {
+        if (selectedPaths.isEmpty() && candidates.isNotEmpty()) {
+            val completedDefaults = candidates.filter { it.isCompleted }.mapTo(LinkedHashSet()) { it.item.folderPath }
+            if (completedDefaults.isNotEmpty()) {
+                selectedPaths = completedDefaults
+            }
+        }
+    }
+
+    val completedPaths = remember(candidates) {
+        candidates.filter { it.isCompleted }.mapTo(LinkedHashSet()) { it.item.folderPath }
+    }
+    val selectedItems = remember(candidates, selectedPaths) {
+        candidates.mapNotNull { row -> row.item.takeIf { it.folderPath in selectedPaths } }
+    }
+    val selectedBytes = remember(selectedItems) {
+        selectedItems.sumOf { it.totalSizeBytes.coerceAtLeast(0L) }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!deleting) onDismiss() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = fluent.surfaceElevated,
+        contentColor = fluent.textPrimary,
+        dragHandle = { FluentSheetDragHandle() },
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Free Up Space",
+                style = MaterialTheme.typography.titleLarge,
+                color = fluent.textPrimary
+            )
+            Text(
+                text = "Sorted by Completed & Largest first. Deletes local download files only — Favorites, Reading Status, History, bookmarks, and personal notes are preserved.",
+                style = MaterialTheme.typography.bodySmall,
+                color = fluent.textSecondary
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (completedPaths.isNotEmpty()) {
+                    FluentChip(
+                        label = "Select Completed (${completedPaths.size})",
+                        selected = selectedPaths.size == completedPaths.size && selectedPaths.containsAll(completedPaths),
+                        onClick = { selectedPaths = completedPaths }
+                    )
+                }
+                FluentChip(
+                    label = "Select All (${candidates.size})",
+                    selected = candidates.isNotEmpty() && selectedPaths.size == candidates.size,
+                    onClick = { selectedPaths = candidates.mapTo(LinkedHashSet()) { it.item.folderPath } }
+                )
+                if (selectedPaths.isNotEmpty()) {
+                    FluentChip(
+                        label = "Clear",
+                        selected = false,
+                        onClick = { selectedPaths = emptySet() }
+                    )
+                }
+            }
+
+            if (candidates.isEmpty()) {
+                Text(
+                    text = "No local downloaded galleries found.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = fluent.textSecondary,
+                    modifier = Modifier.padding(vertical = 16.dp)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(candidates, key = { it.item.folderPath }) { row ->
+                        val checked = row.item.folderPath in selectedPaths
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(11.dp))
+                                .clickable(enabled = !deleting) {
+                                    selectedPaths = if (checked) {
+                                        selectedPaths - row.item.folderPath
+                                    } else {
+                                        selectedPaths + row.item.folderPath
+                                    }
+                                },
+                            shape = RoundedCornerShape(11.dp),
+                            color = if (checked) fluent.accentContainer.copy(alpha = 0.55f) else fluent.surface,
+                            border = BorderStroke(1.dp, if (checked) fluent.accent else fluent.border)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = null
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = row.item.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = fluent.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val metaParts = buildList {
+                                        if (row.item.id > 0) add("#${row.item.id}")
+                                        add("${row.item.sortPageCount.coerceAtLeast(row.item.pageFiles.size)}P")
+                                        row.statusLabel?.let { add(it) }
+                                    }
+                                    Text(
+                                        text = metaParts.joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (row.isCompleted) fluent.success else fluent.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = FormattingUtils.formatByteSize(row.item.totalSizeBytes),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.textPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    enabled = !deleting,
+                    modifier = Modifier.weight(0.85f),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Close", maxLines = 1)
+                }
+                Button(
+                    onClick = { showConfirmDelete = true },
+                    enabled = selectedItems.isNotEmpty() && !deleting,
+                    modifier = Modifier.weight(1.35f),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = fluent.danger,
+                        contentColor = fluent.onAccent
+                    )
+                ) {
+                    val label = if (selectedItems.isEmpty()) {
+                        "Select Galleries"
+                    } else {
+                        "Free ${FormattingUtils.formatByteSize(selectedBytes)} (${selectedItems.size})"
+                    }
+                    Text(
+                        text = label,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+    }
+
+    if (showConfirmDelete && selectedItems.isNotEmpty()) {
+        ConfirmActionSheet(
+            title = "Free ${FormattingUtils.formatByteSize(selectedBytes)}?",
+            message = "Delete local offline files for ${selectedItems.size} ${if (selectedItems.size == 1) "gallery" else "galleries"}? Your Favorites, Reading Status, History, bookmarks, and personal notes stay intact.",
+            confirmLabel = "Free ${FormattingUtils.formatByteSize(selectedBytes)}",
+            destructive = true,
+            onDismiss = { showConfirmDelete = false },
+            onConfirm = {
+                showConfirmDelete = false
+                deleting = true
+                scope.launch {
+                    try {
+                        onDeleteTargets(selectedItems)
+                    } finally {
+                        deleting = false
+                    }
+                }
+            }
+        )
     }
 }
 

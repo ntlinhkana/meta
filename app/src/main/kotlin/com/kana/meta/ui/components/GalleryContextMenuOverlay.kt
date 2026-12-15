@@ -432,25 +432,8 @@ fun GalleryContextMenuOverlay(
                                             container.database.removeFavorite(gId)
                                         }
                                         onFavoriteChanged?.invoke(gId, nextFav)
-                                        var remoteOk = true
-                                        if (container.loginManager.accountState.value.canSyncFavorites) {
-                                            remoteOk = try {
-                                                container.api.setOnlineFavorite(gId, nextFav)
-                                                true
-                                            } catch (ce: CancellationException) {
-                                                throw ce
-                                            } catch (_: Throwable) {
-                                                false
-                                            }
-                                        }
-                                        container.statusFeedback.show(
-                                            when {
-                                                !remoteOk && nextFav -> "Saved to local Favorites (offline)"
-                                                !remoteOk -> "Removed from local Favorites (offline)"
-                                                nextFav -> "Added to Favorites"
-                                                else -> "Removed from Favorites"
-                                            }
-                                        )
+                                        val report = container.favoriteSyncEngine.syncOrQueueSingleFavorite(gId, nextFav)
+                                        container.statusFeedback.show(report.userMessage)
                                     } catch (ce: CancellationException) {
                                         throw ce
                                     } catch (_: Throwable) {

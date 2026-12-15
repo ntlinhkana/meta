@@ -408,6 +408,18 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
     }
 
+    suspend fun getRawFavoriteTableCount(): Int = withContext(Dispatchers.IO) {
+        db.rawQuery("SELECT COUNT(*) FROM Favorite", null).use {
+            if (it.moveToFirst()) it.getInt(0) else 0
+        }
+    }
+
+    suspend fun getAssignedStatusMangaCount(): Int = withContext(Dispatchers.IO) {
+        db.rawQuery("SELECT COUNT(*) FROM StatusManga", null).use {
+            if (it.moveToFirst()) it.getInt(0) else 0
+        }
+    }
+
     suspend fun getFavoriteCount(query: String = ""): Int = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
@@ -509,6 +521,21 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
     suspend fun clearSyncBaseline() = runWrite { d ->
         d.delete("FavoriteSyncBaseline", null, null)
+    }
+
+    suspend fun updateSyncBaselineSingle(galleryId: Int, present: Boolean) = runWrite { d ->
+        if (galleryId <= 0) return@runWrite
+        if (present) {
+            val stmt = d.compileStatement("INSERT OR IGNORE INTO FavoriteSyncBaseline(id_gallery) VALUES(?)")
+            try {
+                stmt.bindLong(1, galleryId.toLong())
+                stmt.executeInsert()
+            } finally {
+                stmt.close()
+            }
+        } else {
+            d.delete("FavoriteSyncBaseline", "id_gallery = ?", arrayOf(galleryId.toString()))
+        }
     }
 
     suspend fun getTagsForGallery(galleryId: Int): TagList = withContext(Dispatchers.IO) {

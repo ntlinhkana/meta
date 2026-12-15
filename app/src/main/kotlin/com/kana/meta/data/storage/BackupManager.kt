@@ -4,8 +4,10 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteStatement
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.JsonReader
 import android.util.JsonToken
 import android.util.JsonWriter
@@ -35,9 +37,12 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.BufferedWriter
+import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileNotFoundException
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
@@ -47,6 +52,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
+import java.util.zip.ZipException
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -75,6 +81,24 @@ data class BackupOperationResult(
     val message: String,
     val restoredTables: Int = 0,
     val outputFile: File? = null
+)
+
+data class BackupEntityCounts(
+    val favorites: Int,
+    val history: Int,
+    val statuses: Int,
+    val notesAndBookmarks: Int,
+    val insightsDays: Int,
+    val tableCount: Int = 0
+)
+
+data class BackupDiffPreview(
+    val zipFile: File,
+    val displayName: String,
+    val sizeBytes: Long,
+    val deleteStagedOnClose: Boolean,
+    val backupCounts: BackupEntityCounts,
+    val deviceCounts: BackupEntityCounts
 )
 
 class BackupManager(
@@ -218,6 +242,301 @@ class BackupManager(
                 runCatching { stagingFile.delete() }
             }
         }
+
+    suspend fun inspectFromUri(sourceUri: Uri): Result<BackupDiffPreview> = withContext(Dispatchers.IO) {
+        val stagedImport = File(appContext.cacheDir, "meta_import_preview_${System.currentTimeMillis()}.zip")
+        try {
+            val resolvedName = resolveUriDisplayName(sourceUri) ?: "Selected Backup.zip"
+            val input = appContext.contentResolver.openInputStream(sourceUri)
+                ?: return@withContext Result.failure(IOException("Unable to open selected backup file"))
+            BufferedInputStream(input, STREAM_BUFFER_BYTES).use { src ->
+                BufferedOutputStream(FileOutputStream(stagedImport), STREAM_BUFFER_BYTES).use { dst ->
+                    src.copyTo(dst, STREAM_BUFFER_BYTES)
+                    dst.flush()
+                }
+            }
+            val inspected = inspectZipFileInternal(
+                zipFile = stagedImport,
+                displayName = resolvedName,
+                deleteStagedOnClose = true
+            )
+            if (inspected.isFailure) {
+                try {
+                    stagedImport.delete()
+                } catch (_: SecurityException) {
+                }
+            }
+            inspected
+        } catch (ce: CancellationException) {
+            try {
+                stagedImport.delete()
+            } catch (_: SecurityException) {
+            }
+            throw ce
+        } catch (se: SecurityException) {
+            try {
+                stagedImport.delete()
+            } catch (_: SecurityException) {
+            }
+            Result.failure(IOException("Permission denied reading selected backup file", se))
+        } catch (fnf: FileNotFoundException) {
+            try {
+                stagedImport.delete()
+            } catch (_: SecurityException) {
+            }
+            Result.failure(IOException("Selected backup file no longer exists", fnf))
+        } catch (t: Throwable) {
+            try {
+                stagedImport.delete()
+            } catch (_: SecurityException) {
+            }
+            MetaLog.e("Backup preview failed", t)
+            Result.failure(IOException(mapBackupReadError(t), t))
+        }
+    }
+
+    suspend fun inspectFromFile(sourceFile: File): Result<BackupDiffPreview> = withContext(Dispatchers.IO) {
+        try {
+            if (!sourceFile.isFile || !sourceFile.canRead() || sourceFile.length() <= 32L) {
+                return@withContext Result.failure(IOException("Backup file is missing, empty, or unreadable"))
+            }
+            inspectZipFileInternal(
+                zipFile = sourceFile,
+                displayName = sourceFile.name,
+                deleteStagedOnClose = false
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            MetaLog.e("Local backup preview failed", t)
+            Result.failure(IOException(mapBackupReadError(t), t))
+        }
+    }
+
+    fun discardPreview(preview: BackupDiffPreview?) {
+        if (preview?.deleteStagedOnClose == true) {
+            try {
+                preview.zipFile.delete()
+            } catch (_: SecurityException) {
+            }
+        }
+    }
+
+    suspend fun executeConfirmedRestore(
+        preview: BackupDiffPreview,
+        mode: BackupRestoreMode
+    ): BackupOperationResult = withContext(Dispatchers.IO) {
+        try {
+            if (!preview.zipFile.isFile || !preview.zipFile.canRead()) {
+                return@withContext BackupOperationResult(false, "Staged backup file is no longer available")
+            }
+            val createSafety = !preview.zipFile.name.startsWith(PRE_RESTORE_PREFIX)
+            importValidatedZipFile(preview.zipFile, mode, createPreRestoreSnapshot = createSafety)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (se: SQLiteException) {
+            MetaLog.e("Database error during backup restore", se)
+            BackupOperationResult(false, "Database write error during restore — existing data preserved")
+        } catch (t: Throwable) {
+            MetaLog.e("Confirmed backup restore failed", t)
+            BackupOperationResult(false, mapBackupReadError(t))
+        } finally {
+            if (preview.deleteStagedOnClose) {
+                try {
+                    preview.zipFile.delete()
+                } catch (_: SecurityException) {
+                }
+            }
+        }
+    }
+
+    private fun resolveUriDisplayName(uri: Uri): String? {
+        return try {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getString(0)?.takeIf { it.isNotBlank() } else null
+            }
+        } catch (_: Throwable) {
+            null
+        } ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+    }
+
+    private fun mapBackupReadError(error: Throwable): String {
+        return when (error) {
+            is ZipException -> "Corrupted or invalid ZIP archive — restore canceled with zero changes"
+            is EOFException -> "Truncated backup ZIP archive — restore canceled with zero changes"
+            is SecurityException -> "Storage permission denied while reading backup archive"
+            else -> error.message?.takeIf { it.isNotBlank() }
+                ?: "Invalid or corrupted backup ZIP — restore canceled with zero changes"
+        }
+    }
+
+    private suspend fun inspectZipFileInternal(
+        zipFile: File,
+        displayName: String,
+        deleteStagedOnClose: Boolean
+    ): Result<BackupDiffPreview> {
+        if (!zipFile.isFile || zipFile.length() <= 32L) {
+            return Result.failure(IOException("Backup ZIP is empty or unreadable"))
+        }
+        var favCount = 0
+        var histCount = 0
+        var statusCount = 0
+        var notesCount = 0
+        var insightsDays = 0
+        var tableCount = 0
+
+        try {
+            ZipFile(zipFile).use { zf ->
+                val dbEntry = zf.getEntry("Database.json")
+                    ?: return Result.failure(IOException("Not a valid Meta / NClientV3 backup (missing Database.json)"))
+                if (dbEntry.size == 0L) {
+                    return Result.failure(IOException("Corrupted backup ZIP (Database.json is empty)"))
+                }
+                zf.getInputStream(dbEntry).use { raw ->
+                    val reader = JsonReader(
+                        BufferedReader(InputStreamReader(raw, StandardCharsets.UTF_8), STREAM_BUFFER_BYTES)
+                    )
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        val key = reader.nextName()
+                        if (key in exportedTableSet && reader.peek() == JsonToken.BEGIN_ARRAY) {
+                            tableCount++
+                            when (key) {
+                                "Favorite" -> favCount = countJsonArrayElements(reader)
+                                "History" -> histCount = countJsonArrayElements(reader)
+                                "StatusManga" -> statusCount = countJsonArrayElements(reader)
+                                else -> reader.skipValue()
+                            }
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+                }
+                val extEntry = zf.getEntry(EXTENSIONS_ENTRY_NAME)
+                if (extEntry != null && extEntry.size in 2L..(16L * 1024L * 1024L)) {
+                    zf.getInputStream(extEntry).use { extIn ->
+                        val extText = extIn.readBytes().toString(StandardCharsets.UTF_8)
+                        val filesObj = JSONObject(extText).optJSONObject("files")
+                        if (filesObj != null) {
+                            notesCount = parseJsonPayloadArrayLength(
+                                filesObj.opt(GalleryNotesAndBookmarksStore.FILE_NAME),
+                                "items"
+                            )
+                            insightsDays = parseJsonPayloadArrayLength(
+                                filesObj.opt(ReadingAnalyticsStore.FILE_NAME),
+                                "days"
+                            )
+                        }
+                    }
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            return Result.failure(IOException(mapBackupReadError(t), t))
+        }
+
+        if (tableCount <= 0) {
+            return Result.failure(IOException("Backup ZIP contains no recognizable database tables"))
+        }
+
+        val currentCounts = readCurrentDeviceEntityCounts()
+        return Result.success(
+            BackupDiffPreview(
+                zipFile = zipFile,
+                displayName = displayName,
+                sizeBytes = zipFile.length(),
+                deleteStagedOnClose = deleteStagedOnClose,
+                backupCounts = BackupEntityCounts(
+                    favorites = favCount,
+                    history = histCount,
+                    statuses = statusCount,
+                    notesAndBookmarks = notesCount,
+                    insightsDays = insightsDays,
+                    tableCount = tableCount
+                ),
+                deviceCounts = currentCounts
+            )
+        )
+    }
+
+    private fun countJsonArrayElements(reader: JsonReader): Int {
+        var total = 0
+        reader.beginArray()
+        while (reader.hasNext()) {
+            reader.skipValue()
+            total++
+        }
+        reader.endArray()
+        return total
+    }
+
+    private fun parseJsonPayloadArrayLength(rawPayload: Any?, arrayKey: String): Int {
+        if (rawPayload == null) return 0
+        return try {
+            val obj = when (rawPayload) {
+                is JSONObject -> rawPayload
+                is String -> if (rawPayload.isNotBlank()) JSONObject(rawPayload) else null
+                else -> null
+            } ?: return 0
+            obj.optJSONArray(arrayKey)?.length() ?: 0
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    private suspend fun readCurrentDeviceEntityCounts(): BackupEntityCounts {
+        val curFav = try {
+            database.getRawFavoriteTableCount()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            0
+        }
+        val curHist = try {
+            database.getHistoryCount()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            0
+        }
+        val curStatuses = try {
+            database.getAssignedStatusMangaCount()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            0
+        }
+        val notesFile = File(appContext.filesDir, GalleryNotesAndBookmarksStore.FILE_NAME)
+        val curNotes = if (notesFile.isFile && notesFile.length() in 2L..(8L * 1024L * 1024L)) {
+            try {
+                JSONObject(notesFile.readText(StandardCharsets.UTF_8)).optJSONArray("items")?.length() ?: 0
+            } catch (_: Exception) {
+                0
+            }
+        } else {
+            0
+        }
+        val analyticsFile = File(appContext.filesDir, ReadingAnalyticsStore.FILE_NAME)
+        val curDays = if (analyticsFile.isFile && analyticsFile.length() in 2L..(8L * 1024L * 1024L)) {
+            try {
+                JSONObject(analyticsFile.readText(StandardCharsets.UTF_8)).optJSONArray("days")?.length() ?: 0
+            } catch (_: Exception) {
+                0
+            }
+        } else {
+            0
+        }
+        return BackupEntityCounts(
+            favorites = curFav,
+            history = curHist,
+            statuses = curStatuses,
+            notesAndBookmarks = curNotes,
+            insightsDays = curDays,
+            tableCount = exportedTables.size
+        )
+    }
 
     suspend fun importFromUri(
         sourceUri: Uri,

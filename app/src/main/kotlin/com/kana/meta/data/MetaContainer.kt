@@ -24,6 +24,7 @@ import com.kana.meta.data.network.CloudflareChallengeBridge
 import com.kana.meta.data.network.HttpClientProvider
 import com.kana.meta.data.network.NetworkMonitor
 import com.kana.meta.data.network.NhentaiApi
+import com.kana.meta.data.network.TransportKind
 import com.kana.meta.data.prefs.FontStore
 import com.kana.meta.data.prefs.GalleryNotesAndBookmarksStore
 import com.kana.meta.data.prefs.MetaAuthStore
@@ -287,7 +288,16 @@ class MetaContainer private constructor(val appContext: Context) {
             localLibraryIndex = localLibraryIndex
         )
     }
-    val favoriteSyncEngine: FavoriteSyncEngine by lazy { FavoriteSyncEngine(database, api, settingsStore) }
+    val favoriteSyncEngine: FavoriteSyncEngine by lazy {
+        FavoriteSyncEngine(
+            database = database,
+            api = api,
+            settingsStore = settingsStore,
+            pendingQueueDir = appContext.filesDir,
+            canSyncProvider = { loginManager.accountState.value.canSyncFavorites },
+            isOnlineProvider = { networkMonitor.isOnline }
+        )
+    }
     val randomGalleryPool: RandomGalleryPool by lazy { RandomGalleryPool(api) }
     val galleryDetailCache: GalleryDetailCache = GalleryDetailCache()
     val readerCropRepository: ReaderCropRepository by lazy {
@@ -430,7 +440,25 @@ class MetaContainer private constructor(val appContext: Context) {
 
     init {
         networkMonitor.start()
+        observeFavoriteQueueReplayTriggers()
         runStartupChecks()
+    }
+
+    private fun observeFavoriteQueueReplayTriggers() {
+        appScope.launch {
+            networkMonitor.transport.collect { kind ->
+                if (kind != TransportKind.OFFLINE && loginManager.accountState.value.canSyncFavorites) {
+                    favoriteSyncEngine.replayPendingAsync()
+                }
+            }
+        }
+        appScope.launch {
+            loginManager.accountState.collect { account ->
+                if (account.canSyncFavorites && networkMonitor.isOnline) {
+                    favoriteSyncEngine.replayPendingAsync()
+                }
+            }
+        }
     }
 
     fun onAppForegrounded() {
@@ -461,6 +489,9 @@ class MetaContainer private constructor(val appContext: Context) {
                 if (shouldRetryHealthyScan) {
                     localLibraryIndex.refreshIncrementalAsync()
                 }
+            }
+            if (loginManager.accountState.value.canSyncFavorites && networkMonitor.isOnline) {
+                favoriteSyncEngine.replayPendingAsync()
             }
         }
     }
@@ -532,6 +563,9 @@ class MetaContainer private constructor(val appContext: Context) {
             MetaScrapeTagsWorker.schedule(appContext, force = false)
             BackupManager.syncAutoBackupSchedule(appContext, settingsStore.current.autoBackupFrequency)
             loginManager.ensureIdentityLoaded(force = false)
+            if (loginManager.accountState.value.canSyncFavorites && networkMonitor.isOnline) {
+                favoriteSyncEngine.replayPendingAsync()
+            }
             delay(4000L)
             runCatching { cacheHygieneManager.runStartupSweep() }
         }

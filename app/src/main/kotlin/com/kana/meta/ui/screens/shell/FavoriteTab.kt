@@ -226,7 +226,12 @@ fun FavoriteTab(
             syncState.errorMessage != null -> syncState.errorMessage ?: ""
             syncState.lastResult != null -> {
                 val r = syncState.lastResult!!
-                "Synced: +${r.downloaded} pulled, +${r.uploaded} pushed"
+                val queuedSuffix = if (syncState.pendingCount > 0) " · ${syncState.pendingCount} queued" else ""
+                "Synced: +${r.downloaded} pulled, +${r.uploaded} pushed$queuedSuffix"
+            }
+            syncState.pendingCount > 0 -> {
+                val n = syncState.pendingCount
+                "$n offline favorite ${if (n == 1) "change" else "changes"} queued for sync"
             }
             else -> ""
         }
