@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.splineBasedDecay
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -27,8 +28,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -62,9 +64,12 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.kana.meta.R
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -505,10 +510,12 @@ fun ZoomableMangaPage(
         }
     }
 
-    val backBezelPx = with(density) { 24.dp.toPx() }
+    val backBezelPx = with(density) { 10.dp.toPx() }
+    val palmEdgeMarginPx = with(density) { 18.dp.toPx() }
     val doubleTapSlopPx = with(density) { 42.dp.toPx() }
     val quickScaleSpanPx = with(density) { 200.dp.toPx() }
     val decaySpec = remember(density) { splineBasedDecay<Float>(density) }
+    var windowLeftPx by remember { mutableFloatStateOf(0f) }
 
     fun handleZoomedPanOrTurn(action: ReaderTapAction) {
         if (!navigateToPan || currentScale <= 1.08f) {
@@ -562,10 +569,11 @@ fun ZoomableMangaPage(
             if (newSize != viewportSize) viewportSize = newSize
         }
         .onGloballyPositioned { coords ->
+            val rect = coords.boundsInWindow()
+            windowLeftPx = rect.left
             val plan = tallPlan ?: return@onGloballyPositioned
             if (plan.slices.isEmpty()) return@onGloballyPositioned
             val windowH = hostView.height.toFloat().coerceAtLeast(1f)
-            val rect = coords.boundsInWindow()
             val stripH = rect.height.coerceAtLeast(1f)
             val margin = (windowH * 0.30f).coerceAtLeast(512f)
             val visTop = (-rect.top - margin).coerceIn(0f, stripH)
@@ -604,7 +612,13 @@ fun ZoomableMangaPage(
                 val primaryId = firstDown.id
                 val vw = viewportSize.width.toFloat().coerceAtLeast(1f)
                 val vh = viewportSize.height.toFloat().coerceAtLeast(1f)
+                val screenW = hostView.width.toFloat().coerceAtLeast(vw)
+                val screenX = windowLeftPx + downPos.x
                 val inBackBezel = downPos.x < backBezelPx || downPos.x > (vw - backBezelPx)
+                val inPalmEdgeMargin = downPos.x < palmEdgeMarginPx ||
+                    downPos.x > (vw - palmEdgeMarginPx) ||
+                    screenX < palmEdgeMarginPx ||
+                    screenX > (screenW - palmEdgeMarginPx)
 
                 val wasFlingingOnDown = (activeFlingJobHolder[0]?.isActive == true) || currentIsParentScrolling()
                 if (activeFlingJobHolder[0]?.isActive == true) {
@@ -636,7 +650,7 @@ fun ZoomableMangaPage(
                 val velocityTracker = VelocityTracker()
                 velocityTracker.addPosition(downUptime, downPos)
 
-                val longPressJob: Job? = if (!inBackBezel && !wasFlingingOnDown && !isSecondTapCandidate) {
+                val longPressJob: Job? = if (!inPalmEdgeMargin && !inBackBezel && !wasFlingingOnDown && !isSecondTapCandidate) {
                     scope.launch {
                         delay(viewConfiguration.longPressTimeoutMillis)
                         if (!movedPastSlop && !hadMultiTouch && !externalConsumed) {
@@ -1016,22 +1030,81 @@ fun ZoomableMangaPage(
                 )
             }
         } else if (activePlan == null && imageState is AsyncImagePainter.State.Error) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            PageLoadFailureRetryCard(
+                pageNumberOneBased = page.index + 1,
+                onRetry = { retryNonce++ }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PageLoadFailureRetryCard(
+    pageNumberOneBased: Int,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val currentOnRetry by rememberUpdatedState(onRetry)
+    var buttonSize by remember { mutableStateOf(IntSize.Zero) }
+
+    Column(
+        modifier = modifier.padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = "Page $pageNumberOneBased failed to load",
+            style = MaterialTheme.typography.bodyMedium,
+            color = fluent.textSecondary
+        )
+        Surface(
+            modifier = Modifier
+                .onSizeChanged { buttonSize = it }
+                .pointerInput(pageNumberOneBased) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        var inside = true
+                        do {
+                            val ev = awaitPointerEvent()
+                            for (c in ev.changes) {
+                                if (c.pressed) {
+                                    val w = buttonSize.width.toFloat().coerceAtLeast(1f)
+                                    val h = buttonSize.height.toFloat().coerceAtLeast(1f)
+                                    if (c.position.x < -12f || c.position.y < -12f || c.position.x > w + 12f || c.position.y > h + 12f) {
+                                        inside = false
+                                    }
+                                }
+                                c.consume()
+                            }
+                        } while (ev.changes.any { it.pressed })
+                        if (inside) {
+                            currentOnRetry()
+                        }
+                    }
+                },
+            shape = RoundedCornerShape(12.dp),
+            color = fluent.surfaceElevated.copy(alpha = 0.96f),
+            border = BorderStroke(1.2.dp, fluent.accent),
+            shadowElevation = 4.dp
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = "Failed to load page ${page.index + 1}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = fluent.textSecondary
+                Icon(
+                    painter = painterResource(R.drawable.ic_refresh),
+                    contentDescription = "Retry Page $pageNumberOneBased",
+                    tint = fluent.accent
                 )
-                OutlinedButton(
-                    onClick = { retryNonce++ },
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text("Retry")
-                }
+                Text(
+                    text = "Retry Page $pageNumberOneBased",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary
+                )
             }
         }
     }
@@ -1060,6 +1133,7 @@ fun DoublePairMangaSpread(
     val pageColorFilter = LocalPageColorFilter.current
     val context = LocalContext.current
     val density = LocalDensity.current
+    val hostView = LocalView.current
     val scope = rememberCoroutineScope()
 
     val leftPage = if (rtlOrder) secondPage else firstPage
@@ -1072,6 +1146,9 @@ fun DoublePairMangaSpread(
     val currentIsParentScrolling by rememberUpdatedState(isParentScrolling)
     val currentOnUserTouchChanged by rememberUpdatedState(onUserTouchChanged)
 
+    var leftRetryNonce by remember(galleryId, leftPage.index) { mutableIntStateOf(0) }
+    var rightRetryNonce by remember(galleryId, rightPage.index) { mutableIntStateOf(0) }
+
     val leftSource = remember(galleryId, leftPage.index, leftPage.imageUrl, leftPage.localPath, dataUsageType, localLibraryIndex) {
         ReaderPageSourceResolver.resolve(galleryId, leftPage, dataUsageType, localLibraryIndex)
     }
@@ -1079,31 +1156,33 @@ fun DoublePairMangaSpread(
         ReaderPageSourceResolver.resolve(galleryId, rightPage, dataUsageType, localLibraryIndex)
     }
 
-    val leftReq = remember(context, galleryId, leftPage.index, leftSource) {
+    val leftReq = remember(context, galleryId, leftPage.index, leftSource, leftRetryNonce) {
         ReaderImageRequestFactory.buildRequest(
             context = context,
             galleryId = galleryId,
             page = leftPage,
             overrideUrl = leftSource.remoteUrl,
+            bypassMemoryCache = leftRetryNonce > 0,
             resolvedLocalFile = leftSource.localFile,
             resolvedArchiveUri = leftSource.archiveUri
         )
     }
-    val rightReq = remember(context, galleryId, rightPage.index, rightSource) {
+    val rightReq = remember(context, galleryId, rightPage.index, rightSource, rightRetryNonce) {
         ReaderImageRequestFactory.buildRequest(
             context = context,
             galleryId = galleryId,
             page = rightPage,
             overrideUrl = rightSource.remoteUrl,
+            bypassMemoryCache = rightRetryNonce > 0,
             resolvedLocalFile = rightSource.localFile,
             resolvedArchiveUri = rightSource.archiveUri
         )
     }
 
-    var leftState by remember(galleryId, leftPage.index) {
+    var leftState by remember(galleryId, leftPage.index, leftRetryNonce) {
         mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
     }
-    var rightState by remember(galleryId, rightPage.index) {
+    var rightState by remember(galleryId, rightPage.index, rightRetryNonce) {
         mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
     }
 
@@ -1121,10 +1200,12 @@ fun DoublePairMangaSpread(
     val animJobHolder = remember(galleryId, firstPage.index, secondPage.index) { arrayOfNulls<Job>(1) }
     val flingJobHolder = remember(galleryId, firstPage.index, secondPage.index) { arrayOfNulls<Job>(1) }
 
-    val backBezelPx = with(density) { 24.dp.toPx() }
+    val backBezelPx = with(density) { 10.dp.toPx() }
+    val palmEdgeMarginPx = with(density) { 18.dp.toPx() }
     val doubleTapSlopPx = with(density) { 42.dp.toPx() }
     val quickScaleSpanPx = with(density) { 200.dp.toPx() }
     val decaySpec = remember(density) { splineBasedDecay<Float>(density) }
+    var windowLeftPx by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(viewportSize, combinedRatio) {
         if (viewportSize.width > 0 && viewportSize.height > 0) {
@@ -1145,6 +1226,9 @@ fun DoublePairMangaSpread(
             .onSizeChanged { sz ->
                 if (sz != viewportSize) viewportSize = sz
             }
+            .onGloballyPositioned { coords ->
+                windowLeftPx = coords.boundsInWindow().left
+            }
             .pointerInput(galleryId, firstPage.index, secondPage.index, rtlOrder, tapZoneLayout, tapInvertMode, navigateToPan) {
                 var lastArmedTapUptimeMs = -1000L
                 var lastArmedTapPos = Offset.Zero
@@ -1158,7 +1242,13 @@ fun DoublePairMangaSpread(
                     val primaryId = firstDown.id
                     val vw = viewportSize.width.toFloat().coerceAtLeast(1f)
                     val vh = viewportSize.height.toFloat().coerceAtLeast(1f)
+                    val screenW = hostView.width.toFloat().coerceAtLeast(vw)
+                    val screenX = windowLeftPx + downPos.x
                     val inBackBezel = downPos.x < backBezelPx || downPos.x > (vw - backBezelPx)
+                    val inPalmEdgeMargin = downPos.x < palmEdgeMarginPx ||
+                        downPos.x > (vw - palmEdgeMarginPx) ||
+                        screenX < palmEdgeMarginPx ||
+                        screenX > (screenW - palmEdgeMarginPx)
 
                     val wasFlingingOnDown = (flingJobHolder[0]?.isActive == true) || currentIsParentScrolling()
                     if (flingJobHolder[0]?.isActive == true) {
@@ -1189,7 +1279,7 @@ fun DoublePairMangaSpread(
                     val velocityTracker = VelocityTracker()
                     velocityTracker.addPosition(downUptime, downPos)
 
-                    val longPressJob: Job? = if (!inBackBezel && !wasFlingingOnDown && !isSecondTapCandidate) {
+                    val longPressJob: Job? = if (!inPalmEdgeMargin && !inBackBezel && !wasFlingingOnDown && !isSecondTapCandidate) {
                         scope.launch {
                             delay(viewConfiguration.longPressTimeoutMillis)
                             if (!movedPastSlop && !hadMultiTouch && !externalConsumed) {
@@ -1450,28 +1540,52 @@ fun DoublePairMangaSpread(
                 },
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AsyncImage(
-                model = leftReq,
-                contentDescription = "Page ${leftPage.index + 1}",
-                colorFilter = pageColorFilter,
-                contentScale = ContentScale.Fit,
-                alignment = Alignment.CenterEnd,
-                onState = { leftState = it },
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight()
-            )
-            AsyncImage(
-                model = rightReq,
-                contentDescription = "Page ${rightPage.index + 1}",
-                colorFilter = pageColorFilter,
-                contentScale = ContentScale.Fit,
-                alignment = Alignment.CenterStart,
-                onState = { rightState = it },
+                    .fillMaxHeight(),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                AsyncImage(
+                    model = leftReq,
+                    contentDescription = "Page ${leftPage.index + 1}",
+                    colorFilter = pageColorFilter,
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.CenterEnd,
+                    onState = { leftState = it },
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (leftState is AsyncImagePainter.State.Error) {
+                    PageLoadFailureRetryCard(
+                        pageNumberOneBased = leftPage.index + 1,
+                        onRetry = { leftRetryNonce++ },
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+            }
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight()
-            )
+                    .fillMaxHeight(),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                AsyncImage(
+                    model = rightReq,
+                    contentDescription = "Page ${rightPage.index + 1}",
+                    colorFilter = pageColorFilter,
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.CenterStart,
+                    onState = { rightState = it },
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (rightState is AsyncImagePainter.State.Error) {
+                    PageLoadFailureRetryCard(
+                        pageNumberOneBased = rightPage.index + 1,
+                        onRetry = { rightRetryNonce++ },
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+            }
         }
     }
 }
@@ -1493,6 +1607,7 @@ fun WebtoonZoomContainer(
     content: @Composable () -> Unit
 ) {
     val density = LocalDensity.current
+    val hostView = LocalView.current
     val scope = rememberCoroutineScope()
     val currentOnTapPrev by rememberUpdatedState(onTapPrev)
     val currentOnTapNext by rememberUpdatedState(onTapNext)
@@ -1525,10 +1640,12 @@ fun WebtoonZoomContainer(
         offsetX = clampWebtoonX(offsetX, currentScale)
     }
 
-    val backBezelPx = with(density) { 24.dp.toPx() }
+    val backBezelPx = with(density) { 10.dp.toPx() }
+    val palmEdgeMarginPx = with(density) { 18.dp.toPx() }
     val doubleTapSlopPx = with(density) { 42.dp.toPx() }
     val quickScaleSpanPx = with(density) { 200.dp.toPx() }
     val decaySpec = remember(density) { splineBasedDecay<Float>(density) }
+    var windowLeftPx by remember { mutableFloatStateOf(0f) }
 
     fun resolvePageIndexAtTouchY(touchY: Float): Int? {
         if (pageCount <= 0) return null
@@ -1553,6 +1670,9 @@ fun WebtoonZoomContainer(
             .onSizeChanged { sz ->
                 if (sz != viewportSize) viewportSize = sz
             }
+            .onGloballyPositioned { coords ->
+                windowLeftPx = coords.boundsInWindow().left
+            }
             .pointerInput(pageCount, hasTopSpacerItem, tapZoneLayout, tapInvertMode) {
                 var lastArmedTapUptimeMs = -1000L
                 var lastArmedTapPos = Offset.Zero
@@ -1566,7 +1686,13 @@ fun WebtoonZoomContainer(
                     val primaryId = firstDown.id
                     val vw = viewportSize.width.toFloat().coerceAtLeast(1f)
                     val vh = viewportSize.height.toFloat().coerceAtLeast(1f)
+                    val screenW = hostView.width.toFloat().coerceAtLeast(vw)
+                    val screenX = windowLeftPx + downPos.x
                     val inBackBezel = downPos.x < backBezelPx || downPos.x > (vw - backBezelPx)
+                    val inPalmEdgeMargin = downPos.x < palmEdgeMarginPx ||
+                        downPos.x > (vw - palmEdgeMarginPx) ||
+                        screenX < palmEdgeMarginPx ||
+                        screenX > (screenW - palmEdgeMarginPx)
 
                     val recentlyStoppedScrolling = (downUptime - lastScrollStopMs) in 0L..48L
                     val wasFlingingOnDown = (flingJobHolder[0]?.isActive == true) ||
@@ -1600,7 +1726,7 @@ fun WebtoonZoomContainer(
                     val velocityTracker = VelocityTracker()
                     velocityTracker.addPosition(downUptime, downPos)
 
-                    val longPressJob: Job? = if (!inBackBezel && !wasFlingingOnDown && !isSecondTapCandidate) {
+                    val longPressJob: Job? = if (!inPalmEdgeMargin && !inBackBezel && !wasFlingingOnDown && !isSecondTapCandidate) {
                         scope.launch {
                             delay(viewConfiguration.longPressTimeoutMillis)
                             if (!movedPastSlop && !hadMultiTouch && !externalConsumed) {

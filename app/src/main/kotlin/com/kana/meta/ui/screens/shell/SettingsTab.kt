@@ -1051,12 +1051,35 @@ fun SettingsTab(
                             checked = settings.volumeOverride,
                             onCheckedChange = { container.settingsStore.setVolumeOverride(it) }
                         )
+                        if (settings.volumeOverride) {
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Allow Volume Keys for Playing Media",
+                                subtitle = "Let volume buttons adjust headphone/music volume whenever background audio is playing or the Reader HUD is open",
+                                checked = settings.volumeYieldToPlayingMedia,
+                                onCheckedChange = { container.settingsStore.setVolumeYieldToPlayingMedia(it) }
+                            )
+                        }
                         SettingsDivider()
                         SettingsToggleRow(
                             title = "Invert Volume Keys",
                             subtitle = if (settings.volumeSide) "Volume Up = Next page" else "Volume Down = Next page",
                             checked = settings.volumeSide,
                             onCheckedChange = { container.settingsStore.flipVolumeSide() }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Left-Handed Reader Controls",
+                            subtitle = "Mirror the floating reader dock and quick actions to the bottom-left for left-thumb reach",
+                            checked = settings.readerLeftHandedControls,
+                            onCheckedChange = { container.settingsStore.setReaderLeftHandedControls(it) }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Confirm Exit on Back",
+                            subtitle = "Require a second Back swipe within 1.8s before exiting the Reader",
+                            checked = settings.readerConfirmExitOnBack,
+                            onCheckedChange = { container.settingsStore.setReaderConfirmExitOnBack(it) }
                         )
                         SettingsDivider()
                         SettingsToggleRow(

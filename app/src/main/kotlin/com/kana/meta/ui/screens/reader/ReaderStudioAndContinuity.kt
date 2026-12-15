@@ -105,6 +105,10 @@ fun ReaderVisualStudioOverlay(
     tapZoneLayout: ReaderTapZoneLayout,
     tapInvertMode: ReaderTapInvertMode,
     navigateToPan: Boolean,
+    leftHandedControls: Boolean = false,
+    confirmExitOnBack: Boolean = true,
+    volumeOverride: Boolean = false,
+    volumeYieldMedia: Boolean = true,
     autoScrollActive: Boolean,
     autoScrollSpeedDp: Int,
     currentPagePreviewPathOrUrl: String? = null,
@@ -124,6 +128,9 @@ fun ReaderVisualStudioOverlay(
     onSelectTapInvertMode: (ReaderTapInvertMode) -> Unit,
     onPreviewTapZones: () -> Unit,
     onToggleNavigateToPan: (Boolean) -> Unit,
+    onToggleLeftHandedControls: (Boolean) -> Unit = {},
+    onToggleConfirmExitOnBack: (Boolean) -> Unit = {},
+    onToggleVolumeYieldMedia: (Boolean) -> Unit = {},
     onToggleAutoScroll: (Boolean) -> Unit,
     onUpdateAutoScrollSpeed: (Int) -> Unit,
     onSaveGalleryOverride: () -> Unit,
@@ -440,6 +447,26 @@ fun ReaderVisualStudioOverlay(
                                     checked = navigateToPan,
                                     onCheckedChange = onToggleNavigateToPan
                                 )
+
+                                StudioCompactToggle(
+                                    label = "Left-Handed Controls (Mirror Dock)",
+                                    checked = leftHandedControls,
+                                    onCheckedChange = onToggleLeftHandedControls
+                                )
+
+                                StudioCompactToggle(
+                                    label = "Confirm Exit on Back Swipe",
+                                    checked = confirmExitOnBack,
+                                    onCheckedChange = onToggleConfirmExitOnBack
+                                )
+
+                                if (volumeOverride) {
+                                    StudioCompactToggle(
+                                        label = "Allow Volume Keys for Playing Media",
+                                        checked = volumeYieldMedia,
+                                        onCheckedChange = onToggleVolumeYieldMedia
+                                    )
+                                }
 
                                 StudioCompactToggle(
                                     label = "Hands-Free Auto-Scroll",

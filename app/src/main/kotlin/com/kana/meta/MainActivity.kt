@@ -1,7 +1,9 @@
 package com.kana.meta
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.ColorDrawable
+import android.media.AudioManager
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -133,12 +135,27 @@ class MainActivity : AppCompatActivity() {
         handleIncomingIntent(intent)
     }
 
+    private fun shouldConsumeReaderVolumeKey(keyCode: Int): Boolean {
+        if (keyCode != KeyEvent.KEYCODE_VOLUME_UP && keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) {
+            return false
+        }
+        if (!::container.isInitialized) return false
+        val snap = container.settingsStore.current
+        if (!snap.volumeOverride || volumeKeyEvents.subscriptionCount.value <= 0) {
+            return false
+        }
+        if (snap.volumeYieldToPlayingMedia) {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val musicActive = runCatching { audioManager?.isMusicActive == true }.getOrDefault(false)
+            if (musicActive) {
+                return false
+            }
+        }
+        return true
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if ((keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) &&
-            ::container.isInitialized &&
-            container.settingsStore.current.volumeOverride &&
-            volumeKeyEvents.subscriptionCount.value > 0
-        ) {
+        if (shouldConsumeReaderVolumeKey(keyCode)) {
             if (event?.repeatCount == 0) {
                 volumeKeyEvents.tryEmit(keyCode)
             }
@@ -148,11 +165,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
-        if ((keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) &&
-            ::container.isInitialized &&
-            container.settingsStore.current.volumeOverride &&
-            volumeKeyEvents.subscriptionCount.value > 0
-        ) {
+        if (shouldConsumeReaderVolumeKey(keyCode)) {
             return true
         }
         return super.onKeyUp(keyCode, event)

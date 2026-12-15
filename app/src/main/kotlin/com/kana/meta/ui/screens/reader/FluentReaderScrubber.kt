@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -42,7 +43,8 @@ fun FluentReaderScrubber(
     bookmarkedPageOneBased: Int = 0,
     pinnedPageOneBased: Int = 0,
     checkpointPagesOneBased: List<Int> = emptyList(),
-    namedBookmarkPagesOneBased: List<Int> = emptyList()
+    namedBookmarkPagesOneBased: List<Int> = emptyList(),
+    onFineScrubScaleChanged: ((Float) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val density = LocalDensity.current
@@ -52,8 +54,10 @@ fun FluentReaderScrubber(
     val currentOnScrubStart by rememberUpdatedState(onScrubStart)
     val currentOnPagePreview by rememberUpdatedState(onPagePreview)
     val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
+    val currentOnFineScaleChanged by rememberUpdatedState(onFineScrubScaleChanged)
 
     val widthPxState = remember { mutableIntStateOf(0) }
+    val heightPxState = remember { mutableIntStateOf(0) }
     val draggingState = remember { mutableStateOf(false) }
     val dragFractionState = remember { mutableFloatStateOf(0f) }
 
@@ -74,6 +78,8 @@ fun FluentReaderScrubber(
 
     val horizontalPadPx = with(density) { 12.dp.toPx() }
     val trackHeightPx = with(density) { 4.dp.toPx() }
+    val halfSensitivityVerticalPx = with(density) { 42.dp.toPx() }
+    val quarterSensitivityVerticalPx = with(density) { 96.dp.toPx() }
 
     fun xToFraction(x: Float): Float {
         val usable = (widthPxState.intValue - horizontalPadPx * 2f).coerceAtLeast(1f)
@@ -95,6 +101,7 @@ fun FluentReaderScrubber(
             }
             .onSizeChanged { sz ->
                 if (sz.width != widthPxState.intValue) widthPxState.intValue = sz.width
+                if (sz.height != heightPxState.intValue) heightPxState.intValue = sz.height
             }
             .pointerInput(safeTotal, useRtl) {
                 if (safeTotal <= 1) return@pointerInput
@@ -103,9 +110,14 @@ fun FluentReaderScrubber(
                     if (widthPxState.intValue <= 0) return@awaitEachGesture
                     draggingState.value = true
                     currentOnScrubStart()
-                    val startFrac = xToFraction(down.position.x)
-                    var lastPage = fractionToPage(startFrac)
-                    dragFractionState.floatValue = startFrac
+                    currentOnFineScaleChanged?.invoke(1f)
+                    val usable = (widthPxState.intValue - horizontalPadPx * 2f).coerceAtLeast(1f)
+                    val centerY = (heightPxState.intValue.takeIf { it > 0 } ?: 44).toFloat() * 0.5f
+                    var currentFrac = xToFraction(down.position.x)
+                    var prevX = down.position.x
+                    var lastScale = 1f
+                    var lastPage = fractionToPage(currentFrac)
+                    dragFractionState.floatValue = currentFrac
                     currentOnPagePreview(lastPage)
                     down.consume()
 
@@ -113,9 +125,23 @@ fun FluentReaderScrubber(
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull() ?: break
                         if (change.pressed) {
-                            val frac = xToFraction(change.position.x)
-                            dragFractionState.floatValue = frac
-                            val nextPage = fractionToPage(frac)
+                            val absDy = abs(change.position.y - centerY)
+                            val scale = when {
+                                absDy >= quarterSensitivityVerticalPx -> 0.25f
+                                absDy >= halfSensitivityVerticalPx -> 0.50f
+                                else -> 1.0f
+                            }
+                            if (scale != lastScale) {
+                                lastScale = scale
+                                currentOnFineScaleChanged?.invoke(scale)
+                            }
+                            val dx = change.position.x - prevX
+                            prevX = change.position.x
+                            val dirSign = if (useRtl) -1f else 1f
+                            val nextFrac = (currentFrac + (dx / usable) * dirSign * scale).coerceIn(0f, 1f)
+                            currentFrac = nextFrac
+                            dragFractionState.floatValue = nextFrac
+                            val nextPage = fractionToPage(nextFrac)
                             if (nextPage != lastPage) {
                                 lastPage = nextPage
                                 currentOnPagePreview(nextPage)
@@ -125,6 +151,7 @@ fun FluentReaderScrubber(
                     } while (event.changes.any { it.pressed })
 
                     draggingState.value = false
+                    currentOnFineScaleChanged?.invoke(1f)
                     currentOnScrubEnd(lastPage)
                 }
             },

@@ -132,7 +132,10 @@ data class MetaSettingsSnapshot(
     val lastAutoBackupMillis: Long = 0L,
     val launcherIconPreset: LauncherIconPreset = LauncherIconPreset.DEFAULT,
     val preloadFullChapterOnCellular: Boolean = false,
-    val recordDetailViewsInHistory: Boolean = false
+    val recordDetailViewsInHistory: Boolean = false,
+    val readerConfirmExitOnBack: Boolean = true,
+    val volumeYieldToPlayingMedia: Boolean = true,
+    val readerLeftHandedControls: Boolean = false
 ) {
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
@@ -286,6 +289,24 @@ class SettingsStore(private val appContext: Context) {
         if (current.recordDetailViewsInHistory == enabled) return
         prefs.edit().putBoolean(KEY_RECORD_DETAIL_IN_HISTORY, enabled).apply()
         _state.update { it.copy(recordDetailViewsInHistory = enabled) }
+    }
+
+    fun setReaderConfirmExitOnBack(enabled: Boolean) {
+        if (current.readerConfirmExitOnBack == enabled) return
+        prefs.edit().putBoolean(KEY_READER_CONFIRM_EXIT_BACK, enabled).apply()
+        _state.update { it.copy(readerConfirmExitOnBack = enabled) }
+    }
+
+    fun setVolumeYieldToPlayingMedia(enabled: Boolean) {
+        if (current.volumeYieldToPlayingMedia == enabled) return
+        prefs.edit().putBoolean(KEY_VOLUME_YIELD_MEDIA, enabled).apply()
+        _state.update { it.copy(volumeYieldToPlayingMedia = enabled) }
+    }
+
+    fun setReaderLeftHandedControls(enabled: Boolean) {
+        if (current.readerLeftHandedControls == enabled) return
+        prefs.edit().putBoolean(KEY_READER_LEFT_HANDED, enabled).apply()
+        _state.update { it.copy(readerLeftHandedControls = enabled) }
     }
 
     fun setReadingMode(mode: ReadingMode) {
@@ -955,7 +976,10 @@ class SettingsStore(private val appContext: Context) {
                 legacyFakeCalculator = readBooleanFrom(all, KEY_FAKE_ICON, false)
             ),
             preloadFullChapterOnCellular = readBooleanFrom(all, KEY_PRELOAD_FULL_CELLULAR, false),
-            recordDetailViewsInHistory = readBooleanFrom(all, KEY_RECORD_DETAIL_IN_HISTORY, false)
+            recordDetailViewsInHistory = readBooleanFrom(all, KEY_RECORD_DETAIL_IN_HISTORY, false),
+            readerConfirmExitOnBack = readBooleanFrom(all, KEY_READER_CONFIRM_EXIT_BACK, true),
+            volumeYieldToPlayingMedia = readBooleanFrom(all, KEY_VOLUME_YIELD_MEDIA, true),
+            readerLeftHandedControls = readBooleanFrom(all, KEY_READER_LEFT_HANDED, false)
         )
     }
 
@@ -1094,6 +1118,9 @@ class SettingsStore(private val appContext: Context) {
         const val KEY_LAST_NON_CALC_PRESET: String = "meta_last_non_calc_preset"
         const val KEY_PRELOAD_FULL_CELLULAR: String = "meta_preload_full_cellular"
         const val KEY_RECORD_DETAIL_IN_HISTORY: String = "meta_record_detail_in_history"
+        const val KEY_READER_CONFIRM_EXIT_BACK: String = "meta_reader_confirm_exit_back"
+        const val KEY_VOLUME_YIELD_MEDIA: String = "meta_volume_yield_media"
+        const val KEY_READER_LEFT_HANDED: String = "meta_reader_left_handed"
         const val DEFAULT_RECEIVE_BETA_UPDATES: Boolean = false
     }
 }

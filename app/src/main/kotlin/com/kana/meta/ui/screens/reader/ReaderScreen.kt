@@ -1,6 +1,7 @@
 package com.kana.meta.ui.screens.reader
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -87,6 +88,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -226,6 +228,8 @@ fun ReaderScreen(
     var scrubOriginPageOneBased by remember { mutableIntStateOf(1) }
     var scrubPreviewPageOneBased by remember { mutableIntStateOf(0) }
     var lastScrubDispatchUptimeMs by remember { mutableLongStateOf(0L) }
+    var fineScrubScale by remember { mutableFloatStateOf(1f) }
+    var lastBackSwipeUptimeMs by remember { mutableLongStateOf(0L) }
 
     var readingModeMenuExpanded by remember { mutableStateOf(false) }
     var showJumpSheet by remember { mutableStateOf(false) }
@@ -613,6 +617,20 @@ fun ReaderScreen(
         }
     }
 
+    DisposableEffect(activeGalleryId) {
+        onDispose {
+            if (activeGalleryId > 0) {
+                container.downloadRepository.clearActiveReaderPagePriority(activeGalleryId)
+            }
+        }
+    }
+
+    LaunchedEffect(activeGalleryId, currentPageZero) {
+        if (activeGalleryId > 0 && currentPageZero >= 0) {
+            container.downloadRepository.prioritizeActiveReaderPage(activeGalleryId, currentPageZero)
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             val activity = context.findActivity()
@@ -695,16 +713,32 @@ fun ReaderScreen(
         initialFirstVisibleItemIndex = currentPageZero.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
     )
 
-    LaunchedEffect(pages.size, isListMode, isWebtoon, virtualSlots.size) {
-        if (pages.isEmpty()) return@LaunchedEffect
+    val layoutSignature = remember(isListMode, isWebtoon, virtualSlots) {
+        Triple(isListMode, isWebtoon, virtualSlots)
+    }
+    var settledLayoutSignature by remember { mutableStateOf(layoutSignature) }
+    val isSyncingLayoutTransition = pages.isNotEmpty() && settledLayoutSignature != layoutSignature
+
+    LaunchedEffect(pages.size, layoutSignature) {
+        if (pages.isEmpty()) {
+            settledLayoutSignature = layoutSignature
+            return@LaunchedEffect
+        }
         val target = currentPageZero.coerceIn(0, pages.lastIndex)
-        if (isListMode) {
-            listState.scrollToItem(if (isWebtoon) target + 1 else target)
-        } else if (virtualSlots.isNotEmpty()) {
-            val targetSlot = ReaderVisualPolicy.slotIndexForPageZero(virtualSlots, target)
-            if (pagerState.currentPage != targetSlot && !onEndContinuitySlot) {
-                pagerState.scrollToPage(targetSlot)
+        try {
+            if (isListMode) {
+                val targetListIndex = if (isWebtoon) target + 1 else target
+                if (listState.firstVisibleItemIndex != targetListIndex) {
+                    listState.scrollToItem(targetListIndex)
+                }
+            } else if (virtualSlots.isNotEmpty()) {
+                val targetSlot = ReaderVisualPolicy.slotIndexForPageZero(virtualSlots, target)
+                if (pagerState.currentPage != targetSlot && !onEndContinuitySlot) {
+                    pagerState.scrollToPage(targetSlot)
+                }
             }
+        } finally {
+            settledLayoutSignature = layoutSignature
         }
     }
 
@@ -822,11 +856,14 @@ fun ReaderScreen(
         }
     }
 
+    val currentSyncingTransition by rememberUpdatedState(isSyncingLayoutTransition)
+
     LaunchedEffect(pagerState, isListMode, virtualSlots) {
         if (isListMode || virtualSlots.isEmpty() || pages.isEmpty()) return@LaunchedEffect
         snapshotFlow { pagerState.currentPage }
             .distinctUntilChanged()
             .collect { slotIdx ->
+                if (currentSyncingTransition) return@collect
                 val slot = virtualSlots.getOrNull(slotIdx)
                 if (slot is ReaderVirtualSlot.EndContinuity) {
                     onEndContinuitySlot = true
@@ -854,6 +891,7 @@ fun ReaderScreen(
         snapshotFlow { listState.firstVisibleItemIndex }
             .distinctUntilChanged()
             .collect { firstIdx ->
+                if (currentSyncingTransition) return@collect
                 val rawPageIdx = if (isWebtoon) firstIdx - 1 else firstIdx
                 onEndContinuitySlot = rawPageIdx >= pages.size
                 currentPageZero = rawPageIdx.coerceIn(0, pages.lastIndex)
@@ -947,8 +985,11 @@ fun ReaderScreen(
         pages.isNotEmpty() &&
         actionSheetTarget == null &&
         !showJumpSheet &&
+        !showNotesSheet &&
         !showVisualStudio &&
-        !readingModeMenuExpanded
+        !readingModeMenuExpanded &&
+        !hudState.topBarVisible &&
+        !hudState.bottomBarVisible
 
     if (shouldInterceptVolumeKeys) {
         LaunchedEffect(volumeKeyEvents, settings.volumeSide, pages.size, isWebtoon, virtualSlots.size) {
@@ -995,7 +1036,21 @@ fun ReaderScreen(
     BackHandler(enabled = showVisualStudio) {
         showVisualStudio = false
     }
-    BackHandler(enabled = !showVisualStudio, onBack = ::exitReaderCleanly)
+    BackHandler(enabled = !showVisualStudio) {
+        if (readingModeMenuExpanded) {
+            readingModeMenuExpanded = false
+        } else if (settings.readerConfirmExitOnBack) {
+            val now = SystemClock.uptimeMillis()
+            if (now - lastBackSwipeUptimeMs <= 1800L) {
+                exitReaderCleanly()
+            } else {
+                lastBackSwipeUptimeMs = now
+                container.statusFeedback.show("Swipe back again to exit", 1800L)
+            }
+        } else {
+            exitReaderCleanly()
+        }
+    }
 
     fun toggleCurrentGalleryFavorite() {
         val d = detail ?: return
@@ -1614,13 +1669,15 @@ fun ReaderScreen(
                 (hudState.bottomBarVisible || undoFlashVisible) &&
                 (undoTarget != null || redoTarget != null || (hudState.bottomBarVisible && pinTarget != null))
 
+            val leftHandedDock = settings.readerLeftHandedControls
+
             Column(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
+                    .align(if (leftHandedDock) Alignment.BottomStart else Alignment.BottomEnd)
                     .navigationBarsPadding()
                     .displayCutoutPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalAlignment = Alignment.End,
+                horizontalAlignment = if (leftHandedDock) Alignment.Start else Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (autoScrollActive) {
@@ -1783,8 +1840,18 @@ fun ReaderScreen(
                         checkpointPagesOneBased = locationState.undoPagesOneBased,
                         namedBookmarkPagesOneBased = namedBookmarkPages,
                         useRtl = effectiveUseRtl && !isListMode,
-                        onPreviousPage = { stepReaderByDirection(forward = false) },
-                        onNextPage = { stepReaderByDirection(forward = true) },
+                        leftHanded = leftHandedDock,
+                        fineScrubScale = if (isScrubbing) fineScrubScale else 1f,
+                        onFineScrubScaleChanged = { fineScrubScale = it },
+                        onStepExactPage = { delta ->
+                            if (pages.isNotEmpty()) {
+                                val nextZero = (currentPageZero + delta).coerceIn(0, pages.lastIndex)
+                                if (nextZero != currentPageZero) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    jumpToPageZero(nextZero, animate = true, recordInUndoStack = false)
+                                }
+                            }
+                        },
                         onScrubStart = {
                             isScrubbing = true
                             scrubOriginPageOneBased = currentPageZero + 1
@@ -1851,6 +1918,10 @@ fun ReaderScreen(
             tapZoneLayout = activeTapZoneLayout,
             tapInvertMode = activeTapInvertMode,
             navigateToPan = settings.readerNavigateToPan,
+            leftHandedControls = settings.readerLeftHandedControls,
+            confirmExitOnBack = settings.readerConfirmExitOnBack,
+            volumeOverride = settings.volumeOverride,
+            volumeYieldMedia = settings.volumeYieldToPlayingMedia,
             autoScrollActive = autoScrollActive,
             autoScrollSpeedDp = settings.readerAutoScrollSpeedDp,
             currentPagePreviewPathOrUrl = detail?.pages?.getOrNull(currentPageZero)?.let { p ->
@@ -1916,6 +1987,9 @@ fun ReaderScreen(
             },
             onPreviewTapZones = { tapZonePreviewEpoch++ },
             onToggleNavigateToPan = { container.settingsStore.setReaderNavigateToPan(it) },
+            onToggleLeftHandedControls = { container.settingsStore.setReaderLeftHandedControls(it) },
+            onToggleConfirmExitOnBack = { container.settingsStore.setReaderConfirmExitOnBack(it) },
+            onToggleVolumeYieldMedia = { container.settingsStore.setVolumeYieldToPlayingMedia(it) },
             onToggleAutoScroll = { autoScrollActive = it },
             onUpdateAutoScrollSpeed = { container.settingsStore.setReaderAutoScrollSpeedDp(it) },
             onSaveGalleryOverride = {
@@ -2022,7 +2096,11 @@ fun ReaderScreen(
                             putExtra(Intent.EXTRA_STREAM, prepared.uri)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
-                        context.startActivity(Intent.createChooser(shareIntent, "Share page"))
+                        try {
+                            context.startActivity(Intent.createChooser(shareIntent, "Share page"))
+                        } catch (_: ActivityNotFoundException) {
+                            container.statusFeedback.show("No app available to share image")
+                        }
                     } else {
                         container.statusFeedback.show("Unable to prepare page for sharing")
                     }
@@ -2334,8 +2412,10 @@ private fun MorphingReaderDock(
     checkpointPagesOneBased: List<Int>,
     namedBookmarkPagesOneBased: List<Int>,
     useRtl: Boolean,
-    onPreviousPage: () -> Unit,
-    onNextPage: () -> Unit,
+    leftHanded: Boolean,
+    fineScrubScale: Float,
+    onFineScrubScaleChanged: (Float) -> Unit,
+    onStepExactPage: (Int) -> Unit,
     onScrubStart: () -> Unit,
     onPagePreview: (Int) -> Unit,
     onScrubEnd: (Int) -> Unit,
@@ -2362,7 +2442,7 @@ private fun MorphingReaderDock(
 
     Box(
         modifier = modifier.fillMaxWidth(),
-        contentAlignment = Alignment.BottomEnd
+        contentAlignment = if (leftHanded) Alignment.BottomStart else Alignment.BottomEnd
     ) {
         Surface(
             modifier = Modifier
@@ -2383,9 +2463,21 @@ private fun MorphingReaderDock(
                     fadeIn(tween(120, easing = FastOutSlowInEasing)) togetherWith
                         fadeOut(tween(100, easing = FastOutSlowInEasing))
                 },
-                contentAlignment = Alignment.CenterEnd
+                contentAlignment = if (leftHanded) Alignment.CenterStart else Alignment.CenterEnd
             ) { isExpanded ->
                 if (isExpanded) {
+                    val fineLabel = when {
+                        fineScrubScale <= 0.26f -> " · ¼× Precision"
+                        fineScrubScale <= 0.51f -> " · ½× Fine"
+                        else -> ""
+                    }
+                    val leftDelta = if (useRtl) 1 else -1
+                    val rightDelta = if (useRtl) -1 else 1
+                    val leftLabel = if (leftDelta > 0) "+1" else "−1"
+                    val rightLabel = if (rightDelta > 0) "+1" else "−1"
+                    val leftEnabled = (currentPageOneBased + leftDelta) in 1..totalPages
+                    val rightEnabled = (currentPageOneBased + rightDelta) in 1..totalPages
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2399,13 +2491,13 @@ private fun MorphingReaderDock(
                                 .clickable(onClick = onOpenJumpSheet),
                             shape = RoundedCornerShape(12.dp),
                             color = fluent.surfaceElevated.copy(alpha = 0.92f),
-                            border = BorderStroke(0.75.dp, fluent.border)
+                            border = BorderStroke(0.75.dp, if (fineLabel.isNotEmpty()) fluent.accent else fluent.border)
                         ) {
                             Text(
-                                text = "$currentPageOneBased / $totalPages",
-                                style = MaterialTheme.typography.labelMedium,
+                                text = "$currentPageOneBased / $totalPages$fineLabel",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                 fontWeight = FontWeight.SemiBold,
-                                color = fluent.textPrimary,
+                                color = if (fineLabel.isNotEmpty()) fluent.accent else fluent.textPrimary,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                             )
                         }
@@ -2414,11 +2506,17 @@ private fun MorphingReaderDock(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_keyboard_arrow_left,
-                                contentDescription = "Previous page",
-                                enabled = currentPageOneBased > 1,
-                                onClick = onPreviousPage
+                            if (leftHanded) {
+                                FluentIconButton(
+                                    iconRes = R.drawable.ic_meta_eye_off,
+                                    contentDescription = "Hide reader HUD",
+                                    onClick = onHideHud
+                                )
+                            }
+                            ScrubberPageStepperButton(
+                                label = leftLabel,
+                                enabled = leftEnabled,
+                                onClick = { onStepExactPage(leftDelta) }
                             )
                             FluentReaderScrubber(
                                 currentPageOneBased = currentPageOneBased,
@@ -2428,35 +2526,57 @@ private fun MorphingReaderDock(
                                 pinnedPageOneBased = pinnedPageOneBased,
                                 checkpointPagesOneBased = checkpointPagesOneBased,
                                 namedBookmarkPagesOneBased = namedBookmarkPagesOneBased,
+                                onFineScrubScaleChanged = onFineScrubScaleChanged,
                                 onScrubStart = onScrubStart,
                                 onPagePreview = onPagePreview,
                                 onScrubEnd = onScrubEnd,
                                 modifier = Modifier.weight(1f)
                             )
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_keyboard_arrow_right,
-                                contentDescription = "Next page",
-                                enabled = currentPageOneBased < totalPages,
-                                onClick = onNextPage
+                            ScrubberPageStepperButton(
+                                label = rightLabel,
+                                enabled = rightEnabled,
+                                onClick = { onStepExactPage(rightDelta) }
                             )
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_meta_eye_off,
-                                contentDescription = "Hide reader HUD",
-                                onClick = onHideHud
-                            )
+                            if (!leftHanded) {
+                                FluentIconButton(
+                                    iconRes = R.drawable.ic_meta_eye_off,
+                                    contentDescription = "Hide reader HUD",
+                                    onClick = onHideHud
+                                )
+                            }
                         }
                     }
                 } else {
                     Row(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (leftHanded) {
+                            Box(
+                                modifier = Modifier
+                                    .clickable(onClick = onRestoreHud)
+                                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_meta_eye),
+                                    contentDescription = "Show HUD",
+                                    tint = fluent.accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .combinedClickable(
                                     onClick = onCycleCornerPill,
                                     onLongClick = onOpenJumpSheet
                                 )
-                                .padding(start = 13.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                                .padding(
+                                    start = if (leftHanded) 8.dp else 13.dp,
+                                    end = if (leftHanded) 13.dp else 8.dp,
+                                    top = 8.dp,
+                                    bottom = 8.dp
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
@@ -2479,22 +2599,56 @@ private fun MorphingReaderDock(
                                 color = fluent.textPrimary
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .clickable(onClick = onRestoreHud)
-                                .padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_meta_eye),
-                                contentDescription = "Show HUD",
-                                tint = fluent.accent,
-                                modifier = Modifier.size(16.dp)
-                            )
+                        if (!leftHanded) {
+                            Box(
+                                modifier = Modifier
+                                    .clickable(onClick = onRestoreHud)
+                                    .padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_meta_eye),
+                                    contentDescription = "Show HUD",
+                                    tint = fluent.accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ScrubberPageStepperButton(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val alpha = if (enabled) 1f else 0.38f
+    Surface(
+        modifier = Modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = fluent.surfaceElevated.copy(alpha = if (enabled) 0.92f else 0.55f),
+        border = BorderStroke(1.dp, if (enabled) fluent.borderStrong else fluent.border.copy(alpha = 0.5f))
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.SemiBold,
+                color = fluent.textPrimary.copy(alpha = alpha),
+                maxLines = 1
+            )
         }
     }
 }
