@@ -112,6 +112,9 @@ import com.kana.meta.ui.components.FluentSwitch
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.LiveTypographyPreviewCard
 import com.kana.meta.ui.components.MiniMangaVisualPreviewCard
+import com.kana.meta.data.storage.BackupManager
+import com.kana.meta.data.storage.BackupRestoreMode
+import com.kana.meta.data.storage.LocalBackupEntry
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
@@ -185,6 +188,9 @@ fun SettingsTab(
     var showStorageFoldersEditor by remember { mutableStateOf(false) }
     var showDiagnosticsSheet by remember { mutableStateOf(false) }
     var showBackupSheet by remember { mutableStateOf(false) }
+    var backupRestoreMode by remember { mutableStateOf(BackupRestoreMode.MERGE) }
+    var localBackupEntries by remember { mutableStateOf<List<LocalBackupEntry>>(emptyList()) }
+    var localBackupRefreshNonce by remember { mutableIntStateOf(0) }
     var showClearCacheConfirm by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var customPathInput by remember(settings.savePath) { mutableStateOf(settings.savePath) }
@@ -263,6 +269,14 @@ fun SettingsTab(
         return filter.any { it.startsWith(lower) || it.contains(lower) }
     }
 
+    LaunchedEffect(showBackupSheet, localBackupRefreshNonce, settings.savePath) {
+        if (showBackupSheet) {
+            localBackupEntries = withContext(Dispatchers.IO) {
+                container.backupManager.listLocalBackups()
+            }
+        }
+    }
+
     val exportZipLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { uri: Uri? ->
@@ -279,8 +293,9 @@ fun SettingsTab(
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val res = container.backupManager.importFromUri(uri)
+                val res = container.backupManager.importFromUri(uri, mode = backupRestoreMode)
                 viewModel.showToast(res.message)
+                localBackupRefreshNonce++
                 viewModel.loadFavorites(page = 1)
                 viewModel.loadDownloaded(forceRescan = true)
             }
@@ -1379,8 +1394,49 @@ fun SettingsTab(
     if (showBackupSheet) {
         BackupMigrationSheet(
             onDismiss = { showBackupSheet = false },
-            onExportZip = { exportZipLauncher.launch("Meta_Backup_${BuildConfig.VERSION_NAME}.zip") },
-            onImportZip = { importZipLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
+            onExportZip = {
+                try {
+                    exportZipLauncher.launch("Meta_Backup_${BuildConfig.VERSION_NAME}.zip")
+                } catch (_: ActivityNotFoundException) {
+                    viewModel.showToast("No file manager available to save ZIP backup")
+                }
+            },
+            onImportZip = { chosenMode ->
+                backupRestoreMode = chosenMode
+                try {
+                    importZipLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                } catch (_: ActivityNotFoundException) {
+                    viewModel.showToast("No file picker available to open ZIP backup")
+                }
+            },
+            restoreMode = backupRestoreMode,
+            onRestoreModeChange = { backupRestoreMode = it },
+            autoBackupFrequency = settings.autoBackupFrequency,
+            lastAutoBackupMillis = settings.lastAutoBackupMillis,
+            onUpdateAutoBackupFrequency = { freq ->
+                container.settingsStore.setAutoBackupFrequency(freq)
+                BackupManager.syncAutoBackupSchedule(context, freq)
+                viewModel.showToast(
+                    if (freq.intervalHours > 0L) "Auto-backup set to ${freq.label}" else "Auto-backup turned off"
+                )
+            },
+            onCreateLocalAutoBackupNow = {
+                scope.launch {
+                    val res = container.backupManager.exportAutoBackupNow(isPreRestoreSnapshot = false)
+                    localBackupRefreshNonce++
+                    viewModel.showToast(res.message)
+                }
+            },
+            localBackups = localBackupEntries,
+            onRestoreLocalBackup = { entry, chosenMode ->
+                scope.launch {
+                    val res = container.backupManager.importFromFile(entry.file, mode = chosenMode)
+                    localBackupRefreshNonce++
+                    viewModel.showToast(res.message)
+                    viewModel.loadFavorites(page = 1)
+                    viewModel.loadDownloaded(forceRescan = true)
+                }
+            }
         )
     }
 

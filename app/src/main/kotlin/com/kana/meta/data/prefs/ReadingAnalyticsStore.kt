@@ -66,6 +66,15 @@ class ReadingAnalyticsStore(
         _snapshot.value = buildSnapshotLocked()
     }
 
+    fun reloadFromDisk() {
+        synchronized(lock) {
+            daysByIso.clear()
+            completedIds.clear()
+            loadSync()
+            _snapshot.value = buildSnapshotLocked()
+        }
+    }
+
     fun recordSessionOpened(incognito: Boolean) {
         if (incognito) return
         val rawJson = synchronized(lock) {

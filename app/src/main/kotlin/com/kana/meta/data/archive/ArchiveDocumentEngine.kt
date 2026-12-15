@@ -1222,6 +1222,13 @@ class ArchiveResumeStore(
         return _pagesByPath.value[archivePath] ?: 0
     }
 
+    fun reloadFromDisk() {
+        val loaded = loadSync()
+        synchronized(lock) {
+            _pagesByPath.value = loaded
+        }
+    }
+
     fun setResumePage(archivePath: String?, pageOneBased: Int) {
         if (archivePath.isNullOrBlank() || pageOneBased <= 0) return
         val snapshot = synchronized(lock) {

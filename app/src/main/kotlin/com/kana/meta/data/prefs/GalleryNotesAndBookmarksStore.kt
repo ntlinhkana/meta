@@ -52,6 +52,13 @@ class GalleryNotesAndBookmarksStore(
         return _annotationsByKey.value[key]
     }
 
+    fun reloadFromDisk() {
+        val loaded = loadSync()
+        synchronized(lock) {
+            _annotationsByKey.value = loaded
+        }
+    }
+
     fun updateNote(galleryId: Int, localPath: String? = null, noteText: String) {
         val key = canonicalKey(galleryId, localPath) ?: return
         val cleaned = noteText.trim()

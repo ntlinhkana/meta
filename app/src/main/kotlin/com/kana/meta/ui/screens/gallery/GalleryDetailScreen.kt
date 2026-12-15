@@ -430,6 +430,37 @@ fun GalleryDetailScreen(
                                     )
                                 }
                             }
+                            if (uiState.deadUpstream404) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "detail_dead_404_banner", contentType = "banner") {
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = fluent.surfaceElevated,
+                                        border = BorderStroke(1.dp, fluent.warning.copy(alpha = 0.65f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_check_circle),
+                                                contentDescription = null,
+                                                tint = fluent.warning,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "Removed from nhentai (404) · Showing your preserved local/cached copy.",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = fluent.textPrimary,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             item(span = { GridItemSpan(maxLineSpan) }, key = "hero_card", contentType = "hero") {
                                 HeroDetailCard(
                                     detail = shownDetail,
@@ -531,6 +562,11 @@ fun GalleryDetailScreen(
                                     onOpenStatus = { showStatusSheet = true },
                                     onMarkDownloadPending = { viewModel.markDownloadPending() },
                                     onDownloadLongClick = { showRangeSheet = true },
+                                    onVerifyAndRepair = {
+                                        viewModel.verifyAndRepairCurrentGallery { msg ->
+                                            container.statusFeedback.show(msg, 2600L)
+                                        }
+                                    },
                                     onRelated = {
                                         onOpenRelated(shownDetail.id, displayTitle)
                                     },
@@ -851,7 +887,14 @@ fun GalleryDetailScreen(
                 container.downloadRepository.enqueue(currentDetail, start, end)
                 viewModel.markDownloadPending()
                 container.statusFeedback.show("Range download started")
-            }
+            },
+            onVerifyAndRepair = if (uiState.onDiskPageCount > 0 || currentDetail.isLocal) {
+                {
+                    viewModel.verifyAndRepairCurrentGallery { msg ->
+                        container.statusFeedback.show(msg, 2600L)
+                    }
+                }
+            } else null
         )
     }
 
@@ -1438,6 +1481,7 @@ private fun ActionTilesRow(
     onOpenStatus: () -> Unit,
     onMarkDownloadPending: () -> Unit,
     onDownloadLongClick: () -> Unit,
+    onVerifyAndRepair: () -> Unit,
     onRelated: () -> Unit,
     onComments: () -> Unit,
     onShare: () -> Unit
@@ -1498,6 +1542,7 @@ private fun ActionTilesRow(
             onDiskPageCount = onDiskPageCount,
             onMarkDownloadPending = onMarkDownloadPending,
             onDownloadLongClick = onDownloadLongClick,
+            onVerifyAndRepair = onVerifyAndRepair,
             modifier = Modifier.weight(1f)
         )
 
@@ -1556,6 +1601,7 @@ private fun DownloadActionTile(
     onDiskPageCount: Int,
     onMarkDownloadPending: () -> Unit,
     onDownloadLongClick: () -> Unit,
+    onVerifyAndRepair: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
@@ -1701,6 +1747,13 @@ private fun DownloadActionTile(
                 expanded = showExportMenu,
                 onDismissRequest = { showExportMenu = false }
             ) {
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text("Verify & Repair Pages") },
+                    onClick = {
+                        showExportMenu = false
+                        onVerifyAndRepair()
+                    }
+                )
                 GalleryExportFormat.entries.forEach { fmt ->
                     androidx.compose.material3.DropdownMenuItem(
                         text = { Text("Export as ${fmt.displayLabel}") },

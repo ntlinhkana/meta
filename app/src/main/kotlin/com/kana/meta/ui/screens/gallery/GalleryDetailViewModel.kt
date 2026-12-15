@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.MetaApiException
 import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.HistoryPruningPolicy
@@ -45,7 +46,8 @@ data class GalleryDetailUiState(
     val allStatuses: ImmutableList<ReadingStatus> = persistentListOf(),
     val hasPendingDbDownload: Boolean = false,
     val onDiskPageCount: Int = 0,
-    val shuffling: Boolean = false
+    val shuffling: Boolean = false,
+    val deadUpstream404: Boolean = false
 )
 
 class GalleryDetailViewModel(
@@ -238,6 +240,7 @@ class GalleryDetailViewModel(
                     related = cached.detail.related.toImmutableList(),
                     loading = false,
                     errorMessage = null,
+                    deadUpstream404 = false,
                     isFavorite = cached.isFavorite,
                     resumePage = cached.resumePage,
                     commentCount = cached.commentCount,
@@ -266,7 +269,8 @@ class GalleryDetailViewModel(
                     activeLocalPath = localPath,
                     forceOnline = onlineOverride,
                     loading = prev.detail == null || prev.activeId != targetId,
-                    errorMessage = null
+                    errorMessage = null,
+                    deadUpstream404 = false
                 )
             }
             val titleType = container.settingsStore.current.titleType
@@ -280,6 +284,7 @@ class GalleryDetailViewModel(
             } else {
                 null
             }
+            var recoveredFromDead404 = false
             val resolved: Result<GalleryDetail> = try {
                 val built: GalleryDetail = run {
                     if (!onlineOverride && !localPath.isNullOrBlank()) {
@@ -346,13 +351,35 @@ class GalleryDetailViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
-                val fallback = persistentCached?.value
-                    ?: probedLocal?.localGalleryItem?.detail
-                    ?: (if (!onlineOverride && targetId > 0) runCatching { container.database.getGalleryById(targetId) }.getOrNull() else null)
-                if (fallback != null && probedLocal != null && !onlineOverride) {
-                    Result.success(LocalLibraryIndex.mergeLocalPagesIntoDetail(fallback, probedLocal))
-                } else if (fallback != null) {
-                    Result.success(fallback)
+                val httpCode = when (err) {
+                    is MetaApiException -> err.statusCode
+                    is NhentaiApi.HttpStatusException -> err.code
+                    else -> 0
+                }
+                val isUpstreamGone = httpCode == 404 || httpCode == 410
+                val rescueCached = persistentCached?.value
+                    ?: (if (targetId > 0) withContext(Dispatchers.IO) { container.apiCache.getDetail(targetId).value } else null)
+                val rescueLocal = probedLocal
+                    ?: (if (targetId > 0) container.localLibraryIndex.findOrProbe(targetId) else null)
+                val rescueDb = if (targetId > 0) {
+                    runCatching { container.database.getGalleryById(targetId) }.getOrNull()
+                } else {
+                    null
+                }
+                val fallback = rescueCached
+                    ?: rescueLocal?.localGalleryItem?.detail
+                    ?: rescueDb
+                    ?: _uiState.value.detail?.takeIf { it.id == targetId && targetId > 0 }
+                if (fallback != null) {
+                    if (isUpstreamGone) {
+                        recoveredFromDead404 = true
+                    }
+                    val mergedFallback = if (rescueLocal != null) {
+                        LocalLibraryIndex.mergeLocalPagesIntoDetail(fallback, rescueLocal)
+                    } else {
+                        fallback
+                    }
+                    Result.success(mergedFallback)
                 } else {
                     Result.failure(err)
                 }
@@ -411,7 +438,8 @@ class GalleryDetailViewModel(
                         currentStatus = status,
                         allStatuses = statuses.toImmutableList(),
                         hasPendingDbDownload = pendingDl,
-                        onDiskPageCount = diskCount
+                        onDiskPageCount = diskCount,
+                        deadUpstream404 = recoveredFromDead404
                     )
                 }
 
@@ -464,6 +492,16 @@ class GalleryDetailViewModel(
     fun refreshBadgesOnResume() {
         val currentDetail = _uiState.value.detail ?: return
         refreshBadgesSilently(currentDetail)
+    }
+
+    fun verifyAndRepairCurrentGallery(onResult: (String) -> Unit) {
+        val currentDetail = _uiState.value.detail ?: return
+        val localPath = _uiState.value.activeLocalPath ?: currentDetail.localFolderPath
+        viewModelScope.launch {
+            val report = container.downloadRepository.verifyAndRepairLocalGallery(currentDetail, localPath)
+            refreshBadgesSilently(currentDetail)
+            onResult(report.message)
+        }
     }
 
     private fun refreshBadgesSilently(loaded: GalleryDetail) {
@@ -524,10 +562,24 @@ class GalleryDetailViewModel(
     private fun fetchBackgroundMeta(loaded: GalleryDetail) {
         if (loaded.id <= 0) return
         viewModelScope.launch {
-            runCatching { container.api.fetchCommentCount(loaded.id) }.onSuccess { count ->
+            try {
+                val count = container.api.fetchCommentCount(loaded.id)
                 container.galleryDetailCache.updateBadges(galleryId = loaded.id, commentCount = count)
                 _uiState.update { prev ->
                     if (prev.detail?.id == loaded.id) prev.copy(commentCount = count) else prev
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                val code = when (err) {
+                    is MetaApiException -> err.statusCode
+                    is NhentaiApi.HttpStatusException -> err.code
+                    else -> 0
+                }
+                if (code == 404 || code == 410) {
+                    _uiState.update { prev ->
+                        if (prev.detail?.id == loaded.id) prev.copy(deadUpstream404 = true) else prev
+                    }
                 }
             }
         }

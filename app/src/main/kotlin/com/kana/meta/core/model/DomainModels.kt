@@ -421,7 +421,11 @@ data class ActiveDownloadState(
     val downloadedPages: Int,
     val totalPages: Int,
     val rangeStart: Int = -1,
-    val rangeEnd: Int = -1
+    val rangeEnd: Int = -1,
+    val queueOrder: Long = 0L,
+    val bytesPerSecond: Long = 0L,
+    val etaSeconds: Int = -1,
+    val errorMessage: String? = null
 ) {
     val progressPercent: Int
         get() = if (totalPages <= 0) 0 else ((downloadedPages * 100) / totalPages).coerceIn(0, 100)

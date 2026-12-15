@@ -100,6 +100,7 @@ fun FavoriteTab(
     val state by viewModel.favoriteState.collectAsState()
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     var showRemoveSelectedConfirm by remember { mutableStateOf(false) }
+    var showDownloadAllConfirm by remember { mutableStateOf(false) }
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val localCovers = if (isTabActive) {
         viewModel.container.localLibraryIndex.coverPathsById.collectAsState().value
@@ -341,7 +342,13 @@ fun FavoriteTab(
                             FluentIconButton(
                                 iconRes = R.drawable.ic_meta_download,
                                 contentDescription = "Download all favorites",
-                                onClick = { viewModel.downloadAllFavorites() }
+                                onClick = {
+                                    if (state.totalCount > 0) {
+                                        showDownloadAllConfirm = true
+                                    } else {
+                                        viewModel.showToast("No favorites to download")
+                                    }
+                                }
                             )
                             FluentIconButton(
                                 iconRes = R.drawable.ic_sync,
@@ -612,6 +619,23 @@ fun FavoriteTab(
             onConfirm = {
                 showRemoveSelectedConfirm = false
                 viewModel.removeSelectedFavorites()
+            }
+        )
+    }
+
+    if (showDownloadAllConfirm) {
+        val alreadySavedCount = remember(state.galleries, localCovers) {
+            localCovers.size
+        }
+        ConfirmActionSheet(
+            title = "Download All Favorites?",
+            message = "Queue all ${state.totalCount} favorite galleries that are not already saved offline ($alreadySavedCount total offline items on device)? Downloads run sequentially in the background queue.",
+            confirmLabel = "Queue Favorites",
+            destructive = false,
+            onDismiss = { showDownloadAllConfirm = false },
+            onConfirm = {
+                showDownloadAllConfirm = false
+                viewModel.downloadAllFavorites()
             }
         )
     }

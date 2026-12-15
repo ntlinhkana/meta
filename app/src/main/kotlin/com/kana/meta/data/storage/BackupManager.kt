@@ -9,10 +9,24 @@ import android.net.Uri
 import android.util.JsonReader
 import android.util.JsonToken
 import android.util.JsonWriter
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
 import com.kana.meta.core.util.MetaLog
+import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.archive.ArchiveResumeStore
 import com.kana.meta.data.db.MetaDatabase
+import com.kana.meta.data.prefs.AutoBackupFrequency
+import com.kana.meta.data.prefs.GalleryNotesAndBookmarksStore
+import com.kana.meta.data.prefs.RandomHistoryStore
+import com.kana.meta.data.prefs.ReaderOverridesStore
+import com.kana.meta.data.prefs.ReadingAnalyticsStore
 import com.kana.meta.data.prefs.SearchHistoryStore
 import com.kana.meta.data.prefs.SettingsStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -21,25 +35,55 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.BufferedWriter
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+
+enum class BackupRestoreMode(val label: String, val subtitle: String) {
+    MERGE(
+        label = "Merge (Recommended)",
+        subtitle = "Keep existing favorites, tags, notes, and reading progress while adding items from backup"
+    ),
+    REPLACE(
+        label = "Replace All",
+        subtitle = "Overwrite current database, settings, and notes with the backup (saves a safety snapshot first)"
+    )
+}
+
+data class LocalBackupEntry(
+    val file: File,
+    val name: String,
+    val sizeBytes: Long,
+    val modifiedAtMillis: Long,
+    val isPreRestoreSnapshot: Boolean
+)
 
 data class BackupOperationResult(
     val success: Boolean,
     val message: String,
-    val restoredTables: Int = 0
+    val restoredTables: Int = 0,
+    val outputFile: File? = null
 )
 
 class BackupManager(
     private val appContext: Context,
     private val database: MetaDatabase,
     private val settingsStore: SettingsStore,
-    private val searchHistoryStore: SearchHistoryStore
+    private val searchHistoryStore: SearchHistoryStore,
+    private val storageTree: StorageTree? = null,
+    private val onAfterRestoreExtensions: (() -> Unit)? = null
 ) {
     private val exportedTables = listOf(
         "Gallery",
@@ -49,68 +93,398 @@ class BackupManager(
         "Downloads",
         "History",
         "Favorite",
+        "FavoriteSyncBaseline",
         "Resume",
         "Status",
         "StatusManga"
     )
     private val exportedTableSet = exportedTables.toHashSet()
 
-    suspend fun exportToUri(targetUri: Uri): BackupOperationResult = withContext(Dispatchers.IO) {
-        runCatching {
-            val out = appContext.contentResolver.openOutputStream(targetUri)
-                ?: return@withContext BackupOperationResult(false, "Unable to open output file")
-            ZipOutputStream(BufferedOutputStream(out, STREAM_BUFFER_BYTES)).use { zos ->
-                streamDatabaseJsonToZip(zos)
-                writeZipJsonEntry(zos, "Settings.json", exportPrefsJson(settingsStore.prefs))
-                writeZipJsonEntry(zos, "ScrapedTags.json", exportPrefsJson(searchHistoryStore.scrapedTagsPrefs()))
+    private val extensionFileNames = listOf(
+        GalleryNotesAndBookmarksStore.FILE_NAME,
+        ReadingAnalyticsStore.FILE_NAME,
+        ArchiveResumeStore.FILE_NAME,
+        RandomHistoryStore.FILE_NAME,
+        ReaderOverridesStore.FILE_NAME
+    )
+
+    fun resolveBackupDirectory(): File {
+        val preferred = storageTree?.let { tree ->
+            runCatching {
+                tree.ensureDirectories()
+                tree.backupFolder
+            }.getOrNull()
+        }
+        if (preferred != null && (preferred.isDirectory || preferred.mkdirs()) && preferred.canWrite()) {
+            return preferred
+        }
+        val fallback = File(appContext.filesDir, "backups")
+        fallback.mkdirs()
+        return fallback
+    }
+
+    fun listLocalBackups(): List<LocalBackupEntry> {
+        val seen = LinkedHashSet<String>()
+        val candidates = ArrayList<LocalBackupEntry>()
+        val dirs = buildList {
+            storageTree?.let { add(it.backupFolder) }
+            add(File(appContext.filesDir, "backups"))
+        }
+        for (dir in dirs) {
+            val files = runCatching { dir.listFiles() }.getOrNull() ?: continue
+            for (f in files) {
+                if (!f.isFile || !f.name.endsWith(".zip", ignoreCase = true) || f.length() <= 32L) continue
+                val key = runCatching { f.canonicalPath }.getOrElse { f.absolutePath }
+                if (!seen.add(key)) continue
+                candidates.add(
+                    LocalBackupEntry(
+                        file = f,
+                        name = f.name,
+                        sizeBytes = f.length(),
+                        modifiedAtMillis = f.lastModified(),
+                        isPreRestoreSnapshot = f.name.startsWith(PRE_RESTORE_PREFIX)
+                    )
+                )
             }
-            BackupOperationResult(true, "Backup exported successfully", exportedTables.size)
-        }.getOrElse {
-            MetaLog.e("Backup export failed", it)
-            BackupOperationResult(false, it.message ?: "Backup export failed")
+        }
+        return candidates.sortedByDescending { it.modifiedAtMillis }
+    }
+
+    suspend fun exportToUri(targetUri: Uri): BackupOperationResult = withContext(Dispatchers.IO) {
+        val stagingFile = File(appContext.cacheDir, "meta_backup_stage_${System.currentTimeMillis()}.zip")
+        try {
+            writeAndValidateBackupZip(stagingFile)
+            val out = appContext.contentResolver.openOutputStream(targetUri)
+                ?: return@withContext BackupOperationResult(false, "Unable to open destination file")
+            BufferedInputStream(FileInputStream(stagingFile), STREAM_BUFFER_BYTES).use { input ->
+                BufferedOutputStream(out, STREAM_BUFFER_BYTES).use { dest ->
+                    input.copyTo(dest, STREAM_BUFFER_BYTES)
+                    dest.flush()
+                }
+            }
+            BackupOperationResult(
+                success = true,
+                message = "Verified backup exported (${exportedTables.size} tables + Meta extensions)",
+                restoredTables = exportedTables.size
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            MetaLog.e("Backup export failed", t)
+            BackupOperationResult(false, t.message ?: "Backup export failed")
+        } finally {
+            runCatching { stagingFile.delete() }
         }
     }
 
-    suspend fun importFromUri(sourceUri: Uri): BackupOperationResult = withContext(Dispatchers.IO) {
-        runCatching {
-            val input = appContext.contentResolver.openInputStream(sourceUri)
-                ?: return@withContext BackupOperationResult(false, "Unable to open backup file")
-            var tableCount = 0
-            var settingsJson: JSONObject? = null
-            var scrapedJson: JSONObject? = null
+    suspend fun exportAutoBackupNow(isPreRestoreSnapshot: Boolean = false): BackupOperationResult =
+        withContext(Dispatchers.IO) {
+            val stagingFile = File(appContext.cacheDir, "meta_autobackup_stage_${System.currentTimeMillis()}.zip")
+            try {
+                writeAndValidateBackupZip(stagingFile)
+                val backupDir = resolveBackupDirectory()
+                val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                val prefix = if (isPreRestoreSnapshot) PRE_RESTORE_PREFIX else AUTO_BACKUP_PREFIX
+                val finalFile = File(backupDir, "${prefix}${stamp}.zip")
+                if (finalFile.exists()) finalFile.delete()
+                if (!stagingFile.renameTo(finalFile)) {
+                    stagingFile.copyTo(finalFile, overwrite = true)
+                    stagingFile.delete()
+                }
+                if (!validateBackupZipFile(finalFile)) {
+                    runCatching { finalFile.delete() }
+                    return@withContext BackupOperationResult(false, "Backup verification failed after write")
+                }
+                pruneRollingBackups(
+                    dir = backupDir,
+                    prefix = prefix,
+                    maxKeep = if (isPreRestoreSnapshot) MAX_PRE_RESTORE_SNAPSHOTS else MAX_AUTO_BACKUPS
+                )
+                if (!isPreRestoreSnapshot) {
+                    settingsStore.setLastAutoBackupMillis(System.currentTimeMillis())
+                }
+                BackupOperationResult(
+                    success = true,
+                    message = "Saved ${finalFile.name}",
+                    restoredTables = exportedTables.size,
+                    outputFile = finalFile
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                MetaLog.e("Auto-backup export failed", t)
+                BackupOperationResult(false, t.message ?: "Auto-backup failed")
+            } finally {
+                runCatching { stagingFile.delete() }
+            }
+        }
 
-            ZipInputStream(BufferedInputStream(input, STREAM_BUFFER_BYTES)).use { zis ->
-                var entry: ZipEntry? = zis.nextEntry
-                while (entry != null) {
-                    when (entry.name) {
-                        "Database.json" -> {
-                            tableCount = database.runWrite { d ->
-                                importDatabaseJsonStream(d, zis)
-                            }
-                        }
-                        "Settings.json" -> {
-                            settingsJson = JSONObject(zis.readBytes().toString(StandardCharsets.UTF_8))
-                        }
-                        "ScrapedTags.json" -> {
-                            scrapedJson = JSONObject(zis.readBytes().toString(StandardCharsets.UTF_8))
-                        }
-                    }
-                    zis.closeEntry()
-                    entry = zis.nextEntry
+    suspend fun importFromUri(
+        sourceUri: Uri,
+        mode: BackupRestoreMode = BackupRestoreMode.MERGE
+    ): BackupOperationResult = withContext(Dispatchers.IO) {
+        val stagedImport = File(appContext.cacheDir, "meta_import_stage_${System.currentTimeMillis()}.zip")
+        try {
+            val input = appContext.contentResolver.openInputStream(sourceUri)
+                ?: return@withContext BackupOperationResult(false, "Unable to open selected backup file")
+            BufferedInputStream(input, STREAM_BUFFER_BYTES).use { src ->
+                BufferedOutputStream(FileOutputStream(stagedImport), STREAM_BUFFER_BYTES).use { dst ->
+                    src.copyTo(dst, STREAM_BUFFER_BYTES)
+                    dst.flush()
                 }
             }
+            importValidatedZipFile(stagedImport, mode, createPreRestoreSnapshot = true)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            MetaLog.e("Backup import failed", t)
+            BackupOperationResult(false, t.message ?: "Backup restore failed")
+        } finally {
+            runCatching { stagedImport.delete() }
+        }
+    }
 
-            settingsJson?.let {
-                importPrefsJson(settingsStore.prefs, it)
-                settingsStore.refresh()
+    suspend fun importFromFile(
+        sourceFile: File,
+        mode: BackupRestoreMode = BackupRestoreMode.MERGE
+    ): BackupOperationResult = withContext(Dispatchers.IO) {
+        try {
+            if (!sourceFile.isFile || !sourceFile.canRead()) {
+                return@withContext BackupOperationResult(false, "Backup file is missing or unreadable")
             }
-            scrapedJson?.let {
-                importPrefsJson(searchHistoryStore.scrapedTagsPrefs(), it)
+            val createSafety = !sourceFile.name.startsWith(PRE_RESTORE_PREFIX)
+            importValidatedZipFile(sourceFile, mode, createPreRestoreSnapshot = createSafety)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            MetaLog.e("Local backup import failed", t)
+            BackupOperationResult(false, t.message ?: "Local backup restore failed")
+        }
+    }
+
+    private suspend fun importValidatedZipFile(
+        zipFile: File,
+        mode: BackupRestoreMode,
+        createPreRestoreSnapshot: Boolean
+    ): BackupOperationResult {
+        if (!validateBackupZipFile(zipFile)) {
+            return BackupOperationResult(
+                success = false,
+                message = "Invalid or corrupted backup ZIP (missing valid Database.json)"
+            )
+        }
+        if (createPreRestoreSnapshot) {
+            runCatching { exportAutoBackupNow(isPreRestoreSnapshot = true) }
+        }
+
+        var tableCount = 0
+        var settingsJson: JSONObject? = null
+        var scrapedJson: JSONObject? = null
+        var extensionsJson: JSONObject? = null
+
+        ZipInputStream(BufferedInputStream(FileInputStream(zipFile), STREAM_BUFFER_BYTES)).use { zis ->
+            var entry: ZipEntry? = zis.nextEntry
+            while (entry != null) {
+                when (entry.name) {
+                    "Database.json" -> {
+                        tableCount = database.runWrite { d ->
+                            importDatabaseJsonStream(d, zis, mode)
+                        }
+                    }
+                    "Settings.json" -> {
+                        settingsJson = JSONObject(zis.readBytes().toString(StandardCharsets.UTF_8))
+                    }
+                    "ScrapedTags.json" -> {
+                        scrapedJson = JSONObject(zis.readBytes().toString(StandardCharsets.UTF_8))
+                    }
+                    EXTENSIONS_ENTRY_NAME -> {
+                        extensionsJson = JSONObject(zis.readBytes().toString(StandardCharsets.UTF_8))
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
             }
-            BackupOperationResult(true, "Backup restored ($tableCount tables)", tableCount)
-        }.getOrElse {
-            MetaLog.e("Backup import failed", it)
-            BackupOperationResult(false, it.message ?: "Backup import failed")
+        }
+
+        settingsJson?.let {
+            importPrefsJson(settingsStore.prefs, it, merge = mode == BackupRestoreMode.MERGE)
+            settingsStore.refresh()
+        }
+        scrapedJson?.let {
+            importPrefsJson(searchHistoryStore.scrapedTagsPrefs(), it, merge = mode == BackupRestoreMode.MERGE)
+        }
+        extensionsJson?.let {
+            importMetaExtensionsJson(it, mode)
+        }
+        onAfterRestoreExtensions?.invoke()
+
+        val modeWord = if (mode == BackupRestoreMode.MERGE) "Merged" else "Restored"
+        return BackupOperationResult(
+            success = true,
+            message = "$modeWord backup successfully ($tableCount tables)",
+            restoredTables = tableCount
+        )
+    }
+
+    private fun writeAndValidateBackupZip(targetFile: File) {
+        val parent = targetFile.parentFile
+        if (parent != null && !parent.exists()) parent.mkdirs()
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(targetFile), STREAM_BUFFER_BYTES)).use { zos ->
+            streamDatabaseJsonToZip(zos)
+            writeZipJsonEntry(zos, "Settings.json", exportPrefsJson(settingsStore.prefs))
+            writeZipJsonEntry(zos, "ScrapedTags.json", exportPrefsJson(searchHistoryStore.scrapedTagsPrefs()))
+            writeZipJsonEntry(zos, EXTENSIONS_ENTRY_NAME, exportMetaExtensionsJson())
+        }
+        if (!validateBackupZipFile(targetFile)) {
+            throw java.io.IOException("Backup ZIP failed post-write integrity validation")
+        }
+    }
+
+    fun validateBackupZipFile(file: File): Boolean {
+        if (!file.isFile || file.length() <= 32L) return false
+        return try {
+            ZipFile(file).use { zf ->
+                val dbEntry = zf.getEntry("Database.json") ?: return@use false
+                if (dbEntry.size == 0L) return@use false
+                zf.getInputStream(dbEntry).use { raw ->
+                    val reader = JsonReader(BufferedReader(InputStreamReader(raw, StandardCharsets.UTF_8), 8192))
+                    reader.beginObject()
+                    val hasAnyKey = reader.hasNext()
+                    hasAnyKey || dbEntry.size >= 2L
+                }
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun pruneRollingBackups(dir: File, prefix: String, maxKeep: Int) {
+        val matching = runCatching { dir.listFiles() }.getOrNull()
+            ?.filter { it.isFile && it.name.startsWith(prefix) && it.name.endsWith(".zip", ignoreCase = true) }
+            ?.sortedByDescending { it.lastModified() }
+            ?: return
+        if (matching.size <= maxKeep) return
+        for (i in maxKeep until matching.size) {
+            runCatching { matching[i].delete() }
+        }
+    }
+
+    private fun exportMetaExtensionsJson(): JSONObject {
+        val root = JSONObject()
+        root.put("schema", 1)
+        val filesObj = JSONObject()
+        for (fileName in extensionFileNames) {
+            val f = File(appContext.filesDir, fileName)
+            if (f.isFile && f.length() in 2L..(8L * 1024L * 1024L)) {
+                runCatching {
+                    filesObj.put(fileName, JSONObject(f.readText(StandardCharsets.UTF_8)))
+                }.onFailure {
+                    runCatching {
+                        filesObj.put(fileName, f.readText(StandardCharsets.UTF_8))
+                    }
+                }
+            }
+        }
+        root.put("files", filesObj)
+        return root
+    }
+
+    private fun importMetaExtensionsJson(root: JSONObject, mode: BackupRestoreMode) {
+        val filesObj = root.optJSONObject("files") ?: return
+        for (fileName in extensionFileNames) {
+            if (!filesObj.has(fileName)) continue
+            val targetFile = File(appContext.filesDir, fileName)
+            val incomingRaw = when (val v = filesObj.opt(fileName)) {
+                is JSONObject -> v.toString()
+                is JSONArray -> v.toString()
+                is String -> v
+                else -> null
+            } ?: continue
+            if (incomingRaw.isBlank()) continue
+
+            if (mode == BackupRestoreMode.REPLACE || !targetFile.isFile || targetFile.length() <= 2L) {
+                writeTextAtomically(targetFile, incomingRaw)
+            } else {
+                val mergedText = mergeExtensionJsonPayload(fileName, targetFile, incomingRaw)
+                writeTextAtomically(targetFile, mergedText)
+            }
+        }
+    }
+
+    private fun mergeExtensionJsonPayload(fileName: String, existingFile: File, incomingRaw: String): String {
+        val existingRaw = runCatching { existingFile.readText(StandardCharsets.UTF_8) }.getOrNull()
+            ?: return incomingRaw
+        return try {
+            when (fileName) {
+                ArchiveResumeStore.FILE_NAME -> {
+                    val curArr = JSONObject(existingRaw).optJSONArray("items") ?: JSONArray()
+                    val incArr = JSONObject(incomingRaw).optJSONArray("items") ?: JSONArray()
+                    val byPath = LinkedHashMap<String, Int>()
+                    for (i in 0 until curArr.length()) {
+                        val o = curArr.optJSONObject(i) ?: continue
+                        val p = o.optString("path")
+                        val pg = o.optInt("page", 0)
+                        if (p.isNotEmpty() && pg > 0) byPath[p] = pg
+                    }
+                    for (i in 0 until incArr.length()) {
+                        val o = incArr.optJSONObject(i) ?: continue
+                        val p = o.optString("path")
+                        val pg = o.optInt("page", 0)
+                        if (p.isNotEmpty() && pg > (byPath[p] ?: 0)) byPath[p] = pg
+                    }
+                    val outArr = JSONArray()
+                    for ((p, pg) in byPath) {
+                        outArr.put(JSONObject().put("path", p).put("page", pg))
+                    }
+                    JSONObject().put("items", outArr).toString()
+                }
+                GalleryNotesAndBookmarksStore.FILE_NAME -> {
+                    val curObj = JSONObject(existingRaw)
+                    val incObj = JSONObject(incomingRaw)
+                    val curItems = curObj.optJSONArray("items") ?: JSONArray()
+                    val incItems = incObj.optJSONArray("items") ?: JSONArray()
+                    val byKey = LinkedHashMap<String, JSONObject>()
+                    for (i in 0 until incItems.length()) {
+                        val o = incItems.optJSONObject(i) ?: continue
+                        val k = o.optString("key")
+                        if (k.isNotEmpty()) byKey[k] = o
+                    }
+                    for (i in 0 until curItems.length()) {
+                        val o = curItems.optJSONObject(i) ?: continue
+                        val k = o.optString("key")
+                        if (k.isEmpty()) continue
+                        val prev = byKey[k]
+                        if (prev == null || o.optLong("updatedAt", 0L) >= prev.optLong("updatedAt", 0L)) {
+                            byKey[k] = o
+                        }
+                    }
+                    val outArr = JSONArray()
+                    for (v in byKey.values) outArr.put(v)
+                    JSONObject().put("items", outArr).toString()
+                }
+                else -> existingRaw
+            }
+        } catch (_: Throwable) {
+            existingRaw
+        }
+    }
+
+    private fun writeTextAtomically(target: File, content: String) {
+        val parent = target.parentFile
+        if (parent != null && !parent.exists()) parent.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.bak_tmp")
+        try {
+            tmp.writeText(content, StandardCharsets.UTF_8)
+            if (target.exists() && !tmp.renameTo(target)) {
+                target.delete()
+                if (!tmp.renameTo(target)) {
+                    target.writeText(content, StandardCharsets.UTF_8)
+                }
+            } else if (!target.exists() && !tmp.renameTo(target)) {
+                target.writeText(content, StandardCharsets.UTF_8)
+            }
+        } finally {
+            if (tmp.exists()) runCatching { tmp.delete() }
         }
     }
 
@@ -119,38 +493,48 @@ class BackupManager(
         val writer = BufferedWriter(OutputStreamWriter(zos, StandardCharsets.UTF_8), STREAM_BUFFER_BYTES)
         val jsonWriter = JsonWriter(writer)
         val db = database.db
-        jsonWriter.beginObject()
-        for (table in exportedTables) {
-            jsonWriter.name(table)
-            jsonWriter.beginArray()
-            db.rawQuery("SELECT * FROM `$table`", null).use { c ->
-                val cols = c.columnNames
-                val colCount = cols.size
-                while (c.moveToNext()) {
-                    jsonWriter.beginObject()
-                    for (i in 0 until colCount) {
-                        jsonWriter.name(cols[i])
-                        when (c.getType(i)) {
-                            Cursor.FIELD_TYPE_NULL -> jsonWriter.nullValue()
-                            Cursor.FIELD_TYPE_INTEGER -> jsonWriter.value(c.getLong(i))
-                            Cursor.FIELD_TYPE_FLOAT -> jsonWriter.value(c.getDouble(i))
-                            Cursor.FIELD_TYPE_STRING -> jsonWriter.value(c.getString(i))
-                            Cursor.FIELD_TYPE_BLOB -> jsonWriter.value("")
-                            else -> jsonWriter.nullValue()
+        db.beginTransaction()
+        try {
+            jsonWriter.beginObject()
+            for (table in exportedTables) {
+                jsonWriter.name(table)
+                jsonWriter.beginArray()
+                db.rawQuery("SELECT * FROM `$table`", null).use { c ->
+                    val cols = c.columnNames
+                    val colCount = cols.size
+                    while (c.moveToNext()) {
+                        jsonWriter.beginObject()
+                        for (i in 0 until colCount) {
+                            jsonWriter.name(cols[i])
+                            when (c.getType(i)) {
+                                Cursor.FIELD_TYPE_NULL -> jsonWriter.nullValue()
+                                Cursor.FIELD_TYPE_INTEGER -> jsonWriter.value(c.getLong(i))
+                                Cursor.FIELD_TYPE_FLOAT -> jsonWriter.value(c.getDouble(i))
+                                Cursor.FIELD_TYPE_STRING -> jsonWriter.value(c.getString(i))
+                                Cursor.FIELD_TYPE_BLOB -> jsonWriter.value("")
+                                else -> jsonWriter.nullValue()
+                            }
                         }
+                        jsonWriter.endObject()
                     }
-                    jsonWriter.endObject()
                 }
+                jsonWriter.endArray()
             }
-            jsonWriter.endArray()
+            jsonWriter.endObject()
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
-        jsonWriter.endObject()
         jsonWriter.flush()
         writer.flush()
         zos.closeEntry()
     }
 
-    private fun importDatabaseJsonStream(db: SQLiteDatabase, input: InputStream): Int {
+    private fun importDatabaseJsonStream(
+        db: SQLiteDatabase,
+        input: InputStream,
+        mode: BackupRestoreMode
+    ): Int {
         var count = 0
         val reader = JsonReader(BufferedReader(InputStreamReader(input, StandardCharsets.UTF_8), STREAM_BUFFER_BYTES))
         db.beginTransaction()
@@ -162,8 +546,10 @@ class BackupManager(
                     reader.skipValue()
                     continue
                 }
-                db.delete(table, null, null)
-                importTableRowsStream(db, table, reader)
+                if (mode == BackupRestoreMode.REPLACE) {
+                    db.delete(table, null, null)
+                }
+                importTableRowsStream(db, table, reader, mode)
                 count++
             }
             reader.endObject()
@@ -174,8 +560,41 @@ class BackupManager(
         return count
     }
 
-    private fun importTableRowsStream(db: SQLiteDatabase, table: String, reader: JsonReader) {
-        val stmtCache = HashMap<String, SQLiteStatement>(2)
+    private fun preloadExistingLongColumnMap(
+        db: SQLiteDatabase,
+        table: String,
+        keyCol: String,
+        valCol: String
+    ): HashMap<Long, Long> {
+        val map = HashMap<Long, Long>()
+        runCatching {
+            db.rawQuery("SELECT `$keyCol`, `$valCol` FROM `$table`", null).use { c ->
+                while (c.moveToNext()) {
+                    map[c.getLong(0)] = c.getLong(1)
+                }
+            }
+        }
+        return map
+    }
+
+    private fun importTableRowsStream(
+        db: SQLiteDatabase,
+        table: String,
+        reader: JsonReader,
+        mode: BackupRestoreMode
+    ) {
+        val isMerge = mode == BackupRestoreMode.MERGE
+        val existingResume = if (isMerge && table == "Resume") {
+            preloadExistingLongColumnMap(db, "Resume", "id_gallery", "page")
+        } else null
+        val existingHistory = if (isMerge && table == "History") {
+            preloadExistingLongColumnMap(db, "History", "id", "time")
+        } else null
+        val existingFavorite = if (isMerge && table == "Favorite") {
+            preloadExistingLongColumnMap(db, "Favorite", "id_gallery", "time")
+        } else null
+
+        val stmtCache = HashMap<String, SQLiteStatement>(4)
         val cols = ArrayList<String>(16)
         val vals = ArrayList<Any?>(16)
         val sigBuilder = StringBuilder(128)
@@ -219,7 +638,55 @@ class BackupManager(
                 }
                 reader.endObject()
                 if (cols.isEmpty()) continue
-                val sig = sigBuilder.toString()
+
+                var useInsertIgnore = false
+                if (isMerge) {
+                    when (table) {
+                        "Tags" -> {
+                            val stIdx = cols.indexOf("status")
+                            val stVal = if (stIdx >= 0) (vals[stIdx] as? Number)?.toLong() ?: 0L else 0L
+                            if (stVal == 0L) {
+                                useInsertIgnore = true
+                            }
+                        }
+                        "Status" -> {
+                            useInsertIgnore = true
+                        }
+                        "Resume" -> {
+                            val idIdx = cols.indexOf("id_gallery")
+                            val pgIdx = cols.indexOf("page")
+                            if (idIdx >= 0 && pgIdx >= 0) {
+                                val gId = (vals[idIdx] as? Number)?.toLong() ?: -1L
+                                val incPage = (vals[pgIdx] as? Number)?.toLong() ?: 0L
+                                val curPage = existingResume?.get(gId) ?: 0L
+                                if (incPage < curPage) continue
+                            }
+                        }
+                        "History" -> {
+                            val idIdx = cols.indexOf("id")
+                            val tmIdx = cols.indexOf("time")
+                            if (idIdx >= 0 && tmIdx >= 0) {
+                                val gId = (vals[idIdx] as? Number)?.toLong() ?: -1L
+                                val incTime = (vals[tmIdx] as? Number)?.toLong() ?: 0L
+                                val curTime = existingHistory?.get(gId) ?: 0L
+                                if (incTime < curTime) continue
+                            }
+                        }
+                        "Favorite" -> {
+                            val idIdx = cols.indexOf("id_gallery")
+                            val tmIdx = cols.indexOf("time")
+                            if (idIdx >= 0 && tmIdx >= 0) {
+                                val gId = (vals[idIdx] as? Number)?.toLong() ?: -1L
+                                val incTime = (vals[tmIdx] as? Number)?.toLong() ?: 0L
+                                val curTime = existingFavorite?.get(gId) ?: 0L
+                                if (incTime < curTime) continue
+                            }
+                        }
+                    }
+                }
+
+                val verb = if (useInsertIgnore) "INSERT OR IGNORE" else "INSERT OR REPLACE"
+                val sig = "$verb|$sigBuilder"
                 val stmt = stmtCache.getOrPut(sig) {
                     val placeholders = buildString(cols.size * 2) {
                         for (i in cols.indices) {
@@ -227,13 +694,13 @@ class BackupManager(
                             append('?')
                         }
                     }
-                    val quotedCols = buildString(sig.length + cols.size * 2) {
+                    val quotedCols = buildString(sigBuilder.length + cols.size * 2) {
                         for (i in cols.indices) {
                             if (i > 0) append(',')
                             append('`').append(cols[i]).append('`')
                         }
                     }
-                    db.compileStatement("INSERT OR REPLACE INTO `$table` ($quotedCols) VALUES ($placeholders)")
+                    db.compileStatement("$verb INTO `$table` ($quotedCols) VALUES ($placeholders)")
                 }
                 stmt.clearBindings()
                 for (i in vals.indices) {
@@ -301,11 +768,14 @@ class BackupManager(
         return root
     }
 
-    private fun importPrefsJson(prefs: SharedPreferences, root: JSONObject) {
+    private fun importPrefsJson(prefs: SharedPreferences, root: JSONObject, merge: Boolean) {
+        val existingKeys = if (merge) prefs.all.keys else emptySet()
         val editor = prefs.edit()
         val keys = root.keys()
         while (keys.hasNext()) {
             val k = keys.next()
+            if (merge && k in existingKeys) continue
+            if (k == SettingsStore.KEY_SAVE_PATH && merge) continue
             val raw = root.opt(k) ?: continue
             if (raw is JSONObject && raw.has("type")) {
                 when (raw.optString("type")) {
@@ -344,5 +814,50 @@ class BackupManager(
 
     companion object {
         private const val STREAM_BUFFER_BYTES = 32 * 1024
+        const val EXTENSIONS_ENTRY_NAME: String = "MetaExtensions.json"
+        const val AUTO_BACKUP_PREFIX: String = "Meta_AutoBackup_"
+        const val PRE_RESTORE_PREFIX: String = "Meta_PreRestore_"
+        const val MAX_AUTO_BACKUPS: Int = 4
+        private const val MAX_PRE_RESTORE_SNAPSHOTS: Int = 2
+        private const val AUTO_BACKUP_WORK_NAME: String = "meta_rolling_auto_backup"
+
+        fun syncAutoBackupSchedule(appContext: Context, frequency: AutoBackupFrequency) {
+            val wm = runCatching { WorkManager.getInstance(appContext) }.getOrNull() ?: return
+            if (frequency == AutoBackupFrequency.OFF || frequency.intervalHours <= 0L) {
+                runCatching { wm.cancelUniqueWork(AUTO_BACKUP_WORK_NAME) }
+                return
+            }
+            val constraints = Constraints.Builder()
+                .setRequiresStorageNotLow(true)
+                .build()
+            val req = PeriodicWorkRequestBuilder<MetaAutoBackupWorker>(
+                frequency.intervalHours,
+                TimeUnit.HOURS
+            )
+                .setConstraints(constraints)
+                .build()
+            runCatching {
+                wm.enqueueUniquePeriodicWork(
+                    AUTO_BACKUP_WORK_NAME,
+                    ExistingPeriodicWorkPolicy.UPDATE,
+                    req
+                )
+            }
+        }
+    }
+}
+
+class MetaAutoBackupWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        val container = MetaContainer.get(applicationContext)
+        val freq = container.settingsStore.current.autoBackupFrequency
+        if (freq == AutoBackupFrequency.OFF) {
+            return Result.success()
+        }
+        val res = container.backupManager.exportAutoBackupNow(isPreRestoreSnapshot = false)
+        return if (res.success) Result.success() else Result.retry()
     }
 }

@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -73,6 +74,7 @@ import com.kana.meta.core.policy.LibraryFilterState
 import com.kana.meta.core.policy.LibraryGroupBy
 import com.kana.meta.core.policy.LibraryShelfPolicy
 import com.kana.meta.core.policy.ScrollFabVisibilityController
+import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.archive.GalleryExportFormat
 import com.kana.meta.data.cache.CoverImageRequestFactory
 import com.kana.meta.data.prefs.SettingsStore
@@ -171,7 +173,11 @@ fun DownloadedTab(
                     it.status == DownloadStatus.DOWNLOADING ||
                     it.status == DownloadStatus.PAUSED
             }
-            .sortedBy { it.galleryId }
+            .sortedWith(
+                compareBy<ActiveDownloadState> { if (it.status == DownloadStatus.DOWNLOADING) 0 else 1 }
+                    .thenBy { it.queueOrder }
+                    .thenBy { it.galleryId }
+            )
     }
 
     val continueReadingRail = remember(allIndexedItems, resumeById, archiveResumeByPath) {
@@ -613,15 +619,30 @@ fun DownloadedTab(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             if (activeDownloads.isNotEmpty()) {
+                                item(
+                                    key = "active_download_queue_header",
+                                    span = { GridItemSpan(maxLineSpan) },
+                                    contentType = "active_download_header"
+                                ) {
+                                    ActiveDownloadQueueHeaderBar(
+                                        items = activeDownloads,
+                                        onPauseAll = { viewModel.container.downloadRepository.pauseAll() },
+                                        onResumeAll = { viewModel.container.downloadRepository.resumeAll() }
+                                    )
+                                }
                                 items(
                                     items = activeDownloads,
                                     key = { "active_${it.galleryId}" },
                                     span = { GridItemSpan(maxLineSpan) },
                                     contentType = { "active_download" }
                                 ) { active ->
+                                    val isHead = activeDownloads.firstOrNull()?.galleryId == active.galleryId
                                     ActiveDownloadCompactCard(
                                         item = active,
+                                        canMoveToTop = activeDownloads.size > 1 && !isHead,
                                         onOpenOriginal = { onOpenOriginalGallery(active.galleryId) },
+                                        onMoveToTop = { viewModel.container.downloadRepository.moveToTop(active.galleryId) },
+                                        onRetry = { viewModel.container.downloadRepository.retryDownload(active.galleryId) },
                                         onTogglePause = { viewModel.container.downloadRepository.togglePause(active.galleryId) },
                                         onCancel = { viewModel.container.downloadRepository.cancel(active.galleryId) }
                                     )
@@ -794,12 +815,13 @@ fun DownloadedTab(
                         }
 
                         if (settings.libraryGroupBy == LibraryGroupBy.NONE) {
+                            val queueHeaderSlots = if (activeDownloads.isNotEmpty()) 1 else 0
                             FluentGridFastScroller(
                                 gridState = gridState,
-                                itemCount = state.items.size + activeDownloads.size + (if (showContinueRail) 1 else 0),
+                                itemCount = state.items.size + activeDownloads.size + queueHeaderSlots + (if (showContinueRail) 1 else 0),
                                 bottomPadding = bottomPadding,
                                 bubbleLabelForIndex = { idx ->
-                                    val headerOffset = activeDownloads.size + (if (showContinueRail) 1 else 0)
+                                    val headerOffset = activeDownloads.size + queueHeaderSlots + (if (showContinueRail) 1 else 0)
                                     val localIdx = (idx - headerOffset).coerceAtLeast(0)
                                     state.items.getOrNull(localIdx)?.title?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
                                 },
@@ -1173,18 +1195,130 @@ private fun CollapsibleLibraryGroupHeader(
 }
 
 @Composable
+private fun ActiveDownloadQueueHeaderBar(
+    items: List<ActiveDownloadState>,
+    onPauseAll: () -> Unit,
+    onResumeAll: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val runningCount = items.count { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.NOT_STARTED }
+    val pausedCount = items.count { it.status == DownloadStatus.PAUSED }
+    val totalSpeedBps = items.sumOf { if (it.status == DownloadStatus.DOWNLOADING) it.bytesPerSecond.coerceAtLeast(0L) else 0L }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = fluent.surface,
+        border = BorderStroke(1.dp, fluent.borderStrong)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Download Queue (${items.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary
+                )
+                Text(
+                    text = buildString {
+                        append("$runningCount active")
+                        if (pausedCount > 0) append(" · $pausedCount paused")
+                        if (totalSpeedBps > 0L) append(" · ${FormattingUtils.formatByteSize(totalSpeedBps)}/s")
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = fluent.textSecondary
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (pausedCount > 0) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable(onClick = onResumeAll),
+                        shape = RoundedCornerShape(9.dp),
+                        color = fluent.accentContainer,
+                        border = BorderStroke(1.dp, fluent.accent)
+                    ) {
+                        Text(
+                            text = "Resume All",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.accent,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+                if (runningCount > 0) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable(onClick = onPauseAll),
+                        shape = RoundedCornerShape(9.dp),
+                        color = fluent.surfaceElevated,
+                        border = BorderStroke(1.dp, fluent.borderStrong)
+                    ) {
+                        Text(
+                            text = "Pause All",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.textPrimary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatEtaCompact(etaSeconds: Int): String {
+    if (etaSeconds <= 0) return ""
+    return when {
+        etaSeconds < 60 -> "~${etaSeconds}s"
+        etaSeconds < 3600 -> "~${etaSeconds / 60}m ${etaSeconds % 60}s"
+        else -> "~${etaSeconds / 3600}h ${(etaSeconds % 3600) / 60}m"
+    }
+}
+
+@Composable
 private fun ActiveDownloadCompactCard(
     item: ActiveDownloadState,
+    canMoveToTop: Boolean,
     onOpenOriginal: () -> Unit,
+    onMoveToTop: () -> Unit,
+    onRetry: () -> Unit,
     onTogglePause: () -> Unit,
     onCancel: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
+    val hasError = !item.errorMessage.isNullOrBlank()
     val statusText = when (item.status) {
         DownloadStatus.NOT_STARTED -> "Queued"
-        DownloadStatus.DOWNLOADING -> "${item.progressPercent}% · ${item.downloadedPages}/${item.totalPages}"
-        DownloadStatus.PAUSED -> "Paused · ${item.downloadedPages}/${item.totalPages}"
+        DownloadStatus.DOWNLOADING -> buildString {
+            append("${item.progressPercent}% · ${item.downloadedPages}/${item.totalPages}")
+            if (item.bytesPerSecond > 0L) {
+                append(" · ${FormattingUtils.formatByteSize(item.bytesPerSecond)}/s")
+            }
+            val etaLabel = formatEtaCompact(item.etaSeconds)
+            if (etaLabel.isNotEmpty()) {
+                append(" · $etaLabel")
+            }
+        }
+        DownloadStatus.PAUSED -> if (hasError) {
+            "Paused · ${item.downloadedPages}/${item.totalPages}"
+        } else {
+            "Paused · ${item.downloadedPages}/${item.totalPages}"
+        }
         DownloadStatus.FINISHED -> "Completed"
         DownloadStatus.CANCELED -> "Canceled"
     }
@@ -1193,7 +1327,7 @@ private fun ActiveDownloadCompactCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = fluent.surfaceElevated,
-        border = BorderStroke(1.dp, fluent.border)
+        border = BorderStroke(1.dp, if (hasError) fluent.danger.copy(alpha = 0.65f) else fluent.border)
     ) {
         Row(
             modifier = Modifier
@@ -1207,6 +1341,7 @@ private fun ActiveDownloadCompactCard(
                     .size(width = 44.dp, height = 60.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(fluent.sunken)
+                    .clickable(onClick = onOpenOriginal)
             ) {
                 if (item.thumbnailUrl.isNotBlank()) {
                     val thumbReq = remember(context, item.thumbnailUrl) {
@@ -1238,9 +1373,18 @@ private fun ActiveDownloadCompactCard(
                 )
                 Text(
                     text = statusText,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = fluent.textSecondary
                 )
+                if (hasError) {
+                    Text(
+                        text = item.errorMessage.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fluent.danger,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (item.status == DownloadStatus.NOT_STARTED || item.totalPages <= 0) {
                     LinearProgressIndicator(
                         modifier = Modifier
@@ -1257,36 +1401,74 @@ private fun ActiveDownloadCompactCard(
                             .fillMaxWidth()
                             .height(4.dp)
                             .clip(RoundedCornerShape(2.dp)),
-                        color = if (item.status == DownloadStatus.PAUSED) fluent.warning else fluent.accent,
+                        color = when {
+                            hasError -> fluent.danger
+                            item.status == DownloadStatus.PAUSED -> fluent.warning
+                            else -> fluent.accent
+                        },
                         trackColor = fluent.border
                     )
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                FluentIconButton(
-                    iconRes = R.drawable.ic_open_in_new,
-                    contentDescription = "Open original gallery",
-                    onClick = onOpenOriginal,
-                    size = 40.dp,
-                    iconSize = 20.dp,
-                    containerColor = fluent.surface
-                )
-                FluentIconButton(
-                    iconRes = if (item.status == DownloadStatus.PAUSED) R.drawable.ic_play else R.drawable.ic_pause,
-                    contentDescription = if (item.status == DownloadStatus.PAUSED) "Resume" else "Pause",
-                    onClick = onTogglePause,
-                    size = 40.dp,
-                    iconSize = 20.dp,
-                    containerColor = fluent.surface
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (canMoveToTop) {
+                    Surface(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onMoveToTop),
+                        shape = RoundedCornerShape(10.dp),
+                        color = fluent.surface,
+                        border = BorderStroke(1.dp, fluent.border)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.VerticalAlignTop,
+                                contentDescription = "Move to top of queue",
+                                tint = fluent.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+                if (hasError) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onRetry),
+                        shape = RoundedCornerShape(10.dp),
+                        color = fluent.accentContainer,
+                        border = BorderStroke(1.dp, fluent.accent)
+                    ) {
+                        Text(
+                            text = "Retry",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.accent,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 9.dp)
+                        )
+                    }
+                } else {
+                    FluentIconButton(
+                        iconRes = if (item.status == DownloadStatus.PAUSED) R.drawable.ic_play else R.drawable.ic_pause,
+                        contentDescription = if (item.status == DownloadStatus.PAUSED) "Resume" else "Pause",
+                        onClick = onTogglePause,
+                        size = 38.dp,
+                        iconSize = 19.dp,
+                        containerColor = fluent.surface
+                    )
+                }
                 FluentIconButton(
                     iconRes = R.drawable.ic_close,
                     contentDescription = "Cancel download",
                     tint = fluent.danger,
                     onClick = onCancel,
-                    size = 40.dp,
-                    iconSize = 20.dp,
+                    size = 38.dp,
+                    iconSize = 19.dp,
                     containerColor = fluent.surface
                 )
             }

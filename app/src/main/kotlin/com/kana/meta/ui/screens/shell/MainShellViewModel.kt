@@ -865,12 +865,12 @@ class MainShellViewModel(
         if (ids.isEmpty()) return
         clearFavoriteSelection()
         viewModelScope.launch {
-            var queued = 0
-            for (id in ids) {
-                if (container.storageTree.findGalleryContainer(id) == null) {
-                    container.downloadRepository.enqueueById(id)
-                    queued++
-                }
+            val batch = ids.map { id ->
+                val matched = _favoriteState.value.galleries.firstOrNull { it.id == id }
+                Triple(id, matched?.title ?: "Gallery #$id", matched?.thumbnailUrl.orEmpty())
+            }
+            val queued = withContext(Dispatchers.IO) {
+                container.downloadRepository.enqueueBatchLazyByIds(batch)
             }
             showToast(
                 if (queued > 0) {
@@ -899,17 +899,24 @@ class MainShellViewModel(
 
     fun downloadAllFavorites() {
         viewModelScope.launch {
-            val ids = runCatching { container.database.getAllFavoriteIds() }.getOrDefault(emptyList())
+            val ids = try {
+                container.database.getAllFavoriteIds()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                emptyList()
+            }
             if (ids.isEmpty()) {
                 showToast("No favorites to download")
                 return@launch
             }
-            var queued = 0
-            for (id in ids) {
-                if (container.storageTree.findGalleryFolder(id) == null) {
-                    container.downloadRepository.enqueueById(id)
-                    queued++
-                }
+            val visibleById = _favoriteState.value.galleries.associateBy { it.id }
+            val batch = ids.map { id ->
+                val vis = visibleById[id]
+                Triple(id, vis?.title ?: "Gallery #$id", vis?.thumbnailUrl.orEmpty())
+            }
+            val queued = withContext(Dispatchers.IO) {
+                container.downloadRepository.enqueueBatchLazyByIds(batch)
             }
             showToast(if (queued > 0) "Queued $queued favorites for download" else "All favorites are already downloaded")
         }

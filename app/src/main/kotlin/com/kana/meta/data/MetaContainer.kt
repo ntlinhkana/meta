@@ -184,7 +184,24 @@ class MetaContainer private constructor(val appContext: Context) {
         )
     }
     val backupManager: BackupManager by lazy {
-        BackupManager(appContext, database, settingsStore, searchHistoryStore)
+        BackupManager(
+            appContext = appContext,
+            database = database,
+            settingsStore = settingsStore,
+            searchHistoryStore = searchHistoryStore,
+            storageTree = storageTree,
+            onAfterRestoreExtensions = { reloadAllExtensionStoresFromDisk() }
+        )
+    }
+
+    fun reloadAllExtensionStoresFromDisk() {
+        runCatching { galleryNotesStore.reloadFromDisk() }
+        runCatching { readingAnalyticsStore.reloadFromDisk() }
+        runCatching { archiveResumeStore.reloadFromDisk() }
+        runCatching { randomHistoryStore.reloadFromDisk() }
+        runCatching { readerOverridesStore.reloadFromDisk() }
+        refreshResumeMapAsync()
+        notifyTagFiltersChanged()
     }
     val cacheHygieneManager: CacheHygieneManager by lazy {
         CacheHygieneManager(
@@ -396,9 +413,13 @@ class MetaContainer private constructor(val appContext: Context) {
         appScope.launch {
             refreshResumeMapAsync()
             localLibraryIndex.hydrateSnapshotAsync()
-            val pathUpgraded = runCatching {
+            val pathUpgraded = try {
                 settingsStore.reconcileStorageRootAsync(maxAttempts = 8)
-            }.getOrDefault(false)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                false
+            }
             lastKnownExternalStorageManager = storageTree.isExternalStorageManager()
             startupStorageReconciled = true
             if (pathUpgraded) {
@@ -453,6 +474,7 @@ class MetaContainer private constructor(val appContext: Context) {
             downloadRepository.restorePendingFromDatabase()
             appUpdateManager.cleanupStaleApks()
             MetaScrapeTagsWorker.schedule(appContext, force = false)
+            BackupManager.syncAutoBackupSchedule(appContext, settingsStore.current.autoBackupFrequency)
             loginManager.ensureIdentityLoaded(force = false)
             delay(4000L)
             runCatching { cacheHygieneManager.runStartupSweep() }

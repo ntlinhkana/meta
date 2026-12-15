@@ -214,6 +214,14 @@ class RandomHistoryStore(
         }
     }
 
+    fun reloadFromDisk() {
+        val loaded = loadFromDisk()
+        synchronized(lock) {
+            mutatedBeforeInitialLoad = true
+            _items.value = loaded.toImmutableList()
+        }
+    }
+
     fun record(detail: GalleryDetail, titleType: TitleType, rolledAtMs: Long = System.currentTimeMillis()) {
         if (detail.id <= 0) return
         val summary = detail.toSummary(titleType)

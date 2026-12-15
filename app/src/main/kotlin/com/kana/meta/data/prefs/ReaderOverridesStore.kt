@@ -55,6 +55,13 @@ class ReaderOverridesStore(
         return _overrides.value[galleryId]
     }
 
+    fun reloadFromDisk() {
+        val loaded = loadSync()
+        synchronized(stateLock) {
+            _overrides.value = loaded
+        }
+    }
+
     fun upsert(override: GalleryReaderOverride) {
         if (override.galleryId <= 0) return
         val snapshot = synchronized(stateLock) {

@@ -33,6 +33,18 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import java.io.File
 
+enum class AutoBackupFrequency(val storageKey: Int, val label: String, val intervalHours: Long) {
+    OFF(0, "Off", 0L),
+    DAILY(1, "Daily", 24L),
+    WEEKLY(2, "Weekly", 168L);
+
+    companion object {
+        fun fromStorageKey(key: Int): AutoBackupFrequency {
+            return entries.firstOrNull { it.storageKey == key } ?: OFF
+        }
+    }
+}
+
 @Immutable
 data class MetaSettingsSnapshot(
     val themeMode: ThemeMode,
@@ -114,7 +126,9 @@ data class MetaSettingsSnapshot(
     val libraryGroupBy: LibraryGroupBy = LibraryGroupBy.NONE,
     val lastReadGalleryId: Int = 0,
     val lastReadLocalPath: String = "",
-    val collapsedLibraryGroupKeys: Set<String> = emptySet()
+    val collapsedLibraryGroupKeys: Set<String> = emptySet(),
+    val autoBackupFrequency: AutoBackupFrequency = AutoBackupFrequency.OFF,
+    val lastAutoBackupMillis: Long = 0L
 ) {
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
@@ -244,6 +258,18 @@ class SettingsStore(private val appContext: Context) {
         if (current.titleType == titleType) return
         prefs.edit().putString(KEY_TITLE_TYPE, titleType.prefValue).apply()
         _state.update { it.copy(titleType = titleType) }
+    }
+
+    fun setAutoBackupFrequency(freq: AutoBackupFrequency) {
+        if (current.autoBackupFrequency == freq) return
+        prefs.edit().putInt(KEY_AUTO_BACKUP_FREQ, freq.storageKey).apply()
+        _state.update { it.copy(autoBackupFrequency = freq) }
+    }
+
+    fun setLastAutoBackupMillis(epochMs: Long) {
+        if (current.lastAutoBackupMillis == epochMs) return
+        prefs.edit().putLong(KEY_LAST_AUTO_BACKUP_MS, epochMs).apply()
+        _state.update { it.copy(lastAutoBackupMillis = epochMs) }
     }
 
     fun setReadingMode(mode: ReadingMode) {
@@ -882,7 +908,9 @@ class SettingsStore(private val appContext: Context) {
                 ?.map { it.trim() }
                 ?.filter { it.isNotEmpty() }
                 ?.toSet()
-                .orEmpty()
+                .orEmpty(),
+            autoBackupFrequency = AutoBackupFrequency.fromStorageKey(readIntFrom(all, KEY_AUTO_BACKUP_FREQ, 0)),
+            lastAutoBackupMillis = readLongFrom(all, KEY_LAST_AUTO_BACKUP_MS, 0L)
         )
     }
 
@@ -1015,6 +1043,8 @@ class SettingsStore(private val appContext: Context) {
         const val KEY_LAST_READ_GALLERY_ID: String = "meta_last_read_gallery_id"
         const val KEY_LAST_READ_LOCAL_PATH: String = "meta_last_read_local_path"
         const val KEY_COLLAPSED_GROUP_KEYS: String = "meta_collapsed_group_keys"
+        const val KEY_AUTO_BACKUP_FREQ: String = "meta_auto_backup_freq"
+        const val KEY_LAST_AUTO_BACKUP_MS: String = "meta_last_auto_backup_ms"
         const val DEFAULT_RECEIVE_BETA_UPDATES: Boolean = false
     }
 }

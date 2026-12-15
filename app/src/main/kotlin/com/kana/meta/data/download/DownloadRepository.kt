@@ -7,9 +7,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfDocument
 import android.os.Build
+import android.os.StatFs
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -18,6 +20,7 @@ import androidx.core.content.FileProvider
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -26,8 +29,10 @@ import com.kana.meta.core.model.ActiveDownloadState
 import com.kana.meta.core.model.DownloadStatus
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.LocalGalleryItem
+import com.kana.meta.core.model.Page
 import com.kana.meta.core.policy.DownloadConcurrencyPolicy
 import com.kana.meta.core.policy.SavedImageConfig
+import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.MetaContainer
@@ -37,6 +42,7 @@ import com.kana.meta.data.archive.ComicInfoXmlCodec
 import com.kana.meta.data.archive.GalleryDownloadFormat
 import com.kana.meta.data.archive.GalleryExportFormat
 import com.kana.meta.data.db.MetaDatabase
+import com.kana.meta.data.nativebridge.PascalEngine
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.storage.LocalLibraryIndex
@@ -59,6 +65,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -74,11 +81,21 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
+
+data class GalleryVerifyRepairResult(
+    val verifiedIntactPages: Int,
+    val expectedTotalPages: Int,
+    val corruptDeletedCount: Int,
+    val missingCount: Int,
+    val repairQueued: Boolean,
+    val message: String
+)
 
 class MetaNotificationHelper(
     private val appContext: Context,
@@ -145,6 +162,7 @@ class MetaNotificationHelper(
     companion object {
         const val CHANNEL_DOWNLOADS: String = "com.kana.meta.downloads"
         const val CHANNEL_EXPORTS: String = "com.kana.meta.exports"
+        const val FOREGROUND_WORKER_NOTIF_ID: Int = 991
     }
 }
 
@@ -159,12 +177,23 @@ class DownloadRepository(
     private val notifications: MetaNotificationHelper,
     private val localLibraryIndex: LocalLibraryIndex? = null
 ) {
+    private sealed interface PageOutcome {
+        data class Saved(val file: File) : PageOutcome
+        data class Failed(val reason: String, val fatalUpstreamMissing: Boolean = false) : PageOutcome
+        data object Interrupted : PageOutcome
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val workerMutex = Mutex()
     private val cachedDetails = ConcurrentHashMap<Int, GalleryDetail>()
     private val pausedIds = ConcurrentHashMap.newKeySet<Int>()
     private val canceledIds = ConcurrentHashMap.newKeySet<Int>()
     private val activeCalls = ConcurrentHashMap<Int, MutableSet<Call>>()
+    private val hostCooldownUntilElapsedMs = ConcurrentHashMap<String, AtomicLong>()
+    private val readerDemandZeroBasedPage = ConcurrentHashMap<Int, AtomicInteger>()
+
+    private val queueOrderSeq = AtomicLong(1_000_000L)
+    private val priorityHeadSeq = AtomicLong(999_999L)
 
     private val _downloads = MutableStateFlow<Map<Int, ActiveDownloadState>>(emptyMap())
     val downloads: StateFlow<Map<Int, ActiveDownloadState>> = _downloads.asStateFlow()
@@ -178,15 +207,78 @@ class DownloadRepository(
         }
     }
 
+    fun prioritizeActiveReaderPage(galleryId: Int, zeroBasedPageIndex: Int) {
+        if (galleryId <= 0 || zeroBasedPageIndex < 0) return
+        readerDemandZeroBasedPage.computeIfAbsent(galleryId) { AtomicInteger(-1) }
+            .set(zeroBasedPageIndex)
+    }
+
+    fun clearActiveReaderPagePriority(galleryId: Int) {
+        if (galleryId <= 0) return
+        readerDemandZeroBasedPage.remove(galleryId)
+    }
+
+    private fun checkAvailableDiskSpaceBytes(targetDir: File): Long {
+        val probeDir = generateSequence(targetDir) { it.parentFile }
+            .firstOrNull { it.exists() }
+            ?: appContext.filesDir
+        return try {
+            StatFs(probeDir.absolutePath).availableBytes
+        } catch (_: Throwable) {
+            Long.MAX_VALUE
+        }
+    }
+
+    private fun hasMinimumFreeStorage(targetDir: File): Boolean {
+        return checkAvailableDiskSpaceBytes(targetDir) >= MIN_FREE_SPACE_BYTES
+    }
+
+    private suspend fun awaitHostCooldown(url: String) {
+        val host = url.toHttpUrlOrNull()?.host?.lowercase(Locale.ROOT) ?: return
+        val slot = hostCooldownUntilElapsedMs[host] ?: return
+        while (true) {
+            val until = slot.get()
+            val now = SystemClock.elapsedRealtime()
+            val rem = until - now
+            if (rem <= 0L) break
+            delay(rem.coerceAtMost(1_500L))
+        }
+    }
+
+    private fun registerHostCooldown(url: String, retryAfterHeader: String?, attempt: Int) {
+        val host = url.toHttpUrlOrNull()?.host?.lowercase(Locale.ROOT) ?: return
+        val parsedSec = retryAfterHeader?.trim()?.toLongOrNull()
+        val waitMs = if (parsedSec != null && parsedSec > 0L) {
+            (parsedSec * 1000L).coerceIn(1_500L, 60_000L)
+        } else {
+            (3_000L * (attempt + 1)).coerceIn(3_000L, 30_000L)
+        }
+        val target = SystemClock.elapsedRealtime() + waitMs
+        val slot = hostCooldownUntilElapsedMs.computeIfAbsent(host) { AtomicLong(0L) }
+        while (true) {
+            val prev = slot.get()
+            if (target <= prev || slot.compareAndSet(prev, target)) break
+        }
+    }
+
     fun restorePendingFromDatabase() {
         scope.launch {
-            val pending = runCatching { database.getAllPendingDownloads() }.getOrDefault(emptyList())
+            val pending = try {
+                database.getAllPendingDownloads()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                emptyList()
+            }
             if (pending.isEmpty()) return@launch
             val restored = LinkedHashMap<Int, ActiveDownloadState>()
             for ((detail, rangeStart, rangeEnd) in pending) {
                 cachedDetails[detail.id] = detail
                 pausedIds.add(detail.id)
-                val folder = storageTree.findGalleryFolder(detail.id, UrlUtils.sanitizeFolderName(detail.displayTitle(settingsStore.current.titleType), detail.id))
+                val folder = storageTree.findGalleryFolder(
+                    detail.id,
+                    UrlUtils.sanitizeFolderName(detail.displayTitle(settingsStore.current.titleType), detail.id)
+                )
                 val existingPages = scanner.countOnDiskPages(folder)
                 val total = resolveRangeCount(detail.pageCount, rangeStart, rangeEnd)
                 restored[detail.id] = ActiveDownloadState(
@@ -197,7 +289,8 @@ class DownloadRepository(
                     downloadedPages = existingPages,
                     totalPages = total,
                     rangeStart = rangeStart,
-                    rangeEnd = rangeEnd
+                    rangeEnd = rangeEnd,
+                    queueOrder = queueOrderSeq.getAndIncrement()
                 )
             }
             _downloads.update { current -> restored + current }
@@ -225,11 +318,13 @@ class DownloadRepository(
             downloadedPages = existing?.downloadedPages ?: 0,
             totalPages = total,
             rangeStart = rangeStart,
-            rangeEnd = rangeEnd
+            rangeEnd = rangeEnd,
+            queueOrder = existing?.queueOrder?.takeIf { it > 0L } ?: queueOrderSeq.getAndIncrement(),
+            errorMessage = null
         )
         _downloads.update { it + (id to initial) }
         scope.launch {
-            database.addPendingDownload(detail, rangeStart, rangeEnd)
+            runCatching { database.addPendingDownload(detail, rangeStart, rangeEnd) }
             scheduleWorker()
         }
     }
@@ -242,19 +337,24 @@ class DownloadRepository(
         }
         canceledIds.remove(galleryId)
         pausedIds.remove(galleryId)
+        val assignedOrder = existing?.queueOrder?.takeIf { it > 0L } ?: queueOrderSeq.getAndIncrement()
         _downloads.update {
             it + (galleryId to ActiveDownloadState(
                 galleryId = galleryId,
                 title = title,
                 thumbnailUrl = thumbnailUrl,
                 status = DownloadStatus.NOT_STARTED,
-                downloadedPages = 0,
-                totalPages = 0
+                downloadedPages = existing?.downloadedPages ?: 0,
+                totalPages = existing?.totalPages ?: 0,
+                queueOrder = assignedOrder,
+                errorMessage = null
             ))
         }
         scope.launch {
-            runCatching {
-                val detail = cachedDetails[galleryId] ?: api.fetchGalleryDetail(galleryId)
+            try {
+                val detail = cachedDetails[galleryId]
+                    ?: database.getGalleryById(galleryId)?.takeIf { it.pages.isNotEmpty() }
+                    ?: api.fetchGalleryDetail(galleryId)
                 cachedDetails[galleryId] = detail
                 database.addPendingDownload(detail, -1, -1)
                 _downloads.update { current ->
@@ -262,15 +362,103 @@ class DownloadRepository(
                     current + (galleryId to prev.copy(
                         title = detail.displayTitle(settingsStore.current.titleType),
                         thumbnailUrl = detail.thumbnailUrl.ifBlank { detail.coverUrl },
-                        totalPages = detail.pageCount
+                        totalPages = detail.pageCount,
+                        errorMessage = null
                     ))
                 }
                 scheduleWorker()
-            }.onFailure {
-                MetaLog.w("Failed queuing gallery $galleryId", it)
-                _downloads.update { current -> current - galleryId }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                MetaLog.w("Failed queuing gallery $galleryId", err)
+                val friendly = NhentaiApi.friendlyErrorMessage(err, "Could not fetch gallery metadata")
+                pausedIds.add(galleryId)
+                _downloads.update { current ->
+                    val prev = current[galleryId] ?: return@update current
+                    current + (galleryId to prev.copy(
+                        status = DownloadStatus.PAUSED,
+                        errorMessage = friendly
+                    ))
+                }
             }
         }
+    }
+
+    fun enqueueBatchLazyByIds(
+        items: List<Triple<Int, String, String>>
+    ): Int {
+        if (items.isEmpty()) return 0
+        var added = 0
+        val additions = LinkedHashMap<Int, ActiveDownloadState>()
+        val cur = _downloads.value
+        for ((galleryId, rawTitle, rawThumb) in items) {
+            if (galleryId <= 0) continue
+            if (localLibraryIndex?.getRecord(galleryId)?.isComplete == true) continue
+            if (storageTree.findGalleryContainer(galleryId) != null) continue
+            val existing = cur[galleryId]
+            if (existing != null && (existing.status == DownloadStatus.DOWNLOADING || existing.status == DownloadStatus.NOT_STARTED)) {
+                continue
+            }
+            canceledIds.remove(galleryId)
+            pausedIds.remove(galleryId)
+            additions[galleryId] = ActiveDownloadState(
+                galleryId = galleryId,
+                title = rawTitle.ifBlank { "Gallery #$galleryId" },
+                thumbnailUrl = rawThumb,
+                status = DownloadStatus.NOT_STARTED,
+                downloadedPages = existing?.downloadedPages ?: 0,
+                totalPages = existing?.totalPages ?: 0,
+                queueOrder = queueOrderSeq.getAndIncrement(),
+                errorMessage = null
+            )
+            added++
+        }
+        if (additions.isNotEmpty()) {
+            _downloads.update { it + additions }
+            scheduleWorker()
+        }
+        return added
+    }
+
+    fun moveToTop(galleryId: Int) {
+        if (galleryId <= 0) return
+        val nextTopOrder = priorityHeadSeq.getAndDecrement()
+        var shouldSchedule = false
+        _downloads.update { map ->
+            val cur = map[galleryId] ?: return@update map
+            val nextStatus = if (cur.status == DownloadStatus.PAUSED) {
+                pausedIds.remove(galleryId)
+                shouldSchedule = true
+                DownloadStatus.NOT_STARTED
+            } else {
+                if (cur.status == DownloadStatus.NOT_STARTED) shouldSchedule = true
+                cur.status
+            }
+            map + (galleryId to cur.copy(
+                status = nextStatus,
+                queueOrder = nextTopOrder,
+                errorMessage = null
+            ))
+        }
+        if (shouldSchedule) scheduleWorker()
+    }
+
+    fun retryDownload(galleryId: Int) {
+        if (galleryId <= 0) return
+        pausedIds.remove(galleryId)
+        canceledIds.remove(galleryId)
+        var found = false
+        _downloads.update { map ->
+            val cur = map[galleryId] ?: return@update map
+            found = true
+            map + (galleryId to cur.copy(
+                status = DownloadStatus.NOT_STARTED,
+                bytesPerSecond = 0L,
+                etaSeconds = -1,
+                errorMessage = null
+            ))
+        }
+        if (found) scheduleWorker()
     }
 
     fun togglePause(galleryId: Int) {
@@ -281,11 +469,20 @@ class DownloadRepository(
             if (current.status == DownloadStatus.PAUSED) {
                 pausedIds.remove(galleryId)
                 shouldSchedule = true
-                map + (galleryId to current.copy(status = DownloadStatus.NOT_STARTED))
+                map + (galleryId to current.copy(
+                    status = DownloadStatus.NOT_STARTED,
+                    bytesPerSecond = 0L,
+                    etaSeconds = -1,
+                    errorMessage = null
+                ))
             } else if (current.status == DownloadStatus.DOWNLOADING || current.status == DownloadStatus.NOT_STARTED) {
                 pausedIds.add(galleryId)
                 shouldCancelCalls = true
-                map + (galleryId to current.copy(status = DownloadStatus.PAUSED))
+                map + (galleryId to current.copy(
+                    status = DownloadStatus.PAUSED,
+                    bytesPerSecond = 0L,
+                    etaSeconds = -1
+                ))
             } else {
                 map
             }
@@ -301,7 +498,7 @@ class DownloadRepository(
                 if (state.status == DownloadStatus.DOWNLOADING || state.status == DownloadStatus.NOT_STARTED) {
                     pausedIds.add(id)
                     pausedNow.add(id)
-                    state.copy(status = DownloadStatus.PAUSED)
+                    state.copy(status = DownloadStatus.PAUSED, bytesPerSecond = 0L, etaSeconds = -1)
                 } else {
                     state
                 }
@@ -317,7 +514,12 @@ class DownloadRepository(
                 if (state.status == DownloadStatus.PAUSED) {
                     pausedIds.remove(id)
                     anyResumed = true
-                    state.copy(status = DownloadStatus.NOT_STARTED)
+                    state.copy(
+                        status = DownloadStatus.NOT_STARTED,
+                        bytesPerSecond = 0L,
+                        etaSeconds = -1,
+                        errorMessage = null
+                    )
                 } else {
                     state
                 }
@@ -330,49 +532,213 @@ class DownloadRepository(
         canceledIds.add(galleryId)
         pausedIds.remove(galleryId)
         cachedDetails.remove(galleryId)
+        readerDemandZeroBasedPage.remove(galleryId)
         cancelActiveCallsFor(galleryId)
         _downloads.update { it - galleryId }
         scope.launch {
-            database.removePendingDownload(galleryId)
+            runCatching { database.removePendingDownload(galleryId) }
+        }
+    }
+
+    suspend fun verifyAndRepairLocalGallery(
+        detail: GalleryDetail,
+        localPathOverride: String? = null
+    ): GalleryVerifyRepairResult = withContext(Dispatchers.IO) {
+        val id = detail.id
+        val expectedTotal = detail.pages.size.coerceAtLeast(detail.pageCount)
+        val containerFile = localPathOverride?.takeIf { it.isNotBlank() }?.let(::File)
+            ?: (if (id > 0) localLibraryIndex?.getRecord(id)?.directory else null)
+            ?: (if (id > 0) storageTree.findGalleryContainer(id, detail.displayTitle(settingsStore.current.titleType)) else null)
+
+        if (containerFile != null && containerFile.isFile) {
+            val archiveOk = verifyArchiveHasImages(containerFile)
+            return@withContext if (archiveOk) {
+                GalleryVerifyRepairResult(
+                    verifiedIntactPages = expectedTotal,
+                    expectedTotalPages = expectedTotal,
+                    corruptDeletedCount = 0,
+                    missingCount = 0,
+                    repairQueued = false,
+                    message = "Verified archive ${containerFile.name} intact"
+                )
+            } else {
+                runCatching { containerFile.delete() }
+                scanner.invalidateCache(containerFile.absolutePath)
+                storageTree.invalidateDirectoryCache(containerFile.parentFile)
+                localLibraryIndex?.rescanAsync(forceFullVerify = true, userInitiated = false)
+                if (id > 0 && detail.pages.isNotEmpty()) {
+                    enqueue(detail)
+                    GalleryVerifyRepairResult(
+                        verifiedIntactPages = 0,
+                        expectedTotalPages = expectedTotal,
+                        corruptDeletedCount = 1,
+                        missingCount = expectedTotal,
+                        repairQueued = true,
+                        message = "Corrupted archive removed · Re-downloading $expectedTotal pages"
+                    )
+                } else {
+                    GalleryVerifyRepairResult(
+                        verifiedIntactPages = 0,
+                        expectedTotalPages = expectedTotal,
+                        corruptDeletedCount = 1,
+                        missingCount = expectedTotal,
+                        repairQueued = false,
+                        message = "Archive ${containerFile.name} is corrupted"
+                    )
+                }
+            }
+        }
+
+        val folder = containerFile?.takeIf { it.isDirectory }
+        if (folder == null || !folder.exists()) {
+            return@withContext if (id > 0 && detail.pages.isNotEmpty()) {
+                enqueue(detail)
+                GalleryVerifyRepairResult(
+                    verifiedIntactPages = 0,
+                    expectedTotalPages = expectedTotal,
+                    corruptDeletedCount = 0,
+                    missingCount = expectedTotal,
+                    repairQueued = true,
+                    message = "Folder missing · Queued full download ($expectedTotal pages)"
+                )
+            } else {
+                GalleryVerifyRepairResult(
+                    verifiedIntactPages = 0,
+                    expectedTotalPages = expectedTotal,
+                    corruptDeletedCount = 0,
+                    missingCount = expectedTotal,
+                    repairQueued = false,
+                    message = "No local files found to verify"
+                )
+            }
+        }
+
+        val filesByPageNumber = HashMap<Int, File>()
+        var corruptDeleted = 0
+        folder.listFiles()?.forEach { f ->
+            if (!f.isFile || f.name == ".nomedia") return@forEach
+            if (f.name.endsWith(".part", ignoreCase = true)) {
+                return@forEach
+            }
+            val stem = f.nameWithoutExtension
+            val pageNum = stem.toIntOrNull() ?: return@forEach
+            val ext = f.extension.lowercase(Locale.ROOT)
+            if (verifyImageFile(f, ext)) {
+                filesByPageNumber[pageNum] = f
+            } else {
+                runCatching { f.delete() }
+                corruptDeleted++
+            }
+        }
+
+        val intactCount = filesByPageNumber.size
+        val missingCount = (expectedTotal - intactCount).coerceAtLeast(0)
+        if (corruptDeleted > 0) {
+            scanner.invalidateCache(folder.absolutePath)
+            storageTree.invalidateDirectoryCache(folder.parentFile)
+            localLibraryIndex?.rescanAsync(forceFullVerify = true, userInitiated = false)
+        }
+
+        if ((corruptDeleted > 0 || missingCount > 0) && id > 0 && detail.pages.isNotEmpty()) {
+            enqueue(detail)
+            val msg = buildString {
+                if (corruptDeleted > 0) append("Removed $corruptDeleted damaged page(s) · ")
+                append("Repairing ${missingCount.coerceAtLeast(corruptDeleted)} missing page(s)")
+            }
+            GalleryVerifyRepairResult(
+                verifiedIntactPages = intactCount,
+                expectedTotalPages = expectedTotal,
+                corruptDeletedCount = corruptDeleted,
+                missingCount = missingCount,
+                repairQueued = true,
+                message = msg
+            )
+        } else {
+            GalleryVerifyRepairResult(
+                verifiedIntactPages = intactCount,
+                expectedTotalPages = expectedTotal,
+                corruptDeletedCount = corruptDeleted,
+                missingCount = missingCount,
+                repairQueued = false,
+                message = "Verified all $intactCount page(s) intact"
+            )
         }
     }
 
     fun scheduleWorker() {
         val req = OneTimeWorkRequestBuilder<MetaDownloadWorker>().build()
-        WorkManager.getInstance(appContext)
-            .enqueueUniqueWork("meta_gallery_downloads", ExistingWorkPolicy.KEEP, req)
+        runCatching {
+            WorkManager.getInstance(appContext)
+                .enqueueUniqueWork("meta_gallery_downloads", ExistingWorkPolicy.KEEP, req)
+        }
     }
 
-    suspend fun processQueueInWorker() {
+    suspend fun processQueueInWorker(onForegroundProgress: ((String, String, Int, Int) -> Unit)? = null) {
         workerMutex.withLock {
             while (true) {
-                val nextEntry = _downloads.value.values.firstOrNull {
-                    it.status == DownloadStatus.NOT_STARTED && !pausedIds.contains(it.galleryId) && !canceledIds.contains(it.galleryId)
-                } ?: break
-                runSingleGalleryDownload(nextEntry)
+                val nextEntry = _downloads.value.values
+                    .filter {
+                        it.status == DownloadStatus.NOT_STARTED &&
+                            !pausedIds.contains(it.galleryId) &&
+                            !canceledIds.contains(it.galleryId)
+                    }
+                    .minByOrNull { it.queueOrder }
+                    ?: break
+                runSingleGalleryDownload(nextEntry, onForegroundProgress)
             }
         }
         val hasMoreReady = _downloads.value.values.any {
-            it.status == DownloadStatus.NOT_STARTED && !pausedIds.contains(it.galleryId) && !canceledIds.contains(it.galleryId)
+            it.status == DownloadStatus.NOT_STARTED &&
+                !pausedIds.contains(it.galleryId) &&
+                !canceledIds.contains(it.galleryId)
         }
         if (hasMoreReady) {
             scheduleWorker()
         }
     }
 
-    private suspend fun runSingleGalleryDownload(entry: ActiveDownloadState) {
+    private suspend fun runSingleGalleryDownload(
+        entry: ActiveDownloadState,
+        onForegroundProgress: ((String, String, Int, Int) -> Unit)?
+    ) {
         val id = entry.galleryId
-        val detail = cachedDetails[id] ?: runCatching {
-            database.getGalleryById(id)?.takeIf { it.pages.isNotEmpty() } ?: api.fetchGalleryDetail(id)
-        }.getOrNull() ?: run {
+        val detail = cachedDetails[id] ?: try {
+            val resolved = database.getGalleryById(id)?.takeIf { it.pages.isNotEmpty() }
+                ?: api.fetchGalleryDetail(id)
+            runCatching { database.addPendingDownload(resolved, entry.rangeStart, entry.rangeEnd) }
+            resolved
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            val friendly = NhentaiApi.friendlyErrorMessage(err, "Could not fetch gallery #$id")
+            pausedIds.add(id)
             _downloads.update { map ->
                 val cur = map[id] ?: return@update map
-                map + (id to cur.copy(status = DownloadStatus.PAUSED))
+                map + (id to cur.copy(
+                    status = DownloadStatus.PAUSED,
+                    bytesPerSecond = 0L,
+                    etaSeconds = -1,
+                    errorMessage = friendly
+                ))
             }
-            pausedIds.add(id)
             return
         }
         cachedDetails[id] = detail
+
+        storageTree.ensureDirectories()
+        if (!hasMinimumFreeStorage(storageTree.downloadFolder)) {
+            pausedIds.add(id)
+            _downloads.update { map ->
+                val cur = map[id] ?: return@update map
+                map + (id to cur.copy(
+                    status = DownloadStatus.PAUSED,
+                    bytesPerSecond = 0L,
+                    etaSeconds = -1,
+                    errorMessage = LOW_STORAGE_ERROR_MESSAGE
+                ))
+            }
+            return
+        }
 
         val titleType = settingsStore.current.titleType
         val title = detail.displayTitle(titleType)
@@ -388,7 +754,7 @@ class DownloadRepository(
         val totalCount = targetPages.size
         if (totalCount == 0) {
             cachedDetails.remove(id)
-            database.removePendingDownload(id)
+            runCatching { database.removePendingDownload(id) }
             _downloads.update { it - id }
             return
         }
@@ -403,7 +769,8 @@ class DownloadRepository(
                 sanitized = sanitized,
                 targetPages = targetPages,
                 isFullGallery = startIdx == 0 && endIdx == maxPageIdx,
-                format = dlFormat
+                format = dlFormat,
+                onForegroundProgress = onForegroundProgress
             )
             return
         }
@@ -417,30 +784,54 @@ class DownloadRepository(
         folder.listFiles()?.forEach { f ->
             if (f.isFile) existingFiles[f.name] = f.length()
         }
-        val pendingPages = ArrayList<com.kana.meta.core.model.Page>(totalCount)
+        val pendingPages = ArrayList<Page>(totalCount)
         for (page in targetPages) {
             val ext = SavedImageConfig.normalizeExtension(page.imageUrl)
             val fileName = formatPageFileName(page.index + 1, ext)
             val existingSize = existingFiles[fileName] ?: 0L
-            if (existingSize > 0L) {
+            if (existingSize > 32L && verifyImageFile(File(folder, fileName), ext)) {
                 doneCounter.incrementAndGet()
             } else {
+                if (existingSize > 0L) {
+                    runCatching { File(folder, fileName).delete() }
+                }
                 pendingPages.add(page)
             }
         }
 
+        val startedAtMs = SystemClock.elapsedRealtime()
+        val initialDone = doneCounter.get()
+        val bytesDownloadedThisRun = AtomicLong(0L)
         val lastPublishMs = AtomicLong(0L)
+        val lastErrorRef = AtomicReference<String?>(null)
+
         fun publishProgress(force: Boolean = false) {
             val done = doneCounter.get()
+            val now = SystemClock.elapsedRealtime()
             if (!force && done < totalCount) {
-                val now = SystemClock.elapsedRealtime()
                 val prev = lastPublishMs.get()
                 if (now - prev < PROGRESS_THROTTLE_MS || !lastPublishMs.compareAndSet(prev, now)) {
                     return
                 }
             } else {
-                lastPublishMs.set(SystemClock.elapsedRealtime())
+                lastPublishMs.set(now)
             }
+            val elapsedMs = (now - startedAtMs).coerceAtLeast(1L)
+            val totalBytes = bytesDownloadedThisRun.get()
+            val bps = if (elapsedMs >= 400L && totalBytes > 0L) {
+                (totalBytes * 1000L) / elapsedMs
+            } else {
+                0L
+            }
+            val newlyDonePages = (done - initialDone).coerceAtLeast(0)
+            val remainingPages = (totalCount - done).coerceAtLeast(0)
+            val etaSec = if (newlyDonePages >= 1 && remainingPages > 0 && elapsedMs >= 600L) {
+                val msPerPage = elapsedMs.toDouble() / newlyDonePages.toDouble()
+                ((msPerPage * remainingPages.toDouble()) / 1000.0).toInt().coerceIn(1, 86_400)
+            } else {
+                -1
+            }
+
             _downloads.update { map ->
                 val cur = map[id] ?: return@update map
                 if (pausedIds.contains(id) || canceledIds.contains(id)) {
@@ -450,14 +841,20 @@ class DownloadRepository(
                         title = title,
                         status = DownloadStatus.DOWNLOADING,
                         downloadedPages = maxOf(cur.downloadedPages, done),
-                        totalPages = totalCount
+                        totalPages = totalCount,
+                        bytesPerSecond = bps,
+                        etaSeconds = etaSec,
+                        errorMessage = null
                     ))
                 }
             }
+            val speedSuffix = if (bps > 0L) " · ${FormattingUtils.formatByteSize(bps)}/s" else ""
+            val contentLine = "$done / $totalCount$speedSuffix"
+            onForegroundProgress?.invoke(title, contentLine, done, totalCount)
             val n = NotificationCompat.Builder(appContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
                 .setSmallIcon(R.drawable.ic_meta_download)
                 .setContentTitle(title)
-                .setContentText("$done / $totalCount")
+                .setContentText(contentLine)
                 .setProgress(totalCount, done, false)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
@@ -469,8 +866,23 @@ class DownloadRepository(
 
         val anyFailed = AtomicBoolean(false)
         if (pendingPages.isNotEmpty()) {
+            val queueLock = Any()
+            val remainingQueue = ArrayDeque<Page>(pendingPages)
             val workers = DownloadConcurrencyPolicy.resolveWorkerCount(pendingPages.size)
-            val cursor = AtomicInteger(0)
+
+            fun pollNextPage(): Page? = synchronized(queueLock) {
+                if (remainingQueue.isEmpty()) return null
+                val demandIdx = readerDemandZeroBasedPage[id]?.get() ?: -1
+                if (demandIdx >= 0) {
+                    val windowEnd = demandIdx + 5
+                    val prioIdx = remainingQueue.indexOfFirst { p -> p.index in demandIdx..windowEnd }
+                    if (prioIdx >= 0) {
+                        return remainingQueue.removeAt(prioIdx)
+                    }
+                }
+                remainingQueue.removeFirst()
+            }
+
             coroutineScope {
                 val jobs = ArrayList<Job>(workers)
                 repeat(workers) {
@@ -478,22 +890,40 @@ class DownloadRepository(
                         launch(Dispatchers.IO) {
                             while (true) {
                                 if (pausedIds.contains(id) || canceledIds.contains(id)) break
-                                val idx = cursor.getAndIncrement()
-                                if (idx >= pendingPages.size) break
-                                val pageItem = pendingPages[idx]
-                                val savedFile = downloadSinglePage(folder, pageItem, id)
-                                if (savedFile != null) {
-                                    localLibraryIndex?.onPageDownloaded(
-                                        galleryId = id,
-                                        folder = folder,
-                                        pageNumberOneBased = pageItem.index + 1,
-                                        pageFile = savedFile,
-                                        expectedTotalPages = detail.pageCount
-                                    )
-                                    val done = doneCounter.incrementAndGet()
-                                    publishProgress(force = done >= totalCount)
-                                } else if (!pausedIds.contains(id) && !canceledIds.contains(id)) {
+                                if (!hasMinimumFreeStorage(folder)) {
+                                    lastErrorRef.set(LOW_STORAGE_ERROR_MESSAGE)
+                                    pausedIds.add(id)
                                     anyFailed.set(true)
+                                    cancelActiveCallsFor(id)
+                                    break
+                                }
+                                val pageItem = pollNextPage() ?: break
+                                when (val outcome = downloadSinglePage(folder, pageItem, id) { delta ->
+                                    bytesDownloadedThisRun.addAndGet(delta)
+                                }) {
+                                    is PageOutcome.Saved -> {
+                                        localLibraryIndex?.onPageDownloaded(
+                                            galleryId = id,
+                                            folder = folder,
+                                            pageNumberOneBased = pageItem.index + 1,
+                                            pageFile = outcome.file,
+                                            expectedTotalPages = detail.pageCount
+                                        )
+                                        val done = doneCounter.incrementAndGet()
+                                        publishProgress(force = done >= totalCount)
+                                    }
+                                    is PageOutcome.Failed -> {
+                                        if (!pausedIds.contains(id) && !canceledIds.contains(id)) {
+                                            anyFailed.set(true)
+                                            lastErrorRef.compareAndSet(null, outcome.reason)
+                                            if (outcome.fatalUpstreamMissing) {
+                                                pausedIds.add(id)
+                                                cancelActiveCallsFor(id)
+                                                break
+                                            }
+                                        }
+                                    }
+                                    PageOutcome.Interrupted -> Unit
                                 }
                             }
                         }
@@ -508,24 +938,37 @@ class DownloadRepository(
 
         if (canceledIds.contains(id)) {
             cachedDetails.remove(id)
-            database.removePendingDownload(id)
+            runCatching { database.removePendingDownload(id) }
             _downloads.update { it - id }
             return
         }
         if (pausedIds.contains(id) || anyFailed.get() || doneCounter.get() < totalCount) {
             pausedIds.add(id)
+            val surfacedErr = lastErrorRef.get() ?: if (anyFailed.get()) {
+                "Download interrupted (${doneCounter.get()}/$totalCount saved). Tap Retry to resume."
+            } else {
+                null
+            }
             _downloads.update { map ->
                 val cur = map[id] ?: return@update map
-                map + (id to cur.copy(status = DownloadStatus.PAUSED, downloadedPages = doneCounter.get(), totalPages = totalCount))
+                map + (id to cur.copy(
+                    status = DownloadStatus.PAUSED,
+                    downloadedPages = doneCounter.get(),
+                    totalPages = totalCount,
+                    bytesPerSecond = 0L,
+                    etaSeconds = -1,
+                    errorMessage = surfacedErr
+                ))
             }
             return
         }
 
         cachedDetails.remove(id)
+        readerDemandZeroBasedPage.remove(id)
         scanner.invalidateCache(folder.absolutePath)
         storageTree.invalidateDirectoryCache(folder.parentFile)
         localLibraryIndex?.onGalleryDownloadCompleted(id, folder)
-        database.removePendingDownload(id)
+        runCatching { database.removePendingDownload(id) }
         _downloads.update { it - id }
         _completedLibraryVersion.update { it + 1 }
         val doneNotif = NotificationCompat.Builder(appContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
@@ -543,31 +986,61 @@ class DownloadRepository(
         title: String,
         titleType: com.kana.meta.core.model.TitleType,
         sanitized: String,
-        targetPages: List<com.kana.meta.core.model.Page>,
+        targetPages: List<Page>,
         isFullGallery: Boolean,
-        format: GalleryDownloadFormat
+        format: GalleryDownloadFormat,
+        onForegroundProgress: ((String, String, Int, Int) -> Unit)?
     ) {
         val ext = format.extension ?: "cbz"
         storageTree.ensureDirectories()
         val downloadDir = storageTree.downloadFolder
+        if (!hasMinimumFreeStorage(downloadDir)) {
+            pausedIds.add(id)
+            _downloads.update { map ->
+                val cur = map[id] ?: return@update map
+                map + (id to cur.copy(
+                    status = DownloadStatus.PAUSED,
+                    bytesPerSecond = 0L,
+                    etaSeconds = -1,
+                    errorMessage = LOW_STORAGE_ERROR_MESSAGE
+                ))
+            }
+            return
+        }
+
         val finalArchiveFile = File(downloadDir, "$sanitized [$id].$ext")
         val streamPartFile = File(downloadDir, "${finalArchiveFile.name}.part")
         val stagingDir = File(downloadDir, ".staging_$id")
         val totalCount = targetPages.size
         val notifId = notifications.nextId()
+        val startedAtMs = SystemClock.elapsedRealtime()
+        val bytesDownloadedThisRun = AtomicLong(0L)
         val lastPublishMs = AtomicLong(0L)
+        val lastErrorRef = AtomicReference<String?>(null)
 
         fun publishArchiveProgress(doneUnits: Int, force: Boolean = false) {
             val clamped = doneUnits.coerceIn(0, totalCount)
+            val now = SystemClock.elapsedRealtime()
             if (!force && clamped < totalCount) {
-                val now = SystemClock.elapsedRealtime()
                 val prev = lastPublishMs.get()
                 if (now - prev < PROGRESS_THROTTLE_MS || !lastPublishMs.compareAndSet(prev, now)) {
                     return
                 }
             } else {
-                lastPublishMs.set(SystemClock.elapsedRealtime())
+                lastPublishMs.set(now)
             }
+            val elapsedMs = (now - startedAtMs).coerceAtLeast(1L)
+            val totalBytes = bytesDownloadedThisRun.get()
+            val bps = if (elapsedMs >= 400L && totalBytes > 0L) (totalBytes * 1000L) / elapsedMs else 0L
+            val remUnits = (totalCount - clamped).coerceAtLeast(0)
+            val etaSec = if (clamped >= 1 && remUnits > 0 && elapsedMs >= 600L) {
+                (((elapsedMs.toDouble() / clamped.toDouble()) * remUnits.toDouble()) / 1000.0)
+                    .toInt()
+                    .coerceIn(1, 86_400)
+            } else {
+                -1
+            }
+
             _downloads.update { map ->
                 val cur = map[id] ?: return@update map
                 if (pausedIds.contains(id) || canceledIds.contains(id)) {
@@ -577,14 +1050,20 @@ class DownloadRepository(
                         title = title,
                         status = DownloadStatus.DOWNLOADING,
                         downloadedPages = maxOf(cur.downloadedPages, clamped),
-                        totalPages = totalCount
+                        totalPages = totalCount,
+                        bytesPerSecond = bps,
+                        etaSeconds = etaSec,
+                        errorMessage = null
                     ))
                 }
             }
+            val speedSuffix = if (bps > 0L) " · ${FormattingUtils.formatByteSize(bps)}/s" else ""
+            val contentLine = "$clamped / $totalCount (${ext.uppercase(Locale.ROOT)})$speedSuffix"
+            onForegroundProgress?.invoke(title, contentLine, clamped, totalCount)
             val n = NotificationCompat.Builder(appContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
                 .setSmallIcon(R.drawable.ic_meta_download)
                 .setContentTitle(title)
-                .setContentText("$clamped / $totalCount (${ext.uppercase(Locale.ROOT)})")
+                .setContentText(contentLine)
                 .setProgress(totalCount, clamped, false)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
@@ -604,6 +1083,7 @@ class DownloadRepository(
                     partFile = streamPartFile,
                     finalFile = finalArchiveFile,
                     totalPages = totalCount,
+                    onBytesRead = { delta -> bytesDownloadedThisRun.addAndGet(delta) },
                     onProgressPages = { estPages -> publishArchiveProgress(estPages) }
                 )
             }
@@ -616,13 +1096,15 @@ class DownloadRepository(
             stagingDir.listFiles()?.forEach { f ->
                 if (f.isFile) existingFiles[f.name] = f.length()
             }
-            val pendingPages = ArrayList<com.kana.meta.core.model.Page>(totalCount)
+            val pendingPages = ArrayList<Page>(totalCount)
             for (page in targetPages) {
                 val pExt = SavedImageConfig.normalizeExtension(page.imageUrl)
                 val fileName = formatPageFileName(page.index + 1, pExt)
-                if ((existingFiles[fileName] ?: 0L) > 0L) {
+                val existingLen = existingFiles[fileName] ?: 0L
+                if (existingLen > 32L && verifyImageFile(File(stagingDir, fileName), pExt)) {
                     doneCounter.incrementAndGet()
                 } else {
+                    if (existingLen > 0L) runCatching { File(stagingDir, fileName).delete() }
                     pendingPages.add(page)
                 }
             }
@@ -639,15 +1121,35 @@ class DownloadRepository(
                             launch(Dispatchers.IO) {
                                 while (true) {
                                     if (pausedIds.contains(id) || canceledIds.contains(id)) break
+                                    if (!hasMinimumFreeStorage(stagingDir)) {
+                                        lastErrorRef.set(LOW_STORAGE_ERROR_MESSAGE)
+                                        pausedIds.add(id)
+                                        anyFailed.set(true)
+                                        cancelActiveCallsFor(id)
+                                        break
+                                    }
                                     val idx = cursor.getAndIncrement()
                                     if (idx >= pendingPages.size) break
                                     val pageItem = pendingPages[idx]
-                                    val savedFile = downloadSinglePage(stagingDir, pageItem, id)
-                                    if (savedFile != null) {
-                                        val done = doneCounter.incrementAndGet()
-                                        publishArchiveProgress(done, force = done >= totalCount)
-                                    } else if (!pausedIds.contains(id) && !canceledIds.contains(id)) {
-                                        anyFailed.set(true)
+                                    when (val outcome = downloadSinglePage(stagingDir, pageItem, id) { delta ->
+                                        bytesDownloadedThisRun.addAndGet(delta)
+                                    }) {
+                                        is PageOutcome.Saved -> {
+                                            val done = doneCounter.incrementAndGet()
+                                            publishArchiveProgress(done, force = done >= totalCount)
+                                        }
+                                        is PageOutcome.Failed -> {
+                                            if (!pausedIds.contains(id) && !canceledIds.contains(id)) {
+                                                anyFailed.set(true)
+                                                lastErrorRef.compareAndSet(null, outcome.reason)
+                                                if (outcome.fatalUpstreamMissing) {
+                                                    pausedIds.add(id)
+                                                    cancelActiveCallsFor(id)
+                                                    break
+                                                }
+                                            }
+                                        }
+                                        PageOutcome.Interrupted -> Unit
                                     }
                                 }
                             }
@@ -663,7 +1165,7 @@ class DownloadRepository(
                 runCatching { stagingDir.deleteRecursively() }
                 runCatching { streamPartFile.delete() }
                 cachedDetails.remove(id)
-                database.removePendingDownload(id)
+                runCatching { database.removePendingDownload(id) }
                 _downloads.update { it - id }
                 return
             }
@@ -672,12 +1174,18 @@ class DownloadRepository(
                 activeCalls.remove(id)
                 notifications.cancel(notifId)
                 pausedIds.add(id)
+                val surfacedErr = lastErrorRef.get() ?: if (anyFailed.get()) {
+                    "Archive download interrupted (${doneCounter.get()}/$totalCount staged). Tap Retry to resume."
+                } else null
                 _downloads.update { map ->
                     val cur = map[id] ?: return@update map
                     map + (id to cur.copy(
                         status = DownloadStatus.PAUSED,
                         downloadedPages = doneCounter.get(),
-                        totalPages = totalCount
+                        totalPages = totalCount,
+                        bytesPerSecond = 0L,
+                        etaSeconds = -1,
+                        errorMessage = surfacedErr
                     ))
                 }
                 return
@@ -697,7 +1205,14 @@ class DownloadRepository(
                 pausedIds.add(id)
                 _downloads.update { map ->
                     val cur = map[id] ?: return@update map
-                    map + (id to cur.copy(status = DownloadStatus.PAUSED, downloadedPages = doneCounter.get(), totalPages = totalCount))
+                    map + (id to cur.copy(
+                        status = DownloadStatus.PAUSED,
+                        downloadedPages = doneCounter.get(),
+                        totalPages = totalCount,
+                        bytesPerSecond = 0L,
+                        etaSeconds = -1,
+                        errorMessage = "Could not pack archive (check available disk space)"
+                    ))
                 }
                 return
             }
@@ -711,7 +1226,7 @@ class DownloadRepository(
             runCatching { streamPartFile.delete() }
             runCatching { stagingDir.deleteRecursively() }
             cachedDetails.remove(id)
-            database.removePendingDownload(id)
+            runCatching { database.removePendingDownload(id) }
             _downloads.update { it - id }
             return
         }
@@ -719,17 +1234,18 @@ class DownloadRepository(
             pausedIds.add(id)
             _downloads.update { map ->
                 val cur = map[id] ?: return@update map
-                map + (id to cur.copy(status = DownloadStatus.PAUSED))
+                map + (id to cur.copy(status = DownloadStatus.PAUSED, bytesPerSecond = 0L, etaSeconds = -1))
             }
             return
         }
 
         runCatching { database.upsertGallery(detail) }
         cachedDetails.remove(id)
+        readerDemandZeroBasedPage.remove(id)
         scanner.invalidateCache(finalArchiveFile.absolutePath)
         storageTree.invalidateDirectoryCache(downloadDir)
         localLibraryIndex?.onGalleryDownloadCompleted(id, finalArchiveFile, detailOverride = detail)
-        database.removePendingDownload(id)
+        runCatching { database.removePendingDownload(id) }
         _downloads.update { it - id }
         _completedLibraryVersion.update { it + 1 }
         val doneNotif = NotificationCompat.Builder(appContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
@@ -741,17 +1257,23 @@ class DownloadRepository(
         notifications.notifySafe(notifications.nextId(), doneNotif)
     }
 
-    private fun streamOfficialArchiveToFile(
+    private suspend fun streamOfficialArchiveToFile(
         galleryId: Int,
         signedUrl: String,
         partFile: File,
         finalFile: File,
         totalPages: Int,
+        onBytesRead: (Long) -> Unit,
         onProgressPages: (Int) -> Unit
     ): Boolean {
         val callSet = activeCalls.computeIfAbsent(galleryId) { ConcurrentHashMap.newKeySet() }
-        val req = Request.Builder().url(signedUrl).get().build()
-        val call = imageClient.newCall(req)
+        awaitHostCooldown(signedUrl)
+        val existingOffset = if (partFile.isFile && partFile.length() > 0L) partFile.length() else 0L
+        val reqBuilder = Request.Builder().url(signedUrl).get()
+        if (existingOffset > 0L) {
+            reqBuilder.header("Range", "bytes=$existingOffset-")
+        }
+        val call = imageClient.newCall(reqBuilder.build())
         callSet.add(call)
         try {
             if (pausedIds.contains(galleryId) || canceledIds.contains(galleryId)) {
@@ -759,26 +1281,50 @@ class DownloadRepository(
                 return false
             }
             call.execute().use { resp ->
+                if (resp.code == 416) {
+                    runCatching { partFile.delete() }
+                    return false
+                }
+                if (resp.code == 429 || resp.code == 503) {
+                    registerHostCooldown(signedUrl, resp.header("Retry-After"), 0)
+                    return false
+                }
                 if (!resp.isSuccessful) return false
-                val totalBytes = resp.body.contentLength()
-                var readBytes = 0L
+                val appendMode = resp.code == 206 && existingOffset > 0L
+                val baseBytes = if (appendMode) existingOffset else 0L
+                val bodyLen = resp.body.contentLength()
+                val totalBytes = if (bodyLen > 0L) baseBytes + bodyLen else -1L
+                var readBytes = baseBytes
                 val buf = ByteArray(IO_BUFFER_BYTES)
+                var chunksSinceSpaceCheck = 0
                 resp.body.byteStream().use { input ->
-                    BufferedOutputStream(FileOutputStream(partFile), IO_BUFFER_BYTES).use { out ->
+                    BufferedOutputStream(FileOutputStream(partFile, appendMode), IO_BUFFER_BYTES).use { out ->
                         while (true) {
                             if (pausedIds.contains(galleryId) || canceledIds.contains(galleryId)) {
                                 call.cancel()
-                                throw java.io.IOException("Official archive stream interrupted")
+                                out.flush()
+                                return false
+                            }
+                            if (++chunksSinceSpaceCheck >= 16) {
+                                chunksSinceSpaceCheck = 0
+                                if (!hasMinimumFreeStorage(partFile.parentFile ?: partFile)) {
+                                    call.cancel()
+                                    out.flush()
+                                    return false
+                                }
                             }
                             val r = input.read(buf)
                             if (r < 0) break
-                            out.write(buf, 0, r)
-                            readBytes += r
-                            if (totalBytes > 0L && totalPages > 0) {
-                                val est = ((readBytes.toDouble() / totalBytes.toDouble()) * totalPages.toDouble())
-                                    .toInt()
-                                    .coerceIn(0, (totalPages - 1).coerceAtLeast(0))
-                                onProgressPages(est)
+                            if (r > 0) {
+                                out.write(buf, 0, r)
+                                readBytes += r
+                                onBytesRead(r.toLong())
+                                if (totalBytes > 0L && totalPages > 0) {
+                                    val est = ((readBytes.toDouble() / totalBytes.toDouble()) * totalPages.toDouble())
+                                        .toInt()
+                                        .coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+                                    onProgressPages(est)
+                                }
                             }
                         }
                         out.flush()
@@ -795,8 +1341,10 @@ class DownloadRepository(
                 partFile.delete()
             }
             return finalFile.isFile && finalFile.length() > 32L
+        } catch (ce: CancellationException) {
+            call.cancel()
+            throw ce
         } catch (_: Throwable) {
-            runCatching { partFile.delete() }
             return false
         } finally {
             callSet.remove(call)
@@ -823,7 +1371,7 @@ class DownloadRepository(
 
     private fun packStagedFolderToStoredArchive(
         stagingDir: File,
-        targetPages: List<com.kana.meta.core.model.Page>,
+        targetPages: List<Page>,
         detail: GalleryDetail,
         titleType: com.kana.meta.core.model.TitleType,
         partFile: File,
@@ -861,55 +1409,112 @@ class DownloadRepository(
             false
         }
     }
-    private suspend fun downloadSinglePage(folder: File, page: com.kana.meta.core.model.Page, galleryId: Int): File? {
+
+    private suspend fun downloadSinglePage(
+        folder: File,
+        page: Page,
+        galleryId: Int,
+        onBytesRead: (Long) -> Unit
+    ): PageOutcome {
         val ext = SavedImageConfig.normalizeExtension(page.imageUrl)
         val finalFile = File(folder, formatPageFileName(page.index + 1, ext))
         val partFile = File(folder, "${finalFile.name}.part")
         val callSet = activeCalls.computeIfAbsent(galleryId) { ConcurrentHashMap.newKeySet() }
+        var lastReason = "Network error on Page ${page.index + 1}"
 
         for (attempt in 0 until DownloadConcurrencyPolicy.MAX_RETRIES_PER_PAGE) {
-            if (pausedIds.contains(galleryId) || canceledIds.contains(galleryId)) return null
-            val req = Request.Builder().url(page.imageUrl).get().build()
-            val call = imageClient.newCall(req)
+            if (pausedIds.contains(galleryId) || canceledIds.contains(galleryId)) {
+                return PageOutcome.Interrupted
+            }
+            awaitHostCooldown(page.imageUrl)
+            if (pausedIds.contains(galleryId) || canceledIds.contains(galleryId)) {
+                return PageOutcome.Interrupted
+            }
+
+            val resumeOffset = if (partFile.isFile && partFile.length() > 0L) partFile.length() else 0L
+            val reqBuilder = Request.Builder().url(page.imageUrl).get()
+            if (resumeOffset > 0L) {
+                reqBuilder.header("Range", "bytes=$resumeOffset-")
+            }
+            val call = imageClient.newCall(reqBuilder.build())
             callSet.add(call)
+            var skipBackoffOnce = false
             try {
                 if (pausedIds.contains(galleryId) || canceledIds.contains(galleryId)) {
                     call.cancel()
-                    return null
+                    return PageOutcome.Interrupted
                 }
                 call.execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw java.io.IOException("HTTP ${resp.code}")
+                    when (resp.code) {
+                        404, 410 -> {
+                            runCatching { partFile.delete() }
+                            return PageOutcome.Failed(
+                                reason = "Page ${page.index + 1} removed upstream (HTTP ${resp.code})",
+                                fatalUpstreamMissing = true
+                            )
+                        }
+                        416 -> {
+                            runCatching { partFile.delete() }
+                            skipBackoffOnce = true
+                            lastReason = "Resetting partial range for Page ${page.index + 1}"
+                            return@use
+                        }
+                        429, 503 -> {
+                            registerHostCooldown(page.imageUrl, resp.header("Retry-After"), attempt)
+                            lastReason = "Server rate-limited (HTTP ${resp.code}). Cooling down..."
+                            throw java.io.IOException(lastReason)
+                        }
                     }
+                    if (!resp.isSuccessful) {
+                        lastReason = "Page ${page.index + 1} failed (HTTP ${resp.code})"
+                        throw java.io.IOException(lastReason)
+                    }
+                    val appendMode = resp.code == 206 && resumeOffset > 0L
                     val buf = ByteArray(IO_BUFFER_BYTES)
                     resp.body.byteStream().use { input ->
-                        BufferedOutputStream(FileOutputStream(partFile), IO_BUFFER_BYTES).use { out ->
+                        BufferedOutputStream(FileOutputStream(partFile, appendMode), IO_BUFFER_BYTES).use { out ->
                             while (true) {
                                 if (pausedIds.contains(galleryId) || canceledIds.contains(galleryId)) {
                                     call.cancel()
-                                    throw java.io.IOException("Download interrupted")
+                                    out.flush()
+                                    return PageOutcome.Interrupted
                                 }
                                 val read = input.read(buf)
                                 if (read < 0) break
-                                out.write(buf, 0, read)
+                                if (read > 0) {
+                                    out.write(buf, 0, read)
+                                    onBytesRead(read.toLong())
+                                }
                             }
                             out.flush()
                         }
                     }
                 }
+                if (skipBackoffOnce) {
+                    continue
+                }
                 if (verifyImageFile(partFile, ext)) {
                     if (finalFile.exists()) finalFile.delete()
-                    if (partFile.renameTo(finalFile)) return finalFile
+                    if (partFile.renameTo(finalFile)) {
+                        return PageOutcome.Saved(finalFile)
+                    }
+                    partFile.copyTo(finalFile, overwrite = true)
+                    partFile.delete()
+                    if (finalFile.isFile && finalFile.length() > 32L) {
+                        return PageOutcome.Saved(finalFile)
+                    }
                 }
-                partFile.delete()
+                runCatching { partFile.delete() }
+                lastReason = "Corrupted image received on Page ${page.index + 1}"
             } catch (e: CancellationException) {
                 call.cancel()
-                partFile.delete()
                 throw e
             } catch (e: Exception) {
-                partFile.delete()
                 if (!pausedIds.contains(galleryId) && !canceledIds.contains(galleryId)) {
+                    lastReason = NhentaiApi.friendlyErrorMessage(e, "Connection lost on Page ${page.index + 1}")
                     MetaLog.w("Page ${page.index + 1} attempt $attempt failed for $galleryId", e)
+                } else {
+                    return PageOutcome.Interrupted
                 }
             } finally {
                 callSet.remove(call)
@@ -920,12 +1525,27 @@ class DownloadRepository(
                 delay(DownloadConcurrencyPolicy.backoffDelayMs(attempt))
             }
         }
-        return null
+        return PageOutcome.Failed(lastReason)
     }
 
-    private fun verifyImageFile(file: File, ext: String): Boolean {
+    internal fun verifyImageFile(file: File, ext: String): Boolean {
         val length = file.length()
         if (!file.isFile || length < 32L) return false
+        if (PascalEngine.isAvailable) {
+            val probe = PascalEngine.probeImageFile(
+                pathUtf8 = file.absolutePath.toByteArray(StandardCharsets.UTF_8),
+                verifyTail = true
+            )
+            if (probe != null && probe.size >= 4) {
+                val fmt = probe[0]
+                val w = probe[1]
+                val h = probe[2]
+                val flags = probe[3]
+                val headerOk = fmt != 0 && w > 0 && h > 0 && (flags and 1) != 0
+                val notTruncated = (flags and 16) == 0
+                return headerOk && notTruncated
+            }
+        }
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, opts)
         if (opts.outWidth <= 0 || opts.outHeight <= 0) return false
@@ -995,12 +1615,15 @@ class DownloadRepository(
             .putString(MetaExportWorker.KEY_EXPORT_FORMAT, format.code)
             .build()
         val req = OneTimeWorkRequestBuilder<MetaExportWorker>().setInputData(data).build()
-        WorkManager.getInstance(appContext).enqueue(req)
+        runCatching { WorkManager.getInstance(appContext).enqueue(req) }
     }
 
     companion object {
         private const val PROGRESS_THROTTLE_MS = 250L
         private const val IO_BUFFER_BYTES = 64 * 1024
+        const val MIN_FREE_SPACE_BYTES: Long = 200L * 1024L * 1024L
+        private const val LOW_STORAGE_ERROR_MESSAGE: String =
+            "Low storage (< 200 MB free). Free up space and tap Retry."
 
         internal fun writeStoredBytesEntry(zos: ZipOutputStream, entryName: String, bytes: ByteArray) {
             val crc = CRC32().apply { update(bytes) }.value
@@ -1082,9 +1705,52 @@ class MetaDownloadWorker(
     appContext: Context,
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
+
+    private fun buildForegroundInfo(title: String, text: String, done: Int, total: Int): ForegroundInfo {
+        val builder = NotificationCompat.Builder(applicationContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
+            .setSmallIcon(R.drawable.ic_meta_download)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+        if (total > 0) {
+            builder.setProgress(total, done.coerceIn(0, total), false)
+        } else {
+            builder.setProgress(0, 0, true)
+        }
+        val notif = builder.build()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(
+                MetaNotificationHelper.FOREGROUND_WORKER_NOTIF_ID,
+                notif,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        } else {
+            ForegroundInfo(MetaNotificationHelper.FOREGROUND_WORKER_NOTIF_ID, notif)
+        }
+    }
+
     override suspend fun doWork(): Result {
         val container = MetaContainer.get(applicationContext)
-        container.downloadRepository.processQueueInWorker()
+        container.notifications.ensureChannels()
+        var foregroundActive = try {
+            setForeground(buildForegroundInfo("Meta Downloads", "Preparing download queue...", 0, 0))
+            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            false
+        }
+
+        container.downloadRepository.processQueueInWorker { title, contentLine, done, total ->
+            if (foregroundActive) {
+                try {
+                    setForegroundAsync(buildForegroundInfo(title, contentLine, done, total))
+                } catch (_: Throwable) {
+                    foregroundActive = false
+                }
+            }
+        }
         return Result.success()
     }
 }
@@ -1134,26 +1800,31 @@ class MetaExportWorker(
                 try {
                     local.pageFiles.forEachIndexed { idx, page ->
                         val rawPath = page.localPath ?: page.imageUrl
-                        val bmp = if (ArchivePageUri.isArchiveUri(rawPath)) {
-                            val opened = ArchiveDocumentEngine.openArchivePageStream(rawPath) ?: return@forEachIndexed
-                            val bytes = opened.first.use { it.readBytes() }
-                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@forEachIndexed
-                            var sample = 1
-                            while ((bounds.outWidth / sample) > MAX_PDF_DIM_PX || (bounds.outHeight / sample) > MAX_PDF_DIM_PX) {
-                                sample = sample shl 1
+                        val bmp = try {
+                            if (ArchivePageUri.isArchiveUri(rawPath)) {
+                                val opened = ArchiveDocumentEngine.openArchivePageStream(rawPath) ?: return@forEachIndexed
+                                val bytes = opened.first.use { it.readBytes() }
+                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@forEachIndexed
+                                var sample = 1
+                                while ((bounds.outWidth / sample) > MAX_PDF_DIM_PX || (bounds.outHeight / sample) > MAX_PDF_DIM_PX) {
+                                    sample = sample shl 1
+                                }
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                            } else {
+                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                BitmapFactory.decodeFile(rawPath, bounds)
+                                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@forEachIndexed
+                                var sample = 1
+                                while ((bounds.outWidth / sample) > MAX_PDF_DIM_PX || (bounds.outHeight / sample) > MAX_PDF_DIM_PX) {
+                                    sample = sample shl 1
+                                }
+                                BitmapFactory.decodeFile(rawPath, BitmapFactory.Options().apply { inSampleSize = sample })
                             }
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-                        } else {
-                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                            BitmapFactory.decodeFile(rawPath, bounds)
-                            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@forEachIndexed
-                            var sample = 1
-                            while ((bounds.outWidth / sample) > MAX_PDF_DIM_PX || (bounds.outHeight / sample) > MAX_PDF_DIM_PX) {
-                                sample = sample shl 1
-                            }
-                            BitmapFactory.decodeFile(rawPath, BitmapFactory.Options().apply { inSampleSize = sample })
+                        } catch (_: OutOfMemoryError) {
+                            System.gc()
+                            null
                         } ?: return@forEachIndexed
                         try {
                             val pageInfo = PdfDocument.PageInfo.Builder(bmp.width, bmp.height, idx + 1).create()
@@ -1219,6 +1890,8 @@ class MetaExportWorker(
                 .build()
             container.notifications.notifySafe(notifId, doneNotif)
             Result.success()
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             MetaLog.e("Export failed for $folderPath", e)
             Result.failure()

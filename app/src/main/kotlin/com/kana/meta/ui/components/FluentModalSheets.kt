@@ -34,7 +34,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import com.kana.meta.data.prefs.AutoBackupFrequency
 import com.kana.meta.data.prefs.RandomHistoryItem
+import com.kana.meta.data.storage.BackupRestoreMode
+import com.kana.meta.data.storage.LocalBackupEntry
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
@@ -333,7 +336,8 @@ fun ChangePageSheet(
 fun RangeDownloadSheet(
     totalPages: Int,
     onDismiss: () -> Unit,
-    onConfirmRange: (Int, Int) -> Unit
+    onConfirmRange: (Int, Int) -> Unit,
+    onVerifyAndRepair: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val safeTotal = totalPages.coerceAtLeast(1)
@@ -418,6 +422,18 @@ fun RangeDownloadSheet(
                     )
                 ) {
                     Text("Download (${endPage - startPage + 1} pages)")
+                }
+            }
+            if (onVerifyAndRepair != null) {
+                OutlinedButton(
+                    onClick = {
+                        onVerifyAndRepair()
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Verify & Repair Saved Pages")
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -897,12 +913,20 @@ fun FavoriteSyncSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BackupMigrationSheet(
     onDismiss: () -> Unit,
     onExportZip: () -> Unit,
-    onImportZip: () -> Unit
+    onImportZip: (BackupRestoreMode) -> Unit,
+    restoreMode: BackupRestoreMode = BackupRestoreMode.MERGE,
+    onRestoreModeChange: (BackupRestoreMode) -> Unit = {},
+    autoBackupFrequency: AutoBackupFrequency = AutoBackupFrequency.OFF,
+    lastAutoBackupMillis: Long = 0L,
+    onUpdateAutoBackupFrequency: (AutoBackupFrequency) -> Unit = {},
+    onCreateLocalAutoBackupNow: (() -> Unit)? = null,
+    localBackups: List<LocalBackupEntry> = emptyList(),
+    onRestoreLocalBackup: ((LocalBackupEntry, BackupRestoreMode) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     ModalBottomSheet(
@@ -917,6 +941,7 @@ fun BackupMigrationSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -926,17 +951,54 @@ fun BackupMigrationSheet(
                 color = fluent.textPrimary
             )
             Text(
-                text = "ZIP archives are 100% compatible with legacy NClientV3 backups (Entries.db, Settings, History, Favorites, Statuses, and Tag filters).",
-                style = MaterialTheme.typography.bodyMedium,
+                text = "Verified ZIP backups include all 11 database tables, settings, tag filters, personal notes, bookmarks, and reading insights while staying 100% compatible with legacy NClientV3.",
+                style = MaterialTheme.typography.bodySmall,
                 color = fluent.textSecondary
             )
+
+            Text(
+                text = "Restore Mode",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = fluent.textPrimary
+            )
+            BackupRestoreMode.entries.forEach { mode ->
+                val selected = restoreMode == mode
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onRestoreModeChange(mode) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (selected) fluent.accentContainer else fluent.surface,
+                    border = BorderStroke(1.dp, if (selected) fluent.accent else fluent.border)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = mode.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selected) fluent.accent else fluent.textPrimary
+                        )
+                        Text(
+                            text = mode.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = fluent.textSecondary
+                        )
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
                     onClick = {
-                        onImportZip()
+                        onImportZip(restoreMode)
                         onDismiss()
                     },
                     modifier = Modifier.weight(1f),
@@ -957,6 +1019,101 @@ fun BackupMigrationSheet(
                     )
                 ) {
                     Text("Export ZIP")
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Rolling Auto-Backup (Keeps Latest 4)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary
+                    )
+                    if (lastAutoBackupMillis > 0L) {
+                        Text(
+                            text = "Last: ${FormattingUtils.formatShortDate(lastAutoBackupMillis)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fluent.textSecondary
+                        )
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AutoBackupFrequency.entries.forEach { freq ->
+                        FluentChip(
+                            label = freq.label,
+                            selected = autoBackupFrequency == freq,
+                            onClick = { onUpdateAutoBackupFrequency(freq) }
+                        )
+                    }
+                    if (onCreateLocalAutoBackupNow != null) {
+                        FluentChip(
+                            label = "Save Snapshot Now",
+                            selected = false,
+                            onClick = onCreateLocalAutoBackupNow
+                        )
+                    }
+                }
+            }
+
+            if (localBackups.isNotEmpty() && onRestoreLocalBackup != null) {
+                Text(
+                    text = "Local Snapshots (${localBackups.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary
+                )
+                localBackups.take(6).forEach { entry ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(11.dp),
+                        color = fluent.surface,
+                        border = BorderStroke(1.dp, fluent.border)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = if (entry.isPreRestoreSnapshot) "Safety · ${entry.name}" else entry.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${FormattingUtils.formatByteSize(entry.sizeBytes)} · ${FormattingUtils.formatShortDate(entry.modifiedAtMillis)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = fluent.textSecondary
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    onRestoreLocalBackup(entry, restoreMode)
+                                    onDismiss()
+                                }
+                            ) {
+                                Text("Restore")
+                            }
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(6.dp))
