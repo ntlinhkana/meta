@@ -86,6 +86,12 @@ jobs:
       - name: Grant execute permission for gradlew and Pascal build script
         run: chmod +x gradlew native/pascal/build_ios_native.sh
 
+      - name: Cache Free Pascal 3.2.4 Darwin toolchain
+        uses: actions/cache@v4
+        with:
+          path: native/pascal/toolchain/fpc-3.2.4-darwin/install
+          key: fpc-3.2.4-darwin-arm64-v1
+
       - name: Step A2 — Build and verify Free Pascal iOS static libraries (libmeta_pascal.a)
         run: bash native/pascal/build_ios_native.sh
 
@@ -184,7 +190,7 @@ jobs:
                   print("VERIFIED CFBundleAlternateIcons -> CalculatorIcon IN COMPILED Info.plist")
 
                   bin_bytes = open(bin_path, "rb").read()
-                  assert b"FPC 3.2.2 (aarch64-ios, static C-ABI v1)" in bin_bytes, "Missing linked Free Pascal static core banner in Meta binary!"
+                  assert b"FPC 3.2.4 (aarch64-ios, static C-ABI v1)" in bin_bytes, "Missing linked Free Pascal static core banner in Meta binary!"
                   print("VERIFIED PASCAL STATIC CORE BANNER IN Payload/Meta.app/Meta")
 
           size_mb = os.path.getsize(ipa_path) / (1024 * 1024)

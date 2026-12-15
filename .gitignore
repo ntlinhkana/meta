@@ -26,3 +26,5 @@ META_CHANGELOG_AND_IMPROVEMENTS.md
 LEGACY_DATA_AUDIT.md
 iosApp/build/
 iosApp/*.xcodeproj/
+native/pascal/toolchain/
+native/pascal/build/

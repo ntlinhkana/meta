@@ -33,7 +33,12 @@ class PascalTagSearchIndexTest {
         Tag(17, "mikoto alpha", 85000, TagType.TAG),
         Tag(18, "mikoto beta", 84000, TagType.TAG),
         Tag(19, "mikoto gamma", 83000, TagType.TAG),
-        Tag(20, "mikoto artist", 12, TagType.ARTIST)
+        Tag(20, "mikoto artist", 12, TagType.ARTIST),
+        Tag(21, "face", 200000, TagType.TAG),
+        Tag(22, "safe", 200000, TagType.TAG),
+        Tag(23, "miku hatsune", 620, TagType.CHARACTER),
+        Tag(24, "witch hat atelier", 4200, TagType.PARODY),
+        Tag(25, "blue archive", 18000, TagType.PARODY)
     )
 
     @Test
@@ -128,5 +133,22 @@ class PascalTagSearchIndexTest {
         assertEquals(2, loadAttempt, "Mid-load invalidate must trigger reload of fresh corpus")
         assertEquals(listOf(freshTag.id), index.searchTags("fresh_tag").map { it.id })
         assertTrue(index.searchTags("stale_tag").isEmpty(), "Stale corpus must not win after mid-load invalidate")
+    }
+
+    @Test
+    fun hybridFzyRapidFuzzRanksAcronymsSwappedNamesAndPartialRatios() = runTest {
+        val byId = sampleTags.associateBy { it.id }
+        val index = PascalTagSearchIndex(
+            loadCorpus = { CompactTagCorpus.fromTags(sampleTags) },
+            hydrateTagsByIds = { ids -> ids.mapNotNull { id -> byId[id]?.let { id to it } }.toMap() },
+            isNativeAvailable = { false }
+        )
+
+        assertEquals(3, index.searchTags("fc").first().id)
+        assertEquals(1, index.searchTags("sf").first().id)
+        assertEquals(3, index.searchTags("full collor").first().id)
+        assertEquals(23, index.searchTags("hatsune miku").first().id)
+        assertEquals(24, index.searchTags("witchhat ateler").first().id)
+        assertEquals(25, index.searchTags("bluearchive").first().id)
     }
 }

@@ -1,0 +1,955 @@
+package com.kana.meta.data.tags
+
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+internal object HybridFuzzyCore {
+    const val MAX_QUERY_LEN: Int = 128
+    const val MAX_TOKENS: Int = 8
+    const val MAX_CAND_TOKENS: Int = 64
+    const val FZY_MAX_LEN: Int = 512
+    const val SEAWEED_MAX_CAND: Int = 512
+
+    const val FZY_SCORE_MIN: Double = -1.0e30
+    const val FZY_SCORE_MAX: Double = 1.0e30
+    const val FZY_GAP_LEADING: Double = -0.005
+    const val FZY_GAP_TRAILING: Double = -0.005
+    const val FZY_GAP_INNER: Double = -0.01
+    const val FZY_MATCH_CONSECUTIVE: Double = 1.0
+    const val FZY_MATCH_SLASH: Double = 0.9
+    const val FZY_MATCH_WORD: Double = 0.8
+    const val FZY_MATCH_CAPITAL: Double = 0.7
+    const val FZY_MATCH_DOT: Double = 0.6
+
+    const val PROFILE_SHORT_TAG: Int = 0
+    const val PROFILE_LONG_GALLERY: Int = 1
+
+    const val TIER_EXACT: Int = 950_000
+    const val TIER_PREFIX_MAX: Int = 920_000
+    const val TIER_WORD_BOUNDARY_MAX: Int = 850_000
+    const val TIER_ACRONYM_MAX: Int = 775_000
+    const val TIER_TOKEN_SET_MAX: Int = 715_000
+    const val TIER_OSA_TYPO_MAX: Int = 655_000
+    const val TIER_FZY_MAX: Int = 555_000
+    const val TIER_PARTIAL_MAX: Int = 520_000
+    const val MAX_TIE_BOOST: Int = 25_000
+
+    val ASCII_LOWER_LUT: ByteArray = ByteArray(256) { i ->
+        if (i in 65..90) (i + 32).toByte() else i.toByte()
+    }
+
+    val WORD_SEP_LUT: ByteArray = ByteArray(256) { i ->
+        when (i) {
+            9, 10, 13, 32, 40, 41, 44, 45, 46, 47, 58, 91, 93, 95, 124 -> 1
+            else -> 0
+        }
+    }
+
+    val CHAR_MASK_LUT: LongArray = LongArray(256) { i ->
+        when {
+            i in 97..122 -> 1L shl (i - 97)
+            i in 65..90 -> 1L shl (i - 65)
+            i in 48..57 -> 1L shl (26 + (i - 48))
+            i > 32 && WORD_SEP_LUT[i].toInt() == 0 -> 1L shl (36 + ((i * 17) % 28))
+            else -> 0L
+        }
+    }
+
+    private val FZY_BONUS_INDEX: ByteArray = ByteArray(256) { i ->
+        when {
+            i in 65..90 -> 2
+            i in 97..122 || i in 48..57 || i >= 128 -> 1
+            else -> 0
+        }
+    }
+
+    private val FZY_BONUS_STATES: Array<DoubleArray> = Array(3) { DoubleArray(256) }.apply {
+        val wordSeps = intArrayOf(32, 45, 95, 91, 40, 58)
+        this[1][47] = FZY_MATCH_SLASH
+        this[1][124] = FZY_MATCH_SLASH
+        this[1][46] = FZY_MATCH_DOT
+        this[2][47] = FZY_MATCH_SLASH
+        this[2][124] = FZY_MATCH_SLASH
+        this[2][46] = FZY_MATCH_DOT
+        for (sep in wordSeps) {
+            this[1][sep] = FZY_MATCH_WORD
+            this[2][sep] = FZY_MATCH_WORD
+        }
+        for (c in 97..122) {
+            this[2][c] = FZY_MATCH_CAPITAL
+        }
+    }
+
+    class OsaPattern(
+        val len: Int,
+        val initVP: Long,
+        val endMask: Long,
+        val block: LongArray
+    )
+
+    class TokenSpan(
+        val off: Int,
+        val len: Int,
+        val mask: Long,
+        val firstChar: Byte,
+        val osaPat: OsaPattern?
+    )
+
+    class PreparedQuery(
+        val buf: ByteArray,
+        val len: Int,
+        val mask: Long,
+        val distinctChars: Int,
+        val firstChar: Byte,
+        val secondChar: Byte,
+        val tokens: Array<TokenSpan>,
+        val fullOsaPat: OsaPattern?,
+        val isAsciiAlphaNumOnly: Boolean,
+        val numericId: Int
+    )
+
+    fun computeMask(buf: ByteArray, off: Int, len: Int): Long {
+        var mask = 0L
+        val end = off + len
+        for (i in off until end) {
+            mask = mask or CHAR_MASK_LUT[buf[i].toInt() and 0xFF]
+        }
+        return mask
+    }
+
+    fun logPopBoost(count: Int): Int {
+        if (count <= 0) return 0
+        var v = count
+        var bits = 0
+        while (v > 1) {
+            v = v ushr 1
+            bits++
+        }
+        val boost = bits * 1100
+        return if (boost > MAX_TIE_BOOST) MAX_TIE_BOOST else boost
+    }
+
+    fun buildOsaPattern(buf: ByteArray, off: Int, rawLen: Int): OsaPattern {
+        val len = rawLen.coerceIn(0, 64)
+        val block = LongArray(256)
+        val initVP = if (len == 64) -1L else if (len == 0) 0L else (1L shl len) - 1L
+        val endMask = if (len == 0) 0L else 1L shl (len - 1)
+        for (i in 0 until len) {
+            val idx = buf[off + i].toInt() and 0xFF
+            block[idx] = block[idx] or (1L shl i)
+        }
+        return OsaPattern(len = len, initVP = initVP, endMask = endMask, block = block)
+    }
+
+    fun osaDistancePrepared(pat: OsaPattern, cand: ByteArray, candOff: Int, candLen: Int): Int {
+        if (pat.len <= 0) return candLen
+        if (candLen <= 0) return pat.len
+
+        var vp = pat.initVP
+        var vn = 0L
+        var d0 = 0L
+        var pmOld = 0L
+        var currDist = pat.len
+        val endMask = pat.endMask
+        val block = pat.block
+        val end = candOff + candLen
+
+        for (j in candOff until end) {
+            val pm = block[cand[j].toInt() and 0xFF]
+            val tr = ((d0.inv() and pm) shl 1) and pmOld
+            d0 = (((pm and vp) + vp) xor vp) or pm or vn or tr
+
+            var hp = vn or (d0 or vp).inv()
+            var hn = d0 and vp
+
+            if ((hp and endMask) != 0L) {
+                currDist++
+            } else if ((hn and endMask) != 0L) {
+                currDist--
+            }
+
+            hp = (hp shl 1) or 1L
+            hn = hn shl 1
+            vp = hn or (d0 or hp).inv()
+            vn = hp and d0
+            pmOld = pm
+        }
+        return currDist
+    }
+
+    fun osaDistance(
+        s1: ByteArray,
+        off1: Int,
+        len1: Int,
+        s2: ByteArray,
+        off2: Int,
+        len2: Int,
+        maxDist: Int = -1
+    ): Int {
+        if (len1 <= 0) return len2
+        if (len2 <= 0) return len1
+        if (maxDist >= 0 && abs(len1 - len2) > maxDist) return maxDist + 1
+
+        val dist = when {
+            len1 <= 64 -> osaDistancePrepared(buildOsaPattern(s1, off1, len1), s2, off2, len2)
+            len2 <= 64 -> osaDistancePrepared(buildOsaPattern(s2, off2, len2), s1, off1, len1)
+            else -> osaDistanceBanded(s1, off1, len1, s2, off2, len2, maxDist)
+        }
+        return if (maxDist >= 0 && dist > maxDist) maxDist + 1 else dist
+    }
+
+    private fun osaDistanceBanded(
+        s1: ByteArray,
+        off1: Int,
+        rawLen1: Int,
+        s2: ByteArray,
+        off2: Int,
+        rawLen2: Int,
+        rawMaxDist: Int
+    ): Int {
+        val len1 = rawLen1.coerceAtMost(FZY_MAX_LEN)
+        val len2 = rawLen2.coerceAtMost(FZY_MAX_LEN)
+        val maxDist = if (rawMaxDist < 0) len1 + len2 else rawMaxDist
+        if (abs(len1 - len2) > maxDist) return maxDist + 1
+
+        var prev2 = IntArray(len2 + 1) { maxDist + 2 }
+        var prev1 = IntArray(len2 + 1) { it }
+        var curr = IntArray(len2 + 1)
+
+        for (i in 1..len1) {
+            val lo = (i - maxDist).coerceAtLeast(1)
+            val hi = (i + maxDist).coerceAtMost(len2)
+            curr[0] = i
+            if (lo > 1) curr[lo - 1] = maxDist + 2
+            if (hi < len2) curr[hi + 1] = maxDist + 2
+
+            var rowMin = maxDist + 2
+            val c1 = s1[off1 + i - 1]
+            for (j in lo..hi) {
+                val c2 = s2[off2 + j - 1]
+                val cost = if (c1 == c2) 0 else 1
+                var best = prev1[j - 1] + cost
+                val del = prev1[j] + 1
+                val ins = curr[j - 1] + 1
+                if (del < best) best = del
+                if (ins < best) best = ins
+                if (i > 1 && j > 1 && c1 == s2[off2 + j - 2] && s1[off1 + i - 2] == c2) {
+                    val tr = prev2[j - 2] + 1
+                    if (tr < best) best = tr
+                }
+                curr[j] = best
+                if (best < rowMin) rowMin = best
+            }
+            if (rowMin > maxDist) return maxDist + 1
+            val tmp = prev2
+            prev2 = prev1
+            prev1 = curr
+            curr = tmp
+        }
+        return prev1[len2]
+    }
+
+    fun fzyHasMatch(
+        lowerNeedle: ByteArray,
+        nOff: Int,
+        nLen: Int,
+        lowerHaystack: ByteArray,
+        hOff: Int,
+        hLen: Int
+    ): Boolean {
+        if (nLen <= 0 || nLen > hLen) return false
+        var ni = 0
+        var hi = 0
+        while (ni < nLen) {
+            val target = lowerNeedle[nOff + ni]
+            while (hi < hLen && lowerHaystack[hOff + hi] != target) {
+                hi++
+            }
+            if (hi >= hLen) return false
+            hi++
+            ni++
+        }
+        return true
+    }
+
+    fun fzyScore(
+        lowerNeedle: ByteArray,
+        nOff: Int,
+        nLen: Int,
+        lowerHaystack: ByteArray,
+        hOff: Int,
+        hLen: Int,
+        rawHaystack: ByteArray? = null,
+        rawOff: Int = hOff
+    ): Double {
+        if (nLen <= 0 || hLen <= 0 || nLen > hLen || hLen > FZY_MAX_LEN) return FZY_SCORE_MIN
+        if (nLen == hLen) {
+            for (i in 0 until nLen) {
+                if (lowerNeedle[nOff + i] != lowerHaystack[hOff + i]) return FZY_SCORE_MIN
+            }
+            return FZY_SCORE_MAX
+        }
+
+        val bonus = DoubleArray(hLen)
+        var lastCh = '/'.code
+        val src = rawHaystack ?: lowerHaystack
+        val srcOff = if (rawHaystack != null) rawOff else hOff
+        for (j in 0 until hLen) {
+            val ch = src[srcOff + j].toInt() and 0xFF
+            bonus[j] = FZY_BONUS_STATES[FZY_BONUS_INDEX[ch].toInt()][lastCh]
+            lastCh = ch
+        }
+
+        val d = DoubleArray(hLen) { FZY_SCORE_MIN }
+        val m = DoubleArray(hLen) { FZY_SCORE_MIN }
+
+        for (i in 0 until nLen) {
+            var prevScore = FZY_SCORE_MIN
+            val gapScore = if (i == nLen - 1) FZY_GAP_TRAILING else FZY_GAP_INNER
+            var prevD = FZY_SCORE_MIN
+            var prevM = FZY_SCORE_MIN
+            val nByte = lowerNeedle[nOff + i]
+
+            for (j in 0 until hLen) {
+                if (nByte == lowerHaystack[hOff + j]) {
+                    var score = FZY_SCORE_MIN
+                    if (i == 0) {
+                        score = j * FZY_GAP_LEADING + bonus[j]
+                    } else if (j > 0) {
+                        score = prevM + bonus[j]
+                        val alt = prevD + FZY_MATCH_CONSECUTIVE
+                        if (alt > score) score = alt
+                    }
+                    prevD = d[j]
+                    prevM = m[j]
+                    d[j] = score
+                    val gapCand = prevScore + gapScore
+                    prevScore = if (score > gapCand) score else gapCand
+                    m[j] = prevScore
+                } else {
+                    prevD = d[j]
+                    prevM = m[j]
+                    d[j] = FZY_SCORE_MIN
+                    prevScore += gapScore
+                    m[j] = prevScore
+                }
+            }
+        }
+        return m[hLen - 1]
+    }
+
+    fun partialRatioPercent(
+        shorter: ByteArray,
+        sOff: Int,
+        rawSLen: Int,
+        longer: ByteArray,
+        lOff: Int,
+        rawLLen: Int
+    ): Double {
+        if (rawSLen <= 0 || rawLLen <= 0) return 0.0
+        val sLen = rawSLen.coerceAtMost(MAX_QUERY_LEN)
+        val lLen = rawLLen.coerceAtMost(SEAWEED_MAX_CAND)
+        if (sLen > lLen) return 0.0
+
+        val hStrand = IntArray(sLen) { it }
+        val vStrand = IntArray(lLen) { sLen + it }
+
+        for (i in 0 until sLen) {
+            val ch1 = shorter[sOff + i]
+            var hs = hStrand[sLen - 1 - i]
+            for (j in 0 until lLen) {
+                val vs = vStrand[j]
+                if (ch1 == longer[lOff + j] || hs > vs) {
+                    vStrand[j] = hs
+                    hs = vs
+                }
+            }
+            hStrand[sLen - 1 - i] = hs
+        }
+
+        val endCol = IntArray(lLen) { -1 }
+        val startCol = IntArray(lLen) { -1 }
+        for (j in 0 until lLen) {
+            val strand = vStrand[j]
+            if (strand >= sLen) {
+                startCol[j] = strand - sLen
+                endCol[strand - sLen] = j
+            }
+        }
+
+        var bestLcs = 0
+        var bestLen = sLen
+        var inside = 0
+
+        for (k in 0 until sLen) {
+            val e = endCol[k]
+            val b = startCol[k]
+            if (e in 0..k) inside++
+            if (b in 0..k) inside++
+            if (e == k) inside--
+            val curLen = k + 1
+            val curLcs = curLen - inside
+            if (curLcs * (sLen + bestLen) > bestLcs * (sLen + curLen)) {
+                bestLcs = curLcs
+                bestLen = curLen
+            }
+        }
+
+        for (i in 0 until (lLen - sLen)) {
+            val j = i + sLen
+            var e = endCol[i]
+            var b = startCol[i]
+            if (e in i until j) inside--
+            if (b in i until j) inside--
+            if (e == i) inside++
+
+            e = endCol[j]
+            b = startCol[j]
+            if (e in (i + 1)..j) inside++
+            if (b in (i + 1)..j) inside++
+            if (e == j) inside--
+
+            val curLcs = sLen - inside
+            if (curLcs * (sLen + bestLen) > bestLcs * (sLen + sLen)) {
+                bestLcs = curLcs
+                bestLen = sLen
+            }
+        }
+
+        for (k in (lLen - sLen) until (lLen - 1)) {
+            val e = endCol[k]
+            val b = startCol[k]
+            if (e in k until lLen) inside--
+            if (b in k until lLen) inside--
+            if (e == k) inside++
+            val curLen = lLen - k - 1
+            val curLcs = curLen - inside
+            if (curLcs * (sLen + bestLen) > bestLcs * (sLen + curLen)) {
+                bestLcs = curLcs
+                bestLen = curLen
+            }
+        }
+
+        if (bestLcs <= 0) return 0.0
+        return (200.0 * bestLcs) / (sLen + bestLen).toDouble()
+    }
+
+    fun prepareQuery(queryUtf8: ByteArray): PreparedQuery? {
+        if (queryUtf8.isEmpty()) return null
+        var start = 0
+        while (start < queryUtf8.size && (queryUtf8[start].toInt() and 0xFF) <= 32) start++
+        var end = queryUtf8.size - 1
+        while (end >= start && (queryUtf8[end].toInt() and 0xFF) <= 32) end--
+        if (end < start) return null
+
+        val buf = ByteArray((end - start + 1).coerceAtMost(MAX_QUERY_LEN))
+        var outLen = 0
+        var prev = 0
+        var alphaNumOnly = true
+        for (i in start..end) {
+            if (outLen >= MAX_QUERY_LEN) break
+            val b = ASCII_LOWER_LUT[queryUtf8[i].toInt() and 0xFF].toInt() and 0xFF
+            if (b <= 32) {
+                if (outLen > 0 && prev != 32) {
+                    buf[outLen++] = 32
+                    prev = 32
+                }
+            } else {
+                buf[outLen++] = b.toByte()
+                prev = b
+                if (b !in 97..122 && b !in 48..57) {
+                    alphaNumOnly = false
+                }
+            }
+        }
+        if (outLen <= 0) return null
+
+        val mask = computeMask(buf, 0, outLen)
+        val distinct = (mask).countOneBits()
+        val fullOsa = if (outLen <= 64) buildOsaPattern(buf, 0, outLen) else null
+
+        val numStart = if (outLen >= 2 && buf[0] == '#'.code.toByte()) 1 else 0
+        val digitLen = outLen - numStart
+        var numericId = -1
+        if (digitLen in 1..8) {
+            var num = 0L
+            var ok = true
+            for (i in numStart until outLen) {
+                val c = buf[i].toInt() and 0xFF
+                if (c !in 48..57) {
+                    ok = false
+                    break
+                }
+                num = num * 10L + (c - 48)
+            }
+            if (ok && num in 1L..99_999_999L) {
+                numericId = num.toInt()
+            }
+        }
+
+        val tokList = ArrayList<TokenSpan>(MAX_TOKENS)
+        var i = 0
+        while (i < outLen && tokList.size < MAX_TOKENS) {
+            while (i < outLen && WORD_SEP_LUT[buf[i].toInt() and 0xFF].toInt() != 0) i++
+            if (i >= outLen) break
+            val tStart = i
+            while (i < outLen && WORD_SEP_LUT[buf[i].toInt() and 0xFF].toInt() == 0) i++
+            val tLen = i - tStart
+            if (tLen > 0) {
+                tokList.add(
+                    TokenSpan(
+                        off = tStart,
+                        len = tLen,
+                        mask = computeMask(buf, tStart, tLen),
+                        firstChar = buf[tStart],
+                        osaPat = if (tLen <= 64) buildOsaPattern(buf, tStart, tLen) else null
+                    )
+                )
+            }
+        }
+
+        return PreparedQuery(
+            buf = buf,
+            len = outLen,
+            mask = mask,
+            distinctChars = distinct,
+            firstChar = buf[0],
+            secondChar = if (outLen >= 2) buf[1] else 0,
+            tokens = tokList.toTypedArray(),
+            fullOsaPat = fullOsa,
+            isAsciiAlphaNumOnly = alphaNumOnly,
+            numericId = numericId
+        )
+    }
+
+    fun prefilterPass(pq: PreparedQuery, candMask: Long, candLen: Int, profile: Int): Boolean {
+        if (candLen <= 0) return false
+        if (profile == PROFILE_SHORT_TAG && pq.len >= 4 && candLen + 2 < pq.len) return false
+
+        val missing = (pq.mask and candMask.inv()).countOneBits()
+        if (pq.distinctChars <= 3) {
+            if (missing == 0) return true
+            return missing == 1 && pq.len >= 3 && (pq.len >= 4 || abs(candLen - pq.len) <= 1)
+        }
+        if (pq.distinctChars <= 6) {
+            return missing <= 1
+        }
+        return missing <= 2
+    }
+
+    fun scoreCandidate(
+        pq: PreparedQuery,
+        candLower: ByteArray,
+        candOff: Int,
+        candLen: Int,
+        candRaw: ByteArray?,
+        rawOff: Int,
+        profile: Int,
+        minScoreExclusive: Int
+    ): Int {
+        var bestScore = 0
+        val qLen = pq.len
+        if (qLen <= 0 || candLen <= 0) return 0
+
+        if (qLen == candLen && bytesEqual(pq.buf, 0, candLower, candOff, qLen)) {
+            return TIER_EXACT
+        }
+        if (qLen < candLen && bytesEqual(pq.buf, 0, candLower, candOff, qLen)) {
+            val prefixRatio = qLen.toDouble() / candLen.toDouble()
+            return (860_000 + (60_000.0 * prefixRatio).roundToInt()).coerceAtMost(TIER_PREFIX_MAX)
+        }
+
+        if (minScoreExclusive < TIER_WORD_BOUNDARY_MAX) {
+            val packedSub = findSubstringPos(pq.buf, 0, qLen, candLower, candOff, candLen)
+            if (packedSub >= 0) {
+                val atBoundary = (packedSub and 1) != 0
+                val pos = packedSub ushr 1
+                if (atBoundary) {
+                    var scoreVal = 790_000 + (55_000.0 * (qLen.toDouble() / candLen.toDouble())).roundToInt()
+                    if (pos < 40) scoreVal += (40 - pos) * 120
+                    return scoreVal.coerceAtMost(TIER_WORD_BOUNDARY_MAX)
+                } else {
+                    val scoreVal = 490_000 + (50_000.0 * (qLen.toDouble() / candLen.toDouble())).roundToInt()
+                    if (scoreVal > bestScore) bestScore = scoreVal
+                }
+            }
+        }
+
+        if (bestScore < TIER_ACRONYM_MAX && minScoreExclusive < TIER_ACRONYM_MAX &&
+            pq.isAsciiAlphaNumOnly && qLen in 2..6
+        ) {
+            val acro = checkExactAcronym(pq.buf, qLen, candLower, candOff, candLen)
+            if (acro > 0) {
+                var scoreVal = 735_000 + if (acro == 2) {
+                    35_000
+                } else {
+                    (20_000.0 * (qLen.toDouble() / candLen.toDouble())).roundToInt()
+                }
+                if (scoreVal > TIER_ACRONYM_MAX) scoreVal = TIER_ACRONYM_MAX
+                if (scoreVal > bestScore) bestScore = scoreVal
+            }
+        }
+
+        if (bestScore < TIER_TOKEN_SET_MAX && minScoreExclusive < TIER_TOKEN_SET_MAX) {
+            if (pq.tokens.size >= 2 || (profile == PROFILE_LONG_GALLERY && qLen >= 3)) {
+                val tokScore = scoreMultiTokenSet(pq, candLower, candOff, candLen, profile)
+                if (tokScore > bestScore) bestScore = tokScore
+            }
+        }
+
+        if (bestScore < TIER_OSA_TYPO_MAX && minScoreExclusive < TIER_OSA_TYPO_MAX && qLen >= 3) {
+            val maxEdit = when {
+                qLen <= 4 -> 1
+                qLen <= 10 -> 2
+                else -> 3
+            }
+            if (abs(candLen - qLen) <= maxEdit) {
+                val dist = if (pq.fullOsaPat != null) {
+                    osaDistancePrepared(pq.fullOsaPat, candLower, candOff, candLen)
+                } else {
+                    osaDistance(pq.buf, 0, qLen, candLower, candOff, candLen, maxEdit)
+                }
+                if (dist in 1..maxEdit) {
+                    val maxLen = maxOf(qLen, candLen)
+                    val sim = 1.0 - (dist.toDouble() / maxLen.toDouble())
+                    if (sim >= 0.62) {
+                        var scoreVal = 560_000 + (95_000.0 * sim).roundToInt()
+                        if (candLower[candOff] == pq.firstChar) scoreVal += 4_000
+                        if (scoreVal > TIER_OSA_TYPO_MAX) scoreVal = TIER_OSA_TYPO_MAX
+                        if (scoreVal > bestScore) bestScore = scoreVal
+                    }
+                }
+            } else if (profile == PROFILE_SHORT_TAG && qLen >= 5 && candLen > qLen && candLen <= qLen + 14) {
+                val dist = if (pq.fullOsaPat != null) {
+                    osaDistancePrepared(pq.fullOsaPat, candLower, candOff, qLen)
+                } else {
+                    osaDistance(pq.buf, 0, qLen, candLower, candOff, qLen, 2)
+                }
+                if (dist in 1..2) {
+                    val sim = 1.0 - (dist.toDouble() / qLen.toDouble())
+                    if (sim >= 0.70) {
+                        var scoreVal = 565_000 + (70_000.0 * sim).roundToInt()
+                        if (candLower[candOff] == pq.firstChar) scoreVal += 4_000
+                        if (scoreVal > TIER_OSA_TYPO_MAX) scoreVal = TIER_OSA_TYPO_MAX
+                        if (scoreVal > bestScore) bestScore = scoreVal
+                    }
+                }
+            }
+        }
+
+        if (bestScore < TIER_FZY_MAX && minScoreExclusive < TIER_FZY_MAX &&
+            candLen >= qLen && candLen <= FZY_MAX_LEN &&
+            (profile == PROFILE_SHORT_TAG || qLen >= 6 || candLen <= qLen * 4)
+        ) {
+            if (fzyHasMatch(pq.buf, 0, qLen, candLower, candOff, candLen)) {
+                val fzyRaw = fzyScore(pq.buf, 0, qLen, candLower, candOff, candLen, candRaw, rawOff)
+                if (fzyRaw > FZY_SCORE_MIN * 0.5) {
+                    val fzyNorm = ((fzyRaw + qLen * 0.25) / (qLen * 1.15)).coerceIn(0.0, 1.0)
+                    val scoreVal = (420_000 + (135_000.0 * fzyNorm).roundToInt()).coerceAtMost(TIER_FZY_MAX)
+                    if (scoreVal > bestScore) bestScore = scoreVal
+                }
+            }
+        }
+
+        if (profile == PROFILE_LONG_GALLERY &&
+            bestScore < TIER_PARTIAL_MAX &&
+            minScoreExclusive < TIER_PARTIAL_MAX &&
+            qLen >= 4 &&
+            candLen >= qLen &&
+            candLen * 4 >= qLen * 5 &&
+            (pq.tokens.size == 1 || bestScore > 0 ||
+                (qLen >= 5 && candLen <= SEAWEED_MAX_CAND &&
+                    hasPartialRatioAnchorSupport(pq, candLower, candOff, candLen)))
+        ) {
+            var pct = partialRatioPercent(pq.buf, 0, qLen, candLower, candOff, candLen)
+            if (pct >= 72.0) {
+                if (candLen.toDouble() / qLen.toDouble() > 8.0) {
+                    pct *= 0.90
+                }
+                val scoreVal = (360_000 + (1_600.0 * pct).roundToInt()).coerceAtMost(TIER_PARTIAL_MAX)
+                if (scoreVal > bestScore) bestScore = scoreVal
+            }
+        }
+
+        return bestScore
+    }
+
+    private fun hasPartialRatioAnchorSupport(
+        pq: PreparedQuery,
+        candLower: ByteArray,
+        candOff: Int,
+        candLen: Int
+    ): Boolean {
+        if (pq.len < 4 || candLen < 3) return false
+        val useTri = pq.len >= 8
+        val halfPos = pq.len / 2
+        val a0 = ByteArray(4)
+        val a1 = ByteArray(4)
+        val a2 = ByteArray(4)
+        val isRightHalf = BooleanArray(4)
+        var sampleCount = 0
+        val step = ((pq.len - 2) / 4).coerceAtLeast(2)
+        val maxPos = pq.len - if (useTri) 3 else 2
+        var pos = 0
+        while (pos <= maxPos && sampleCount < 4) {
+            val ok = WORD_SEP_LUT[pq.buf[pos].toInt() and 0xFF].toInt() == 0 &&
+                WORD_SEP_LUT[pq.buf[pos + 1].toInt() and 0xFF].toInt() == 0 &&
+                (!useTri || WORD_SEP_LUT[pq.buf[pos + 2].toInt() and 0xFF].toInt() == 0)
+            if (ok) {
+                a0[sampleCount] = pq.buf[pos]
+                a1[sampleCount] = pq.buf[pos + 1]
+                a2[sampleCount] = if (useTri) pq.buf[pos + 2] else 0
+                isRightHalf[sampleCount] = pos >= halfPos
+                sampleCount++
+                pos += step
+            } else {
+                pos++
+            }
+        }
+        if (sampleCount == 0) return true
+        var sawLeft = false
+        var sawRight = false
+        for (s in 0 until sampleCount) {
+            if (isRightHalf[s]) sawRight = true else sawLeft = true
+        }
+        val needBoth = sawLeft && sawRight
+        var hasLeft = false
+        var hasRight = false
+        if (useTri) {
+            val end = candOff + candLen - 2
+            for (i in candOff until end) {
+                val c0 = candLower[i]
+                val c1 = candLower[i + 1]
+                val c2 = candLower[i + 2]
+                for (s in 0 until sampleCount) {
+                    if (c0 == a0[s] && c1 == a1[s] && c2 == a2[s]) {
+                        if (isRightHalf[s]) hasRight = true else hasLeft = true
+                        if (!needBoth || (hasLeft && hasRight)) return true
+                    }
+                }
+            }
+        } else {
+            val end = candOff + candLen - 1
+            for (i in candOff until end) {
+                val c0 = candLower[i]
+                val c1 = candLower[i + 1]
+                for (s in 0 until sampleCount) {
+                    if (c0 == a0[s] && c1 == a1[s]) {
+                        if (isRightHalf[s]) hasRight = true else hasLeft = true
+                        if (!needBoth || (hasLeft && hasRight)) return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private fun bytesEqual(a: ByteArray, aOff: Int, b: ByteArray, bOff: Int, len: Int): Boolean {
+        for (i in 0 until len) {
+            if (a[aOff + i] != b[bOff + i]) return false
+        }
+        return true
+    }
+
+    private fun findSubstringPos(
+        needle: ByteArray,
+        nOff: Int,
+        nLen: Int,
+        haystack: ByteArray,
+        hOff: Int,
+        hLen: Int
+    ): Int {
+        if (nLen <= 0 || nLen > hLen) return -1
+        val first = needle[nOff]
+        val lastStart = hLen - nLen
+        var firstAny = -1
+        for (i in 0..lastStart) {
+            if (haystack[hOff + i] == first && bytesEqual(needle, nOff, haystack, hOff + i, nLen)) {
+                val boundary = i == 0 || WORD_SEP_LUT[haystack[hOff + i - 1].toInt() and 0xFF].toInt() != 0
+                if (boundary) {
+                    return (i shl 1) or 1
+                }
+                if (firstAny < 0) firstAny = i
+            }
+        }
+        return if (firstAny >= 0) firstAny shl 1 else -1
+    }
+
+    private fun checkExactAcronym(
+        queryBuf: ByteArray,
+        qLen: Int,
+        candLower: ByteArray,
+        candOff: Int,
+        candLen: Int
+    ): Int {
+        val initials = ByteArray(MAX_CAND_TOKENS)
+        var initCount = 0
+        var inWord = false
+        for (i in 0 until candLen) {
+            val b = candLower[candOff + i]
+            if (WORD_SEP_LUT[b.toInt() and 0xFF].toInt() != 0) {
+                inWord = false
+            } else if (!inWord) {
+                inWord = true
+                if (initCount < MAX_CAND_TOKENS) {
+                    initials[initCount++] = b
+                }
+            }
+        }
+        if (initCount < qLen) return 0
+        var qi = 0
+        for (ci in 0 until initCount) {
+            if (initials[ci] == queryBuf[qi]) {
+                qi++
+                if (qi == qLen) {
+                    return if (initCount == qLen) 2 else 1
+                }
+            }
+        }
+        return 0
+    }
+
+    private fun scoreMultiTokenSet(
+        pq: PreparedQuery,
+        candLower: ByteArray,
+        candOff: Int,
+        candLen: Int,
+        profile: Int
+    ): Int {
+        val qTokens = pq.tokens
+        if (qTokens.isEmpty()) return 0
+
+        val cOffs = IntArray(MAX_CAND_TOKENS)
+        val cLens = IntArray(MAX_CAND_TOKENS)
+        val cMasks = LongArray(MAX_CAND_TOKENS)
+        val cMaskReady = BooleanArray(MAX_CAND_TOKENS)
+        val cUsed = BooleanArray(MAX_CAND_TOKENS)
+        var cCount = 0
+        var idx = 0
+        while (idx < candLen && cCount < MAX_CAND_TOKENS) {
+            while (idx < candLen && WORD_SEP_LUT[candLower[candOff + idx].toInt() and 0xFF].toInt() != 0) idx++
+            if (idx >= candLen) break
+            val start = idx
+            while (idx < candLen && WORD_SEP_LUT[candLower[candOff + idx].toInt() and 0xFF].toInt() == 0) idx++
+            val len = idx - start
+            if (len > 0) {
+                cOffs[cCount] = candOff + start
+                cLens[cCount] = len
+                cCount++
+            }
+        }
+        if (cCount == 0) return 0
+
+        var sumSim = 0.0
+        var prevMatchIdx = -1
+        var inOrder = true
+        var allExact = true
+        var allMatched = true
+        var matchedTokens = 0
+        val totalQTokens = qTokens.size
+
+        for (qi in 0 until totalQTokens) {
+            val qt = qTokens[qi]
+            val qLen = qt.len
+            val maxAllowedDist = when {
+                qLen <= 2 -> 0
+                qLen <= 5 -> 1
+                else -> 2
+            }
+            var bestSim = 0.0
+            var bestIdx = -1
+
+            for (ci in 0 until cCount) {
+                if (cUsed[ci]) continue
+                val cLen = cLens[ci]
+                val cOff = cOffs[ci]
+                var curSim = 0.0
+                if (qLen == cLen && bytesEqual(pq.buf, qt.off, candLower, cOff, qLen)) {
+                    curSim = 1.0
+                } else if (qLen < cLen && bytesEqual(pq.buf, qt.off, candLower, cOff, qLen)) {
+                    curSim = 0.92 + 0.06 * (qLen.toDouble() / cLen.toDouble())
+                } else if (maxAllowedDist > 0) {
+                    if (abs(qLen - cLen) <= maxAllowedDist) {
+                        if (!cMaskReady[ci]) {
+                            cMasks[ci] = computeMask(candLower, cOff, cLen)
+                            cMaskReady[ci] = true
+                        }
+                        val missing = (qt.mask and cMasks[ci].inv()).countOneBits()
+                        if (missing <= maxAllowedDist) {
+                            val dist = if (qt.osaPat != null) {
+                                osaDistancePrepared(qt.osaPat, candLower, cOff, cLen)
+                            } else {
+                                osaDistance(pq.buf, qt.off, qLen, candLower, cOff, cLen, maxAllowedDist)
+                            }
+                            if (dist <= maxAllowedDist) {
+                                val maxLen = maxOf(qLen, cLen)
+                                curSim = (1.0 - dist.toDouble() / maxLen.toDouble()).coerceAtMost(0.94)
+                            }
+                        }
+                    } else if (qLen >= 4 && cLen > qLen && cLen <= qLen + 8) {
+                        if (!cMaskReady[ci]) {
+                            cMasks[ci] = computeMask(candLower, cOff, cLen)
+                            cMaskReady[ci] = true
+                        }
+                        val missing = (qt.mask and cMasks[ci].inv()).countOneBits()
+                        if (missing <= 1) {
+                            val dist = if (qt.osaPat != null) {
+                                osaDistancePrepared(qt.osaPat, candLower, cOff, qLen)
+                            } else {
+                                osaDistance(pq.buf, qt.off, qLen, candLower, cOff, qLen, 1)
+                            }
+                            if (dist <= 1) {
+                                curSim = 0.84 - 0.04 * dist
+                            }
+                        }
+                    }
+                }
+                if (curSim > bestSim) {
+                    bestSim = curSim
+                    bestIdx = ci
+                    if (bestSim >= 0.999) break
+                }
+            }
+
+            if (bestIdx >= 0 && bestSim >= 0.65) {
+                cUsed[bestIdx] = true
+                matchedTokens++
+                if (bestSim < 0.999) allExact = false
+                if (bestIdx < prevMatchIdx) inOrder = false
+                prevMatchIdx = bestIdx
+                sumSim += bestSim
+            } else {
+                allMatched = false
+                allExact = false
+                if (profile == PROFILE_SHORT_TAG) return 0
+                val remaining = totalQTokens - qi - 1
+                if (totalQTokens >= 2 && (matchedTokens + remaining) * 2 < totalQTokens) {
+                    return 0
+                }
+            }
+        }
+
+        if (matchedTokens == 0) return 0
+        if (profile == PROFILE_LONG_GALLERY && !allMatched && qTokens.size >= 2 && matchedTokens * 2 < qTokens.size) {
+            return 0
+        }
+
+        val avgSim = sumSim / qTokens.size.toDouble()
+        val orderScale = if (inOrder) 1.0 else 0.95
+
+        if (allMatched && allExact) {
+            return if (cCount == qTokens.size) {
+                if (inOrder) 715_000 else 713_500
+            } else {
+                val base = if (inOrder) 712_000 else 706_000
+                base - (cCount - qTokens.size) * 350
+            }
+        }
+        if (allMatched) {
+            var score = 660_000 + (46_000.0 * avgSim * orderScale).roundToInt()
+            score += if (cCount == qTokens.size) 2_500 else -(cCount - qTokens.size) * 350
+            return score.coerceAtMost(TIER_TOKEN_SET_MAX - 3_000)
+        }
+        return (460_000 + (160_000.0 * avgSim * orderScale).roundToInt()).coerceAtMost(625_000)
+    }
+}

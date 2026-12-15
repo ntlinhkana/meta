@@ -17,7 +17,7 @@ class IosPascalCoreNativeTest {
     fun pascalEngineIsAvailableAndReportsFpcVersion() {
         assertTrue(PascalEngine.isAvailable, "PascalEngine must be active on iOS ARM64")
         val info = PascalEngine.engineInfo()
-        assertTrue(info.contains("FPC 3.2.2"), "Unexpected engineInfo: $info")
+        assertTrue(info.contains("FPC 3.2.4"), "Unexpected engineInfo: $info")
     }
 
     @Test
@@ -60,12 +60,30 @@ class IosPascalCoreNativeTest {
             Tag(9, "mikoto", 20, TagType.GROUP),
             Tag(10, "mikoto", 5000, TagType.CHARACTER),
             Tag(11, "mikoto", 90000, TagType.TAG),
-            Tag(12, "mikoto alpha", 85000, TagType.TAG)
+            Tag(12, "mikoto alpha", 85000, TagType.TAG),
+            Tag(13, "full color", 95000, TagType.TAG),
+            Tag(14, "face", 200000, TagType.TAG),
+            Tag(15, "safe", 200000, TagType.TAG),
+            Tag(16, "shindol", 2500, TagType.ARTIST),
+            Tag(17, "loli", 160000, TagType.TAG),
+            Tag(18, "miku hatsune", 620, TagType.CHARACTER)
         )
         val corpus = CompactTagCorpus.fromTags(sample)
         val loaded = PascalEngine.loadTagIndex(corpus.ids, corpus.types, corpus.counts, corpus.nameOffsets, corpus.nameBytes)
         assertEquals(sample.size, loaded)
         assertEquals(sample.size, PascalEngine.getTagIndexCount())
+
+        val fcHits = PascalEngine.searchTags("fc".encodeToByteArray(), -1, 0, 5)
+        assertTrue(fcHits.isNotEmpty() && fcHits[0] == 13, "Acronym fc must rank 'full color' #1 ahead of 'face'")
+
+        val sfHits = PascalEngine.searchTags("sf".encodeToByteArray(), -1, 0, 5)
+        assertTrue(sfHits.isNotEmpty() && sfHits[0] == 1, "Acronym sf must rank 'sole female' #1 ahead of 'safe'")
+
+        val osaHits = PascalEngine.searchTags("shindlo".encodeToByteArray(), -1, 0, 5)
+        assertTrue(osaHits.isNotEmpty() && osaHits[0] == 16, "OSA transposition shindlo must rank 'shindol' #1")
+
+        val swappedHits = PascalEngine.searchTags("hatsune miku".encodeToByteArray(), -1, 0, 5)
+        assertTrue(swappedHits.isNotEmpty() && swappedHits[0] == 18, "Swapped name hatsune miku must rank 'miku hatsune' #1")
 
         val bug1 = PascalEngine.searchTags("lallala".encodeToByteArray(), -1, 0, 5)
         assertTrue(bug1.contains(3), "Bug 1 regression failed on iOS Pascal core")
@@ -109,13 +127,18 @@ class IosPascalCoreNativeTest {
         )
         assertEquals(86_411, benchLoaded)
 
-        val queries = arrayOf("sole female", "schoolgg", "hikari witch", "witch hikari", "mikoto", "lallala")
+        val benchQueries = arrayOf("loli", "fc", "sf", "shindlo", "color full", "full collor", "hatsune miku")
+        val expectedIds = intArrayOf(17, 13, 1, 16, 13, 13, 18)
+        for (idx in benchQueries.indices) {
+            val hits = PascalEngine.searchTags(benchQueries[idx].encodeToByteArray(), -1, 0, 36)
+            assertTrue(hits.isNotEmpty() && hits[0] == expectedIds[idx], "86k Rank #1 failed for '${benchQueries[idx]}'")
+        }
         val t0 = PlatformTime.currentTimeMillis()
-        for (round in 0 until 18) {
-            val hits = PascalEngine.searchTags(queries[round % queries.size].encodeToByteArray(), -1, 0, 36)
+        for (round in 0 until 21) {
+            val hits = PascalEngine.searchTags(benchQueries[round % benchQueries.size].encodeToByteArray(), -1, 0, 36)
             assertTrue(hits.isNotEmpty())
         }
-        val avgMs = (PlatformTime.currentTimeMillis() - t0).toDouble() / 18.0
+        val avgMs = (PlatformTime.currentTimeMillis() - t0).toDouble() / 21.0
         println("IOS_PASCAL_86K_AVG_MS=$avgMs")
         assertTrue(avgMs < 25.0, "86k iOS Pascal fuzzy latency too high: ${avgMs}ms")
 

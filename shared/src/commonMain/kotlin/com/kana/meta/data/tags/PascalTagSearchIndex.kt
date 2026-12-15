@@ -207,119 +207,171 @@ internal class FallbackPreparedCorpus(
     val types: ByteArray,
     val counts: IntArray,
     val nameOffsets: IntArray,
-    val nameLens: IntArray,
+    val nameLengths: IntArray,
     val lowerNameBytes: ByteArray,
+    val rawNameBytes: ByteArray,
     val nameMasks: LongArray,
-    val typeBucketStarts: IntArray,
-    val typeBucketEnds: IntArray
+    val typeStarts: IntArray,
+    val typeEnds: IntArray
 ) {
     val size: Int get() = ids.size
 }
 
 internal object TagFuzzyScorer {
     private const val MAX_RESULTS = 512
-    private const val MAX_QUERY_LEN = 128
-    private const val NUM_TYPE_BUCKETS = 8
-    private const val MAX_QUERY_TOKENS = 3
-    private const val STRONG_COLLISION_SCORE = 8100
-
-    private val ASCII_LOWER_LUT = ByteArray(256) { i ->
-        if (i in 65..90) (i + 32).toByte() else i.toByte()
-    }
-
-    private val WORD_SEP_LUT = BooleanArray(256) { i ->
-        i == 32 || i == 45 || i == 95 || i == 47 || i == 40 || i == 46
-    }
-
-    private val CHAR_MASK64_LUT = LongArray(256) { v ->
-        when {
-            v in 65..90 -> 1L shl (v - 65)
-            v in 97..122 -> 1L shl (v - 97)
-            v in 48..57 -> 1L shl (26 + (v - 48))
-            v <= 32 || WORD_SEP_LUT[v] -> 0L
-            else -> 1L shl (36 + (v % 28))
-        }
-    }
+    private const val BUCKET_COUNT = 9
+    private const val OTHER_BUCKET = 8
+    private val SCAN_ORDER = intArrayOf(3, 4, 1, 2, 5, 6, 7, 0, 8)
 
     fun prepare(corpus: CompactTagCorpus): FallbackPreparedCorpus {
         val n = corpus.size
-        if (n <= 0) {
-            return FallbackPreparedCorpus(
-                ids = IntArray(0),
-                types = ByteArray(0),
-                counts = IntArray(0),
-                nameOffsets = IntArray(1),
-                nameLens = IntArray(0),
-                lowerNameBytes = ByteArray(0),
-                nameMasks = LongArray(0),
-                typeBucketStarts = IntArray(NUM_TYPE_BUCKETS),
-                typeBucketEnds = IntArray(NUM_TYPE_BUCKETS)
-            )
+        val bucketCounts = IntArray(BUCKET_COUNT)
+        for (i in 0 until n) {
+            val t = corpus.types[i].toInt() and 0xFF
+            val b = if (t < OTHER_BUCKET) t else OTHER_BUCKET
+            bucketCounts[b]++
         }
-
-        val order = IntArray(n) { it }
-        val sortedIndices = order.sortedWith(
-            compareBy<Int> { clampBucket(corpus.types[it]) }
-                .thenByDescending { corpus.counts[it] }
-                .thenBy { corpus.ids[it] }
-        )
-
-        val ids = IntArray(n)
-        val types = ByteArray(n)
-        val counts = IntArray(n)
-        val offsets = IntArray(n + 1)
-        val lens = IntArray(n)
-        val lower = ByteArray(corpus.nameBytes.size)
-        val masks = LongArray(n)
-        val bucketStarts = IntArray(NUM_TYPE_BUCKETS) { -1 }
-        val bucketEnds = IntArray(NUM_TYPE_BUCKETS) { 0 }
-
+        val typeStarts = IntArray(BUCKET_COUNT)
+        val typeEnds = IntArray(BUCKET_COUNT)
+        val bucketWrite = IntArray(BUCKET_COUNT)
         var cursor = 0
-        for (dst in 0 until n) {
-            val src = sortedIndices[dst]
-            val tVal = clampBucket(corpus.types[src])
-            if (bucketStarts[tVal] < 0) bucketStarts[tVal] = dst
-            bucketEnds[tVal] = dst + 1
+        for (b in 0 until BUCKET_COUNT) {
+            typeStarts[b] = cursor
+            bucketWrite[b] = cursor
+            cursor += bucketCounts[b]
+            typeEnds[b] = cursor
+        }
 
-            ids[dst] = corpus.ids[src]
-            types[dst] = corpus.types[src]
-            counts[dst] = corpus.counts[src]
-            offsets[dst] = cursor
+        val order = IntArray(n)
+        for (i in 0 until n) {
+            val t = corpus.types[i].toInt() and 0xFF
+            val b = if (t < OTHER_BUCKET) t else OTHER_BUCKET
+            order[bucketWrite[b]++] = i
+        }
 
-            val srcStart = corpus.nameOffsets[src]
-            val srcEnd = corpus.nameOffsets[src + 1]
-            val len = (srcEnd - srcStart).coerceAtLeast(0)
-            if (srcStart >= 0 && srcEnd <= corpus.nameBytes.size && cursor + len <= lower.size) {
-                var mask = 0L
-                for (k in 0 until len) {
-                    val lb = ASCII_LOWER_LUT[corpus.nameBytes[srcStart + k].toInt() and 0xFF]
-                    lower[cursor + k] = lb
-                    mask = mask or CHAR_MASK64_LUT[lb.toInt() and 0xFF]
+        for (b in 0 until BUCKET_COUNT) {
+            val lo = typeStarts[b]
+            val hi = typeEnds[b] - 1
+            if (hi > lo) {
+                sortBucketByCountDesc(order, lo, hi, corpus.counts, corpus.ids)
+            }
+        }
+
+        val orderedIds = IntArray(n)
+        val orderedTypes = ByteArray(n)
+        val orderedCounts = IntArray(n)
+        val nameOffsets = IntArray(n)
+        val nameLengths = IntArray(n)
+        val nameMasks = LongArray(n)
+        val rawSrc = corpus.nameBytes
+        val orderedLower = ByteArray(rawSrc.size)
+        val orderedRaw = ByteArray(rawSrc.size)
+        var writeOff = 0
+
+        for (i in 0 until n) {
+            val rawIdx = order[i]
+            orderedIds[i] = corpus.ids[rawIdx]
+            orderedTypes[i] = corpus.types[rawIdx]
+            orderedCounts[i] = corpus.counts[rawIdx]
+
+            val sOff = corpus.nameOffsets[rawIdx]
+            val eOff = corpus.nameOffsets[rawIdx + 1]
+            if (sOff >= 0 && eOff > sOff && eOff <= rawSrc.size) {
+                val segLen = eOff - sOff
+                nameOffsets[i] = writeOff
+                nameLengths[i] = segLen
+                for (k in 0 until segLen) {
+                    val rawByte = rawSrc[sOff + k]
+                    orderedRaw[writeOff + k] = rawByte
+                    orderedLower[writeOff + k] = HybridFuzzyCore.ASCII_LOWER_LUT[rawByte.toInt() and 0xFF]
                 }
-                lens[dst] = len
-                masks[dst] = mask
-                cursor += len
-            }
-        }
-        offsets[n] = cursor
-        for (b in 0 until NUM_TYPE_BUCKETS) {
-            if (bucketStarts[b] < 0) {
-                bucketStarts[b] = 0
-                bucketEnds[b] = 0
+                nameMasks[i] = HybridFuzzyCore.computeMask(orderedLower, writeOff, segLen)
+                writeOff += segLen
             }
         }
 
+        val finalLower = if (writeOff == orderedLower.size) orderedLower else orderedLower.copyOf(writeOff)
+        val finalRaw = if (writeOff == orderedRaw.size) orderedRaw else orderedRaw.copyOf(writeOff)
         return FallbackPreparedCorpus(
-            ids = ids,
-            types = types,
-            counts = counts,
-            nameOffsets = offsets,
-            nameLens = lens,
-            lowerNameBytes = lower.copyOf(cursor),
-            nameMasks = masks,
-            typeBucketStarts = bucketStarts,
-            typeBucketEnds = bucketEnds
+            ids = orderedIds,
+            types = orderedTypes,
+            counts = orderedCounts,
+            nameOffsets = nameOffsets,
+            nameLengths = nameLengths,
+            lowerNameBytes = finalLower,
+            rawNameBytes = finalRaw,
+            nameMasks = nameMasks,
+            typeStarts = typeStarts,
+            typeEnds = typeEnds
         )
+    }
+
+    private fun rawIsBefore(idxA: Int, idxB: Int, counts: IntArray, ids: IntArray): Boolean {
+        val ca = counts[idxA]
+        val cb = counts[idxB]
+        if (ca != cb) return ca > cb
+        return ids[idxA] < ids[idxB]
+    }
+
+    private fun sortBucketByCountDesc(order: IntArray, loIdx: Int, hiIdx: Int, counts: IntArray, ids: IntArray) {
+        val stackLo = IntArray(64)
+        val stackHi = IntArray(64)
+        var top = 0
+        stackLo[0] = loIdx
+        stackHi[0] = hiIdx
+        top++
+
+        while (top > 0) {
+            top--
+            var lo = stackLo[top]
+            var hi = stackHi[top]
+
+            while (hi - lo > 16) {
+                val mid = lo + ((hi - lo) ushr 1)
+                if (rawIsBefore(order[mid], order[lo], counts, ids)) {
+                    val t = order[lo]; order[lo] = order[mid]; order[mid] = t
+                }
+                if (rawIsBefore(order[hi], order[lo], counts, ids)) {
+                    val t = order[lo]; order[lo] = order[hi]; order[hi] = t
+                }
+                if (rawIsBefore(order[hi], order[mid], counts, ids)) {
+                    val t = order[mid]; order[mid] = order[hi]; order[hi] = t
+                }
+                val pivot = order[mid]
+                var i = lo
+                var j = hi
+                while (i <= j) {
+                    while (rawIsBefore(order[i], pivot, counts, ids)) i++
+                    while (rawIsBefore(pivot, order[j], counts, ids)) j--
+                    if (i <= j) {
+                        val t = order[i]; order[i] = order[j]; order[j] = t
+                        i++
+                        j--
+                    }
+                }
+                if (j - lo > hi - i) {
+                    if (lo < j && top < 64) {
+                        stackLo[top] = lo; stackHi[top] = j; top++
+                    }
+                    lo = i
+                } else {
+                    if (i < hi && top < 64) {
+                        stackLo[top] = i; stackHi[top] = hi; top++
+                    }
+                    hi = j
+                }
+            }
+
+            for (i in lo + 1..hi) {
+                val key = order[i]
+                var j = i - 1
+                while (j >= lo && rawIsBefore(key, order[j], counts, ids)) {
+                    order[j + 1] = order[j]
+                    j--
+                }
+                order[j + 1] = key
+            }
+        }
     }
 
     fun search(
@@ -333,473 +385,146 @@ internal object TagFuzzyScorer {
         if (n <= 0 || limit <= 0 || queryUtf8.isEmpty()) {
             return IntArray(0)
         }
-        var trimStart = 0
-        var trimEnd = queryUtf8.size - 1
-        while (trimStart <= trimEnd && (queryUtf8[trimStart].toInt() and 0xFF) <= 32) {
-            trimStart++
-        }
-        while (trimEnd >= trimStart && (queryUtf8[trimEnd].toInt() and 0xFF) <= 32) {
-            trimEnd--
-        }
-        if (trimStart > trimEnd) {
-            return IntArray(0)
-        }
-        val cleanLen = minOf(trimEnd - trimStart + 1, MAX_QUERY_LEN)
-        val qBuf = ByteArray(cleanLen)
-        for (i in 0 until cleanLen) {
-            qBuf[i] = ASCII_LOWER_LUT[queryUtf8[trimStart + i].toInt() and 0xFF]
-        }
+        val pq = HybridFuzzyCore.prepareQuery(queryUtf8) ?: return IntArray(0)
         val maxResults = minOf(limit, MAX_RESULTS)
-        val qMask = computeBitmask64(qBuf, cleanLen)
-        val allowTypo = cleanLen >= 4
-        val tokOff = IntArray(MAX_QUERY_TOKENS)
-        val tokLen = IntArray(MAX_QUERY_TOKENS)
-        val tokenCount = splitTokens(qBuf, cleanLen, tokOff, tokLen)
 
         val heapKeys = LongArray(maxResults)
         val heapIds = IntArray(maxResults)
-        val heapTypes = ByteArray(maxResults)
         var heapSize = 0
-        var minHeapScore = 0
-        val useCrossTypeDiversity = typeFilter < 0 && maxResults >= 2
-        val bestCrossPresent = BooleanArray(NUM_TYPE_BUCKETS)
-        val bestCrossKeys = LongArray(NUM_TYPE_BUCKETS)
-        val bestCrossIds = IntArray(NUM_TYPE_BUCKETS)
+        var minTotalScore = 0
 
-        if (typeFilter >= NUM_TYPE_BUCKETS) return IntArray(0)
-        val startBucket = if (typeFilter in 0 until NUM_TYPE_BUCKETS) typeFilter else 0
-        val endBucket = if (typeFilter in 0 until NUM_TYPE_BUCKETS) typeFilter + 1 else NUM_TYPE_BUCKETS
-
+        val counts = corpus.counts
         val ids = corpus.ids
         val types = corpus.types
-        val counts = corpus.counts
-        val offsets = corpus.nameOffsets
-        val lens = corpus.nameLens
-        val nameBytes = corpus.lowerNameBytes
         val masks = corpus.nameMasks
+        val offsets = corpus.nameOffsets
+        val lengths = corpus.nameLengths
+        val lowerBytes = corpus.lowerNameBytes
+        val rawBytes = corpus.rawNameBytes
+        val checkExactType = typeFilter >= OTHER_BUCKET
 
-        for (b in startBucket until endBucket) {
-            val rangeStart = corpus.typeBucketStarts[b]
-            val rangeEnd = corpus.typeBucketEnds[b]
-            for (i in rangeStart until rangeEnd) {
+        for (bucketStep in 0 until BUCKET_COUNT) {
+            val bucketId = if (typeFilter >= 0) {
+                if (bucketStep > 0) break
+                if (typeFilter < OTHER_BUCKET) typeFilter else OTHER_BUCKET
+            } else {
+                SCAN_ORDER[bucketStep]
+            }
+            val startIdx = corpus.typeStarts[bucketId]
+            val endIdx = corpus.typeEnds[bucketId]
+            if (startIdx >= endIdx) continue
+
+            for (i in startIdx until endIdx) {
                 val tagCount = counts[i]
-                if (minCount > 0 && tagCount < minCount) {
-                    break
+                if (minCount > 0 && tagCount < minCount) break
+                if (checkExactType && (types[i].toInt() and 0xFF) != typeFilter) continue
+
+                val nameLen = lengths[i]
+                if (!HybridFuzzyCore.prefilterPass(pq, masks[i], nameLen, HybridFuzzyCore.PROFILE_SHORT_TAG)) {
+                    continue
                 }
-                val missMask = qMask and masks[i].inv()
-                val allBitsPresent: Boolean
-                if (missMask != 0L) {
-                    if (!allowTypo || minHeapScore > 4200 || (missMask and (missMask - 1L)) != 0L) {
-                        continue
-                    }
-                    allBitsPresent = false
+
+                val popBoost = HybridFuzzyCore.logPopBoost(tagCount)
+                val minBaseNeeded = if (heapSize == maxResults) {
+                    (minTotalScore - popBoost - 1).coerceAtLeast(0)
                 } else {
-                    allBitsPresent = true
+                    0
                 }
+                val nameOff = offsets[i]
+                val baseScore = HybridFuzzyCore.scoreCandidate(
+                    pq = pq,
+                    candLower = lowerBytes,
+                    candOff = nameOff,
+                    candLen = nameLen,
+                    candRaw = rawBytes,
+                    rawOff = nameOff,
+                    profile = HybridFuzzyCore.PROFILE_SHORT_TAG,
+                    minScoreExclusive = minBaseNeeded
+                )
+                if (baseScore <= 0) continue
 
-                val nameLen = lens[i]
-                if (nameLen <= 0) continue
-                val start = offsets[i]
+                val totalScore = baseScore + popBoost
+                if (heapSize == maxResults && totalScore < minTotalScore) continue
 
-                val score = if (allBitsPresent) {
-                    if (nameLen == cleanLen && bytesEqual(nameBytes, start, qBuf, 0, cleanLen)) {
-                        10000
-                    } else if (nameLen > cleanLen && bytesEqual(nameBytes, start, qBuf, 0, cleanLen)) {
-                        8500 - minOf(nameLen - cleanLen, 400)
-                    } else if (minHeapScore <= 7000) {
-                        scoreCandidateSlow(
-                            name = nameBytes,
-                            nameOff = start,
-                            nameLen = nameLen,
-                            q = qBuf,
-                            qLen = cleanLen,
-                            allBitsPresent = true,
-                            minScoreFloor = minHeapScore,
-                            tokenCount = tokenCount,
-                            tokOff = tokOff,
-                            tokLen = tokLen
-                        )
-                    } else {
-                        0
-                    }
-                } else {
-                    scoreCandidateSlow(
-                        name = nameBytes,
-                        nameOff = start,
-                        nameLen = nameLen,
-                        q = qBuf,
-                        qLen = cleanLen,
-                        allBitsPresent = false,
-                        minScoreFloor = minHeapScore,
-                        tokenCount = tokenCount,
-                        tokOff = tokOff,
-                        tokLen = tokLen
-                    )
-                }
-                if (score <= 0) continue
-
+                val countPart = if (tagCount < 0) 0L else (tagCount.toLong() and 0xFFFFFFFFL)
+                val candKey = (totalScore.toLong() shl 32) or countPart
                 val tagId = ids[i]
-                val tagType = types[i]
-                val candKey = packHeapKey(score, tagCount)
-
-                if (useCrossTypeDiversity && score >= STRONG_COLLISION_SCORE) {
-                    if (!bestCrossPresent[b] || keyIsBetter(candKey, tagId, bestCrossKeys[b], bestCrossIds[b])) {
-                        bestCrossPresent[b] = true
-                        bestCrossKeys[b] = candKey
-                        bestCrossIds[b] = tagId
-                    }
-                }
 
                 if (heapSize < maxResults) {
                     heapKeys[heapSize] = candKey
                     heapIds[heapSize] = tagId
-                    heapTypes[heapSize] = tagType
-                    siftUp(heapKeys, heapIds, heapTypes, heapSize)
+                    siftUp(heapKeys, heapIds, heapSize)
                     heapSize++
                     if (heapSize == maxResults) {
-                        minHeapScore = (heapKeys[0] ushr 32).toInt()
+                        minTotalScore = (heapKeys[0] ushr 32).toInt()
                     }
-                } else if (keyIsBetter(candKey, tagId, heapKeys[0], heapIds[0])) {
+                } else if (isBetter(candKey, tagId, heapKeys[0], heapIds[0])) {
                     heapKeys[0] = candKey
                     heapIds[0] = tagId
-                    heapTypes[0] = tagType
-                    siftDown(heapKeys, heapIds, heapTypes, heapSize, 0)
-                    minHeapScore = (heapKeys[0] ushr 32).toInt()
+                    siftDown(heapKeys, heapIds, heapSize, 0)
+                    minTotalScore = (heapKeys[0] ushr 32).toInt()
                 }
             }
         }
 
-        if (useCrossTypeDiversity && heapSize == maxResults) {
-            val typeCounts = IntArray(NUM_TYPE_BUCKETS)
-            for (j in 0 until heapSize) {
-                typeCounts[clampBucket(heapTypes[j])]++
-            }
-            for (b in 0 until NUM_TYPE_BUCKETS) {
-                if (!bestCrossPresent[b]) continue
-                var alreadyInHeap = false
-                for (j in 0 until heapSize) {
-                    if (heapIds[j] == bestCrossIds[b]) {
-                        alreadyInHeap = true
-                        break
-                    }
-                }
-                if (alreadyInHeap) continue
-
-                var replaceIdx = -1
-                for (j in 0 until heapSize) {
-                    val existingBucket = clampBucket(heapTypes[j])
-                    if (typeCounts[existingBucket] > 1) {
-                        if (replaceIdx < 0 || keyIsBetter(heapKeys[replaceIdx], heapIds[replaceIdx], heapKeys[j], heapIds[j])) {
-                            replaceIdx = j
-                        }
-                    }
-                }
-                if (replaceIdx >= 0) {
-                    typeCounts[clampBucket(heapTypes[replaceIdx])]--
-                    typeCounts[b]++
-                    heapKeys[replaceIdx] = bestCrossKeys[b]
-                    heapIds[replaceIdx] = bestCrossIds[b]
-                    heapTypes[replaceIdx] = b.toByte()
-                }
-            }
-            for (j in (heapSize / 2) - 1 downTo 0) {
-                siftDown(heapKeys, heapIds, heapTypes, heapSize, j)
-            }
-        }
-
-        val outIds = IntArray(heapSize)
+        val out = IntArray(heapSize)
         var remaining = heapSize
         for (pos in heapSize - 1 downTo 0) {
-            outIds[pos] = heapIds[0]
+            out[pos] = heapIds[0]
             remaining--
             if (remaining > 0) {
                 heapKeys[0] = heapKeys[remaining]
                 heapIds[0] = heapIds[remaining]
-                heapTypes[0] = heapTypes[remaining]
-                siftDown(heapKeys, heapIds, heapTypes, remaining, 0)
+                siftDown(heapKeys, heapIds, remaining, 0)
             }
         }
-        return outIds
+        return out
     }
 
-    private fun clampBucket(rawType: Byte): Int {
-        val v = rawType.toInt() and 0xFF
-        return if (v < NUM_TYPE_BUCKETS) v else NUM_TYPE_BUCKETS - 1
-    }
-
-    private fun splitTokens(q: ByteArray, qLen: Int, tokOff: IntArray, tokLen: IntArray): Int {
-        var count = 0
-        var start = 0
-        var i = 0
-        while (i <= qLen) {
-            if (i == qLen || WORD_SEP_LUT[q[i].toInt() and 0xFF]) {
-                if (i > start) {
-                    if (count < MAX_QUERY_TOKENS) {
-                        tokOff[count] = start
-                        tokLen[count] = i - start
-                        count++
-                    } else {
-                        return 0
-                    }
-                }
-                start = i + 1
-            }
-            i++
-        }
-        return count
-    }
-
-    private fun computeBitmask64(buf: ByteArray, len: Int): Long {
-        var mask = 0L
-        for (i in 0 until len) {
-            mask = mask or CHAR_MASK64_LUT[buf[i].toInt() and 0xFF]
-        }
-        return mask
-    }
-
-    private fun bytesEqual(a: ByteArray, aOff: Int, b: ByteArray, bOff: Int, len: Int): Boolean {
-        for (i in 0 until len) {
-            if (a[aOff + i] != b[bOff + i]) return false
-        }
-        return true
-    }
-
-    private fun findSubstringPos(
-        name: ByteArray,
-        nameOff: Int,
-        nameLen: Int,
-        q: ByteArray,
-        qOff: Int,
-        qLen: Int
-    ): Int {
-        if (qLen <= 0 || qLen > nameLen) return -1
-        val first = q[qOff]
-        val maxStart = nameLen - qLen
-        var firstMidWord = -1
-        for (i in 0..maxStart) {
-            if (name[nameOff + i] == first && bytesEqual(name, nameOff + i, q, qOff, qLen)) {
-                if (i == 0 || WORD_SEP_LUT[name[nameOff + i - 1].toInt() and 0xFF]) {
-                    return i
-                }
-                if (firstMidWord < 0) {
-                    firstMidWord = i
-                }
-            }
-        }
-        return firstMidWord
-    }
-
-    private fun isWithinOneEdit(a: ByteArray, aOff: Int, aLen: Int, b: ByteArray, bOff: Int, bLen: Int): Boolean {
-        val diff = aLen - bLen
-        if (diff > 1 || diff < -1) return false
-        var i = 0
-        var j = 0
-        var edits = 0
-        while (i < aLen && j < bLen) {
-            if (a[aOff + i] == b[bOff + j]) {
-                i++
-                j++
-            } else {
-                edits++
-                if (edits > 1) return false
-                if (aLen == bLen && i + 1 < aLen && a[aOff + i + 1] == b[bOff + j] && a[aOff + i] == b[bOff + j + 1]) {
-                    i += 2
-                    j += 2
-                } else if (aLen > bLen) {
-                    i++
-                } else if (bLen > aLen) {
-                    j++
-                } else {
-                    i++
-                    j++
-                }
-            }
-        }
-        if (i < aLen || j < bLen) edits++
-        return edits <= 1
-    }
-
-    private fun matchMultiTokenScore(
-        name: ByteArray,
-        nameOff: Int,
-        nameLen: Int,
-        q: ByteArray,
-        qLen: Int,
-        tokenCount: Int,
-        tokOff: IntArray,
-        tokLen: IntArray
-    ): Int {
-        if (tokenCount < 2) return 0
-        var wordBoundaryHits = 0
-        var totalPos = 0
-        for (t in 0 until tokenCount) {
-            val pos = findSubstringPos(name, nameOff, nameLen, q, tokOff[t], tokLen[t])
-            if (pos < 0) return 0
-            totalPos += pos
-            if (pos == 0 || WORD_SEP_LUT[name[nameOff + pos - 1].toInt() and 0xFF]) {
-                wordBoundaryHits++
-            }
-        }
-        val base = if (wordBoundaryHits == tokenCount) 6400 else 5100
-        val penalty = minOf(totalPos * 4 + abs(nameLen - qLen) * 2, 400)
-        return (base - penalty).coerceAtLeast(4500)
-    }
-
-    private fun matchSubsequenceScore(name: ByteArray, nameOff: Int, nameLen: Int, q: ByteArray, qLen: Int): Int {
-        if (qLen < 2 || qLen > nameLen) return 0
-        var qi = 0
-        var firstPos = -1
-        var prevPos = -2
-        var consecutive = 0
-        var wordStarts = 0
-        var gaps = 0
-        for (ni in 0 until nameLen) {
-            if (name[nameOff + ni] == q[qi]) {
-                if (firstPos < 0) {
-                    firstPos = ni
-                } else if (ni == prevPos + 1) {
-                    consecutive++
-                } else {
-                    gaps += ni - prevPos - 1
-                }
-                if (ni == 0 || WORD_SEP_LUT[name[nameOff + ni - 1].toInt() and 0xFF]) {
-                    wordStarts++
-                }
-                prevPos = ni
-                qi++
-                if (qi == qLen) break
-            }
-        }
-        if (qi < qLen) return 0
-        var score = if (wordStarts == qLen) 4700 else 3200
-        score += consecutive * 80
-        score += wordStarts * 90
-        score -= firstPos * 12
-        score -= gaps * 18
-        return score.coerceIn(1800, 4950)
-    }
-
-    private fun matchOneEditWordOrPrefix(name: ByteArray, nameOff: Int, nameLen: Int, q: ByteArray, qLen: Int): Int {
-        if (qLen < 4) return 0
-        if (isWithinOneEdit(name, nameOff, nameLen, q, 0, qLen)) {
-            return 4200
-        }
-        if (nameLen > qLen) {
-            if (isWithinOneEdit(name, nameOff, qLen, q, 0, qLen)) {
-                return 3750
-            }
-            if (qLen + 1 <= nameLen && isWithinOneEdit(name, nameOff, qLen + 1, q, 0, qLen)) {
-                return 3650
-            }
-        }
-        if (qLen >= 5 && nameLen >= qLen - 1) {
-            if (isWithinOneEdit(name, nameOff, qLen - 1, q, 0, qLen)) {
-                return 3620
-            }
-        }
-        var wordStart = 0
-        var i = 0
-        while (i <= nameLen) {
-            if (i == nameLen || WORD_SEP_LUT[name[nameOff + i].toInt() and 0xFF]) {
-                val wordLen = i - wordStart
-                if (wordLen >= 3 && abs(wordLen - qLen) <= 1) {
-                    if (isWithinOneEdit(name, nameOff + wordStart, wordLen, q, 0, qLen)) {
-                        return 3600
-                    }
-                }
-                wordStart = i + 1
-            }
-            i++
-        }
-        return 0
-    }
-
-    private fun scoreCandidateSlow(
-        name: ByteArray,
-        nameOff: Int,
-        nameLen: Int,
-        q: ByteArray,
-        qLen: Int,
-        allBitsPresent: Boolean,
-        minScoreFloor: Int,
-        tokenCount: Int,
-        tokOff: IntArray,
-        tokLen: IntArray
-    ): Int {
-        if (allBitsPresent) {
-            if (minScoreFloor <= 7000) {
-                val subPos = findSubstringPos(name, nameOff, nameLen, q, 0, qLen)
-                if (subPos > 0) {
-                    val penalty = minOf(subPos * 10 + (nameLen - qLen), 500)
-                    return if (WORD_SEP_LUT[name[nameOff + subPos - 1].toInt() and 0xFF]) {
-                        7000 - penalty
-                    } else {
-                        5500 - penalty
-                    }
-                }
-            }
-            if (tokenCount >= 2 && minScoreFloor <= 6400) {
-                val multiScore = matchMultiTokenScore(name, nameOff, nameLen, q, qLen, tokenCount, tokOff, tokLen)
-                if (multiScore > 0) return multiScore
-            }
-            if (minScoreFloor > 4950) return 0
-            val typoScore = if (minScoreFloor <= 4200) {
-                matchOneEditWordOrPrefix(name, nameOff, nameLen, q, qLen)
-            } else {
-                0
-            }
-            val subseqScore = matchSubsequenceScore(name, nameOff, nameLen, q, qLen)
-            return maxOf(typoScore, subseqScore)
-        }
-        if (minScoreFloor > 4200) return 0
-        return matchOneEditWordOrPrefix(name, nameOff, nameLen, q, qLen)
-    }
-
-    private fun packHeapKey(score: Int, count: Int): Long {
-        val safeCount = count.coerceAtLeast(0).toLong() and 0xFFFFFFFFL
-        return (score.toLong() shl 32) or safeCount
-    }
-
-    private fun keyIsBetter(keyA: Long, idA: Int, keyB: Long, idB: Int): Boolean {
+    private fun isBetter(keyA: Long, idA: Int, keyB: Long, idB: Int): Boolean {
         if (keyA != keyB) return keyA > keyB
         return idA < idB
     }
 
-    private fun siftUp(keys: LongArray, ids: IntArray, types: ByteArray, startIdx: Int) {
+    private fun siftUp(keys: LongArray, ids: IntArray, startIdx: Int) {
         var idx = startIdx
+        val candKey = keys[idx]
+        val candId = ids[idx]
         while (idx > 0) {
             val parent = (idx - 1) ushr 1
-            if (keyIsBetter(keys[parent], ids[parent], keys[idx], ids[idx])) {
-                swap(keys, ids, types, parent, idx)
+            if (isBetter(keys[parent], ids[parent], candKey, candId)) {
+                keys[idx] = keys[parent]
+                ids[idx] = ids[parent]
                 idx = parent
             } else {
                 break
             }
         }
+        keys[idx] = candKey
+        ids[idx] = candId
     }
 
-    private fun siftDown(keys: LongArray, ids: IntArray, types: ByteArray, size: Int, startIdx: Int) {
+    private fun siftDown(keys: LongArray, ids: IntArray, size: Int, startIdx: Int) {
         var idx = startIdx
+        val candKey = keys[idx]
+        val candId = ids[idx]
         while (true) {
             val left = (idx shl 1) + 1
             if (left >= size) break
             val right = left + 1
             var worst = left
-            if (right < size && keyIsBetter(keys[left], ids[left], keys[right], ids[right])) {
+            if (right < size && isBetter(keys[left], ids[left], keys[right], ids[right])) {
                 worst = right
             }
-            if (keyIsBetter(keys[idx], ids[idx], keys[worst], ids[worst])) {
-                swap(keys, ids, types, idx, worst)
+            if (isBetter(candKey, candId, keys[worst], ids[worst])) {
+                keys[idx] = keys[worst]
+                ids[idx] = ids[worst]
                 idx = worst
             } else {
                 break
             }
         }
-    }
-
-    private fun swap(keys: LongArray, ids: IntArray, types: ByteArray, i: Int, j: Int) {
-        val tk = keys[i]; keys[i] = keys[j]; keys[j] = tk
-        val ti = ids[i]; ids[i] = ids[j]; ids[j] = ti
-        val tt = types[i]; types[i] = types[j]; types[j] = tt
+        keys[idx] = candKey
+        ids[idx] = candId
     }
 }

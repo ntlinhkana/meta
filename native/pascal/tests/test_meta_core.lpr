@@ -3,7 +3,7 @@ program test_meta_core;
 {$mode objfpc}{$H+}
 
 uses
-  SysUtils, jni_minimal, meta_sha256, meta_pow, meta_fuzzy_tags, meta_pascal_capi;
+  SysUtils, jni_minimal, meta_sha256, meta_pow, meta_fuzzy_core, meta_fuzzy_tags, meta_pascal_capi;
 
 var
   TotalTests: Integer = 0;
@@ -27,6 +27,34 @@ begin
     Inc(FailedTests);
     WriteLn('FAIL: ', Name, ' expected=', Expected, ' actual=', Actual);
   end;
+end;
+
+procedure AssertEqualsInt(const Name: string; Expected, Actual: LongInt);
+begin
+  Inc(TotalTests);
+  if Expected <> Actual then
+  begin
+    Inc(FailedTests);
+    WriteLn('FAIL: ', Name, ' expected=', Expected, ' actual=', Actual);
+  end;
+end;
+
+function OsaStr(const A, B: AnsiString): LongInt;
+var
+  PA, PB: PByte;
+begin
+  if Length(A) > 0 then PA := @A[1] else PA := nil;
+  if Length(B) > 0 then PB := @B[1] else PB := nil;
+  Result := MetaOsaDistance(PA, Length(A), PB, Length(B), -1);
+end;
+
+function FzyStr(const Needle, Haystack: AnsiString): Double;
+var
+  LowerN, LowerH: AnsiString;
+begin
+  LowerN := LowerCase(Needle);
+  LowerH := LowerCase(Haystack);
+  Result := MetaFzyScore(@LowerN[1], Length(LowerN), @LowerH[1], Length(LowerH), @Haystack[1]);
 end;
 
 function Sha256StringHex(const S: AnsiString): string;
@@ -112,6 +140,7 @@ begin
     Sha256ToHex(Digest)
   );
   AssertTrue('C-ABI engine info contains FPC', Pos('FPC ', string(meta_pascal_engine_info())) = 1);
+  AssertEqualsStr('Host FPC version is 3.2.4', '3.2.4', {$I %FPCVERSION%});
 
   SetLength(BenchBuf, 1024 * 1024);
   for I := 0 to Length(BenchBuf) - 1 do
@@ -180,10 +209,50 @@ begin
   Result := -1;
 end;
 
+procedure TestFzyAndRapidFuzzPrimitives;
+var
+  S64A, S64B, S70A, S70B, ShortQ, LongTitle: AnsiString;
+  PScore: Double;
+begin
+  MetaFuzzyCoreEnsureLuts;
+
+  AssertEqualsInt('OSA exact = 0', 0, OsaStr('shindol', 'shindol'));
+  AssertEqualsInt('OSA adjacent transposition ca/ac = 1', 1, OsaStr('ca', 'ac'));
+  AssertEqualsInt('OSA transposition shindlo/shindol = 1', 1, OsaStr('shindlo', 'shindol'));
+  AssertEqualsInt('OSA transposition fmeale/female = 1', 1, OsaStr('fmeale', 'female'));
+  AssertEqualsInt('OSA deletion stockngs/stockings = 1', 1, OsaStr('stockngs', 'stockings'));
+  AssertEqualsInt('OSA insertion full collor/full color = 1', 1, OsaStr('full collor', 'full color'));
+  AssertEqualsInt('OSA substitution kitten/sitten = 1', 1, OsaStr('kitten', 'sitten'));
+  AssertEqualsInt('OSA non-restricted ca/abc = 3', 3, OsaStr('ca', 'abc'));
+  AssertEqualsInt('OSA 2-edit distance kitten/sitting = 3', 3, OsaStr('kitten', 'sitting'));
+
+  S64A := StringOfChar('a', 63) + 'b';
+  S64B := StringOfChar('a', 62) + 'ba';
+  AssertEqualsInt('OSA 64-bit boundary transposition = 1', 1, OsaStr(S64A, S64B));
+
+  S70A := StringOfChar('x', 68) + 'ab';
+  S70B := StringOfChar('x', 68) + 'ba';
+  AssertEqualsInt('OSA >64 banded fallback transposition = 1', 1, OsaStr(S70A, S70B));
+
+  AssertTrue('fzy prefers word boundary over mid-word', FzyStr('fc', 'full color') > FzyStr('fc', 'face'));
+  AssertTrue('fzy prefers consecutive over split', FzyStr('abc', 'abcde') > FzyStr('abc', 'axbxc'));
+  AssertTrue('fzy prefers camelCase boundary', FzyStr('fb', 'fooBar') > FzyStr('fb', 'foobaz'));
+  AssertTrue('fzy prefers shorter candidate on tie', FzyStr('am', 'app/models') > FzyStr('am', 'app/models/very_long_name'));
+
+  ShortQ := 'metamorphosis';
+  LongTitle := '[shindol] metamorphosis [english] [digital]';
+  PScore := MetaPartialRatioPercent(@ShortQ[1], Length(ShortQ), @LongTitle[1], Length(LongTitle));
+  AssertTrue('RapidFuzz partial_ratio exact substring = 100', PScore > 99.9);
+
+  ShortQ := 'metamorposis';
+  PScore := MetaPartialRatioPercent(@ShortQ[1], Length(ShortQ), @LongTitle[1], Length(LongTitle));
+  AssertTrue('RapidFuzz partial_ratio 1-deletion > 90', PScore > 90.0);
+end;
+
 procedure TestFuzzyRankingAndBenchmark;
 const
   BENCH_COUNT = 86411;
-  SAMPLE_NAMES: array[0..17] of AnsiString = (
+  SAMPLE_NAMES: array[0..22] of AnsiString = (
     'sole female',
     'sole male',
     'big breasts',
@@ -192,7 +261,7 @@ const
     'shibari',
     'touhou project',
     'glasses',
-    'lalala',
+    'lolita',
     'female male',
     'female',
     'mikoto',
@@ -201,25 +270,32 @@ const
     'mikoto',
     'mikoto alpha',
     'mikoto beta',
-    'kuro shiro'
+    'kuro shiro',
+    'full color',
+    'face',
+    'safe',
+    'shindol',
+    'loli'
   );
-  SAMPLE_TYPES: array[0..17] of Byte = (
+  SAMPLE_TYPES: array[0..22] of Byte = (
     4, 4, 4, 4, 4, 4, 3, 4,
     4, 4, 4,
-    1, 6, 2, 4, 4, 4, 1
+    1, 6, 2, 4, 4, 4, 1,
+    4, 4, 4, 1, 4
   );
-  SAMPLE_COUNTS: array[0..17] of LongInt = (
+  SAMPLE_COUNTS: array[0..22] of LongInt = (
     125000, 110000, 140000, 82000, 68000, 12000, 54000, 49000,
-    5000, 1000, 50000,
-    15, 20, 5000, 90000, 85000, 84000, 900
+    31000, 15000, 50000,
+    15, 20, 5000, 90000, 85000, 84000, 900,
+    95000, 200000, 200000, 2500, 160000
   );
-  WORDS_A: array[0..15] of AnsiString = (
-    'sakura', 'hikari', 'yume', 'kuro', 'shiro', 'akane', 'haruka', 'mitsuki',
-    'ren', 'sora', 'kaede', 'minato', 'tsubasa', 'aoi', 'kanade', 'rin'
+  REALISTIC_WORDS: array[0..15] of AnsiString = (
+    'crimson', 'velvet', 'midnight', 'harbor', 'lantern', 'autumn', 'ribbon', 'garden',
+    'pastel', 'silver', 'cottage', 'summer', 'winter', 'blossom', 'cobalt', 'amber'
   );
-  WORDS_B: array[0..15] of AnsiString = (
-    'atelier', 'studio', 'project', 'works', 'circle', 'maid', 'uniform', 'ribbon',
-    'witch', 'knight', 'shrine', 'summer', 'winter', 'dream', 'story', 'fantasy'
+  REALISTIC_WORDS_B: array[0..15] of AnsiString = (
+    'kimono', 'apron', 'sweater', 'umbrella', 'balcony', 'library', 'festival', 'meadow',
+    'teacup', 'notebook', 'bicycle', 'rooftop', 'horizon', 'mirage', 'atelier', 'sonata'
   );
 var
   Ids, Counts, Offsets: array of LongInt;
@@ -229,7 +305,11 @@ var
   S, Q: AnsiString;
   T0, T1: QWord;
   AvgMs: Double;
-  BenchQueries: array[0..5] of AnsiString;
+  BenchQueries: array[0..6] of AnsiString;
+  BenchExpectedIds: array[0..6] of LongInt;
+  PQCore: TMetaPreparedQuery;
+  CandStr, SwappedQ, Long45, QTok40: AnsiString;
+  S1, S2: LongInt;
 begin
   N := Length(SAMPLE_NAMES);
   SetLength(Ids, N);
@@ -271,7 +351,23 @@ begin
 
   Q := 'sf';
   Found := meta_pascal_fuzzy_search(@Q[1], Length(Q), -1, 0, 5, @OutIds[0]);
-  AssertTrue('Acronym sf finds sole female first', (Found >= 1) and (OutIds[0] = 100));
+  AssertTrue('Acronym sf ranks sole female ahead of higher-count safe', (Found >= 1) and (OutIds[0] = 100));
+
+  Q := 'fc';
+  Found := meta_pascal_fuzzy_search(@Q[1], Length(Q), -1, 0, 5, @OutIds[0]);
+  AssertTrue('Acronym fc ranks full color ahead of higher-count face', (Found >= 1) and (OutIds[0] = 118));
+
+  Q := 'shindlo';
+  Found := meta_pascal_fuzzy_search(@Q[1], Length(Q), -1, 0, 5, @OutIds[0]);
+  AssertTrue('Transposition shindlo finds shindol first', (Found >= 1) and (OutIds[0] = 121));
+
+  Q := 'color full';
+  Found := meta_pascal_fuzzy_search(@Q[1], Length(Q), -1, 0, 5, @OutIds[0]);
+  AssertTrue('Swapped tokens color full finds full color first', (Found >= 1) and (OutIds[0] = 118));
+
+  Q := 'full collor';
+  Found := meta_pascal_fuzzy_search(@Q[1], Length(Q), -1, 0, 5, @OutIds[0]);
+  AssertTrue('Extra letter full collor finds full color first', (Found >= 1) and (OutIds[0] = 118));
 
   Q := 'touhou';
   Found := meta_pascal_fuzzy_search(@Q[1], Length(Q), 3, 0, 5, @OutIds[0]);
@@ -283,9 +379,9 @@ begin
   Found := meta_pascal_fuzzy_search(@Q[1], Length(Q), -1, 50000, 5, @OutIds[0]);
   AssertTrue('MinCount=50000 excludes shibari (12000)', Found = 0);
 
-  Q := 'lallala';
+  Q := 'olita';
   Found := meta_pascal_fuzzy_search(@Q[1], Length(Q), -1, 0, 5, @OutIds[0]);
-  AssertTrue('Bug 1 regression: 1-insertion lallala matches lalala', IndexOfId(OutIds, Found, 108) >= 0);
+  AssertTrue('Bug 1 regression: deletion with leading char swap olita matches lolita', IndexOfId(OutIds, Found, 108) >= 0);
 
   Q := 'male';
   Found := meta_pascal_fuzzy_search(@Q[1], Length(Q), -1, 0, 10, @OutIds[0]);
@@ -308,6 +404,28 @@ begin
   AssertTrue('Cross-type exact collision retains character mikoto', IndexOfId(OutIds, Found, 113) >= 0);
   AssertTrue('Cross-type exact collision retains tag mikoto', IndexOfId(OutIds, Found, 114) >= 0);
 
+  SwappedQ := 'hatsune miku';
+  AssertTrue('Prepare swapped character query', MetaFuzzyPrepareQuery(@SwappedQ[1], Length(SwappedQ), PQCore));
+  CandStr := 'miku hatsune';
+  S1 := MetaHybridScoreCandidate(PQCore, @CandStr[1], Length(CandStr), @CandStr[1], META_PROFILE_SHORT_TAG, 0);
+  CandStr := 'miku hatsune cosplay album';
+  S2 := MetaHybridScoreCandidate(PQCore, @CandStr[1], Length(CandStr), @CandStr[1], META_PROFILE_SHORT_TAG, 0);
+  AssertTrue('Exact swapped character name outranks longer extra-word tag', (S1 > 710000) and (S1 > S2));
+
+  SwappedQ := 'witchhat ateler';
+  AssertTrue('Prepare merged multi-word typo query', MetaFuzzyPrepareQuery(@SwappedQ[1], Length(SwappedQ), PQCore));
+  CandStr := '[artist] witch hat atelier side story';
+  S1 := MetaHybridScoreCandidate(PQCore, @CandStr[1], Length(CandStr), @CandStr[1], META_PROFILE_LONG_GALLERY, 0);
+  AssertTrue('Merged multi-word typo witchhat ateler matches long title via partial_ratio', S1 >= 460000);
+
+  Long45 := 't01 t02 t03 t04 t05 t06 t07 t08 t09 t10 t11 t12 t13 t14 t15 t16 ' +
+            't17 t18 t19 t20 t21 t22 t23 t24 t25 t26 t27 t28 t29 t30 t31 t32 ' +
+            't33 t34 t35 t36 t37 t38 t39 doujinshi t41 t42 t43 t44 full color';
+  QTok40 := 'doujinshi color';
+  AssertTrue('Prepare >32-token query', MetaFuzzyPrepareQuery(@QTok40[1], Length(QTok40), PQCore));
+  S1 := MetaHybridScoreCandidate(PQCore, @Long45[1], Length(Long45), @Long45[1], META_PROFILE_LONG_GALLERY, 0);
+  AssertTrue('Token #40+ inside 45-token candidate is matched cleanly', S1 >= 650000);
+
   SetLength(Ids, BENCH_COUNT);
   SetLength(Types, BENCH_COUNT);
   SetLength(Counts, BENCH_COUNT);
@@ -316,7 +434,7 @@ begin
   Offset := 0;
   for I := 0 to BENCH_COUNT - 1 do
   begin
-    Ids[I] := I + 1;
+    Ids[I] := 100 + I;
     Types[I] := Byte((I mod 7) + 1);
     Counts[I] := (I * 37) mod 150000;
     Offsets[I] := Offset;
@@ -326,8 +444,10 @@ begin
       Types[I] := SAMPLE_TYPES[I];
       Counts[I] := SAMPLE_COUNTS[I];
     end
+    else if I = 80000 then
+      S := 'miku hatsune'
     else
-      S := WORDS_A[I and 15] + ' ' + WORDS_B[(I shr 4) and 15] + ' ' + IntToStr(I);
+      S := REALISTIC_WORDS[I and 15] + ' ' + REALISTIC_WORDS_B[(I shr 4) and 15] + ' ' + IntToStr(I);
     if Offset + Length(S) > Length(NameBytes) then
       SetLength(NameBytes, Length(NameBytes) * 2);
     Move(S[1], NameBytes[Offset], Length(S));
@@ -336,28 +456,37 @@ begin
   Offsets[BENCH_COUNT] := Offset;
 
   T0 := GetTickCount64;
-  AssertTrue('Load 86,411 varied tags', MetaFuzzyLoad(@Ids[0], @Types[0], @Counts[0], @Offsets[0], BENCH_COUNT, @NameBytes[0], Offset) = BENCH_COUNT);
+  AssertTrue('Load 86,411 non-repetitive tags', MetaFuzzyLoad(@Ids[0], @Types[0], @Counts[0], @Offsets[0], BENCH_COUNT, @NameBytes[0], Offset) = BENCH_COUNT);
   T1 := GetTickCount64;
-  WriteLn('Loaded ', BENCH_COUNT, ' varied tags in ', (T1 - T0), ' ms');
+  WriteLn('Loaded ', BENCH_COUNT, ' non-repetitive tags in ', (T1 - T0), ' ms');
 
-  BenchQueries[0] := 'sole female';
-  BenchQueries[1] := 'stockngs';
-  BenchQueries[2] := 'touhou';
-  BenchQueries[3] := 'schoolgg';
-  BenchQueries[4] := 'hikari witch';
-  BenchQueries[5] := 'witch hikari';
+  BenchQueries[0] := 'loli';        BenchExpectedIds[0] := 122;
+  BenchQueries[1] := 'fc';          BenchExpectedIds[1] := 118;
+  BenchQueries[2] := 'sf';          BenchExpectedIds[2] := 100;
+  BenchQueries[3] := 'shindlo';     BenchExpectedIds[3] := 121;
+  BenchQueries[4] := 'color full';  BenchExpectedIds[4] := 118;
+  BenchQueries[5] := 'full collor'; BenchExpectedIds[5] := 118;
+  BenchQueries[6] := 'hatsune miku';BenchExpectedIds[6] := 80100;
+
+  for QIdx := 0 to 6 do
+  begin
+    Q := BenchQueries[QIdx];
+    Found := MetaFuzzySearch(@Q[1], Length(Q), -1, 0, 36, @OutIds[0]);
+    AssertTrue('86k non-repetitive Rank #1 exact for ' + Q, (Found > 0) and (OutIds[0] = BenchExpectedIds[QIdx]));
+  end;
 
   T0 := GetTickCount64;
-  for QIdx := 0 to 23 do
+  for QIdx := 0 to 69 do
   begin
-    Q := BenchQueries[QIdx mod 6];
+    Q := BenchQueries[QIdx mod 7];
     Found := MetaFuzzySearch(@Q[1], Length(Q), -1, 0, 36, @OutIds[0]);
-    AssertTrue('86k realistic benchmark query returns hit', Found > 0);
+    if (Found <= 0) or (OutIds[0] <> BenchExpectedIds[QIdx mod 7]) then
+      AssertTrue('86k benchmark Rank #1 hit', False);
   end;
   T1 := GetTickCount64;
-  AvgMs := (T1 - T0) / 24.0;
-  WriteLn('86,411-tag varied fuzzy search avg latency: ', FormatFloat('0.00', AvgMs), ' ms/query');
-  AssertTrue('86,411-tag varied fuzzy search < 25 ms/query on host', AvgMs < 25.0);
+  AvgMs := (T1 - T0) / 70.0;
+  WriteLn('86,411-tag non-repetitive Rank #1 avg latency (7 queries): ', FormatFloat('0.00', AvgMs), ' ms/query');
+  AssertTrue('86,411-tag hybrid search < 3.0 ms/query on host', AvgMs < 3.0);
 
   meta_pascal_fuzzy_clear();
   AssertTrue('C-ABI clear resets tag count to 0', meta_pascal_fuzzy_count() = 0);
@@ -368,6 +497,7 @@ begin
   TestJniTableLayout;
   TestSha256NistVectorsAndThroughput;
   TestPowBitmaskAndHelpers;
+  TestFzyAndRapidFuzzPrimitives;
   TestFuzzyRankingAndBenchmark;
   WriteLn('Ran ', TotalTests, ' checks, ', FailedTests, ' failed.');
   if FailedTests > 0 then

@@ -9,7 +9,9 @@ IOS_SIM_DIR="${BUILD_DIR}/ios-sim-arm64"
 OBJ_ARM64_DIR="${BUILD_DIR}/obj-ios-arm64"
 OBJ_SIM_DIR="${BUILD_DIR}/obj-ios-sim-arm64"
 
-resolve_ppca64() {
+FPC_324_PREFIX="${SCRIPT_DIR}/toolchain/fpc-3.2.4-darwin/install"
+
+resolve_seed_ppca64() {
   for cand in \
     "${FPC_PPCA64:-}" \
     "$(command -v ppca64 2>/dev/null || true)" \
@@ -49,17 +51,65 @@ resolve_rtl_dir() {
   return 1
 }
 
-PPCA64="$(resolve_ppca64 || true)"
+bootstrap_fpc_324_darwin() {
+  local seed_ppca64
+  seed_ppca64="$(resolve_seed_ppca64 || true)"
+  if [[ -z "${seed_ppca64}" ]]; then
+    echo "Installing Free Pascal seed compiler via Homebrew..."
+    brew install fpc
+    seed_ppca64="$(resolve_seed_ppca64)"
+  fi
+
+  local work_dir="${SCRIPT_DIR}/toolchain/fpc-3.2.4-darwin/build"
+  local tgz="${work_dir}/fpc-3.2.4.tar.gz"
+  local src_dir="${work_dir}/source-release_3_2_4"
+  local jobs
+  jobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+
+  rm -rf "${work_dir}" "${FPC_324_PREFIX}"
+  mkdir -p "${work_dir}" "${FPC_324_PREFIX}/bin" "${FPC_324_PREFIX}/units/aarch64-darwin/rtl"
+
+  echo "Bootstrapping FPC 3.2.4 Darwin aarch64 using seed ${seed_ppca64}..."
+  curl -fsSL "https://gitlab.com/freepascal.org/fpc/source/-/archive/release_3_2_4/source-release_3_2_4.tar.gz" -o "${tgz}"
+  tar -xzf "${tgz}" -C "${work_dir}" "source-release_3_2_4/compiler" "source-release_3_2_4/rtl"
+
+  make -j"${jobs}" -C "${src_dir}/compiler" aarch64 FPC="${seed_ppca64}" OVERRIDEVERSIONCHECK=1 OPT="-O2"
+  make -j"${jobs}" -C "${src_dir}/rtl" all OS_TARGET=darwin CPU_TARGET=aarch64 FPC="${src_dir}/compiler/ppca64" OPT="-n -O2 -Cg"
+
+  cp -f "${src_dir}/compiler/ppca64" "${FPC_324_PREFIX}/bin/ppca64"
+  chmod +x "${FPC_324_PREFIX}/bin/ppca64"
+  cp -f "${src_dir}/rtl/units/aarch64-darwin/"* "${FPC_324_PREFIX}/units/aarch64-darwin/rtl/"
+  rm -rf "${work_dir}"
+}
+
+PPCA64=""
+if [[ -x "${FPC_324_PREFIX}/bin/ppca64" && -f "${FPC_324_PREFIX}/units/aarch64-darwin/rtl/system.ppu" ]]; then
+  if [[ "$("${FPC_324_PREFIX}/bin/ppca64" -iV 2>/dev/null || true)" == "3.2.4" ]]; then
+    PPCA64="${FPC_324_PREFIX}/bin/ppca64"
+  fi
+fi
+
 if [[ -z "${PPCA64}" ]]; then
-  echo "Installing Free Pascal (fpc) via Homebrew..."
-  brew install fpc
-  PPCA64="$(resolve_ppca64)"
+  local_sys_ppca="$(command -v ppca64 2>/dev/null || true)"
+  if [[ -n "${local_sys_ppca}" && "$("${local_sys_ppca}" -iV 2>/dev/null || true)" == "3.2.4" ]]; then
+    PPCA64="${local_sys_ppca}"
+  fi
+fi
+
+if [[ -z "${PPCA64}" ]]; then
+  bootstrap_fpc_324_darwin
+  PPCA64="${FPC_324_PREFIX}/bin/ppca64"
+fi
+
+FPC_VER="$("${PPCA64}" -iV)"
+if [[ "${FPC_VER}" != "3.2.4" ]]; then
+  echo "ERROR: Expected FPC 3.2.4, found '${FPC_VER}' at ${PPCA64}" >&2
+  exit 1
 fi
 
 RTL_DIR="$(resolve_rtl_dir "${PPCA64}")"
-echo "Using FPC compiler: ${PPCA64}"
+echo "Using FPC compiler: ${PPCA64} (${FPC_VER})"
 echo "Using Darwin AArch64 RTL units: ${RTL_DIR}"
-"${PPCA64}" -iV
 
 build_target_archive() {
   local label="$1"
@@ -89,7 +139,7 @@ build_target_archive() {
       "${SRC_DIR}/meta_pascal_capi.pas"
   fi
 
-  local units=(meta_sha256 meta_pow meta_fuzzy_tags meta_pascal_capi)
+  local units=(meta_sha256 meta_pow meta_fuzzy_core meta_fuzzy_tags meta_pascal_capi)
   local objs=()
   for u in "${units[@]}"; do
     local asm_file="${obj_dir}/${u}.s"
