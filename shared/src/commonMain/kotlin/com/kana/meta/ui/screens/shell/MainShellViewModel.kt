@@ -16,6 +16,7 @@ import com.kana.meta.core.policy.LocalSortComparators
 import com.kana.meta.core.policy.OneShotScrollNonceTracker
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
+import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.ui.components.MainShellTab
 import kotlinx.collections.immutable.ImmutableList
@@ -143,6 +144,11 @@ class MainShellViewModel(
     private var homeLoadJob: Job? = null
     private var favLoadJob: Job? = null
     private var localLoadJob: Job? = null
+    private var localFilterJob: Job? = null
+    private var cachedAllFavorites: List<GallerySummary> = emptyList()
+    private var cachedFavCount: Int = -1
+    private var cachedFavHeadId: Int = -1
+    private var cachedFavTitleType: TitleType? = null
     private var lastAppliedTagRevision: Long = container.tagFilterRevision.value
     private var lastAppliedFavoritesRevision: Long = container.favoritesRevision.value
     private var lastAppliedStatusRevision: Long = container.statusRevision.value
@@ -212,6 +218,9 @@ class MainShellViewModel(
             container.favoritesRevision.collect { rev ->
                 if (rev != lastAppliedFavoritesRevision) {
                     lastAppliedFavoritesRevision = rev
+                    cachedAllFavorites = emptyList()
+                    cachedFavCount = -1
+                    cachedFavHeadId = -1
                     if (_favoriteState.value.loadedOnce) {
                         loadFavorites(
                             page = _favoriteState.value.page,
@@ -612,18 +621,78 @@ class MainShellViewModel(
                 )
             }
             val pageSize = 25
-            val totalCount = runCatching { container.database.getFavoriteCount(query) }.getOrDefault(0)
-            val totalPages = ((totalCount + pageSize - 1) / pageSize).coerceAtLeast(1)
-            val safePage = page.coerceIn(1, totalPages)
-            val list = runCatching {
-                container.database.getFavoritesPage(
-                    query = query,
-                    sortByTitle = false,
-                    titleType = container.settingsStore.current.titleType,
-                    limit = pageSize,
-                    offset = (safePage - 1) * pageSize
+            val titleType = container.settingsStore.current.titleType
+            val trimmedQuery = query.trim()
+            val totalCount: Int
+            val totalPages: Int
+            val safePage: Int
+            val list: List<GallerySummary>
+
+            if (trimmedQuery.isEmpty()) {
+                totalCount = runCatching { container.database.getFavoriteCount("") }.getOrDefault(0)
+                totalPages = ((totalCount + pageSize - 1) / pageSize).coerceAtLeast(1)
+                safePage = page.coerceIn(1, totalPages)
+                list = runCatching {
+                    container.database.getFavoritesPage(
+                        query = "",
+                        sortByTitle = false,
+                        titleType = titleType,
+                        limit = pageSize,
+                        offset = (safePage - 1) * pageSize
+                    )
+                }.getOrDefault(emptyList())
+                if (safePage == 1 && !append) {
+                    val headId = list.firstOrNull()?.id ?: -1
+                    if (totalCount != cachedFavCount || headId != cachedFavHeadId || titleType != cachedFavTitleType) {
+                        cachedAllFavorites = emptyList()
+                    }
+                }
+            } else {
+                val totalAll = runCatching { container.database.getFavoriteCount("") }.getOrDefault(0)
+                val headId = runCatching {
+                    container.database.getFavoritesPage(
+                        query = "",
+                        sortByTitle = false,
+                        titleType = titleType,
+                        limit = 1,
+                        offset = 0
+                    ).firstOrNull()?.id ?: -1
+                }.getOrDefault(-1)
+                val allFavs = if (cachedAllFavorites.isNotEmpty() &&
+                    cachedFavCount == totalAll &&
+                    cachedFavHeadId == headId &&
+                    cachedFavTitleType == titleType
+                ) {
+                    cachedAllFavorites
+                } else {
+                    val loaded = runCatching {
+                        container.database.getFavoritesPage(
+                            query = "",
+                            sortByTitle = false,
+                            titleType = titleType,
+                            limit = 5000,
+                            offset = 0
+                        )
+                    }.getOrDefault(emptyList())
+                    cachedAllFavorites = loaded
+                    cachedFavCount = totalAll
+                    cachedFavHeadId = headId
+                    cachedFavTitleType = titleType
+                    loaded
+                }
+                val ranked = container.gallerySearchIndex.searchSummaries(
+                    corpusId = PascalGallerySearchIndex.CORPUS_FAVORITES,
+                    query = trimmedQuery,
+                    items = allFavs,
+                    limit = 500
                 )
-            }.getOrDefault(emptyList())
+                totalCount = ranked.size
+                totalPages = ((totalCount + pageSize - 1) / pageSize).coerceAtLeast(1)
+                safePage = page.coerceIn(1, totalPages)
+                val startIdx = ((safePage - 1) * pageSize).coerceAtMost(ranked.size)
+                val endIdx = (startIdx + pageSize).coerceAtMost(ranked.size)
+                list = if (startIdx < endIdx) ranked.subList(startIdx, endIdx) else emptyList()
+            }
             val enriched = enrichStatusColors(list).distinctBy { it.id }
             container.feedThumbnailPrefetcher.prefetchCovers("favorite", enriched)
             _favoriteState.update { prev ->
@@ -654,6 +723,9 @@ class MainShellViewModel(
 
     fun triggerFavoriteTwoWaySync() {
         val started = container.favoriteSyncEngine.startSync {
+            cachedAllFavorites = emptyList()
+            cachedFavCount = -1
+            cachedFavHeadId = -1
             loadFavorites(page = 1, query = _favoriteState.value.query)
         }
         if (!started) {
@@ -703,11 +775,14 @@ class MainShellViewModel(
             }
             val uniqueScanned = scanned.distinctBy { it.folderPath }
             allScannedItems = uniqueScanned
-            val sorted = applyLocalFilterAndSort(
-                items = uniqueScanned,
-                query = _downloadedState.value.query,
-                sort = _downloadedState.value.sortConfig
-            )
+            val sorted = withContext(Dispatchers.Default) {
+                container.gallerySearchIndex.indexLocalGalleries(uniqueScanned)
+                resolveLocalItems(
+                    items = uniqueScanned,
+                    query = _downloadedState.value.query,
+                    sort = _downloadedState.value.sortConfig
+                )
+            }
             _downloadedState.update { prev ->
                 prev.copy(
                     items = sorted.toImmutableList(),
@@ -729,23 +804,37 @@ class MainShellViewModel(
     }
 
     fun updateDownloadedQuery(query: String) {
-        _downloadedState.update { prev ->
-            val filtered = applyLocalFilterAndSort(allScannedItems, query, prev.sortConfig)
-            prev.copy(
-                query = query,
-                items = filtered.toImmutableList(),
-                selectedPaths = prev.selectedPaths.intersect(filtered.map { it.folderPath }.toSet()).toImmutableSet()
-            )
+        val sort = _downloadedState.value.sortConfig
+        _downloadedState.update { it.copy(query = query) }
+        localFilterJob?.cancel()
+        localFilterJob = viewModelScope.launch {
+            val filtered = withContext(Dispatchers.Default) {
+                resolveLocalItems(allScannedItems, query, sort)
+            }
+            _downloadedState.update { prev ->
+                if (prev.query != query) return@update prev
+                val validPaths = filtered.mapTo(HashSet(filtered.size * 2)) { it.folderPath }
+                prev.copy(
+                    items = filtered.toImmutableList(),
+                    selectedPaths = prev.selectedPaths.filter { it in validPaths }.toImmutableSet()
+                )
+            }
         }
     }
 
     fun updateDownloadedSort(sort: LocalSortConfig) {
         container.settingsStore.setLocalSortConfig(sort)
-        _downloadedState.update { prev ->
-            prev.copy(
-                sortConfig = sort,
-                items = applyLocalFilterAndSort(allScannedItems, prev.query, sort).toImmutableList()
-            )
+        val query = _downloadedState.value.query
+        _downloadedState.update { it.copy(sortConfig = sort) }
+        localFilterJob?.cancel()
+        localFilterJob = viewModelScope.launch {
+            val sorted = withContext(Dispatchers.Default) {
+                resolveLocalItems(allScannedItems, query, sort)
+            }
+            _downloadedState.update { prev ->
+                if (prev.sortConfig != sort) return@update prev
+                prev.copy(items = sorted.toImmutableList())
+            }
         }
     }
 
@@ -812,27 +901,23 @@ class MainShellViewModel(
         }
     }
 
-    private fun applyLocalFilterAndSort(
+    private suspend fun resolveLocalItems(
         items: List<LocalGalleryItem>,
         query: String,
         sort: LocalSortConfig
     ): List<LocalGalleryItem> {
-        val trimmed = query.trim().lowercase()
-        val filtered = if (trimmed.isEmpty()) {
-            items
-        } else {
-            items.filter { item ->
-                item.title.lowercase().contains(trimmed) ||
-                    item.id.toString().contains(trimmed) ||
-                    item.sortArtist.lowercase().contains(trimmed) ||
-                    item.sortGroup.lowercase().contains(trimmed) ||
-                    item.tags.allTags.any { it.name.lowercase().contains(trimmed) }
-            }
+        val trimmed = query.trim()
+        if (trimmed.isNotEmpty()) {
+            return container.gallerySearchIndex.searchLocalGalleries(
+                query = trimmed,
+                items = items,
+                limit = 500
+            )
         }
         return if (sort.type == LocalSortConfig.Type.RANDOM) {
-            filtered.shuffled()
+            items.shuffled()
         } else {
-            filtered.sortedWith(LocalSortComparators.comparatorFor(sort))
+            items.sortedWith(LocalSortComparators.comparatorFor(sort))
         }
     }
 

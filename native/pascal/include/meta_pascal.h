@@ -42,6 +42,26 @@ int32_t meta_pascal_fuzzy_search(
     int32_t* out_ids
 );
 
+int32_t meta_pascal_gallery_load(
+    int32_t corpus_id,
+    const int32_t* ids,
+    const int32_t* scores,
+    const int32_t* offsets,
+    int32_t item_count,
+    const uint8_t* utf8_bytes,
+    int32_t utf8_bytes_len
+);
+
+int32_t meta_pascal_gallery_search(
+    int32_t corpus_id,
+    const uint8_t* query_utf8,
+    int32_t query_len,
+    int32_t limit,
+    int32_t* out_ids
+);
+
+void meta_pascal_gallery_clear(int32_t corpus_id);
+
 #ifdef __cplusplus
 }
 #endif

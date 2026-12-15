@@ -584,6 +584,7 @@ class NhentaiApi(
             }
         }
         val titleObj = obj.optObject("title")
+        val rawPretty = UrlUtils.unescapeUnicode(titleObj?.optString("pretty").orEmpty().ifBlank { obj.optString("title_pretty") })
         val rawEng = UrlUtils.unescapeUnicode(titleObj?.optString("english").orEmpty().ifBlank { obj.optString("english_title") })
         val rawJp = UrlUtils.unescapeUnicode(titleObj?.optString("japanese").orEmpty().ifBlank { obj.optString("japanese_title") })
         if (tagList.forType(TagType.ARTIST).isEmpty() && tagList.forType(TagType.GROUP).isEmpty()) {
@@ -603,7 +604,8 @@ class NhentaiApi(
             thumbnailUrl = thumbUrl,
             pageCount = obj.optInt("num_pages", 0),
             language = lang,
-            tags = tagList
+            tags = tagList,
+            searchTitles = GallerySummary.combineSearchTitles(rawPretty, rawEng, rawJp)
         )
     }
 

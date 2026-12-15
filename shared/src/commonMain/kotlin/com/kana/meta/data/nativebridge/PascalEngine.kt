@@ -26,4 +26,17 @@ expect object PascalEngine {
         limit: Int
     ): IntArray
     fun clearTagIndex()
+    fun loadGalleryCorpus(
+        corpusId: Int,
+        ids: IntArray,
+        scores: IntArray,
+        offsets: IntArray,
+        utf8Data: ByteArray
+    ): Int
+    fun searchGalleryCorpus(
+        corpusId: Int,
+        queryUtf8: ByteArray,
+        limit: Int
+    ): IntArray
+    fun clearGalleryCorpus(corpusId: Int)
 }

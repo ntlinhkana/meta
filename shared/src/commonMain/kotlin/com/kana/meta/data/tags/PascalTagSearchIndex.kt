@@ -59,6 +59,42 @@ class CompactTagCorpus(
                 nameBytes = out.readByteArray()
             )
         }
+
+        internal fun encodeUtf8Into(text: CharSequence, dst: ByteArray, startPos: Int): Int {
+            var pos = startPos
+            var i = 0
+            val len = text.length
+            while (i < len) {
+                val ch = text[i].code
+                if (ch < 0x80) {
+                    dst[pos++] = ch.toByte()
+                    i++
+                } else if (ch < 0x800) {
+                    dst[pos++] = (0xC0 or (ch shr 6)).toByte()
+                    dst[pos++] = (0x80 or (ch and 0x3F)).toByte()
+                    i++
+                } else if (ch in 0xD800..0xDBFF && i + 1 < len) {
+                    val low = text[i + 1].code
+                    if (low in 0xDC00..0xDFFF) {
+                        val cp = 0x10000 + (((ch - 0xD800) shl 10) or (low - 0xDC00))
+                        dst[pos++] = (0xF0 or (cp shr 18)).toByte()
+                        dst[pos++] = (0x80 or ((cp shr 12) and 0x3F)).toByte()
+                        dst[pos++] = (0x80 or ((cp shr 6) and 0x3F)).toByte()
+                        dst[pos++] = (0x80 or (cp and 0x3F)).toByte()
+                        i += 2
+                    } else {
+                        dst[pos++] = '?'.code.toByte()
+                        i++
+                    }
+                } else {
+                    dst[pos++] = (0xE0 or (ch shr 12)).toByte()
+                    dst[pos++] = (0x80 or ((ch shr 6) and 0x3F)).toByte()
+                    dst[pos++] = (0x80 or (ch and 0x3F)).toByte()
+                    i++
+                }
+            }
+            return pos
+        }
     }
 }
 

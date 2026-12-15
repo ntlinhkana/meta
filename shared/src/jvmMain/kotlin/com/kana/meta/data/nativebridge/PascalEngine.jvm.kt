@@ -34,4 +34,21 @@ actual object PascalEngine {
 
     actual fun clearTagIndex() {
     }
+
+    actual fun loadGalleryCorpus(
+        corpusId: Int,
+        ids: IntArray,
+        scores: IntArray,
+        offsets: IntArray,
+        utf8Data: ByteArray
+    ): Int = 0
+
+    actual fun searchGalleryCorpus(
+        corpusId: Int,
+        queryUtf8: ByteArray,
+        limit: Int
+    ): IntArray = IntArray(0)
+
+    actual fun clearGalleryCorpus(corpusId: Int) {
+    }
 }

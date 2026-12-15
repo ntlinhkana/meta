@@ -6,6 +6,9 @@ import com.kana.meta.platform.pascal.meta_pascal_fuzzy_clear
 import com.kana.meta.platform.pascal.meta_pascal_fuzzy_count
 import com.kana.meta.platform.pascal.meta_pascal_fuzzy_load
 import com.kana.meta.platform.pascal.meta_pascal_fuzzy_search
+import com.kana.meta.platform.pascal.meta_pascal_gallery_clear
+import com.kana.meta.platform.pascal.meta_pascal_gallery_load
+import com.kana.meta.platform.pascal.meta_pascal_gallery_search
 import com.kana.meta.platform.pascal.meta_pascal_sha256
 import com.kana.meta.platform.pascal.meta_pascal_solve_pow_chunk
 import com.kana.meta.platform.withReadLock
@@ -20,14 +23,17 @@ import kotlinx.cinterop.usePinned
 @OptIn(ExperimentalForeignApi::class)
 actual object PascalEngine {
     private const val MAX_SEARCH_RESULTS = 512
+    private const val GALLERY_SLOT_COUNT = 4
+    private const val GALLERY_FIELD_COUNT = 8
 
     private val tagIndexLock = PlatformReadWriteLock()
+    private val galleryCorpusLocks = Array(GALLERY_SLOT_COUNT) { PlatformReadWriteLock() }
 
     actual val isAvailable: Boolean = true
     actual val loadError: String? = null
 
     actual fun engineInfo(): String {
-        return meta_pascal_engine_info()?.toKString() ?: "FPC 3.2.2 (aarch64-ios, static C-ABI v1)"
+        return meta_pascal_engine_info()?.toKString() ?: "FPC 3.2.4 (aarch64-ios, static C-ABI v1)"
     }
 
     actual fun sha256(input: ByteArray): ByteArray? {
@@ -147,6 +153,79 @@ actual object PascalEngine {
     actual fun clearTagIndex() {
         tagIndexLock.withWriteLock {
             meta_pascal_fuzzy_clear()
+        }
+    }
+
+    actual fun loadGalleryCorpus(
+        corpusId: Int,
+        ids: IntArray,
+        scores: IntArray,
+        offsets: IntArray,
+        utf8Data: ByteArray
+    ): Int {
+        if (corpusId !in 0 until GALLERY_SLOT_COUNT) return 0
+        val lock = galleryCorpusLocks[corpusId]
+        val itemCount = ids.size
+        if (itemCount <= 0 || scores.size != itemCount || offsets.size != itemCount * GALLERY_FIELD_COUNT + 1) {
+            lock.withWriteLock {
+                meta_pascal_gallery_clear(corpusId)
+            }
+            return 0
+        }
+        val emptyByteSentinel = ByteArray(1)
+        val safeUtf8 = if (utf8Data.isEmpty()) emptyByteSentinel else utf8Data
+        return lock.withWriteLock {
+            ids.usePinned { idsPin ->
+                scores.usePinned { scoresPin ->
+                    offsets.usePinned { offsetsPin ->
+                        safeUtf8.usePinned { utf8Pin ->
+                            meta_pascal_gallery_load(
+                                corpus_id = corpusId,
+                                ids = idsPin.addressOf(0),
+                                scores = scoresPin.addressOf(0),
+                                offsets = offsetsPin.addressOf(0),
+                                item_count = itemCount,
+                                utf8_bytes = utf8Pin.addressOf(0).reinterpret<UByteVar>(),
+                                utf8_bytes_len = utf8Data.size
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    actual fun searchGalleryCorpus(
+        corpusId: Int,
+        queryUtf8: ByteArray,
+        limit: Int
+    ): IntArray {
+        if (corpusId !in 0 until GALLERY_SLOT_COUNT || queryUtf8.isEmpty() || limit <= 0) {
+            return IntArray(0)
+        }
+        val clampedLimit = limit.coerceAtMost(MAX_SEARCH_RESULTS)
+        val outIds = IntArray(clampedLimit)
+        val found = galleryCorpusLocks[corpusId].withReadLock {
+            queryUtf8.usePinned { qPin ->
+                outIds.usePinned { outPin ->
+                    meta_pascal_gallery_search(
+                        corpus_id = corpusId,
+                        query_utf8 = qPin.addressOf(0).reinterpret<UByteVar>(),
+                        query_len = queryUtf8.size,
+                        limit = clampedLimit,
+                        out_ids = outPin.addressOf(0)
+                    )
+                }
+            }
+        }
+        if (found <= 0) return IntArray(0)
+        return if (found == outIds.size) outIds else outIds.copyOf(found)
+    }
+
+    actual fun clearGalleryCorpus(corpusId: Int) {
+        if (corpusId !in 0 until GALLERY_SLOT_COUNT) return
+        galleryCorpusLocks[corpusId].withWriteLock {
+            meta_pascal_gallery_clear(corpusId)
         }
     }
 }

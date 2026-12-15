@@ -42,7 +42,9 @@ import coil3.request.ImageRequest
 import com.kana.meta.core.model.ActiveDownloadState
 import com.kana.meta.core.model.DownloadStatus
 import com.kana.meta.core.model.LocalGalleryItem
+import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.ScrollFabVisibilityController
+import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.platform.PlatformCoilSupport
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_archive
@@ -55,6 +57,7 @@ import com.kana.meta.resources.ic_play
 import com.kana.meta.resources.ic_select_all
 import com.kana.meta.resources.ic_sort
 import com.kana.meta.ui.components.ConfirmActionSheet
+import com.kana.meta.ui.components.DirectGalleryCodeBanner
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
@@ -221,6 +224,18 @@ fun DownloadedTab(
             placeholder = "Search downloaded title, artist, tag, #ID...",
             onClose = onCloseSearch,
             focusRequestNonce = searchFocusNonce
+        )
+
+        val directCodeId = remember(searchOpen, state.selectionMode, filterText) {
+            if (searchOpen && !state.selectionMode) {
+                GalleryCodeJumpPolicy.parseDirectGalleryCode(filterText)
+            } else {
+                null
+            }
+        }
+        DirectGalleryCodeBanner(
+            galleryId = directCodeId,
+            onOpenGalleryById = onOpenOriginalGallery
         )
 
         Box(

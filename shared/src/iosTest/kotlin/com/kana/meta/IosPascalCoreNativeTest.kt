@@ -1,9 +1,14 @@
 package com.kana.meta
 
+import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.Tag
+import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagType
 import com.kana.meta.data.nativebridge.PascalEngine
 import com.kana.meta.data.tags.CompactTagCorpus
+import com.kana.meta.data.tags.PascalGallerySearchIndex
+import kotlinx.coroutines.test.runTest
 import com.kana.meta.platform.PlatformTime
 import com.kana.meta.platform.toLowerHexString
 import kotlin.test.Test
@@ -144,5 +149,77 @@ class IosPascalCoreNativeTest {
 
         PascalEngine.clearTagIndex()
         assertEquals(0, PascalEngine.getTagIndexCount())
+    }
+
+    @Test
+    fun pascalGalleryMultiCorpusSearchQualifiersExclusionsAndSwappedNames() = runTest {
+        val g1 = GallerySummary(
+            id = 177013,
+            title = "Metamorphosis",
+            thumbnailUrl = "",
+            pageCount = 225,
+            language = Language.ENGLISH,
+            tags = TagList.fromFlatList(
+                listOf(
+                    Tag(1, "shindol", 2500, TagType.ARTIST),
+                    Tag(2, "doujinshi", 90000, TagType.CATEGORY),
+                    Tag(3, "english", 120000, TagType.LANGUAGE),
+                    Tag(4, "full color", 80000, TagType.TAG)
+                )
+            ),
+            searchTitles = GallerySummary.combineSearchTitles("Metamorphosis", "[ShindoL] Henshin", "変身")
+        )
+        val g2 = GallerySummary(
+            id = 412345,
+            title = "Summer Anthology",
+            thumbnailUrl = "",
+            pageCount = 48,
+            language = Language.ENGLISH,
+            tags = TagList.fromFlatList(
+                listOf(
+                    Tag(10, "studio alpha", 500, TagType.GROUP),
+                    Tag(11, "miku hatsune", 15000, TagType.CHARACTER),
+                    Tag(12, "doujinshi", 90000, TagType.CATEGORY)
+                )
+            ),
+            searchTitles = "Summer Anthology"
+        )
+        val g3 = GallerySummary(
+            id = 691551,
+            title = "Witch Hat Atelier Side Story",
+            thumbnailUrl = "",
+            pageCount = 32,
+            language = Language.CHINESE,
+            tags = TagList.fromFlatList(
+                listOf(
+                    Tag(20, "circle beta", 400, TagType.GROUP),
+                    Tag(21, "manga", 60000, TagType.CATEGORY),
+                    Tag(22, "western", 3000, TagType.TAG)
+                )
+            ),
+            searchTitles = "Witch Hat Atelier Side Story | とんがり帽子のアトリエ"
+        )
+
+        val index = PascalGallerySearchIndex(isNativeAvailable = { true })
+        val items = listOf(g1, g2, g3)
+        assertEquals(3, index.indexSummaries(PascalGallerySearchIndex.CORPUS_FAVORITES, items))
+        assertEquals(3, index.indexSummaries(PascalGallerySearchIndex.CORPUS_HISTORY, items.reversed()))
+
+        val crossHits = index.searchSummaries(PascalGallerySearchIndex.CORPUS_FAVORITES, "shindlo english", items)
+        assertEquals(listOf(177013), crossHits.map { it.id })
+
+        val swappedHits = index.searchSummaries(PascalGallerySearchIndex.CORPUS_FAVORITES, "character:\"hatsune miku\"", items)
+        assertEquals(listOf(412345), swappedHits.map { it.id })
+
+        val excludedHits = index.searchSummaries(PascalGallerySearchIndex.CORPUS_FAVORITES, "group:\"circle beta\" -western", items)
+        assertTrue(excludedHits.isEmpty())
+
+        val directId = index.searchSummaries(PascalGallerySearchIndex.CORPUS_HISTORY, "#691551", items)
+        assertEquals(listOf(691551), directId.map { it.id })
+
+        index.clearCorpus(PascalGallerySearchIndex.CORPUS_FAVORITES)
+        assertEquals(0, index.indexedCount(PascalGallerySearchIndex.CORPUS_FAVORITES))
+        assertEquals(3, index.indexedCount(PascalGallerySearchIndex.CORPUS_HISTORY))
+        index.clearCorpus(PascalGallerySearchIndex.CORPUS_HISTORY)
     }
 }

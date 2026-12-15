@@ -38,12 +38,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_meta_download
 import com.kana.meta.resources.ic_shuffle
 import com.kana.meta.resources.ic_sync
 import com.kana.meta.ui.components.BookPageTurnStage
+import com.kana.meta.ui.components.DirectGalleryCodeBanner
 import com.kana.meta.ui.components.FavoriteSyncSheet
 import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.FluentCard
@@ -70,6 +72,7 @@ fun FavoriteTab(
     onCloseSearch: () -> Unit,
     onOpenGallery: (GallerySummary) -> Unit,
     onOpenRandomFavorite: (Int) -> Unit,
+    onOpenGalleryById: (Int) -> Unit = {},
     searchFocusNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
@@ -225,9 +228,17 @@ fun FavoriteTab(
             visible = searchOpen,
             query = filterText,
             onQueryChange = { filterText = it },
-            placeholder = "Search favorites...",
+            placeholder = "Search favorites title, artist, tag, #ID...",
             onClose = onCloseSearch,
             focusRequestNonce = searchFocusNonce
+        )
+
+        val directCodeId = remember(searchOpen, filterText) {
+            if (searchOpen) GalleryCodeJumpPolicy.parseDirectGalleryCode(filterText) else null
+        }
+        DirectGalleryCodeBanner(
+            galleryId = directCodeId,
+            onOpenGalleryById = onOpenGalleryById
         )
 
         AnimatedVisibility(

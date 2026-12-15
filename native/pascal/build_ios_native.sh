@@ -139,7 +139,7 @@ build_target_archive() {
       "${SRC_DIR}/meta_pascal_capi.pas"
   fi
 
-  local units=(meta_sha256 meta_pow meta_fuzzy_core meta_fuzzy_tags meta_pascal_capi)
+  local units=(meta_sha256 meta_pow meta_fuzzy_core meta_fuzzy_tags meta_fuzzy_galleries meta_pascal_capi)
   local objs=()
   for u in "${units[@]}"; do
     local asm_file="${obj_dir}/${u}.s"
@@ -206,7 +206,10 @@ PYEOF
     _meta_pascal_fuzzy_load \
     _meta_pascal_fuzzy_clear \
     _meta_pascal_fuzzy_count \
-    _meta_pascal_fuzzy_search
+    _meta_pascal_fuzzy_search \
+    _meta_pascal_gallery_load \
+    _meta_pascal_gallery_search \
+    _meta_pascal_gallery_clear
   do
     echo "${defined_syms}" | grep -q " ${sym}$" || {
       echo "ERROR: Missing required C-ABI symbol ${sym} in ${archive}" >&2

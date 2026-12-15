@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -43,22 +44,32 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.tags.PascalGallerySearchIndex
+import com.kana.meta.platform.PlatformBackHandler
 import com.kana.meta.resources.Res
+import com.kana.meta.resources.ic_close
 import com.kana.meta.resources.ic_delete
+import com.kana.meta.resources.ic_search
 import com.kana.meta.ui.components.ConfirmActionSheet
+import com.kana.meta.ui.components.DirectGalleryCodeBanner
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.MetaIcons
+import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.rememberIsLandscape
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class HistoryViewMode {
     READING,
@@ -69,7 +80,8 @@ private enum class HistoryViewMode {
 fun HistoryScreen(
     container: MetaContainer,
     onBack: () -> Unit,
-    onOpenGallery: (GallerySummary) -> Unit
+    onOpenGallery: (GallerySummary) -> Unit,
+    onOpenGalleryById: (Int) -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
@@ -84,11 +96,27 @@ fun HistoryScreen(
         HistoryViewMode.entries.firstOrNull { it.name == viewModeName } ?: HistoryViewMode.READING
     }
     var readingItems by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
+    var filteredReading by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
+    var filteredRandom by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchFocusNonce by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var loadedOnce by remember { mutableStateOf(false) }
     var showColdShimmer by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var pendingDeleteItem by remember { mutableStateOf<GallerySummary?>(null) }
+
+    PlatformBackHandler(enabled = searchOpen) {
+        searchOpen = false
+        searchQuery = ""
+    }
+
+    LaunchedEffect(searchOpen) {
+        if (!searchOpen && searchQuery.isNotEmpty()) {
+            searchQuery = ""
+        }
+    }
 
     LaunchedEffect(loading, loadedOnce) {
         if (!loadedOnce && loading) {
@@ -112,7 +140,61 @@ fun HistoryScreen(
 
     LaunchedEffect(Unit) { reloadReading() }
 
-    val activeItems = if (viewMode == HistoryViewMode.READING) readingItems else randomSummaries
+    LaunchedEffect(readingItems) {
+        if (readingItems.isNotEmpty()) {
+            withContext(Dispatchers.Default) {
+                container.gallerySearchIndex.indexSummaries(
+                    PascalGallerySearchIndex.CORPUS_HISTORY,
+                    readingItems
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(randomSummaries) {
+        if (randomSummaries.isNotEmpty()) {
+            withContext(Dispatchers.Default) {
+                container.gallerySearchIndex.indexSummaries(
+                    PascalGallerySearchIndex.CORPUS_RANDOM_HISTORY,
+                    randomSummaries
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(readingItems, searchQuery) {
+        val trimmed = searchQuery.trim()
+        if (trimmed.isEmpty()) {
+            filteredReading = readingItems
+        } else {
+            delay(90L)
+            filteredReading = container.gallerySearchIndex.searchSummaries(
+                corpusId = PascalGallerySearchIndex.CORPUS_HISTORY,
+                query = trimmed,
+                items = readingItems,
+                limit = 500
+            )
+        }
+    }
+
+    LaunchedEffect(randomSummaries, searchQuery) {
+        val trimmed = searchQuery.trim()
+        if (trimmed.isEmpty()) {
+            filteredRandom = randomSummaries
+        } else {
+            delay(90L)
+            filteredRandom = container.gallerySearchIndex.searchSummaries(
+                corpusId = PascalGallerySearchIndex.CORPUS_RANDOM_HISTORY,
+                query = trimmed,
+                items = randomSummaries,
+                limit = 500
+            )
+        }
+    }
+
+    val activeSourceItems = if (viewMode == HistoryViewMode.READING) readingItems else randomSummaries
+    val activeDisplayedItems = if (viewMode == HistoryViewMode.READING) filteredReading else filteredRandom
+    val isFiltering = searchQuery.isNotBlank()
 
     Column(
         modifier = Modifier
@@ -122,9 +204,26 @@ fun HistoryScreen(
     ) {
         FluentTopBar(
             title = if (viewMode == HistoryViewMode.READING) "Reading History" else "Random History",
-            subtitle = if (activeItems.isNotEmpty()) "${activeItems.size} entries" else null,
+            subtitle = when {
+                isFiltering -> "${activeDisplayedItems.size} of ${activeSourceItems.size} matches"
+                activeSourceItems.isNotEmpty() -> "${activeSourceItems.size} entries"
+                else -> null
+            },
             onBack = onBack,
             actions = {
+                FluentIconButton(
+                    iconRes = if (searchOpen) Res.drawable.ic_close else Res.drawable.ic_search,
+                    contentDescription = if (searchOpen) "Close history search" else "Search history",
+                    onClick = {
+                        if (searchOpen) {
+                            searchOpen = false
+                            searchQuery = ""
+                        } else {
+                            searchOpen = true
+                            searchFocusNonce++
+                        }
+                    }
+                )
                 val randomSelected = viewMode == HistoryViewMode.RANDOM
                 Surface(
                     modifier = Modifier
@@ -161,7 +260,7 @@ fun HistoryScreen(
                         }
                     }
                 }
-                if (activeItems.isNotEmpty()) {
+                if (activeSourceItems.isNotEmpty()) {
                     FluentIconButton(
                         iconRes = Res.drawable.ic_delete,
                         contentDescription = if (viewMode == HistoryViewMode.READING) {
@@ -176,15 +275,41 @@ fun HistoryScreen(
             }
         )
 
+        FluentInlineSearchBar(
+            visible = searchOpen,
+            query = searchQuery,
+            onQueryChange = { searchQuery = it },
+            placeholder = "Search history title, artist, tag, #ID...",
+            onClose = {
+                searchOpen = false
+                searchQuery = ""
+            },
+            focusRequestNonce = searchFocusNonce
+        )
+
+        val directCodeId = remember(searchOpen, searchQuery) {
+            if (searchOpen) GalleryCodeJumpPolicy.parseDirectGalleryCode(searchQuery) else null
+        }
+        DirectGalleryCodeBanner(
+            galleryId = directCodeId,
+            onOpenGalleryById = onOpenGalleryById
+        )
+
         AnimatedContent(
             targetState = viewMode,
             transitionSpec = {
                 fadeIn(tween(150)) togetherWith fadeOut(tween(110))
             },
             label = "historyModeContent",
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .inlineSearchContentDismiss(
+                    searchOpen = searchOpen,
+                    queryIsBlank = searchQuery.isBlank(),
+                    onCollapseBlankSearch = { searchOpen = false }
+                )
         ) { mode ->
-            val displayed = if (mode == HistoryViewMode.READING) readingItems else randomSummaries
+            val displayed = if (mode == HistoryViewMode.READING) filteredReading else filteredRandom
             when {
                 mode == HistoryViewMode.READING && !loadedOnce && showColdShimmer -> {
                     FluentGalleryGridShimmer(columns = columns)
@@ -194,11 +319,15 @@ fun HistoryScreen(
                 }
                 displayed.isEmpty() -> {
                     FluentEmptyState(
-                        title = if (mode == HistoryViewMode.READING) "No reading history" else "No random rolls yet",
-                        subtitle = if (mode == HistoryViewMode.READING) {
-                            "Galleries you open in the reader are logged here automatically."
-                        } else {
-                            "Galleries rolled from the Random button or Shuffle FAB appear here separately."
+                        title = when {
+                            isFiltering -> "No matching history"
+                            mode == HistoryViewMode.READING -> "No reading history"
+                            else -> "No random rolls yet"
+                        },
+                        subtitle = when {
+                            isFiltering -> "Try a different title, artist, tag, or #ID."
+                            mode == HistoryViewMode.READING -> "Galleries you open in the reader are logged here automatically."
+                            else -> "Galleries rolled from the Random button or Shuffle FAB appear here separately."
                         },
                         emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY
                     )

@@ -66,6 +66,7 @@ import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
+import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.TagFilterPolicy
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
@@ -149,8 +150,7 @@ fun SearchScreen(
     var maxDateUnit by remember { mutableStateOf(Ranges.TimeUnit.DAY) }
 
     val numericIdCandidate = remember(queryText) {
-        val cleaned = queryText.trim().removePrefix("#")
-        cleaned.toIntOrNull()?.takeIf { it in 1..9_999_999 }
+        GalleryCodeJumpPolicy.parseDirectGalleryCode(queryText)
     }
 
     LaunchedEffect(activeCategory, tagFilterQuery, advancedOpen, settings.exactTagMatch) {
@@ -204,8 +204,23 @@ fun SearchScreen(
         (if (minPageText.isNotBlank() || maxPageText.isNotBlank()) 1 else 0) +
         (if (minDateText.isNotBlank() || maxDateText.isNotBlank()) 1 else 0)
 
+    val directAutoOpenId = remember(queryText, activeFilterCount) {
+        GalleryCodeJumpPolicy.shouldAutoOpenOnSubmit(
+            rawInput = queryText,
+            hasActiveAdvancedFilters = activeFilterCount > 0
+        )
+    }
+
     fun executeSearch() {
         dismissSearchIme()
+        val autoId = GalleryCodeJumpPolicy.shouldAutoOpenOnSubmit(
+            rawInput = queryText,
+            hasActiveAdvancedFilters = activeFilterCount > 0
+        )
+        if (autoId != null) {
+            onOpenGalleryById(autoId)
+            return
+        }
         val parts = mutableListOf<String>()
         val trimmed = FormattingUtils.cleanLegacySearchHistoryEntry(queryText)
         if (trimmed.isNotEmpty()) parts.add(trimmed)
@@ -680,7 +695,7 @@ fun SearchScreen(
                     contentColor = fluent.onAccent
                 )
             ) {
-                Text("Search Galleries")
+                Text(if (directAutoOpenId != null) "Open Gallery #$directAutoOpenId" else "Search Galleries")
             }
         }
     }

@@ -32,6 +32,7 @@ import com.kana.meta.data.sync.FavoriteSyncEngine
 import com.kana.meta.data.sync.LoginManager
 import com.kana.meta.data.sync.RandomGalleryPool
 import com.kana.meta.data.sync.TagsRefreshScheduler
+import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.data.tags.PascalTagSearchIndex
 import com.kana.meta.data.update.AppBuildInfo
 import com.kana.meta.data.update.AppUpdateManager
@@ -110,6 +111,7 @@ class MetaContainer internal constructor(
         loadCorpus = { database.loadAllTagsCompact() },
         hydrateTagsByIds = { ids -> database.getTagsByIds(ids) }
     )
+    val gallerySearchIndex: PascalGallerySearchIndex = PascalGallerySearchIndex()
     val networkMonitor: NetworkMonitor = NetworkMonitor(settingsStore)
     val cloudflareBridge: CloudflareChallengeBridge = httpProviderOverride?.cloudflareBridge ?: CloudflareChallengeBridge()
     val statusFeedback: StatusFeedbackController = StatusFeedbackController()

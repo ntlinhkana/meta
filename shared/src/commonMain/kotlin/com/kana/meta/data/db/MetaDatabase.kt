@@ -659,19 +659,22 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         if (rawRows.isEmpty()) return@withContext emptyList()
         val ids = rawRows.mapNotNull { it.id.takeIf { gid -> gid > 0 } }.distinct()
         val tagsByGallery = readTagsForGalleriesSync(ids)
-        val pagesByGallery = readPageCountsForGalleriesSync(ids)
+        val galleryMetaById = readPageCountsAndTitlesForGalleriesSync(ids)
         val statusByGallery = readStatusesForGalleriesSync(ids)
         rawRows.map { item ->
             val tags = tagsByGallery[item.id] ?: TagList()
             val lang = if (!tags.isEmpty()) tags.language() else Language.UNKNOWN
-            val pageCount = pagesByGallery[item.id] ?: item.pageCount
+            val meta = galleryMetaById[item.id]
+            val pageCount = meta?.first ?: item.pageCount
+            val searchTitles = GallerySummary.combineSearchTitles(item.title, meta?.second)
             val status = statusByGallery[item.id]
             item.copy(
                 pageCount = pageCount,
                 language = lang,
                 tags = tags,
                 statusName = status?.name,
-                statusColorArgb = status?.colorArgb
+                statusColorArgb = status?.colorArgb,
+                searchTitles = searchTitles
             )
         }
     }
@@ -954,7 +957,8 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                 tags = tags,
                 statusName = r.statusName,
                 statusColorArgb = r.statusColor,
-                needsHydration = decoded.needsApiRefresh
+                needsHydration = decoded.needsApiRefresh,
+                searchTitles = GallerySummary.combineSearchTitles(r.titlePretty, r.titleEng, r.titleJp)
             )
         }
     }
@@ -1057,13 +1061,13 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         return grouped.mapValues { (_, list) -> TagList.fromFlatList(list) }
     }
 
-    private fun readPageCountsForGalleriesSync(galleryIds: List<Int>): Map<Int, Int> {
+    private fun readPageCountsAndTitlesForGalleriesSync(galleryIds: List<Int>): Map<Int, Pair<Int?, String>> {
         if (galleryIds.isEmpty()) return emptyMap()
-        val out = HashMap<Int, Int>(galleryIds.size)
+        val out = HashMap<Int, Pair<Int?, String>>(galleryIds.size)
         for (chunk in chunkIdsForInClause(galleryIds)) {
             val placeholders = chunk.joinToString(",") { "?" }
             db.query(
-                "SELECT idGallery, mediaId, pages FROM Gallery WHERE idGallery IN ($placeholders)",
+                "SELECT idGallery, mediaId, pages, title_pretty, title_eng, title_jp FROM Gallery WHERE idGallery IN ($placeholders)",
                 chunk
             ) { row ->
                 val gid = row.getInt(0)
@@ -1077,9 +1081,12 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                 ) {
                     count = MetaJson.parseObjectOrNull(decoded.summaryJson)?.optInt("num_pages", 0) ?: 0
                 }
-                if (count > 0) {
-                    out[gid] = count
-                }
+                val combinedTitles = GallerySummary.combineSearchTitles(
+                    row.getString(3),
+                    row.getString(4),
+                    row.getString(5)
+                )
+                out[gid] = (if (count > 0) count else null) to combinedTitles
             }
         }
         return out

@@ -7,7 +7,8 @@ interface
 uses
   meta_sha256,
   meta_pow,
-  meta_fuzzy_tags;
+  meta_fuzzy_tags,
+  meta_fuzzy_galleries;
 
 {$ifdef DARWIN}
 const
@@ -45,6 +46,23 @@ function meta_pascal_fuzzy_search(
   Limit: LongInt;
   OutIds: PLongInt
 ): LongInt; cdecl;
+function meta_pascal_gallery_load(
+  CorpusId: LongInt;
+  Ids: PLongInt;
+  Scores: PLongInt;
+  Offsets: PLongInt;
+  ItemCount: LongInt;
+  Utf8Bytes: PByte;
+  Utf8BytesLen: LongInt
+): LongInt; cdecl;
+function meta_pascal_gallery_search(
+  CorpusId: LongInt;
+  QueryUtf8: PByte;
+  QueryLen: LongInt;
+  Limit: LongInt;
+  OutIds: PLongInt
+): LongInt; cdecl;
+procedure meta_pascal_gallery_clear(CorpusId: LongInt); cdecl;
 
 implementation
 
@@ -126,6 +144,35 @@ function meta_pascal_fuzzy_search(
 ): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_fuzzy_search';
 begin
   Result := MetaFuzzySearch(QueryUtf8, QueryLen, TypeFilter, MinCount, Limit, OutIds);
+end;
+
+function meta_pascal_gallery_load(
+  CorpusId: LongInt;
+  Ids: PLongInt;
+  Scores: PLongInt;
+  Offsets: PLongInt;
+  ItemCount: LongInt;
+  Utf8Bytes: PByte;
+  Utf8BytesLen: LongInt
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_gallery_load';
+begin
+  Result := MetaGalleryLoadCorpus(CorpusId, Ids, Scores, Offsets, ItemCount, Utf8Bytes, Utf8BytesLen);
+end;
+
+function meta_pascal_gallery_search(
+  CorpusId: LongInt;
+  QueryUtf8: PByte;
+  QueryLen: LongInt;
+  Limit: LongInt;
+  OutIds: PLongInt
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_gallery_search';
+begin
+  Result := MetaGallerySearchCorpus(CorpusId, QueryUtf8, QueryLen, Limit, OutIds);
+end;
+
+procedure meta_pascal_gallery_clear(CorpusId: LongInt); cdecl; public name C_SYM_PREFIX + 'meta_pascal_gallery_clear';
+begin
+  MetaGalleryClearCorpus(CorpusId);
 end;
 
 end.
