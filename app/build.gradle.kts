@@ -276,8 +276,12 @@ val buildPascalNativeLib = tasks.register("buildPascalNativeLib") {
         }
         val proc = ProcessBuilder(cmd)
             .directory(rootProject.projectDir)
-            .inheritIO()
+            .redirectErrorStream(true)
             .start()
+        proc.outputStream.close()
+        proc.inputStream.bufferedReader().useLines { lines ->
+            lines.forEach { logger.lifecycle(it) }
+        }
         val exitCode = proc.waitFor()
         if (exitCode != 0) {
             throw GradleException("buildPascalNativeLib failed with exit code $exitCode")

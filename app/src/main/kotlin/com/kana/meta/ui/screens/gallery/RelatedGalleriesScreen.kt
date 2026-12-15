@@ -50,11 +50,13 @@ import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
+import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -122,7 +124,15 @@ fun RelatedGalleriesScreen(
         if (!initial && (loadingMore || !hasMore)) return
         scope.launch {
             if (initial) loading = true else loadingMore = true
-            runCatching { activePager.loadNextPage() }
+            errorMessage = null
+            val res = try {
+                Result.success(activePager.loadNextPage())
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            res
                 .onSuccess { batch ->
                     if (batch.isEmpty()) {
                         hasMore = false
@@ -138,7 +148,11 @@ fun RelatedGalleriesScreen(
                     loadingMore = false
                 }
                 .onFailure { err ->
-                    errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to load related galleries")
+                    val friendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network or VPN.")
+                    errorMessage = friendly
+                    if (items.isNotEmpty()) {
+                        container.statusFeedback.show(friendly, 2200L)
+                    }
                     loading = false
                     loadingMore = false
                 }
@@ -393,6 +407,19 @@ fun RelatedGalleriesScreen(
                     )
                 }
                 else -> {
+                    FluentInlineNetworkBanner(
+                        visible = errorMessage != null && items.isNotEmpty(),
+                        message = errorMessage.orEmpty(),
+                        onRetry = { loadMore(initial = false) },
+                        offlineLabel = if (totalOfflineMatches > 0) "In Library ($totalOfflineMatches)" else null,
+                        onOpenOffline = if (totalOfflineMatches > 0) {
+                            {
+                                errorMessage = null
+                                showOfflineTab = true
+                            }
+                        } else null,
+                        onDismiss = { errorMessage = null }
+                    )
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
                         state = gridState,

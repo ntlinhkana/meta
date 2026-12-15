@@ -364,24 +364,28 @@ class MetaContainer private constructor(val appContext: Context) {
             val nowGranted = storageTree.isExternalStorageManager()
             val permChanged = nowGranted != lastKnownExternalStorageManager
             lastKnownExternalStorageManager = nowGranted
-            val pathUpgraded = runCatching {
+            val pathUpgraded = try {
                 settingsStore.reconcileStorageRootAsync(maxAttempts = 3)
-            }.getOrDefault(false)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                false
+            }
             val diag = localLibraryIndex.diagnostics.value
-            val shouldRetryScan = permChanged ||
-                pathUpgraded ||
-                diag.hasAccessDeniedRoot ||
-                diag.snapshotWipePrevented ||
-                (localLibraryIndex.hasHydratedOrScanned.value &&
-                    localLibraryIndex.items.value.isEmpty() &&
-                    nowGranted)
-            if (shouldRetryScan) {
+            if (permChanged || pathUpgraded) {
                 storageTree.invalidateDirectoryCache()
                 localScanner.invalidateCache()
-                if (pathUpgraded || permChanged) {
-                    runCatching { storageTree.ensureDirectories() }
-                }
+                runCatching { storageTree.ensureDirectories() }
                 localLibraryIndex.rescanAsync(forceFullVerify = false, userInitiated = false)
+            } else {
+                val shouldRetryHealthyScan = diag.hasAccessDeniedRoot ||
+                    diag.snapshotWipePrevented ||
+                    (localLibraryIndex.hasHydratedOrScanned.value &&
+                        localLibraryIndex.items.value.isEmpty() &&
+                        nowGranted)
+                if (shouldRetryHealthyScan) {
+                    localLibraryIndex.refreshIncrementalAsync()
+                }
             }
         }
     }

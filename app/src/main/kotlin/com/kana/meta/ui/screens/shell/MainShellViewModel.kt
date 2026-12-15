@@ -20,6 +20,7 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.archive.GalleryExportFormat
 import com.kana.meta.data.network.NhentaiApi
+import com.kana.meta.data.storage.DownloadRootStatus
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.ui.components.MainShellTab
 import kotlinx.collections.immutable.ImmutableList
@@ -28,6 +29,7 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,6 +54,8 @@ data class HomeTabUiState(
     val loading: Boolean = false,
     val refreshing: Boolean = false,
     val errorMessage: String? = null,
+    val failedPage: Int? = null,
+    val failedSort: SortType? = null,
     val loadedOnce: Boolean = false,
     val loadedLanguage: Language = Language.ALL,
     val loadedSort: SortType = SortType.POPULAR_WEEKLY,
@@ -118,8 +122,25 @@ class MainShellViewModel(
     private val _favoriteState = MutableStateFlow(FavoriteTabUiState())
     val favoriteState: StateFlow<FavoriteTabUiState> = _favoriteState.asStateFlow()
 
+    private val initialLocalSortConfig: LocalSortConfig = container.settingsStore.current.localSortConfig
+    private val initialSeedItems: List<LocalGalleryItem> = container.localLibraryIndex.items.value
+
     private val _downloadedState = MutableStateFlow(
-        DownloadedTabUiState(sortConfig = container.settingsStore.current.localSortConfig)
+        run {
+            val initialSeed = 0x5EED_CAFE_1200L
+            val initialSorted = if (initialSeedItems.isNotEmpty()) {
+                applyLocalSortOnly(initialSeedItems, initialLocalSortConfig, initialSeed)
+            } else {
+                emptyList()
+            }
+            DownloadedTabUiState(
+                items = initialSorted.toImmutableList(),
+                totalUnfilteredCount = initialSeedItems.size,
+                sortConfig = initialLocalSortConfig,
+                randomSeed = initialSeed,
+                loadedOnce = initialSeedItems.isNotEmpty() || container.localLibraryIndex.hasHydratedOrScanned.value
+            )
+        }
     )
     val downloadedState: StateFlow<DownloadedTabUiState> = _downloadedState.asStateFlow()
 
@@ -163,8 +184,8 @@ class MainShellViewModel(
     private var localFilterJob: Job? = null
     private var lastAppliedTagRevision: Long = container.tagFilterRevision.value
     private var userManuallySelectedSort: Boolean = false
-    private var allScannedLocalItems: List<LocalGalleryItem> = emptyList()
-    private var lastAppliedIndexItems: List<LocalGalleryItem>? = null
+    private var allScannedLocalItems: List<LocalGalleryItem> = initialSeedItems
+    private var lastAppliedIndexItems: List<LocalGalleryItem>? = initialSeedItems.takeIf { it.isNotEmpty() }
     private var cachedAllFavorites: List<GallerySummary> = emptyList()
     private var cachedFavCount: Int = -1
     private var cachedFavHeadId: Int = -1
@@ -409,10 +430,24 @@ class MainShellViewModel(
         }
     }
 
+    fun dismissHomeError() {
+        _homeState.update { it.copy(errorMessage = null, failedPage = null, failedSort = null) }
+    }
+
+    fun retryFailedHomeRequest() {
+        val snap = _homeState.value
+        val targetSort = snap.failedSort ?: snap.sort
+        val targetPage = snap.failedPage ?: snap.page
+        if (targetSort != snap.sort) {
+            _homeState.update { it.copy(sort = targetSort) }
+        }
+        loadHome(page = targetPage, forceNetwork = true)
+    }
+
     fun selectHomeSort(sort: SortType) {
         userManuallySelectedSort = true
-        if (_homeState.value.sort == sort && _homeState.value.loadedOnce) return
-        _homeState.update { it.copy(sort = sort, page = 1) }
+        if (_homeState.value.sort == sort && _homeState.value.loadedOnce && _homeState.value.errorMessage == null) return
+        _homeState.update { it.copy(sort = sort, errorMessage = null, failedPage = null, failedSort = null) }
         requestHomeScrollToTop()
         loadHome(page = 1, forceNetwork = false)
     }
@@ -483,18 +518,26 @@ class MainShellViewModel(
                     turningPage = isPageTurn,
                     loading = !isPullRefresh && !append,
                     refreshing = isPullRefresh,
-                    errorMessage = null
+                    errorMessage = null,
+                    failedPage = null,
+                    failedSort = null
                 )
             }
 
-            val result = runCatching {
-                container.api.fetchHomeFeed(
-                    page = page,
-                    sort = activeSort,
-                    feedLanguage = snap.feedLanguage,
-                    globalTags = globalTags,
-                    titleType = snap.titleType
+            val result = try {
+                Result.success(
+                    container.api.fetchHomeFeed(
+                        page = page,
+                        sort = activeSort,
+                        feedLanguage = snap.feedLanguage,
+                        globalTags = globalTags,
+                        titleType = snap.titleType
+                    )
                 )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
             result.onSuccess { feedPage ->
                 withContext(Dispatchers.IO) {
@@ -521,13 +564,25 @@ class MainShellViewModel(
                     )
                     showToast("Offline · showing cached feed")
                 } else {
+                    val friendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network connection or VPN.")
+                    val hadItems = _homeState.value.galleries.isNotEmpty()
                     _homeState.update { prev ->
+                        val revertedPage = if (prev.loadedOnce && prev.loadedPage > 0) prev.loadedPage else 1
+                        val revertedSort = if (prev.loadedOnce && prev.galleries.isNotEmpty()) prev.loadedSort else prev.sort
                         prev.copy(
+                            page = revertedPage,
+                            requestedPage = revertedPage,
+                            sort = revertedSort,
                             loading = false,
                             turningPage = false,
                             refreshing = false,
-                            errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to connect to the site")
+                            errorMessage = friendly,
+                            failedPage = page,
+                            failedSort = activeSort
                         )
+                    }
+                    if (hadItems) {
+                        showToast(friendly, 2200L)
                     }
                 }
             }
@@ -566,6 +621,8 @@ class MainShellViewModel(
                 loading = false,
                 refreshing = false,
                 errorMessage = null,
+                failedPage = null,
+                failedSort = null,
                 loadedOnce = true,
                 loadedLanguage = feedLanguage,
                 loadedSort = prev.sort,
@@ -795,14 +852,33 @@ class MainShellViewModel(
                 val downloadDirs = container.storageTree.resolveDownloadDirs(selectedFolder)
                 val extraArchives = container.storageTree.resolveArchiveScanDirs(selectedFolder)
                 val titleType = container.settingsStore.current.titleType
-                val result = container.localScanner.scanIncremental(
-                    downloadDirs = downloadDirs,
-                    existingByPath = container.localLibraryIndex.currentSnapshotMap(),
-                    preferredTitle = titleType,
-                    forceFullVerify = userInitiated,
-                    extraArchiveDirs = extraArchives
-                )
-                val uniqueScanned = result.items
+                val result = try {
+                    container.localScanner.scanIncremental(
+                        downloadDirs = downloadDirs,
+                        existingByPath = container.localLibraryIndex.currentSnapshotMap(),
+                        preferredTitle = titleType,
+                        forceFullVerify = userInitiated,
+                        extraArchiveDirs = extraArchives
+                    )
+                } catch (ce: CancellationException) {
+                    _downloadedState.update { it.copy(loading = false) }
+                    throw ce
+                } catch (_: Throwable) {
+                    _downloadedState.update { it.copy(loading = false) }
+                    return@launch
+                }
+                val confirmedEmptyFolder = result.rootProbes.isNotEmpty() &&
+                    !result.hadAccessDeniedError &&
+                    result.rootProbes.all { it.status == DownloadRootStatus.OK_EMPTY }
+                val previousItems = allScannedLocalItems
+                val uniqueScanned = if (result.items.isEmpty() &&
+                    previousItems.isNotEmpty() &&
+                    (!userInitiated || !confirmedEmptyFolder)
+                ) {
+                    previousItems
+                } else {
+                    result.items
+                }
                 withContext(Dispatchers.Default) {
                     container.gallerySearchIndex.indexLocalGalleries(uniqueScanned)
                 }

@@ -146,7 +146,7 @@ class NhentaiApi(
             .url(url)
             .post("".toRequestBody(null))
             .build()
-        runCatching {
+        try {
             executeCall(req).use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body.string()
@@ -154,7 +154,11 @@ class NhentaiApi(
                 val signedUrl = JSONObject(body).optString("url").trim()
                 signedUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }
             }
-        }.getOrNull()
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     suspend fun fetchRandomGallery(): GalleryDetail = withContext(Dispatchers.IO) {
@@ -989,20 +993,52 @@ class NhentaiApi(
             if (error is RateLimitException) {
                 val secs = error.retryAfterSeconds
                 return if (secs != null && secs > 0) {
-                    "Rate limited by nhentai — please wait ${secs}s and tap Retry."
+                    "Rate limited by nhentai — wait ${secs}s and tap Retry."
                 } else {
-                    "Rate limited by nhentai — please wait a moment and tap Retry."
+                    "Rate limited by nhentai — wait a moment and tap Retry."
                 }
             }
-            if (error is HttpStatusException && error.code == 429) {
-                val secs = parseRetryAfterSeconds(error.retryAfterHeader)
-                return if (secs != null && secs > 0) {
-                    "Rate limited by nhentai — please wait ${secs}s and tap Retry."
-                } else {
-                    "Rate limited by nhentai — please wait a moment and tap Retry."
+            if (error is HttpStatusException) {
+                return when (error.code) {
+                    429 -> {
+                        val secs = parseRetryAfterSeconds(error.retryAfterHeader)
+                        if (secs != null && secs > 0) {
+                            "Rate limited by nhentai — wait ${secs}s and tap Retry."
+                        } else {
+                            "Rate limited by nhentai — wait a moment and tap Retry."
+                        }
+                    }
+                    401 -> "Sign-in required or session expired. Check your account in Settings."
+                    403 -> "Access blocked by Cloudflare or region filter. Check your network or VPN."
+                    404 -> "This gallery or page could not be found on nhentai."
+                    in 500..599 -> "nhentai is temporarily unavailable (HTTP ${error.code}). Tap Retry shortly."
+                    else -> "Request failed (HTTP ${error.code}). Check your network or VPN."
                 }
             }
-            return error.message?.takeIf { it.isNotBlank() } ?: fallback
+            if (error is java.net.UnknownHostException ||
+                error is java.net.ConnectException ||
+                error is java.net.NoRouteToHostException
+            ) {
+                return "Cannot reach nhentai. Check your network connection or VPN."
+            }
+            if (error is java.net.SocketTimeoutException || error is java.io.InterruptedIOException) {
+                return "Connection to nhentai timed out. Check your network or VPN."
+            }
+            if (error is javax.net.ssl.SSLException || error is java.io.EOFException) {
+                return "Connection to nhentai was interrupted or blocked. Check your network or VPN."
+            }
+            val raw = error.message?.trim().orEmpty()
+            if (raw.isEmpty() ||
+                raw.contains("Unable to resolve host", ignoreCase = true) ||
+                raw.contains("Failed to connect", ignoreCase = true) ||
+                raw.contains("Chain validation", ignoreCase = true) ||
+                raw.contains("Cleartext", ignoreCase = true) ||
+                raw.contains("ECONN", ignoreCase = true) ||
+                raw.contains("ENET", ignoreCase = true)
+            ) {
+                return "Cannot reach nhentai. Check your network connection or VPN."
+            }
+            return raw.ifBlank { fallback }
         }
     }
 }

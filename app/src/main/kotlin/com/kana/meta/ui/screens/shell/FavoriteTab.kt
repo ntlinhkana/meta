@@ -309,8 +309,15 @@ fun FavoriteTab(
                         modifier = Modifier.weight(1f)
                     )
                     if (!syncState.running) {
-                        TextButton(onClick = { viewModel.container.favoriteSyncEngine.dismissBanner() }) {
-                            Text("Dismiss")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (syncState.errorMessage != null) {
+                                TextButton(onClick = { viewModel.triggerFavoriteTwoWaySync() }) {
+                                    Text("Retry", color = fluent.accent)
+                                }
+                            }
+                            TextButton(onClick = { viewModel.container.favoriteSyncEngine.dismissBanner() }) {
+                                Text("Dismiss")
+                            }
                         }
                     }
                 }

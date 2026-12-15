@@ -97,6 +97,7 @@ import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.InlineThemeModeBadge
 import com.kana.meta.ui.components.SmoothOutEasing
 import com.kana.meta.ui.components.SpinningRefreshIconButton
@@ -110,6 +111,7 @@ import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -126,6 +128,7 @@ data class FeedSubUiState(
     val activeQuery: String = "",
     val activeDisplayTitle: String = "",
     val sort: SortType = SortType.RECENT_ALL_TIME,
+    val loadedSort: SortType = SortType.RECENT_ALL_TIME,
     val galleries: ImmutableList<GallerySummary> = persistentListOf(),
     val combinedRecoveryQuery: CombinedQuerySuggestion? = null,
     val didYouMeanTags: ImmutableList<Tag> = persistentListOf(),
@@ -139,7 +142,9 @@ data class FeedSubUiState(
     val loading: Boolean = true,
     val loadedOnce: Boolean = false,
     val refreshing: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val failedPage: Int? = null,
+    val failedSort: SortType? = null
 )
 
 class FeedSubViewModel(
@@ -153,7 +158,8 @@ class FeedSubViewModel(
         FeedSubUiState(
             activeQuery = initialQuery,
             activeDisplayTitle = initialDisplayTitle.ifBlank { initialQuery },
-            sort = initialSort
+            sort = initialSort,
+            loadedSort = initialSort
         )
     )
     val state: StateFlow<FeedSubUiState> = _state.asStateFlow()
@@ -190,9 +196,22 @@ class FeedSubViewModel(
         }
     }
 
+    fun dismissError() {
+        _state.update { it.copy(errorMessage = null, failedPage = null, failedSort = null) }
+    }
+
+    fun retryFailedRequest() {
+        val snap = _state.value
+        fetchPage(
+            targetPage = snap.failedPage ?: snap.page,
+            targetSort = snap.failedSort ?: snap.sort,
+            forceNetwork = true
+        )
+    }
+
     fun selectSort(newSort: SortType) {
-        if (_state.value.sort == newSort && _state.value.loadedOnce) return
-        _state.update { it.copy(sort = newSort) }
+        if (_state.value.sort == newSort && _state.value.loadedOnce && _state.value.errorMessage == null) return
+        _state.update { it.copy(sort = newSort, errorMessage = null, failedPage = null, failedSort = null) }
         fetchPage(targetPage = 1, targetSort = newSort, forceNetwork = false)
     }
 
@@ -283,6 +302,7 @@ class FeedSubViewModel(
                 _state.update {
                     it.copy(
                         sort = targetSort,
+                        loadedSort = targetSort,
                         galleries = list,
                         combinedRecoveryQuery = recovery.combinedQuery,
                         didYouMeanTags = recovery.suggestedTags.toImmutableList(),
@@ -293,6 +313,8 @@ class FeedSubViewModel(
                         pageDirection = dir,
                         totalPages = cached.value.totalPages.coerceAtLeast(1),
                         errorMessage = null,
+                        failedPage = null,
+                        failedSort = null,
                         loading = false,
                         loadedOnce = true,
                         turningPage = false,
@@ -312,17 +334,25 @@ class FeedSubViewModel(
                     turningPage = isPageTurn,
                     loading = !isPull,
                     refreshing = isPull,
-                    errorMessage = null
+                    errorMessage = null,
+                    failedPage = null,
+                    failedSort = null
                 )
             }
-            val res = runCatching {
-                container.api.searchGalleries(
-                    rawQuery = currentQuery,
-                    page = targetPage,
-                    sort = targetSort,
-                    titleType = titleType,
-                    extraTags = extraGlobalTags
+            val res = try {
+                Result.success(
+                    container.api.searchGalleries(
+                        rawQuery = currentQuery,
+                        page = targetPage,
+                        sort = targetSort,
+                        titleType = titleType,
+                        extraTags = extraGlobalTags
+                    )
                 )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
             res.onSuccess { feed ->
                 withContext(Dispatchers.IO) {
@@ -338,6 +368,7 @@ class FeedSubViewModel(
                 _state.update {
                     it.copy(
                         sort = targetSort,
+                        loadedSort = targetSort,
                         galleries = list,
                         combinedRecoveryQuery = recovery.combinedQuery,
                         didYouMeanTags = recovery.suggestedTags.toImmutableList(),
@@ -350,7 +381,9 @@ class FeedSubViewModel(
                         loadedOnce = true,
                         turningPage = false,
                         refreshing = false,
-                        errorMessage = null
+                        errorMessage = null,
+                        failedPage = null,
+                        failedSort = null
                     )
                 }
                 _scrollToTopNonce.value += 1L
@@ -361,6 +394,7 @@ class FeedSubViewModel(
                     _state.update {
                         it.copy(
                             sort = targetSort,
+                            loadedSort = targetSort,
                             galleries = list,
                             combinedRecoveryQuery = null,
                             didYouMeanTags = persistentListOf(),
@@ -373,22 +407,41 @@ class FeedSubViewModel(
                             loadedOnce = true,
                             turningPage = false,
                             refreshing = false,
-                            errorMessage = null
+                            errorMessage = null,
+                            failedPage = null,
+                            failedSort = null
                         )
                     }
+                    container.statusFeedback.show("Offline · showing cached results")
                 } else {
-                    val (recovery, localHits) = computeRecoverySuggestions(currentQuery)
-                    _state.update {
-                        it.copy(
-                            combinedRecoveryQuery = recovery.combinedQuery,
-                            didYouMeanTags = recovery.suggestedTags.toImmutableList(),
-                            localMatches = localHits,
+                    val friendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network connection or VPN.")
+                    val hadItems = _state.value.galleries.isNotEmpty()
+                    val (recovery, localHits) = if (hadItems) {
+                        OnlineRecoveryResult(null, emptyList()) to persistentListOf()
+                    } else {
+                        computeRecoverySuggestions(currentQuery)
+                    }
+                    _state.update { prev ->
+                        val revertedPage = if (prev.loadedOnce && prev.galleries.isNotEmpty()) prev.loadedPage else 1
+                        val revertedSort = if (prev.loadedOnce && prev.galleries.isNotEmpty()) prev.loadedSort else targetSort
+                        prev.copy(
+                            sort = revertedSort,
+                            page = revertedPage,
+                            requestedPage = revertedPage,
+                            combinedRecoveryQuery = if (hadItems) prev.combinedRecoveryQuery else recovery.combinedQuery,
+                            didYouMeanTags = if (hadItems) prev.didYouMeanTags else recovery.suggestedTags.toImmutableList(),
+                            localMatches = if (hadItems) prev.localMatches else localHits,
                             loading = false,
                             loadedOnce = true,
                             turningPage = false,
                             refreshing = false,
-                            errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to connect to the site")
+                            errorMessage = friendly,
+                            failedPage = targetPage,
+                            failedSort = targetSort
                         )
+                    }
+                    if (hadItems) {
+                        container.statusFeedback.show(friendly, 2200L)
                     }
                 }
             }
@@ -417,13 +470,15 @@ fun FeedSubScreen(
     displayTitle: String,
     onBack: () -> Unit,
     onRefineSearch: (String, SortType) -> Unit,
-    onOpenGallery: (GallerySummary) -> Unit
+    onOpenGallery: (GallerySummary) -> Unit,
+    onOpenOfflineLibrary: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
+    val offlineCount = container.localLibraryIndex.items.collectAsState().value.size
     val viewModel: FeedSubViewModel = viewModel(
         factory = FeedSubViewModel.Factory(container, query, initialSort, displayTitle)
     )
@@ -629,6 +684,21 @@ fun FeedSubScreen(
                     }
 
                     Spacer(Modifier.height(6.dp))
+
+                    FluentInlineNetworkBanner(
+                        visible = errorMessage != null && galleries.isNotEmpty(),
+                        message = errorMessage.orEmpty(),
+                        retryLabel = state.failedPage?.takeIf { it != page }?.let { "Retry Page $it" } ?: "Retry",
+                        onRetry = { viewModel.retryFailedRequest() },
+                        offlineLabel = if (offlineCount > 0 && onOpenOfflineLibrary != null) "Open Offline ($offlineCount)" else null,
+                        onOpenOffline = if (offlineCount > 0 && onOpenOfflineLibrary != null) {
+                            {
+                                viewModel.dismissError()
+                                onOpenOfflineLibrary()
+                            }
+                        } else null,
+                        onDismiss = { viewModel.dismissError() }
+                    )
                 }
             }
 
@@ -848,7 +918,13 @@ fun FeedSubScreen(
                                 subtitle = errorMessage,
                                 actionLabel = "Retry",
                                 emptyKind = FluentEmptyKind.HOME_OFFLINE,
-                                onAction = { viewModel.fetchPage(page, sort, forceNetwork = true) }
+                                onAction = { viewModel.retryFailedRequest() },
+                                secondaryActionLabel = if (offlineCount > 0 && onOpenOfflineLibrary != null) {
+                                    "Open Offline Library ($offlineCount)"
+                                } else null,
+                                onSecondaryAction = if (offlineCount > 0 && onOpenOfflineLibrary != null) {
+                                    { onOpenOfflineLibrary() }
+                                } else null
                             )
                         }
                         galleries.isEmpty() -> {

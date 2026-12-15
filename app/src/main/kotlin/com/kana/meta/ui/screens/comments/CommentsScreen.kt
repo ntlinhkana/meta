@@ -73,12 +73,14 @@ import com.kana.meta.ui.components.FloatingPageSwitcherOverlay
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GlobalImeDismissHost
 import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.TurnstileWidgetBox
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -99,6 +101,8 @@ fun CommentsScreen(
 
     var comments by remember(galleryId) { mutableStateOf<List<CommentItem>>(emptyList()) }
     var page by remember(galleryId) { mutableIntStateOf(1) }
+    var loadedPage by remember(galleryId) { mutableIntStateOf(1) }
+    var failedPage by remember(galleryId) { mutableStateOf<Int?>(null) }
     var requestedPage by remember(galleryId) { mutableIntStateOf(1) }
     var pageDirection by remember(galleryId) { mutableIntStateOf(1) }
     var turningPage by remember(galleryId) { mutableStateOf(false) }
@@ -127,6 +131,8 @@ fun CommentsScreen(
             if (!forceNetwork && cached.freshness == CacheFreshness.FRESH && cached.value != null) {
                 comments = cached.value.comments.distinctBy { it.id }
                 page = cached.value.page
+                loadedPage = cached.value.page
+                failedPage = null
                 requestedPage = cached.value.page
                 totalPages = cached.value.totalPages.coerceAtLeast(1)
                 totalCount = cached.value.totalCount
@@ -143,13 +149,23 @@ fun CommentsScreen(
             }
             loading = true
             errorMessage = null
-            runCatching { container.api.fetchComments(galleryId, targetPage) }
+            failedPage = null
+            val fetchRes = try {
+                Result.success(container.api.fetchComments(galleryId, targetPage))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            fetchRes
                 .onSuccess { res ->
                     withContext(Dispatchers.IO) {
                         container.apiCache.putComments(galleryId, targetPage, res)
                     }
                     comments = res.comments.distinctBy { it.id }
                     page = res.page
+                    loadedPage = res.page
+                    failedPage = null
                     requestedPage = res.page
                     totalPages = res.totalPages.coerceAtLeast(1)
                     totalCount = res.totalCount
@@ -162,12 +178,21 @@ fun CommentsScreen(
                     if (stale != null) {
                         comments = stale.comments.distinctBy { it.id }
                         page = stale.page
+                        loadedPage = stale.page
+                        failedPage = null
                         requestedPage = stale.page
                         totalPages = stale.totalPages.coerceAtLeast(1)
                         totalCount = stale.totalCount
                         errorMessage = null
                     } else {
-                        errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to load comments")
+                        val friendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network or VPN.")
+                        page = loadedPage
+                        requestedPage = loadedPage
+                        failedPage = targetPage
+                        errorMessage = friendly
+                        if (comments.isNotEmpty()) {
+                            container.statusFeedback.show(friendly, 2200L)
+                        }
                     }
                     loading = false
                     turningPage = false
@@ -218,8 +243,19 @@ fun CommentsScreen(
             }
         )
 
+        FluentInlineNetworkBanner(
+            visible = errorMessage != null && comments.isNotEmpty(),
+            message = errorMessage.orEmpty(),
+            retryLabel = failedPage?.takeIf { it != page }?.let { "Retry Page $it" } ?: "Retry",
+            onRetry = { loadPage(failedPage ?: page, forceNetwork = true) },
+            onDismiss = {
+                errorMessage = null
+                failedPage = null
+            }
+        )
+
         val isFetchingPage = (loading && comments.isEmpty()) || turningPage
-        val settledKey = "comments_${galleryId}_$page"
+        val settledKey = "comments_${galleryId}_$loadedPage"
 
         Box(modifier = Modifier.weight(1f)) {
             BookPageTurnStage(

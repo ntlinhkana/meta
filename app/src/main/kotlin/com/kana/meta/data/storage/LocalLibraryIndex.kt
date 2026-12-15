@@ -8,6 +8,7 @@ import com.kana.meta.core.model.TitleType
 import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.archive.ArchivePageUri
 import com.kana.meta.data.prefs.SettingsStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -250,7 +251,7 @@ class LocalLibraryIndex(
             val baseSnapshot = currentSnapshotMap()
             val allowProgressiveEmit = baseSnapshot.isEmpty()
 
-            val result = runCatching {
+            val result = try {
                 scanner.scanIncremental(
                     downloadDirs = dirs,
                     existingByPath = baseSnapshot,
@@ -270,28 +271,41 @@ class LocalLibraryIndex(
                         null
                     }
                 )
-            }.getOrNull() ?: IncrementalScanResult(
-                entries = baseSnapshot.values.toList(),
-                items = _items.value,
-                mutated = false,
-                scannedFolderCount = 0
-            )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            } ?: run {
+                val snapNow = currentSnapshotMap()
+                IncrementalScanResult(
+                    entries = snapNow.values.toList(),
+                    items = _items.value,
+                    mutated = false,
+                    scannedFolderCount = 0
+                )
+            }
+
+            val latestSnapshot = currentSnapshotMap()
+            val effectiveBaseSnapshot = if (latestSnapshot.size > baseSnapshot.size) latestSnapshot else baseSnapshot
 
             val readableVerifiedRoots = result.rootProbes
                 .filter { it.status == DownloadRootStatus.OK_EMPTY || it.status == DownloadRootStatus.OK_WITH_ENTRIES }
                 .map { it.rootPath.trimEnd('/', '\\') }
                 .toSet()
 
-            val anyPreviousRootUnverified = baseSnapshot.isNotEmpty() && baseSnapshot.keys.any { prevDirPath ->
+            val anyPreviousRootUnverified = effectiveBaseSnapshot.isNotEmpty() && effectiveBaseSnapshot.keys.any { prevDirPath ->
                 val parentRoot = File(prevDirPath).parent?.trimEnd('/', '\\').orEmpty()
                 parentRoot !in readableVerifiedRoots
             }
 
-            val preventCatastrophicWipe = baseSnapshot.isNotEmpty() &&
+            val allProbedRootsConfirmedEmpty = result.rootProbes.isNotEmpty() &&
+                !result.hadAccessDeniedError &&
+                !anyPreviousRootUnverified &&
+                result.rootProbes.none { it.status == DownloadRootStatus.OK_WITH_ENTRIES }
+
+            val preventCatastrophicWipe = (effectiveBaseSnapshot.isNotEmpty() || _items.value.isNotEmpty()) &&
                 result.entries.isEmpty() &&
-                (result.hadAccessDeniedError ||
-                    anyPreviousRootUnverified ||
-                    (!userInitiated && baseSnapshot.size >= SNAPSHOT_DROP_GUARD_MIN_COUNT))
+                (!userInitiated || !allProbedRootsConfirmedEmpty)
 
             if (preventCatastrophicWipe) {
                 synchronized(stateLock) {
@@ -301,16 +315,16 @@ class LocalLibraryIndex(
                 updateDiagnosticsFromScan(
                     rootProbes = result.rootProbes,
                     primaryWritePath = primaryWritePath,
-                    activeEntries = baseSnapshot.values.toList(),
+                    activeEntries = effectiveBaseSnapshot.values.toList(),
                     indexedCount = _items.value.size,
                     wipePrevented = true,
-                    preservedUnreadableCount = baseSnapshot.size,
+                    preservedUnreadableCount = effectiveBaseSnapshot.size.coerceAtLeast(_items.value.size),
                     hadAccessDenied = result.hadAccessDeniedError
                 )
                 return _records.value
             }
 
-            if (!result.mutated && baseSnapshot.isNotEmpty() && !forceFullVerify) {
+            if (!result.mutated && effectiveBaseSnapshot.isNotEmpty() && !forceFullVerify) {
                 synchronized(stateLock) {
                     hasCompletedInitialScan = true
                     _hasHydratedOrScanned.value = true
@@ -318,7 +332,7 @@ class LocalLibraryIndex(
                 updateDiagnosticsFromScan(
                     rootProbes = result.rootProbes,
                     primaryWritePath = primaryWritePath,
-                    activeEntries = baseSnapshot.values.toList(),
+                    activeEntries = effectiveBaseSnapshot.values.toList(),
                     indexedCount = _items.value.size,
                     wipePrevented = false,
                     preservedUnreadableCount = result.preservedUnreadableCount,
@@ -734,8 +748,6 @@ class LocalLibraryIndex(
     }
 
     companion object {
-        private const val SNAPSHOT_DROP_GUARD_MIN_COUNT = 8
-
         fun buildRecordFromItem(
             item: LocalGalleryItem,
             expectedTotalPagesOverride: Int = 0,

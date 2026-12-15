@@ -17,6 +17,7 @@ import com.kana.meta.data.storage.LocalLibraryIndex
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -279,73 +280,81 @@ class GalleryDetailViewModel(
             } else {
                 null
             }
-            val resolved: Result<GalleryDetail> = runCatching {
-                if (!onlineOverride && !localPath.isNullOrBlank()) {
-                    val parsed = withContext(Dispatchers.IO) {
-                        container.localScanner.parseLocalFolder(File(localPath), titleType)
-                    }
-                    val parsedDetail = parsed?.detail
-                    if (parsed != null && parsedDetail != null) {
-                        val effectiveRecord = probedLocal ?: LocalLibraryIndex.buildRecordFromItem(parsed)
-                        if (effectiveRecord != null && effectiveRecord.isPartial && parsed.id > 0) {
-                            val remoteBase = resolveFullMetadataForPartial(parsed.id, persistentCached?.value, persistentCached?.freshness)
-                                ?: parsedDetail
-                            return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(remoteBase, effectiveRecord)
+            val resolved: Result<GalleryDetail> = try {
+                val built: GalleryDetail = run {
+                    if (!onlineOverride && !localPath.isNullOrBlank()) {
+                        val parsed = withContext(Dispatchers.IO) {
+                            container.localScanner.parseLocalFolder(File(localPath), titleType)
                         }
-                        if (effectiveRecord != null) {
-                            val richerBase = persistentCached?.value?.takeIf { it.pages.isNotEmpty() }
-                                ?: runCatching { container.database.getGalleryById(parsed.id) }.getOrNull()?.takeIf { it.pages.isNotEmpty() }
-                                ?: parsedDetail
-                            return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(richerBase, effectiveRecord)
+                        val parsedDetail = parsed?.detail
+                        if (parsed != null && parsedDetail != null) {
+                            val effectiveRecord = probedLocal ?: LocalLibraryIndex.buildRecordFromItem(parsed)
+                            if (effectiveRecord != null && effectiveRecord.isPartial && parsed.id > 0) {
+                                val remoteBase = resolveFullMetadataForPartial(parsed.id, persistentCached?.value, persistentCached?.freshness)
+                                    ?: parsedDetail
+                                return@run LocalLibraryIndex.mergeLocalPagesIntoDetail(remoteBase, effectiveRecord)
+                            }
+                            if (effectiveRecord != null) {
+                                val richerBase = persistentCached?.value?.takeIf { it.pages.isNotEmpty() }
+                                    ?: runCatching { container.database.getGalleryById(parsed.id) }.getOrNull()?.takeIf { it.pages.isNotEmpty() }
+                                    ?: parsedDetail
+                                return@run LocalLibraryIndex.mergeLocalPagesIntoDetail(richerBase, effectiveRecord)
+                            }
+                            return@run parsedDetail
                         }
-                        return@runCatching parsedDetail
                     }
-                }
-                if (!onlineOverride && probedLocal != null && probedLocal.isComplete) {
-                    val dbDetail = runCatching { container.database.getGalleryById(targetId) }.getOrNull()
-                    val base = persistentCached?.value?.takeIf { it.pages.isNotEmpty() }
-                        ?: dbDetail?.takeIf { it.pages.isNotEmpty() }
-                        ?: probedLocal.localGalleryItem?.detail
-                    if (base != null) {
-                        return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(base, probedLocal)
-                    }
-                }
-                if (!onlineOverride && probedLocal != null && probedLocal.isPartial) {
-                    val base = resolveFullMetadataForPartial(targetId, persistentCached?.value, persistentCached?.freshness)
-                        ?: probedLocal.localGalleryItem?.detail
-                    if (base != null) {
-                        return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(base, probedLocal)
-                    }
-                }
-                if (!onlineOverride &&
-                    persistentCached != null &&
-                    persistentCached.freshness == CacheFreshness.FRESH &&
-                    persistentCached.value != null
-                ) {
-                    return@runCatching persistentCached.value
-                }
-                val fetched = if (targetId <= 0 && randomMode == "RANDOM") {
-                    container.randomGalleryPool.nextRandomGallery()
-                } else {
-                    container.api.fetchGalleryDetail(targetId, includeRelatedAndFav = true)
-                }
-                if (!onlineOverride && fetched.id > 0) {
-                    val randomLocal = container.localLibraryIndex.findOrProbe(fetched.id)
-                    if (randomLocal != null) {
-                        withContext(Dispatchers.IO) {
-                            runCatching { container.apiCache.putDetail(fetched) }
+                    if (!onlineOverride && probedLocal != null && probedLocal.isComplete) {
+                        val dbDetail = runCatching { container.database.getGalleryById(targetId) }.getOrNull()
+                        val base = persistentCached?.value?.takeIf { it.pages.isNotEmpty() }
+                            ?: dbDetail?.takeIf { it.pages.isNotEmpty() }
+                            ?: probedLocal.localGalleryItem?.detail
+                        if (base != null) {
+                            return@run LocalLibraryIndex.mergeLocalPagesIntoDetail(base, probedLocal)
                         }
-                        return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(fetched, randomLocal)
                     }
+                    if (!onlineOverride && probedLocal != null && probedLocal.isPartial) {
+                        val base = resolveFullMetadataForPartial(targetId, persistentCached?.value, persistentCached?.freshness)
+                            ?: probedLocal.localGalleryItem?.detail
+                        if (base != null) {
+                            return@run LocalLibraryIndex.mergeLocalPagesIntoDetail(base, probedLocal)
+                        }
+                    }
+                    if (!onlineOverride &&
+                        persistentCached != null &&
+                        persistentCached.freshness == CacheFreshness.FRESH &&
+                        persistentCached.value != null
+                    ) {
+                        return@run persistentCached.value
+                    }
+                    val fetched = if (targetId <= 0 && randomMode == "RANDOM") {
+                        container.randomGalleryPool.nextRandomGallery()
+                    } else {
+                        container.api.fetchGalleryDetail(targetId, includeRelatedAndFav = true)
+                    }
+                    if (!onlineOverride && fetched.id > 0) {
+                        val randomLocal = container.localLibraryIndex.findOrProbe(fetched.id)
+                        if (randomLocal != null) {
+                            withContext(Dispatchers.IO) {
+                                runCatching { container.apiCache.putDetail(fetched) }
+                            }
+                            return@run LocalLibraryIndex.mergeLocalPagesIntoDetail(fetched, randomLocal)
+                        }
+                    }
+                    fetched
                 }
-                fetched
-            }.recoverCatching { err ->
+                Result.success(built)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
                 val fallback = persistentCached?.value
                     ?: probedLocal?.localGalleryItem?.detail
+                    ?: (if (!onlineOverride && targetId > 0) runCatching { container.database.getGalleryById(targetId) }.getOrNull() else null)
                 if (fallback != null && probedLocal != null && !onlineOverride) {
-                    LocalLibraryIndex.mergeLocalPagesIntoDetail(fallback, probedLocal)
+                    Result.success(LocalLibraryIndex.mergeLocalPagesIntoDetail(fallback, probedLocal))
+                } else if (fallback != null) {
+                    Result.success(fallback)
                 } else {
-                    fallback ?: throw err
+                    Result.failure(err)
                 }
             }
 
@@ -412,11 +421,16 @@ class GalleryDetailViewModel(
                     persistLoadedGalleryAsync(loaded, titleType)
                 }
             }.onFailure { err ->
+                val friendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network connection or VPN.")
+                val hadDetail = _uiState.value.detail != null
                 _uiState.update {
                     it.copy(
                         loading = false,
-                        errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to load gallery")
+                        errorMessage = friendly
                     )
+                }
+                if (hadDetail) {
+                    container.statusFeedback.show(friendly, 2200L)
                 }
             }
         }
@@ -548,6 +562,10 @@ class GalleryDetailViewModel(
         }
     }
 
+    fun dismissError() {
+        _uiState.update { it.copy(errorMessage = null) }
+    }
+
     fun toggleFavorite(onToast: (String) -> Unit) {
         val d = _uiState.value.detail ?: return
         if (d.id <= 0) {
@@ -559,10 +577,22 @@ class GalleryDetailViewModel(
         container.galleryDetailCache.updateBadges(galleryId = d.id, isFavorite = next)
         viewModelScope.launch {
             if (next) container.database.addFavorite(d) else container.database.removeFavorite(d.id)
+            var syncedOnline = true
             if (container.loginManager.accountState.value.canSyncFavorites && d.id > 0) {
-                runCatching { container.api.setOnlineFavorite(d.id, next) }
+                syncedOnline = try {
+                    container.api.setOnlineFavorite(d.id, next)
+                    true
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    false
+                }
             }
-            onToast(if (next) "Added to Favorites" else "Removed from Favorites")
+            if (!syncedOnline) {
+                onToast(if (next) "Saved to local Favorites (offline · syncs later)" else "Removed locally (offline · syncs later)")
+            } else {
+                onToast(if (next) "Added to Favorites" else "Removed from Favorites")
+            }
         }
     }
 
@@ -659,8 +689,10 @@ class GalleryDetailViewModel(
                     onScrolledTop()
                     persistLoadedGalleryAsync(next, titleType)
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
-                onToast(e.message ?: "Unable to fetch random gallery")
+                onToast(NhentaiApi.friendlyErrorMessage(e, "Cannot reach nhentai. Check network or VPN."))
             } finally {
                 _uiState.update { it.copy(shuffling = false) }
             }

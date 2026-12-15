@@ -114,6 +114,7 @@ import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.RandomHistorySheet
 import com.kana.meta.ui.components.RangeDownloadSheet
@@ -165,7 +166,8 @@ fun GalleryDetailScreen(
     onOpenGallery: (GallerySummary) -> Unit,
     onOpenTagSearch: (String, String) -> Unit,
     onHeroCoverVisibilityChanged: (Boolean) -> Unit = {},
-    onSharedCoverInvalidated: () -> Unit = {}
+    onSharedCoverInvalidated: () -> Unit = {},
+    onOpenOfflineLibrary: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -357,7 +359,13 @@ fun GalleryDetailScreen(
                         emptyKind = FluentEmptyKind.HOME_OFFLINE,
                         onAction = {
                             viewModel.loadGallery(uiState.activeId, uiState.activeLocalPath, uiState.forceOnline)
-                        }
+                        },
+                        secondaryActionLabel = if (offlineItems.isNotEmpty() && onOpenOfflineLibrary != null) {
+                            "Open Offline Library (${offlineItems.size})"
+                        } else null,
+                        onSecondaryAction = if (offlineItems.isNotEmpty() && onOpenOfflineLibrary != null) {
+                            { onOpenOfflineLibrary() }
+                        } else null
                     )
                 }
                 currentDetail != null -> {
@@ -389,6 +397,18 @@ fun GalleryDetailScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            if (errorMessage != null) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "detail_net_err", contentType = "banner") {
+                                    FluentInlineNetworkBanner(
+                                        visible = true,
+                                        message = errorMessage,
+                                        onRetry = {
+                                            viewModel.loadGallery(uiState.activeId, uiState.activeLocalPath, uiState.forceOnline)
+                                        },
+                                        onDismiss = { viewModel.dismissError() }
+                                    )
+                                }
+                            }
                             item(span = { GridItemSpan(maxLineSpan) }, key = "hero_card", contentType = "hero") {
                                 HeroDetailCard(
                                     detail = shownDetail,

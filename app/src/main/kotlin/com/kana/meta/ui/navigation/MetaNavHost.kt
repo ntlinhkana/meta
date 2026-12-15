@@ -294,6 +294,10 @@ fun MetaNavHost(
                     onOpenGallery = { g ->
                         container.rememberGalleryPreview(g)
                         navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
+                    },
+                    onOpenOfflineLibrary = {
+                        shellViewModel.selectTab(MainShellTab.DOWNLOADED)
+                        navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
                     }
                 )
             }
@@ -372,6 +376,10 @@ fun MetaNavHost(
                         sharedInvalidated = true
                         sharedCoverByEntryId[entry.id] = -1
                         activeSharedCoverId = -1
+                    },
+                    onOpenOfflineLibrary = {
+                        shellViewModel.selectTab(MainShellTab.DOWNLOADED)
+                        navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
                     }
                 )
             }

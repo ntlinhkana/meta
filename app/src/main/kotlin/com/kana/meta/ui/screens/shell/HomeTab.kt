@@ -58,6 +58,7 @@ import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.InlineThemeModeBadge
 import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.SpinningRefreshIconButton
@@ -307,6 +308,21 @@ fun HomeTab(
                 }
 
                 Spacer(Modifier.height(6.dp))
+
+                FluentInlineNetworkBanner(
+                    visible = state.errorMessage != null && state.galleries.isNotEmpty(),
+                    message = state.errorMessage.orEmpty(),
+                    retryLabel = state.failedPage?.takeIf { it != state.page }?.let { "Retry Page $it" } ?: "Retry",
+                    onRetry = { viewModel.retryFailedHomeRequest() },
+                    offlineLabel = if (offlineCount > 0) "Open Offline ($offlineCount)" else null,
+                    onOpenOffline = if (offlineCount > 0) {
+                        {
+                            viewModel.dismissHomeError()
+                            viewModel.selectTab(MainShellTab.DOWNLOADED)
+                        }
+                    } else null,
+                    onDismiss = { viewModel.dismissHomeError() }
+                )
             }
         }
 

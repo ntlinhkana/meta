@@ -944,3 +944,109 @@ fun SpinningRefreshIconButton(
         )
     }
 }
+
+@Composable
+fun FluentInlineNetworkBanner(
+    visible: Boolean,
+    message: String,
+    retryLabel: String = "Retry",
+    onRetry: () -> Unit,
+    offlineLabel: String? = null,
+    onOpenOffline: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    AnimatedVisibility(
+        visible = visible && message.isNotBlank(),
+        enter = fadeIn(tween(160)) + expandVertically(tween(190)),
+        exit = fadeOut(tween(130)) + shrinkVertically(tween(150)),
+        modifier = modifier
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(12.dp),
+            color = fluent.surfaceElevated,
+            border = BorderStroke(1.dp, fluent.warning)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = fluent.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (onDismiss != null) {
+                        Box(
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onDismiss),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_close),
+                                contentDescription = "Dismiss error",
+                                tint = fluent.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable(onClick = onRetry),
+                        shape = RoundedCornerShape(9.dp),
+                        color = fluent.accent,
+                        border = BorderStroke(1.dp, fluent.accent)
+                    ) {
+                        Text(
+                            text = retryLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.onAccent,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                        )
+                    }
+                    if (!offlineLabel.isNullOrBlank() && onOpenOffline != null) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable(onClick = onOpenOffline),
+                            shape = RoundedCornerShape(9.dp),
+                            color = fluent.accentContainer,
+                            border = BorderStroke(1.dp, fluent.accent)
+                        ) {
+                            Text(
+                                text = offlineLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.accent,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
