@@ -13,6 +13,7 @@ import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.LibraryDisplayMode
 import com.kana.meta.core.policy.LibraryGroupBy
+import com.kana.meta.core.policy.LauncherIconPreset
 import com.kana.meta.core.policy.OnboardingDefaults
 import com.kana.meta.core.policy.ReaderBackgroundMode
 import com.kana.meta.core.policy.ReaderColorPreset
@@ -128,7 +129,8 @@ data class MetaSettingsSnapshot(
     val lastReadLocalPath: String = "",
     val collapsedLibraryGroupKeys: Set<String> = emptySet(),
     val autoBackupFrequency: AutoBackupFrequency = AutoBackupFrequency.OFF,
-    val lastAutoBackupMillis: Long = 0L
+    val lastAutoBackupMillis: Long = 0L,
+    val launcherIconPreset: LauncherIconPreset = LauncherIconPreset.DEFAULT
 ) {
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
@@ -579,9 +581,32 @@ class SettingsStore(private val appContext: Context) {
     }
 
     fun setFakeCalculatorIcon(enabled: Boolean) {
-        if (current.fakeCalculatorIcon == enabled) return
-        prefs.edit().putBoolean(KEY_FAKE_ICON, enabled).apply()
-        _state.update { it.copy(fakeCalculatorIcon = enabled) }
+        val targetPreset = if (enabled) {
+            LauncherIconPreset.CALCULATOR
+        } else {
+            val savedNonCalc = getStringSafe(KEY_LAST_NON_CALC_PRESET, null)
+            LauncherIconPreset.fromStorageKey(savedNonCalc, legacyFakeCalculator = false)
+                .let { if (it == LauncherIconPreset.CALCULATOR) LauncherIconPreset.DEFAULT else it }
+        }
+        setLauncherIconPreset(targetPreset)
+    }
+
+    fun setLauncherIconPreset(preset: LauncherIconPreset) {
+        val isCalc = preset == LauncherIconPreset.CALCULATOR
+        if (current.launcherIconPreset == preset && current.fakeCalculatorIcon == isCalc) return
+        val editor = prefs.edit()
+            .putString(KEY_LAUNCHER_ICON_PRESET, preset.storageKey)
+            .putBoolean(KEY_FAKE_ICON, isCalc)
+        if (!isCalc) {
+            editor.putString(KEY_LAST_NON_CALC_PRESET, preset.storageKey)
+        }
+        editor.apply()
+        _state.update {
+            it.copy(
+                launcherIconPreset = preset,
+                fakeCalculatorIcon = isCalc
+            )
+        }
     }
 
     fun setAppLanguageTag(tag: String) {
@@ -910,7 +935,11 @@ class SettingsStore(private val appContext: Context) {
                 ?.toSet()
                 .orEmpty(),
             autoBackupFrequency = AutoBackupFrequency.fromStorageKey(readIntFrom(all, KEY_AUTO_BACKUP_FREQ, 0)),
-            lastAutoBackupMillis = readLongFrom(all, KEY_LAST_AUTO_BACKUP_MS, 0L)
+            lastAutoBackupMillis = readLongFrom(all, KEY_LAST_AUTO_BACKUP_MS, 0L),
+            launcherIconPreset = LauncherIconPreset.fromStorageKey(
+                raw = readStringFrom(all, KEY_LAUNCHER_ICON_PRESET, null),
+                legacyFakeCalculator = readBooleanFrom(all, KEY_FAKE_ICON, false)
+            )
         )
     }
 
@@ -1045,6 +1074,8 @@ class SettingsStore(private val appContext: Context) {
         const val KEY_COLLAPSED_GROUP_KEYS: String = "meta_collapsed_group_keys"
         const val KEY_AUTO_BACKUP_FREQ: String = "meta_auto_backup_freq"
         const val KEY_LAST_AUTO_BACKUP_MS: String = "meta_last_auto_backup_ms"
+        const val KEY_LAUNCHER_ICON_PRESET: String = "meta_launcher_icon_preset"
+        const val KEY_LAST_NON_CALC_PRESET: String = "meta_last_non_calc_preset"
         const val DEFAULT_RECEIVE_BETA_UPDATES: Boolean = false
     }
 }

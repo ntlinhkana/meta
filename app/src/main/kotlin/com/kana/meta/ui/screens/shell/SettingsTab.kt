@@ -3,10 +3,9 @@ package com.kana.meta.ui.screens.shell
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.StatFs
@@ -21,6 +20,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -69,6 +69,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -87,6 +89,9 @@ import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.CustomShortcutCropShape
+import com.kana.meta.core.policy.LauncherIconController
+import com.kana.meta.core.policy.LauncherIconPreset
 import com.kana.meta.core.policy.OtaUpdatePolicy
 import com.kana.meta.core.policy.ReaderColorPreset
 import com.kana.meta.core.policy.ReaderSpreadMode
@@ -188,6 +193,8 @@ fun SettingsTab(
     var showStorageFoldersEditor by remember { mutableStateOf(false) }
     var showDiagnosticsSheet by remember { mutableStateOf(false) }
     var showBackupSheet by remember { mutableStateOf(false) }
+    var showCustomIconShortcutSheet by remember { mutableStateOf(false) }
+    var customIconSourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var backupRestoreMode by remember { mutableStateOf(BackupRestoreMode.MERGE) }
     var localBackupEntries by remember { mutableStateOf<List<LocalBackupEntry>>(emptyList()) }
     var localBackupRefreshNonce by remember { mutableIntStateOf(0) }
@@ -212,6 +219,22 @@ fun SettingsTab(
                     viewModel.showToast("Applied custom font: $name")
                 }.onFailure { err ->
                     viewModel.showToast(err.message ?: "Could not load custom font file")
+                }
+            }
+        }
+    }
+
+    val customIconImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val res = LauncherIconController.decodeShortcutBitmapFromUri(context, uri)
+                res.onSuccess { bmp ->
+                    customIconSourceBitmap = bmp
+                    showCustomIconShortcutSheet = true
+                }.onFailure { err ->
+                    viewModel.showToast(err.message ?: "Could not load selected image")
                 }
             }
         }
@@ -757,6 +780,72 @@ fun SettingsTab(
                             }
                         }
                         SettingsDivider()
+                        SettingsSubheading("App Icon & Home-Screen Shortcut")
+                        Text(
+                            text = "Choose a launcher icon preset (applies safely when Meta minimizes) or pin any custom photo as a home-screen shortcut.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = fluent.textSecondary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LauncherIconPreset.entries.forEach { preset ->
+                                val selected = settings.launcherIconPreset == preset
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            if (settings.launcherIconPreset != preset) {
+                                                container.settingsStore.setLauncherIconPreset(preset)
+                                                viewModel.showToast("New icon (${preset.displayLabel}) applies when Meta minimizes")
+                                            }
+                                        },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) fluent.accentContainer else fluent.surfaceElevated,
+                                    border = BorderStroke(1.2.dp, if (selected) fluent.accent else fluent.border)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(Color(preset.bgColorArgb)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(
+                                                    if (preset == LauncherIconPreset.CALCULATOR) {
+                                                        R.drawable.ic_launcher_calculator_foreground
+                                                    } else {
+                                                        R.drawable.ic_launcher_monochrome
+                                                    }
+                                                ),
+                                                contentDescription = null,
+                                                tint = Color(preset.fgColorArgb),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = preset.displayLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (selected) fluent.accent else fluent.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+                            FluentChip(
+                                label = "Custom Image Shortcut...",
+                                selected = false,
+                                onClick = { showCustomIconShortcutSheet = true }
+                            )
+                        }
+                        SettingsDivider()
                         SettingsSubheading("Reading Mode")
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1291,13 +1380,16 @@ fun SettingsTab(
                         SettingsDivider()
                         SettingsToggleRow(
                             title = "Calculator Launcher Disguise",
-                            subtitle = "Replace app launcher icon and label with Calculator",
+                            subtitle = "Replace app launcher icon and label with Calculator when Meta minimizes",
                             checked = settings.fakeCalculatorIcon,
                             onCheckedChange = { enabled ->
                                 container.settingsStore.setFakeCalculatorIcon(enabled)
-                                applyLauncherDisguise(context, enabled)
                                 viewModel.showToast(
-                                    if (enabled) "Calculator icon enabled" else "Meta icon restored"
+                                    if (enabled) {
+                                        "Calculator disguise applies when Meta minimizes"
+                                    } else {
+                                        "Meta icon restores when Meta minimizes"
+                                    }
                                 )
                             }
                         )
@@ -1458,6 +1550,34 @@ fun SettingsTab(
                     cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
                     breakdownRefreshNonce++
                     viewModel.showToast("Cache cleared")
+                }
+            }
+        )
+    }
+
+    if (showCustomIconShortcutSheet) {
+        CustomHomeIconShortcutSheet(
+            sourceBitmap = customIconSourceBitmap,
+            onDismiss = { showCustomIconShortcutSheet = false },
+            onPickImage = {
+                try {
+                    customIconImageLauncher.launch(arrayOf("image/*"))
+                } catch (_: ActivityNotFoundException) {
+                    viewModel.showToast("No image picker app available on device")
+                }
+            },
+            onPinShortcut = { bmp, cropShape, label ->
+                val res = LauncherIconController.requestPinCustomHomeIcon(
+                    context = context,
+                    squareSource = bmp,
+                    shape = cropShape,
+                    rawLabel = label
+                )
+                res.onSuccess {
+                    showCustomIconShortcutSheet = false
+                    viewModel.showToast("Home-screen shortcut pin requested")
+                }.onFailure { err ->
+                    viewModel.showToast(err.message ?: "Unable to pin shortcut")
                 }
             }
         )
@@ -2250,21 +2370,139 @@ private fun ColumnSliderRow(
     }
 }
 
-private fun applyLauncherDisguise(context: Context, fakeCalculator: Boolean) {
-    val pm = context.packageManager
-    val pkg = context.packageName
-    val realAlias = ComponentName(pkg, "com.kana.meta.components.launcher.LauncherReal")
-    val calcAlias = ComponentName(pkg, "com.kana.meta.components.launcher.LauncherCalculator")
-    runCatching {
-        pm.setComponentEnabledSetting(
-            realAlias,
-            if (fakeCalculator) PackageManager.COMPONENT_ENABLED_STATE_DISABLED else PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-            PackageManager.DONT_KILL_APP
-        )
-        pm.setComponentEnabledSetting(
-            calcAlias,
-            if (fakeCalculator) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-            PackageManager.DONT_KILL_APP
-        )
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CustomHomeIconShortcutSheet(
+    sourceBitmap: Bitmap?,
+    onDismiss: () -> Unit,
+    onPickImage: () -> Unit,
+    onPinShortcut: (Bitmap, CustomShortcutCropShape, String) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    var cropShape by remember { mutableStateOf(CustomShortcutCropShape.SQUIRCLE) }
+    var shortcutLabel by remember { mutableStateOf("Meta") }
+    val previewBitmap = remember(sourceBitmap, cropShape) {
+        sourceBitmap?.let { LauncherIconController.renderShapedShortcutBitmap(it, cropShape) }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = fluent.surfaceElevated,
+        contentColor = fluent.textPrimary,
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Custom Image Home-Screen Icon",
+                style = MaterialTheme.typography.titleLarge,
+                color = fluent.textPrimary
+            )
+            Text(
+                text = "Pick any image from your device, preview its squircle or circular framing, and pin a custom Meta shortcut directly onto your home screen.",
+                style = MaterialTheme.typography.bodySmall,
+                color = fluent.textSecondary
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(if (cropShape == CustomShortcutCropShape.CIRCLE) CircleShape else RoundedCornerShape(18.dp))
+                        .background(fluent.surface)
+                        .clickable(onClick = onPickImage),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (previewBitmap != null) {
+                        Image(
+                            bitmap = previewBitmap.asImageBitmap(),
+                            contentDescription = "Custom shortcut icon preview",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_launcher_monochrome),
+                            contentDescription = null,
+                            tint = fluent.accent,
+                            modifier = Modifier.size(38.dp)
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onPickImage,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(if (sourceBitmap == null) "Choose Image..." else "Choose Another Image...")
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CustomShortcutCropShape.entries.forEach { shape ->
+                            FluentChip(
+                                label = shape.label,
+                                selected = cropShape == shape,
+                                onClick = { cropShape = shape }
+                            )
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = shortcutLabel,
+                onValueChange = { shortcutLabel = it.take(28) },
+                label = { Text("Home-Screen Label") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .registerFocusedTextFieldBounds()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Cancel")
+                }
+                Button(
+                    onClick = {
+                        if (sourceBitmap != null) {
+                            onPinShortcut(sourceBitmap, cropShape, shortcutLabel)
+                        } else {
+                            onPickImage()
+                        }
+                    },
+                    modifier = Modifier.weight(1.4f),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = fluent.accent,
+                        contentColor = fluent.onAccent
+                    )
+                ) {
+                    Text(if (sourceBitmap != null) "Pin to Home Screen" else "Pick Image First")
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+        }
     }
 }

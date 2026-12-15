@@ -25,6 +25,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import com.kana.meta.core.policy.DeepLinkParser
 import com.kana.meta.core.policy.DeepLinkTarget
+import com.kana.meta.core.policy.LauncherIconController
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.AppUpdateSheet
 import com.kana.meta.ui.components.GlobalImeDismissHost
@@ -113,6 +114,16 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         if (::container.isInitialized) {
             container.onAppForegrounded()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && ::container.isInitialized) {
+            LauncherIconController.applyPendingAliasOnMinimizeIfNeeded(
+                context = this,
+                targetPreset = container.settingsStore.current.launcherIconPreset
+            )
         }
     }
 
