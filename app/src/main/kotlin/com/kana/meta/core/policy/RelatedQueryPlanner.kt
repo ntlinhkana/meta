@@ -1,5 +1,7 @@
 package com.kana.meta.core.policy
 
+import com.kana.meta.core.model.GalleryDetail
+import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagStatus
@@ -10,9 +12,10 @@ import kotlin.math.ln
 import kotlin.math.sqrt
 
 object RelatedQueryPlanner {
-    private const val UNKNOWN_TAG_COUNT_FALLBACK = 500
+    private const val GLOBAL_CORPUS_DOCS = 580_000.0
+    private const val UNKNOWN_TAG_COUNT_FALLBACK = 1_500
     private const val MAX_AVOIDED_QUERY_TAGS = 12
-    private const val LANGUAGE_MATCH_BONUS = 0.35
+    private const val LANGUAGE_MATCH_BONUS = 0.25
 
     private val WEIGHTED_TAG_COMPARATOR = Comparator<WeightedTag> { a, b ->
         val cmp = b.weight.compareTo(a.weight)
@@ -34,6 +37,7 @@ object RelatedQueryPlanner {
         "non-h",
         "mosaic censorship",
         "full censorship",
+        "uncensored",
         "sole female",
         "sole male",
         "digital",
@@ -44,6 +48,28 @@ object RelatedQueryPlanner {
         "incomplete",
         "sample",
         "replaced"
+    )
+
+    val MEGA_GENERIC_TAGS: Set<String> = hashSetOf(
+        "big breasts",
+        "sole female",
+        "sole male",
+        "nakadashi",
+        "group",
+        "stockings",
+        "blowjob",
+        "schoolgirl uniform",
+        "full color",
+        "anal",
+        "defloration",
+        "glasses",
+        "lolicon",
+        "shotacon",
+        "ahegao",
+        "paizuri",
+        "rape",
+        "x-ray",
+        "femdom"
     )
 
     data class QueryTier(
@@ -117,16 +143,63 @@ object RelatedQueryPlanner {
     private fun computeTagWeightNormalized(type: TagType, lowerName: String, count: Int): Double {
         if (lowerName.isEmpty() || lowerName in BOILERPLATE_STOP_LIST) return 0.0
         val typeMultiplier = when (type) {
-            TagType.PARODY -> if (lowerName == "original") return 0.0 else 4.2
-            TagType.CHARACTER -> 4.0
-            TagType.ARTIST -> 3.8
-            TagType.GROUP -> 3.2
-            TagType.TAG -> 2.2
+            TagType.ARTIST -> 4.6
+            TagType.CHARACTER -> 4.2
+            TagType.PARODY -> if (lowerName == "original") return 0.0 else 4.0
+            TagType.GROUP -> 3.6
+            TagType.TAG -> 2.1
             else -> return 0.0
         }
-        val effectiveCount = if (count > 0) count else UNKNOWN_TAG_COUNT_FALLBACK
-        val idf = 1.0 / ln(effectiveCount + 2.0)
-        return typeMultiplier * idf
+        val isKnownMega = type == TagType.TAG && lowerName in MEGA_GENERIC_TAGS
+        val effectiveCount = when {
+            count > 0 -> count
+            isKnownMega -> 120_000
+            else -> UNKNOWN_TAG_COUNT_FALLBACK
+        }
+        val rawIdf = ln((GLOBAL_CORPUS_DOCS + 1.0) / (effectiveCount + 10.0)).coerceIn(0.18, 9.50)
+        val normIdf = rawIdf / 4.20
+        val idfFactor = if (type == TagType.TAG) {
+            when {
+                effectiveCount >= 90_000 -> 0.06
+                effectiveCount >= 45_000 -> 0.18
+                effectiveCount >= 18_000 -> 0.50 * normIdf
+                else -> normIdf * normIdf
+            }
+        } else {
+            0.85 + 0.18 * normIdf
+        }
+        return typeMultiplier * idfFactor
+    }
+
+    fun describeRelationBadge(
+        anchor: GalleryDetail?,
+        candidate: GallerySummary,
+        isSeriesMatch: Boolean = false,
+        isOfflineSaved: Boolean = false
+    ): String? {
+        if (isSeriesMatch) return "Series"
+        if (anchor != null) {
+            val anchorArtists = anchor.tags.forType(TagType.ARTIST).mapTo(HashSet()) { normalizeTagName(it.name) }
+            if (anchorArtists.isNotEmpty() &&
+                candidate.tags.forType(TagType.ARTIST).any { normalizeTagName(it.name) in anchorArtists }
+            ) {
+                return "Same Artist"
+            }
+            val anchorGroups = anchor.tags.forType(TagType.GROUP).mapTo(HashSet()) { normalizeTagName(it.name) }
+            if (anchorGroups.isNotEmpty() &&
+                candidate.tags.forType(TagType.GROUP).any { normalizeTagName(it.name) in anchorGroups }
+            ) {
+                return "Same Circle"
+            }
+            val anchorParodies = anchor.tags.forType(TagType.PARODY)
+                .mapNotNullTo(HashSet()) { t -> normalizeTagName(t.name).takeIf { it != "original" } }
+            if (anchorParodies.isNotEmpty() &&
+                candidate.tags.forType(TagType.PARODY).any { normalizeTagName(it.name) in anchorParodies }
+            ) {
+                return "Same Parody"
+            }
+        }
+        return if (isOfflineSaved) "In Library" else null
     }
 
     private fun isBetterWeighted(candidate: WeightedTag, currentBest: WeightedTag?): Boolean {
@@ -215,6 +288,16 @@ object RelatedQueryPlanner {
         val topTag2 = contentTags.getOrNull(1)?.tag
         val topTag3 = contentTags.getOrNull(2)?.tag
 
+        if (bestArtist != null && bestParody != null) {
+            addTierIfNew(
+                tiers, seenQueries, 1, "Artist & parody",
+                assembleQuery(
+                    listOf(bestArtist.tag.toQueryTag(TagStatus.ACCEPTED), bestParody.tag.toQueryTag(TagStatus.ACCEPTED)),
+                    preferredLang, avoidedClauses
+                ),
+                3
+            )
+        }
         if (primaryAnchor != null && topTag1 != null) {
             addTierIfNew(
                 tiers, seenQueries, 1, "Exact match",
@@ -225,11 +308,18 @@ object RelatedQueryPlanner {
                 4
             )
         }
-        if (bestParody != null) {
+        if (bestArtist != null) {
             addTierIfNew(
-                tiers, seenQueries, 2, "Same parody",
-                assembleQuery(listOf(bestParody.tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
+                tiers, seenQueries, 2, "Same artist",
+                assembleQuery(listOf(bestArtist.tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
                 5
+            )
+        }
+        if (bestGroup != null) {
+            addTierIfNew(
+                tiers, seenQueries, 2, "Same group",
+                assembleQuery(listOf(bestGroup.tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
+                4
             )
         }
         if (bestCharacter != null) {
@@ -239,17 +329,11 @@ object RelatedQueryPlanner {
                 4
             )
         }
-        if (bestArtist != null) {
+        if (bestParody != null) {
             addTierIfNew(
-                tiers, seenQueries, 2, "Same artist",
-                assembleQuery(listOf(bestArtist.tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
+                tiers, seenQueries, 2, "Same parody",
+                assembleQuery(listOf(bestParody.tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
                 5
-            )
-        } else if (bestGroup != null) {
-            addTierIfNew(
-                tiers, seenQueries, 2, "Same group",
-                assembleQuery(listOf(bestGroup.tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
-                4
             )
         }
         if (topTag1 != null && topTag2 != null) {

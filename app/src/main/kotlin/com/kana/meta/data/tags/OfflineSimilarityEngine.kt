@@ -7,6 +7,7 @@ import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.RelatedQueryPlanner
 import com.kana.meta.data.nativebridge.PascalEngine
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
@@ -251,13 +252,13 @@ object OfflineSimilarityEngine {
     }
 
     private fun fieldMultiplierFor(type: TagType, lowerName: String): Float = when (type) {
-        TagType.ARTIST -> 3.40f
-        TagType.GROUP -> 2.60f
-        TagType.CHARACTER -> 2.80f
-        TagType.PARODY -> if (lowerName == "original") 0.35f else 2.35f
-        TagType.TAG -> 1.45f
-        TagType.CATEGORY -> 0.50f
-        TagType.LANGUAGE -> 0.30f
+        TagType.ARTIST -> 4.20f
+        TagType.GROUP -> 3.20f
+        TagType.CHARACTER -> 3.30f
+        TagType.PARODY -> if (lowerName == "original") 0.14f else 3.00f
+        TagType.TAG -> if (lowerName in RelatedQueryPlanner.MEGA_GENERIC_TAGS) 0.22f else 1.65f
+        TagType.CATEGORY -> 0.08f
+        TagType.LANGUAGE -> 0.04f
         else -> 0f
     }
 
@@ -294,14 +295,50 @@ object OfflineSimilarityEngine {
             }
         }
 
+        val globalCountsByKey = HashMap<String, Int>(docFreq.size * 2)
+        for (item in localItems) {
+            for (t in item.tags.allTags) {
+                if (t.count > 0) {
+                    val key = "${t.type.id}:${t.name.trim().lowercase(Locale.ROOT)}"
+                    val prev = globalCountsByKey[key] ?: 0
+                    if (t.count > prev) globalCountsByKey[key] = t.count
+                }
+            }
+        }
+        for (t in anchorDetail.tags.allTags) {
+            if (t.count > 0) {
+                val key = "${t.type.id}:${t.name.trim().lowercase(Locale.ROOT)}"
+                val prev = globalCountsByKey[key] ?: 0
+                if (t.count > prev) globalCountsByKey[key] = t.count
+            }
+        }
+
         val weightSqByKey = HashMap<String, Float>(docFreq.size * 2)
         for ((key, df) in docFreq) {
             val colon = key.indexOf(':')
             val typeId = key.substring(0, colon).toIntOrNull() ?: TagType.TAG.id
+            val type = TagType.fromId(typeId)
             val name = key.substring(colon + 1)
-            val mult = fieldMultiplierFor(TagType.fromId(typeId), name)
-            val idf = (ln((n + 1.0) / (df + 0.5)) + 1.0).toFloat()
-            val w = mult * idf
+            val mult = fieldMultiplierFor(type, name)
+            val localIdf = sqrt((ln((n + 1.0) / (df + 0.5)) + 1.0)).toFloat()
+            val gCount = globalCountsByKey[key] ?: 0
+            val globalFactor = if (gCount > 0) {
+                val rawG = ln(580_001.0 / (gCount + 10.0)).coerceIn(0.18, 9.50)
+                val normG = (rawG / 4.20).toFloat()
+                if (type == TagType.TAG) {
+                    when {
+                        gCount >= 90_000 -> 0.07f
+                        gCount >= 45_000 -> 0.20f
+                        gCount >= 18_000 -> 0.52f * normG
+                        else -> normG * normG
+                    }
+                } else {
+                    0.85f + 0.18f * normG
+                }
+            } else {
+                1.0f
+            }
+            val w = mult * localIdf * globalFactor
             weightSqByKey[key] = w * w
         }
 

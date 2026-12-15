@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.policy.CacheFreshness
+import com.kana.meta.core.policy.RelatedQueryPlanner
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.sync.RelatedGalleryPager
@@ -96,7 +97,7 @@ fun RelatedGalleriesScreen(
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val columns = (if (isLandscape) settings.colLandMain.coerceIn(1, 8) else settings.colPortMain.coerceIn(1, 6))
 
-    var showOfflineTab by remember { mutableStateOf(false) }
+    var filterMode by remember { mutableIntStateOf(0) }
     var resolvedSeedDetail by remember(seedGalleryId) { mutableStateOf<GalleryDetail?>(null) }
     var offlineRecs by remember(seedGalleryId) { mutableStateOf(OfflineSimilarityRecommendations()) }
     var pager by remember(seedGalleryId) { mutableStateOf<RelatedGalleryPager?>(null) }
@@ -123,6 +124,7 @@ fun RelatedGalleriesScreen(
             return@LaunchedEffect
         }
         offlineRecs = withContext(Dispatchers.Default) {
+            runCatching { container.tagSearchIndex.ensureLoaded() }
             container.gallerySearchIndex.recommendFromLocalLibrary(
                 anchorDetail = anchor,
                 localItems = offlineItems,
@@ -242,15 +244,15 @@ fun RelatedGalleriesScreen(
                 "Unable to load online related galleries"
             )
             if (totalOfflineMatches > 0) {
-                showOfflineTab = true
+                filterMode = 1
             }
         }
         loading = false
     }
 
     val lookaheadCount = maxOf(8, columns * 3)
-    LaunchedEffect(gridState, lookaheadCount, hasMore, loadingMore, errorMessage, showOfflineTab) {
-        if (showOfflineTab) return@LaunchedEffect
+    LaunchedEffect(gridState, lookaheadCount, hasMore, loadingMore, errorMessage, filterMode) {
+        if (filterMode == 1) return@LaunchedEffect
         snapshotFlow {
             val info = gridState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -267,6 +269,32 @@ fun RelatedGalleriesScreen(
             ) {
                 loadMore(initial = false)
             }
+        }
+    }
+
+    val blendedOnlineAndOffline = remember(offlineRecs, items, filterMode, seedGalleryId) {
+        if (filterMode == 2) {
+            items.map { Triple(it, false, false) }
+        } else {
+            val seen = HashSet<Int>()
+            val out = ArrayList<Triple<GallerySummary, Boolean, Boolean>>(
+                offlineRecs.seriesInLibrary.size + offlineRecs.similarInLibrary.size + items.size
+            )
+            for (ser in offlineRecs.seriesInLibrary) {
+                if (ser.id > 0) seen.add(ser.id)
+                out.add(Triple(ser, true, true))
+            }
+            for (sim in offlineRecs.similarInLibrary) {
+                if (sim.id <= 0 || seen.add(sim.id)) {
+                    out.add(Triple(sim, true, false))
+                }
+            }
+            for (rel in items) {
+                if (rel.id != seedGalleryId && (rel.id <= 0 || seen.add(rel.id))) {
+                    out.add(Triple(rel, false, false))
+                }
+            }
+            out
         }
     }
 
@@ -291,26 +319,31 @@ fun RelatedGalleriesScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FluentChip(
-                    label = "Online Related",
-                    selected = !showOfflineTab,
-                    onClick = { showOfflineTab = false }
+                    label = "All Blended",
+                    selected = filterMode == 0,
+                    onClick = { filterMode = 0 }
                 )
                 FluentChip(
-                    label = "In Your Library ($totalOfflineMatches)",
-                    selected = showOfflineTab,
-                    onClick = { showOfflineTab = true }
+                    label = "In Library ($totalOfflineMatches)",
+                    selected = filterMode == 1,
+                    onClick = { filterMode = 1 }
+                )
+                FluentChip(
+                    label = "Online Only",
+                    selected = filterMode == 2,
+                    onClick = { filterMode = 2 }
                 )
             }
         }
 
-        if (showOfflineTab) {
+        if (filterMode == 1) {
             if (totalOfflineMatches == 0) {
                 FluentEmptyState(
                     title = "No similar offline galleries",
                     subtitle = "No matching series or similar creators/tags were found in your offline library.",
                     emptyKind = FluentEmptyKind.DOWNLOADED,
-                    actionLabel = "View Online Related",
-                    onAction = { showOfflineTab = false }
+                    actionLabel = "View Blended Related",
+                    onAction = { filterMode = 0 }
                 )
             } else {
                 LazyVerticalGrid(
@@ -346,6 +379,7 @@ fun RelatedGalleriesScreen(
                                 isDownloaded = true,
                                 localCoverPath = gallery.thumbnailUrl,
                                 resumePage = savedResume,
+                                relationBadge = "Series",
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     { onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), gallery.localFolderPath) }
                                 } else null,
@@ -386,12 +420,21 @@ fun RelatedGalleriesScreen(
                             } else {
                                 archiveResumeByPath[gallery.localFolderPath.orEmpty()] ?: 0
                             }
+                            val badge = remember(resolvedSeedDetail?.id, gallery.id, gallery.localFolderPath) {
+                                RelatedQueryPlanner.describeRelationBadge(
+                                    anchor = resolvedSeedDetail,
+                                    candidate = gallery,
+                                    isSeriesMatch = false,
+                                    isOfflineSaved = true
+                                )
+                            }
                             FluentGalleryCard(
                                 gallery = gallery,
                                 showTitles = settings.showTitles,
                                 isDownloaded = true,
                                 localCoverPath = gallery.thumbnailUrl,
                                 resumePage = savedResume,
+                                relationBadge = badge,
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     { onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), gallery.localFolderPath) }
                                 } else null,
@@ -415,10 +458,10 @@ fun RelatedGalleriesScreen(
             }
         } else {
             when {
-                loading && items.isEmpty() -> {
+                loading && blendedOnlineAndOffline.isEmpty() -> {
                     FluentGalleryGridShimmer(columns = columns, modifier = Modifier.weight(1f))
                 }
-                errorMessage != null && items.isEmpty() -> {
+                errorMessage != null && blendedOnlineAndOffline.isEmpty() -> {
                     FluentEmptyState(
                         title = "Unable to load related galleries",
                         subtitle = errorMessage ?: "Try again later.",
@@ -435,11 +478,11 @@ fun RelatedGalleriesScreen(
                             "Show Similar in Offline Library ($totalOfflineMatches)"
                         } else null,
                         onSecondaryAction = if (totalOfflineMatches > 0) {
-                            { showOfflineTab = true }
+                            { filterMode = 1 }
                         } else null
                     )
                 }
-                items.isEmpty() -> {
+                blendedOnlineAndOffline.isEmpty() -> {
                     FluentEmptyState(
                         title = "No related galleries",
                         subtitle = "No matching tags or related recommendations were found.",
@@ -448,20 +491,20 @@ fun RelatedGalleriesScreen(
                             "Show Similar in Offline Library ($totalOfflineMatches)"
                         } else null,
                         onAction = if (totalOfflineMatches > 0) {
-                            { showOfflineTab = true }
+                            { filterMode = 1 }
                         } else null
                     )
                 }
                 else -> {
                     FluentInlineNetworkBanner(
-                        visible = errorMessage != null && items.isNotEmpty(),
+                        visible = errorMessage != null && blendedOnlineAndOffline.isNotEmpty(),
                         message = errorMessage.orEmpty(),
                         onRetry = { loadMore(initial = false) },
-                        offlineLabel = if (totalOfflineMatches > 0) "In Library ($totalOfflineMatches)" else null,
-                        onOpenOffline = if (totalOfflineMatches > 0) {
+                        offlineLabel = if (totalOfflineMatches > 0 && filterMode != 1) "In Library ($totalOfflineMatches)" else null,
+                        onOpenOffline = if (totalOfflineMatches > 0 && filterMode != 1) {
                             {
                                 errorMessage = null
-                                showOfflineTab = true
+                                filterMode = 1
                             }
                         } else null,
                         onDismiss = { errorMessage = null }
@@ -474,33 +517,57 @@ fun RelatedGalleriesScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(items, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
-                            val localCover = localCovers[gallery.id]
-                            val savedResume = resumeById[gallery.id] ?: 0
+                        items(
+                            items = blendedOnlineAndOffline,
+                            key = { (g, isOff, isSer) ->
+                                when {
+                                    isSer -> "blend_ser_${g.localFolderPath ?: g.id}"
+                                    isOff -> "blend_off_${g.localFolderPath ?: g.id}"
+                                    else -> "blend_on_${g.id}"
+                                }
+                            },
+                            contentType = { "gallery_card" }
+                        ) { (gallery, isFromLibrary, isSeriesHit) ->
+                            val localCover = if (isFromLibrary) gallery.thumbnailUrl else localCovers[gallery.id]
+                            val isSavedLocal = isFromLibrary || localCover != null
+                            val savedResume = if (gallery.id > 0) {
+                                resumeById[gallery.id] ?: 0
+                            } else {
+                                archiveResumeByPath[gallery.localFolderPath.orEmpty()] ?: 0
+                            }
+                            val badge = remember(resolvedSeedDetail?.id, gallery.id, gallery.localFolderPath, isSeriesHit, isSavedLocal) {
+                                RelatedQueryPlanner.describeRelationBadge(
+                                    anchor = resolvedSeedDetail,
+                                    candidate = gallery,
+                                    isSeriesMatch = isSeriesHit,
+                                    isOfflineSaved = isSavedLocal
+                                )
+                            }
                             FluentGalleryCard(
                                 gallery = gallery,
                                 showTitles = settings.showTitles,
-                                isDownloaded = localCover != null,
+                                isDownloaded = isSavedLocal,
                                 localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                 resumePage = savedResume,
+                                relationBadge = badge,
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     {
-                                        val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
-                                            ?: gallery.localFolderPath
-                                        onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                        val lp = gallery.localFolderPath
+                                            ?: (if (gallery.id > 0) container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath else null)
+                                        onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), lp)
                                     }
                                 } else null,
                                 onLongClickWithBounds = { bounds ->
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
-                                        ?: gallery.localFolderPath
+                                    val lp = gallery.localFolderPath
+                                        ?: (if (gallery.id > 0) container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath else null)
                                     contextMenuTarget = GalleryContextMenuTarget(
                                         gallery = gallery,
                                         anchorBoundsInRoot = bounds,
                                         localPath = lp,
-                                        isDownloaded = localCover != null,
+                                        isDownloaded = isSavedLocal,
                                         localCoverPath = localCover?.takeIf { it.isNotEmpty() },
-                                        isFavorite = gallery.id in favIdsSnapshot,
+                                        isFavorite = gallery.id > 0 && gallery.id in favIdsSnapshot,
                                         resumePage = savedResume
                                     )
                                 },

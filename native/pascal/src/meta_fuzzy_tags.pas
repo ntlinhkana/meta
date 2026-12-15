@@ -37,6 +37,12 @@ function MetaFuzzySearch(
   Limit: LongInt;
   OutIds: PLongInt
 ): LongInt;
+function MetaFuzzyLookupGlobalCount(
+  TagTypeId: Byte;
+  LowerPtr: PByte;
+  NameLen: LongInt;
+  NameMask: QWord
+): LongInt;
 
 implementation
 
@@ -78,6 +84,8 @@ var
   FOrderedTypes: PByte = nil;
   FOrderedLowerBytes: PByte = nil;
   FOrderedRawBytes: PByte = nil;
+  FHashSlots: PLongInt = nil;
+  FHashMask: LongInt = 0;
   FTypeStarts: array[0..BUCKET_COUNT - 1] of LongInt;
   FTypeEnds: array[0..BUCKET_COUNT - 1] of LongInt;
 
@@ -129,6 +137,8 @@ begin
   P := FOrderedTypes; RawFree(P); FOrderedTypes := nil;
   P := FOrderedLowerBytes; RawFree(P); FOrderedLowerBytes := nil;
   P := FOrderedRawBytes; RawFree(P); FOrderedRawBytes := nil;
+  P := FHashSlots; RawFree(P); FHashSlots := nil;
+  FHashMask := 0;
   for B := 0 to BUCKET_COUNT - 1 do
   begin
     FTypeStarts[B] := 0;
@@ -139,6 +149,18 @@ end;
 function MetaFuzzyCount: LongInt;
 begin
   Result := FTagCount;
+end;
+
+function HashTypeAndLower(TagTypeId: Byte; LowerPtr: PByte; NameLen: LongInt): Cardinal; inline;
+var
+  H: Cardinal;
+  K: LongInt;
+begin
+  H := Cardinal(2166136261);
+  H := (H xor Cardinal(TagTypeId)) * Cardinal(16777619);
+  for K := 0 to NameLen - 1 do
+    H := (H xor Cardinal(LowerPtr[K])) * Cardinal(16777619);
+  Result := H;
 end;
 
 function RawIndexIsBefore(IdxA, IdxB: LongInt; Counts, Ids: PLongInt): Boolean; inline;
@@ -410,6 +432,31 @@ begin
   P := Order; RawFree(P);
   FreeRawStaging;
   FTagCount := TagCount;
+
+  { Build O(1) open-addressing hash index for global IDF count lookups }
+  K := 16;
+  while (K < TagCount * 2) and (K < (1 shl 22)) do
+    K := K shl 1;
+  FHashSlots := PLongInt(RawAlloc(PtrUInt(K) * SizeOf(LongInt)));
+  if FHashSlots <> nil then
+  begin
+    FHashMask := K - 1;
+    FillChar(FHashSlots^, PtrUInt(K) * SizeOf(LongInt), $FF);
+    for I := 0 to TagCount - 1 do
+    begin
+      Rec := @FHotRecs[I];
+      NLen := LongInt(Rec^.NameLen);
+      if NLen <= 0 then
+        Continue;
+      Off := LongInt(HashTypeAndLower(FOrderedTypes[I], @FOrderedLowerBytes[Rec^.NameOff], NLen)) and FHashMask;
+      while FHashSlots[Off] >= 0 do
+        Off := (Off + 1) and FHashMask;
+      FHashSlots[Off] := I;
+    end;
+  end
+  else
+    FHashMask := 0;
+
   Result := FTagCount;
 end;
 
@@ -531,6 +578,52 @@ begin
   for I := 0 to HeapSize - 1 do
     OutIds[I] := Heap[I].Id;
   Result := HeapSize;
+end;
+
+function LookupExactTypeCount(
+  TagTypeId: Byte;
+  LowerPtr: PByte;
+  NameLen: LongInt;
+  NameMask: QWord
+): LongInt;
+var
+  Slot, Idx, Probes: LongInt;
+  Rec: PTagHotRec;
+begin
+  Result := -1;
+  if (FTagCount <= 0) or (FHashSlots = nil) or (FHotRecs = nil) or
+     (FHashMask <= 0) or (LowerPtr = nil) or (NameLen <= 0) or (NameLen > 65535) then
+    Exit(-1);
+
+  Slot := LongInt(HashTypeAndLower(TagTypeId, LowerPtr, NameLen)) and FHashMask;
+  Probes := 0;
+  while Probes <= FHashMask do
+  begin
+    Idx := FHashSlots[Slot];
+    if Idx < 0 then
+      Exit(-1);
+    Rec := @FHotRecs[Idx];
+    if (FOrderedTypes[Idx] = TagTypeId) and
+       (LongInt(Rec^.NameLen) = NameLen) and
+       (Rec^.Mask = NameMask) and
+       (CompareByte(FOrderedLowerBytes[Rec^.NameOff], LowerPtr^, NameLen) = 0) then
+      Exit(FOrderedCounts[Idx]);
+    Slot := (Slot + 1) and FHashMask;
+    Inc(Probes);
+  end;
+end;
+
+function MetaFuzzyLookupGlobalCount(
+  TagTypeId: Byte;
+  LowerPtr: PByte;
+  NameLen: LongInt;
+  NameMask: QWord
+): LongInt;
+begin
+  Result := LookupExactTypeCount(TagTypeId, LowerPtr, NameLen, NameMask);
+  { Some format categories like artistcg/western live under TagType=3 in tags.json }
+  if (Result < 0) and (TagTypeId = 7) then
+    Result := LookupExactTypeCount(3, LowerPtr, NameLen, NameMask);
 end;
 
 end.

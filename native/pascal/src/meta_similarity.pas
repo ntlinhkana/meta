@@ -25,6 +25,7 @@ implementation
 
 uses
   meta_fuzzy_core,
+  meta_fuzzy_tags,
   meta_fuzzy_galleries;
 
 {$if defined(ANDROID) or defined(UNIX)}
@@ -83,36 +84,152 @@ begin
 {$endif}
 end;
 
+function BytesEqualLiteral(LowerBuf: PByte; Off, Len: LongInt; const Lit: AnsiString): Boolean; inline;
+begin
+  Result := (Len = Length(Lit)) and (Len > 0) and
+    (CompareByte(LowerBuf[Off], PByte(PAnsiChar(Lit))^, Len) = 0);
+end;
+
 function IsOriginalParody(LowerBuf: PByte; Off, Len: LongInt): Boolean; inline;
 begin
-  Result := (Len = 8) and
-    (LowerBuf[Off] = Ord('o')) and
-    (LowerBuf[Off + 1] = Ord('r')) and
-    (LowerBuf[Off + 2] = Ord('i')) and
-    (LowerBuf[Off + 3] = Ord('g')) and
-    (LowerBuf[Off + 4] = Ord('i')) and
-    (LowerBuf[Off + 5] = Ord('n')) and
-    (LowerBuf[Off + 6] = Ord('a')) and
-    (LowerBuf[Off + 7] = Ord('l'));
+  Result := BytesEqualLiteral(LowerBuf, Off, Len, 'original');
+end;
+
+function IsBoilerplateOrFormatTag(LowerBuf: PByte; Off, Len: LongInt): Boolean;
+begin
+  Result :=
+    BytesEqualLiteral(LowerBuf, Off, Len, 'translated') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'english') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'japanese') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'chinese') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'rewrite') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'digital') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'incomplete') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'sample') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'replaced') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'mosaic censorship') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'full censorship') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'uncensored');
+end;
+
+function IsKnownMegaGenericTag(LowerBuf: PByte; Off, Len: LongInt): Boolean;
+begin
+  Result :=
+    BytesEqualLiteral(LowerBuf, Off, Len, 'big breasts') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'sole female') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'sole male') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'nakadashi') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'group') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'stockings') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'blowjob') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'schoolgirl uniform') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'full color') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'anal') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'defloration') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'glasses') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'lolicon') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'shotacon') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'ahegao') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'paizuri') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'rape') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'x-ray') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'femdom') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'multi-work series') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'story arc') or
+    BytesEqualLiteral(LowerBuf, Off, Len, 'tankoubon');
+end;
+
+function GalleryFieldToTagType(FieldIdx: Byte): Byte; inline;
+begin
+  case FieldIdx of
+    META_GF_ARTIST: Result := 4;
+    META_GF_GROUP: Result := 5;
+    META_GF_PARODY: Result := 1;
+    META_GF_CHARACTER: Result := 2;
+    META_GF_CATEGORY: Result := 7;
+    META_GF_LANGUAGE: Result := 6;
+    META_GF_TAG: Result := 3;
+  else
+    Result := 0;
+  end;
 end;
 
 function FieldBaseMultiplier(FieldIdx: Byte; LowerBuf: PByte; Off, Len: LongInt): Single; inline;
 begin
   case FieldIdx of
-    META_GF_ARTIST: Result := 3.40;
-    META_GF_GROUP: Result := 2.60;
-    META_GF_CHARACTER: Result := 2.80;
+    META_GF_ARTIST: Result := 4.20;
+    META_GF_GROUP: Result := 3.20;
+    META_GF_CHARACTER: Result := 3.30;
     META_GF_PARODY:
       if IsOriginalParody(LowerBuf, Off, Len) then
-        Result := 0.35
+        Result := 0.14
       else
-        Result := 2.35;
-    META_GF_TAG: Result := 1.45;
-    META_GF_CATEGORY: Result := 0.50;
-    META_GF_LANGUAGE: Result := 0.30;
+        Result := 3.00;
+    META_GF_TAG:
+      if IsBoilerplateOrFormatTag(LowerBuf, Off, Len) then
+        Result := 0.04
+      else
+        Result := 1.65;
+    META_GF_CATEGORY: Result := 0.08;
+    META_GF_LANGUAGE: Result := 0.04;
   else
     Result := 0.0;
   end;
+end;
+
+function ComputeGlobalDampingFactor(
+  FieldIdx: Byte;
+  LowerBuf: PByte;
+  Off, Len: LongInt;
+  Mask: QWord
+): Single;
+const
+  GLOBAL_CORPUS_DOCS = 580000.0;
+var
+  TagTypeId: Byte;
+  GlobalCount: LongInt;
+  RawGlobalIdf, NormIdf: Single;
+begin
+  if (FieldIdx = META_GF_LANGUAGE) or (FieldIdx = META_GF_CATEGORY) then
+    Exit(0.25);
+
+  TagTypeId := GalleryFieldToTagType(FieldIdx);
+  if TagTypeId > 0 then
+    GlobalCount := MetaFuzzyLookupGlobalCount(TagTypeId, @LowerBuf[Off], Len, Mask)
+  else
+    GlobalCount := -1;
+
+  if GlobalCount > 0 then
+  begin
+    RawGlobalIdf := Ln((GLOBAL_CORPUS_DOCS + 1.0) / (GlobalCount + 10.0));
+    if RawGlobalIdf < 0.18 then RawGlobalIdf := 0.18;
+    if RawGlobalIdf > 9.50 then RawGlobalIdf := 9.50;
+    NormIdf := RawGlobalIdf / 4.20;
+
+    if FieldIdx = META_GF_TAG then
+    begin
+      if GlobalCount >= 90000 then
+        Result := 0.07
+      else if GlobalCount >= 45000 then
+        Result := 0.20
+      else if GlobalCount >= 18000 then
+        Result := 0.52 * NormIdf
+      else
+        Result := NormIdf * NormIdf;
+    end
+    else
+    begin
+      { Creators, Parodies, and Characters keep high anchor salience without penalizing prolific artists }
+      Result := 0.85 + 0.18 * NormIdf;
+    end;
+    Exit(Result);
+  end;
+
+  { Fallback when 86k global tag corpus has not hydrated yet }
+  if (FieldIdx = META_GF_TAG) and IsKnownMegaGenericTag(LowerBuf, Off, Len) then
+    Result := 0.12
+  else
+    Result := 1.0;
 end;
 
 procedure ExtractNormalizedStem(Src: PByte; StartOff, RawLen: LongInt; out Stem: TTitleStem);
@@ -489,7 +606,13 @@ begin
       else
       begin
         Idf := Ln((View.Count + 1.0) / (DocFreq[I] + 0.5)) + 1.0;
-        W := Mult * Idf;
+        W := Mult * Sqrt(Idf) * ComputeGlobalDampingFactor(
+          PE^.FieldIdx,
+          View.LowerBytes,
+          PE^.Off,
+          LongInt(PE^.Len),
+          PE^.Mask
+        );
         WeightsSq[I] := W * W;
       end;
     end;

@@ -111,7 +111,7 @@ data class GalleryContextMenuTarget(
 @Immutable
 data class QuickFabExtraAction(
     val label: String,
-    @DrawableRes val iconRes: Int,
+    @param:DrawableRes val iconRes: Int,
     val onClick: () -> Unit
 )
 

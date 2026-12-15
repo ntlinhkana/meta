@@ -314,20 +314,22 @@ object PascalEngine {
         if (!isAvailable || (maxSeries <= 0 && maxSimilar <= 0)) {
             return null
         }
-        return galleryLock.read {
-            try {
-                nativeRecommendSimilarInCorpus(
-                    corpusId = corpusId,
-                    anchorGalleryId = anchorGalleryId,
-                    fieldsConcatUtf8 = fieldsConcatUtf8,
-                    fieldOffsets = fieldOffsets,
-                    maxSeries = maxSeries,
-                    maxSimilar = maxSimilar
-                )
-            } catch (_: UnsatisfiedLinkError) {
-                null
-            } catch (_: Throwable) {
-                null
+        return indexLock.read {
+            galleryLock.read {
+                try {
+                    nativeRecommendSimilarInCorpus(
+                        corpusId = corpusId,
+                        anchorGalleryId = anchorGalleryId,
+                        fieldsConcatUtf8 = fieldsConcatUtf8,
+                        fieldOffsets = fieldOffsets,
+                        maxSeries = maxSeries,
+                        maxSimilar = maxSimilar
+                    )
+                } catch (_: UnsatisfiedLinkError) {
+                    null
+                } catch (_: Throwable) {
+                    null
+                }
             }
         }
     }

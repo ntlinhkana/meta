@@ -1,5 +1,6 @@
 package com.kana.meta.ui.screens.gallery
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -94,6 +95,7 @@ import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.GalleryDownloadTileState
 import com.kana.meta.core.policy.GalleryTagClassifier
+import com.kana.meta.core.policy.RelatedQueryPlanner
 import com.kana.meta.core.policy.ResumeProgressPolicy
 import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.core.util.FormattingUtils
@@ -262,6 +264,7 @@ fun GalleryDetailScreen(
             return@LaunchedEffect
         }
         offlineRecs = withContext(Dispatchers.Default) {
+            runCatching { container.tagSearchIndex.ensureLoaded() }
             container.gallerySearchIndex.recommendFromLocalLibrary(
                 anchorDetail = anchor,
                 localItems = offlineItems,
@@ -384,6 +387,23 @@ fun GalleryDetailScreen(
                         val distinctRelated = remember(related) {
                             related.distinctBy { it.id }
                         }
+                        val blendedRelatedItems = remember(offlineRecs.similarInLibrary, distinctRelated, shownDetail.id) {
+                            val seen = HashSet<Int>()
+                            val out = ArrayList<Pair<GallerySummary, Boolean>>(offlineRecs.similarInLibrary.size + distinctRelated.size)
+                            for (sim in offlineRecs.similarInLibrary) {
+                                if (sim.id > 0) seen.add(sim.id)
+                                out.add(sim to true)
+                            }
+                            for (rel in distinctRelated) {
+                                if (rel.id != shownDetail.id && (rel.id <= 0 || seen.add(rel.id))) {
+                                    out.add(rel to false)
+                                }
+                            }
+                            out
+                        }
+                        val totalRelatedCount = remember(offlineRecs.seriesInLibrary.size, blendedRelatedItems.size) {
+                            offlineRecs.seriesInLibrary.size + blendedRelatedItems.size
+                        }
 
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(previewCols),
@@ -415,10 +435,18 @@ fun GalleryDetailScreen(
                                     detail = shownDetail,
                                     displayTitle = displayTitle,
                                     creator = creator,
-                                    currentStatus = currentStatus,
                                     enableSharedCover = allowSharedCover && !isRandomSession && heroCoverVisible,
                                     onCoverClick = {
                                         openReaderSafely(shownDetail.id, resumePage, shownDetail.localFolderPath, false)
+                                    },
+                                    onSearchCreator = {
+                                        val primaryCreatorTag = shownDetail.tags.forType(TagType.ARTIST).firstOrNull()
+                                            ?: shownDetail.tags.forType(TagType.GROUP).firstOrNull()
+                                        if (primaryCreatorTag != null) {
+                                            onOpenTagSearch(primaryCreatorTag.toQueryTag(), primaryCreatorTag.name)
+                                        } else if (creator.isNotBlank() && !creator.equals("Jane Doe", ignoreCase = true)) {
+                                            onOpenTagSearch("artist:\"$creator\"", creator)
+                                        }
                                     },
                                     onCopyTitle = {
                                         ClipboardFeedbackHelper.copyWithFeedback(
@@ -446,7 +474,6 @@ fun GalleryDetailScreen(
                                         cm.setPrimaryClip(ClipData.newPlainText("Gallery ID", shownDetail.id.toString()))
                                         container.statusFeedback.show("Copied #${shownDetail.id}")
                                     },
-                                    onOpenStatusSheet = { showStatusSheet = true },
                                     hasAnnotation = run {
                                         val k = GalleryNotesAndBookmarksStore.canonicalKey(shownDetail.id, shownDetail.localFolderPath)
                                         k != null && annotationsByKey[k]?.isEmpty == false
@@ -496,19 +523,12 @@ fun GalleryDetailScreen(
                                 ActionTilesRow(
                                     container = container,
                                     detail = shownDetail,
-                                    resumePage = resumePage,
+                                    currentStatus = currentStatus,
                                     hasPendingDbDownload = uiState.hasPendingDbDownload,
                                     onDiskPageCount = uiState.onDiskPageCount,
-                                    relatedCount = related.size,
+                                    relatedCount = totalRelatedCount,
                                     commentCount = commentCount,
-                                    onResume = {
-                                        openReaderSafely(
-                                            shownDetail.id,
-                                            resumePage.coerceAtLeast(1),
-                                            shownDetail.localFolderPath,
-                                            protectedJump = false
-                                        )
-                                    },
+                                    onOpenStatus = { showStatusSheet = true },
                                     onMarkDownloadPending = { viewModel.markDownloadPending() },
                                     onDownloadLongClick = { showRangeSheet = true },
                                     onRelated = {
@@ -524,7 +544,11 @@ fun GalleryDetailScreen(
                                             putExtra(Intent.EXTRA_SUBJECT, displayTitle)
                                             putExtra(Intent.EXTRA_TEXT, "$displayTitle\n$url")
                                         }
-                                        context.startActivity(Intent.createChooser(send, "Share gallery"))
+                                        try {
+                                            context.startActivity(Intent.createChooser(send, "Share gallery"))
+                                        } catch (_: ActivityNotFoundException) {
+                                            container.statusFeedback.show("No app available to share")
+                                        }
                                     }
                                 )
                             }
@@ -651,11 +675,22 @@ fun GalleryDetailScreen(
                                             .padding(top = 12.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Text(
-                                            text = "Series in Your Library (${offlineRecs.seriesInLibrary.size})",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = fluent.textPrimary
-                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "Series in Your Library (${offlineRecs.seriesInLibrary.size})",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = fluent.textPrimary
+                                            )
+                                            if (shownDetail.id > 0) {
+                                                TextButton(onClick = { onOpenRelated(shownDetail.id, displayTitle) }) {
+                                                    Text("See All")
+                                                }
+                                            }
+                                        }
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                             items(
                                                 items = offlineRecs.seriesInLibrary,
@@ -674,6 +709,7 @@ fun GalleryDetailScreen(
                                                     isDownloaded = true,
                                                     localCoverPath = item.thumbnailUrl,
                                                     resumePage = savedResume,
+                                                    relationBadge = "Series",
                                                     onResumeClick = {
                                                         openReaderSafely(
                                                             item.id.coerceAtLeast(0),
@@ -691,55 +727,7 @@ fun GalleryDetailScreen(
                                 }
                             }
 
-                            if (offlineRecs.similarInLibrary.isNotEmpty()) {
-                                item(span = { GridItemSpan(maxLineSpan) }, key = "offline_similar_section", contentType = "offline_similar") {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            text = "Similar in Your Library (${offlineRecs.similarInLibrary.size})",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = fluent.textPrimary
-                                        )
-                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            items(
-                                                items = offlineRecs.similarInLibrary,
-                                                key = { "off_sim_${it.localFolderPath ?: it.id}" },
-                                                contentType = { "related_card" }
-                                            ) { item ->
-                                                val savedResume = if (item.id > 0) {
-                                                    resumeById[item.id] ?: 0
-                                                } else {
-                                                    archiveResumeByPath[item.localFolderPath.orEmpty()] ?: 0
-                                                }
-                                                FluentGalleryCard(
-                                                    gallery = item,
-                                                    enableSharedCover = false,
-                                                    showTitles = true,
-                                                    isDownloaded = true,
-                                                    localCoverPath = item.thumbnailUrl,
-                                                    resumePage = savedResume,
-                                                    onResumeClick = {
-                                                        openReaderSafely(
-                                                            item.id.coerceAtLeast(0),
-                                                            savedResume.coerceAtLeast(1),
-                                                            item.localFolderPath,
-                                                            protectedJump = false
-                                                        )
-                                                    },
-                                                    onClick = { onOpenGallery(item) },
-                                                    modifier = Modifier.width(148.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (distinctRelated.isNotEmpty()) {
+                            if (blendedRelatedItems.isNotEmpty()) {
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "related_section", contentType = "related_carousel") {
                                     Column(
                                         modifier = Modifier
@@ -753,23 +741,59 @@ fun GalleryDetailScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text(
-                                                text = "Related Galleries",
+                                                text = "Related & Similar (${blendedRelatedItems.size})",
                                                 style = MaterialTheme.typography.titleMedium,
                                                 color = fluent.textPrimary
                                             )
-                                            TextButton(onClick = { onOpenRelated(shownDetail.id, displayTitle) }) {
-                                                Text("More Gallery")
+                                            if (shownDetail.id > 0) {
+                                                TextButton(onClick = { onOpenRelated(shownDetail.id, displayTitle) }) {
+                                                    Text("See All")
+                                                }
                                             }
                                         }
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            items(distinctRelated, key = { "rel_${it.id}" }, contentType = { "related_card" }) { rel ->
-                                                val relCover = localCovers[rel.id]
+                                            items(
+                                                items = blendedRelatedItems,
+                                                key = { (rel, isOff) -> if (isOff) "bl_off_${rel.localFolderPath ?: rel.id}" else "bl_on_${rel.id}" },
+                                                contentType = { "related_card" }
+                                            ) { (rel, isFromLibrary) ->
+                                                val relCover = if (isFromLibrary) {
+                                                    rel.thumbnailUrl
+                                                } else {
+                                                    localCovers[rel.id]
+                                                }
+                                                val isSavedLocal = isFromLibrary || relCover != null
+                                                val savedResume = if (rel.id > 0) {
+                                                    resumeById[rel.id] ?: 0
+                                                } else {
+                                                    archiveResumeByPath[rel.localFolderPath.orEmpty()] ?: 0
+                                                }
+                                                val badge = remember(shownDetail.id, rel.id, rel.localFolderPath, isSavedLocal) {
+                                                    RelatedQueryPlanner.describeRelationBadge(
+                                                        anchor = shownDetail,
+                                                        candidate = rel,
+                                                        isSeriesMatch = false,
+                                                        isOfflineSaved = isSavedLocal
+                                                    )
+                                                }
                                                 FluentGalleryCard(
                                                     gallery = rel,
                                                     enableSharedCover = false,
                                                     showTitles = true,
-                                                    isDownloaded = relCover != null,
+                                                    isDownloaded = isSavedLocal,
                                                     localCoverPath = relCover?.takeIf { it.isNotEmpty() },
+                                                    resumePage = savedResume,
+                                                    relationBadge = badge,
+                                                    onResumeClick = {
+                                                        val lp = rel.localFolderPath
+                                                            ?: (if (rel.id > 0) container.localLibraryIndex.getRecord(rel.id)?.directory?.absolutePath else null)
+                                                        openReaderSafely(
+                                                            rel.id.coerceAtLeast(0),
+                                                            savedResume.coerceAtLeast(1),
+                                                            lp,
+                                                            protectedJump = false
+                                                        )
+                                                    },
                                                     onClick = { onOpenGallery(rel) },
                                                     modifier = Modifier.width(148.dp)
                                                 )
@@ -1185,13 +1209,12 @@ private fun HeroDetailCard(
     detail: GalleryDetail,
     displayTitle: String,
     creator: String,
-    currentStatus: ReadingStatus?,
     enableSharedCover: Boolean,
     onCoverClick: () -> Unit,
+    onSearchCreator: () -> Unit,
     onCopyTitle: () -> Unit,
     onCopyCreator: () -> Unit,
     onCopyId: () -> Unit,
-    onOpenStatusSheet: () -> Unit,
     hasAnnotation: Boolean = false,
     onOpenNotesSheet: () -> Unit = {},
     onGoOnline: (() -> Unit)?
@@ -1248,7 +1271,7 @@ private fun HeroDetailCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.combinedClickable(
-                        onClick = {},
+                        onClick = onSearchCreator,
                         onLongClick = onCopyCreator
                     )
                 )
@@ -1299,25 +1322,6 @@ private fun HeroDetailCard(
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onOpenStatusSheet),
-                        shape = RoundedCornerShape(8.dp),
-                        color = currentStatus?.let { Color(it.colorArgb).copy(alpha = 0.2f) } ?: fluent.sunken,
-                        border = BorderStroke(
-                            1.dp,
-                            currentStatus?.let { Color(it.colorArgb) } ?: fluent.border
-                        )
-                    ) {
-                        Text(
-                            text = currentStatus?.name ?: "+ Status",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = fluent.textPrimary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-
                     Surface(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -1426,12 +1430,12 @@ private fun PersonalAnnotationSummaryCard(
 private fun ActionTilesRow(
     container: MetaContainer,
     detail: GalleryDetail,
-    resumePage: Int,
+    currentStatus: ReadingStatus?,
     hasPendingDbDownload: Boolean,
     onDiskPageCount: Int,
     relatedCount: Int,
     commentCount: Int,
-    onResume: () -> Unit,
+    onOpenStatus: () -> Unit,
     onMarkDownloadPending: () -> Unit,
     onDownloadLongClick: () -> Unit,
     onRelated: () -> Unit,
@@ -1439,17 +1443,53 @@ private fun ActionTilesRow(
     onShare: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val statusColor = currentStatus?.let { Color(it.colorArgb) }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        ActionTile(
-            label = if (resumePage > 1) "P.$resumePage" else "Bookmark",
-            iconRes = if (resumePage > 1) R.drawable.ic_play else R.drawable.ic_bookmark_border,
-            accent = resumePage > 1,
-            onClick = onResume,
-            modifier = Modifier.weight(1f)
-        )
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .clip(ActionTileShape)
+                .clickable(onClick = onOpenStatus),
+            shape = ActionTileShape,
+            color = statusColor?.copy(alpha = 0.16f) ?: fluent.surface,
+            border = BorderStroke(1.dp, statusColor ?: fluent.border)
+        ) {
+            Column(
+                modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+                    if (statusColor != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(statusColor)
+                                .border(1.dp, fluent.borderStrong.copy(alpha = 0.45f), CircleShape)
+                        )
+                    } else {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_bookmark_border),
+                            contentDescription = "Set reading status",
+                            tint = fluent.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = currentStatus?.name ?: "Status",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (currentStatus != null) FontWeight.SemiBold else FontWeight.Normal,
+                    color = fluent.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
 
         DownloadActionTile(
             container = container,
@@ -1735,14 +1775,37 @@ private fun GalleryTagsSection(
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
     var activeMenuTagId by remember { mutableIntStateOf(-1) }
+    var expandedAllTags by remember(detail.id, detail.localFolderPath) { mutableStateOf(false) }
+
+    val totalTagCount = remember(detail.tags) { detail.tags.allTags.size }
+    val allContentTags = remember(detail.tags) { detail.tags.forType(TagType.TAG) }
+    val rankedContentTags = remember(allContentTags) {
+        if (allContentTags.size <= 12) {
+            allContentTags
+        } else {
+            allContentTags.sortedByDescending { RelatedQueryPlanner.computeTagWeight(it) }
+        }
+    }
+    val shouldCollapseTagWall = totalTagCount > 15 && rankedContentTags.size > 12
+    val hiddenTagCount = if (shouldCollapseTagWall && !expandedAllTags) {
+        (rankedContentTags.size - 12).coerceAtLeast(0)
+    } else {
+        0
+    }
+
     FluentCard {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OrderedTagTypes.forEach { (type, heading) ->
-                val list = detail.tags.forType(type)
+                val rawList = detail.tags.forType(type)
+                val list = if (type == TagType.TAG && shouldCollapseTagWall && !expandedAllTags) {
+                    rankedContentTags.take(12)
+                } else {
+                    rawList
+                }
                 if (list.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = heading,
+                            text = if (type == TagType.TAG && rawList.size > 1) "$heading (${rawList.size})" else heading,
                             style = MaterialTheme.typography.labelMedium,
                             color = fluent.textSecondary
                         )
@@ -1824,6 +1887,28 @@ private fun GalleryTagsSection(
                             }
                         }
                     }
+                }
+            }
+            if (shouldCollapseTagWall) {
+                Surface(
+                    modifier = Modifier
+                        .clip(TagChipShape)
+                        .clickable { expandedAllTags = !expandedAllTags },
+                    shape = TagChipShape,
+                    color = fluent.accentContainer.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.55f))
+                ) {
+                    Text(
+                        text = if (expandedAllTags) {
+                            "Show fewer tags"
+                        } else {
+                            "Show all $totalTagCount tags (+$hiddenTagCount more)"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.accent,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
                 }
             }
         }
