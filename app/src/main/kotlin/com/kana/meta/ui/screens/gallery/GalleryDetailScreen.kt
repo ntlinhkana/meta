@@ -1205,9 +1205,75 @@ private fun StartReadingPrimaryCta(
     onStartFromFirstPage: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val largeFont = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.35f
     val clampedTotal = totalPages.coerceAtLeast(resumePage).coerceAtLeast(1)
     val isCompletedAtEnd = resumePage > 0 && resumePage >= clampedTotal
     val hasMidProgressResume = resumePage > 1 && !isCompletedAtEnd
+    val ctaLabel = when {
+        isCompletedAtEnd -> "Read Again"
+        hasMidProgressResume -> "Continue Reading · Page $resumePage / $clampedTotal"
+        else -> "Start Reading"
+    }
+
+    if (largeFont && hasMidProgressResume) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            EditorialScreentoneSurface(
+                shape = StartReadingCtaShape,
+                onClick = onPrimaryRead,
+                elevation = 4.dp,
+                pressedScale = 0.97f,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = fluent.onAccent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = ctaLabel,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.onAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .clip(StartReadingCtaShape)
+                    .clickable(onClick = onStartFromFirstPage),
+                shape = StartReadingCtaShape,
+                color = fluent.surfaceElevated,
+                border = BorderStroke(1.dp, fluent.borderStrong)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Start from Page 1",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        return
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1224,6 +1290,7 @@ private fun StartReadingPrimaryCta(
                 .height(50.dp)
         ) {
             Row(
+                modifier = Modifier.padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -1234,11 +1301,7 @@ private fun StartReadingPrimaryCta(
                     modifier = Modifier.size(22.dp)
                 )
                 Text(
-                    text = when {
-                        isCompletedAtEnd -> "Read Again"
-                        hasMidProgressResume -> "Continue Reading · Page $resumePage / $clampedTotal"
-                        else -> "Start Reading"
-                    },
+                    text = ctaLabel,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = fluent.onAccent,

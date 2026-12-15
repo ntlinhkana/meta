@@ -1,5 +1,6 @@
 package com.kana.meta.ui.screens.shell
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -27,6 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +58,7 @@ import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.ui.components.ChangePageSheet
+import com.kana.meta.ui.components.CompactInfinitePageIndicatorPill
 import com.kana.meta.ui.components.ErgonomicPageSwitcher
 import com.kana.meta.ui.components.FloatingHostOverlayBottomOffset
 import com.kana.meta.ui.components.FloatingMonetActionButton
@@ -66,6 +69,7 @@ import com.kana.meta.ui.components.JumpToGalleryCodeDialog
 import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
+import com.kana.meta.ui.components.RandomHistorySheet
 import com.kana.meta.ui.components.RandomWaveOverlay
 import com.kana.meta.ui.components.SmoothOutEasing
 import com.kana.meta.ui.components.animateBottomChromeSlide
@@ -134,6 +138,8 @@ fun MainShellScreen(
     var showQuickSearchMenu by remember { mutableStateOf(false) }
     var quickMenuClipboardCode by remember { mutableStateOf<Int?>(null) }
     var showJumpToCodeDialog by remember { mutableStateOf(false) }
+    var showRandomHistorySheet by remember { mutableStateOf(false) }
+    var lastRandomTapUptimeMs by remember { mutableLongStateOf(0L) }
     var previousTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
     var lastSelectedTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
     val randomButtonCenterRef = remember { OffsetRef() }
@@ -344,7 +350,7 @@ fun MainShellScreen(
 
         FluentBottomNavBar(
             activeTab = activeTab,
-            onSelectTab = { viewModel.selectTab(it) },
+            onSelectTab = { viewModel.onTabSelectedOrReselected(it) },
             onTabLongClick = { tab ->
                 if (tab == MainShellTab.DOWNLOADED) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -360,8 +366,16 @@ fun MainShellScreen(
                 }
             },
             onRandomClick = {
-                viewModel.container.randomGalleryPool.warmUp()
-                randomWaveNonce++
+                val now = SystemClock.uptimeMillis()
+                if (now - lastRandomTapUptimeMs >= 600L) {
+                    lastRandomTapUptimeMs = now
+                    viewModel.container.randomGalleryPool.warmUp()
+                    randomWaveNonce++
+                }
+            },
+            onRandomLongClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                showRandomHistorySheet = true
             },
             onRandomButtonCenterChanged = { randomButtonCenterRef.value = it },
             modifier = Modifier
@@ -439,6 +453,26 @@ fun MainShellScreen(
         onDismiss = { showJumpToCodeDialog = false },
         onOpenGalleryById = { code -> onOpenGalleryById(code) }
     )
+
+    if (showRandomHistorySheet) {
+        val randomHistory by viewModel.container.randomHistoryStore.items.collectAsState()
+        RandomHistorySheet(
+            items = randomHistory,
+            activeGalleryId = -1,
+            onDismiss = { showRandomHistorySheet = false },
+            onSelectItem = { item ->
+                showRandomHistorySheet = false
+                onOpenGalleryById(item.id)
+            },
+            onRemoveItem = { item ->
+                viewModel.container.randomHistoryStore.remove(item.id)
+                viewModel.showToast("Removed from random history")
+            },
+            onClearHistory = {
+                viewModel.container.randomHistoryStore.clearAll()
+            }
+        )
+    }
 }
 
 @Composable
@@ -464,9 +498,21 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
         !settings.infiniteScrollFavorite &&
         favoriteState.totalPages > 1 &&
         favoriteState.galleries.isNotEmpty()
+    val showInfiniteHomePill = activeTab == MainShellTab.HOME &&
+        settings.infiniteScrollHome &&
+        homeState.totalPages > 1 &&
+        homeState.galleries.isNotEmpty() &&
+        searchFabVisible
+    val showInfiniteFavPill = activeTab == MainShellTab.FAVORITE &&
+        settings.infiniteScrollFavorite &&
+        favoriteState.totalPages > 1 &&
+        favoriteState.galleries.isNotEmpty() &&
+        searchFabVisible
     val showHostPager = showHomePager || showFavPager
-    val hostPagerPage = if (showFavPager) favoriteState.page else homeState.page
-    val hostPagerTotal = if (showFavPager) favoriteState.totalPages else homeState.totalPages
+    val showCompactInfinitePill = !showHostPager && (showInfiniteHomePill || showInfiniteFavPill)
+    val isFavContext = showFavPager || showInfiniteFavPill
+    val hostPagerPage = if (isFavContext) favoriteState.page else homeState.page
+    val hostPagerTotal = if (isFavContext) favoriteState.totalPages else homeState.totalPages
     val showSearchFab = (activeTab == MainShellTab.HOME || searchFabVisible || activeInlineSearchOpen) &&
         !anySelectionMode
 
@@ -490,7 +536,7 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
             modifier = Modifier
                 .weight(1f)
                 .animateBottomChromeSlide(),
-            contentAlignment = Alignment.CenterStart
+            contentAlignment = if (showCompactInfinitePill) Alignment.CenterEnd else Alignment.CenterStart
         ) {
             androidx.compose.animation.AnimatedVisibility(
                 visible = showHostPager,
@@ -514,6 +560,19 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
                     fillCapsuleWidth = true
                 )
             }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showCompactInfinitePill,
+                enter = fadeIn(tween(200, easing = SmoothOutEasing)) +
+                    slideInVertically(tween(240, easing = SmoothOutEasing)) { it },
+                exit = fadeOut(tween(160, easing = SmoothOutEasing)) +
+                    slideOutVertically(tween(200, easing = SmoothOutEasing)) { it }
+            ) {
+                CompactInfinitePageIndicatorPill(
+                    currentPage = hostPagerPage,
+                    totalPages = hostPagerTotal,
+                    onClick = { showHostJumpSheet = true }
+                )
+            }
         }
 
         FloatingMonetActionButton(
@@ -526,7 +585,7 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
         )
     }
 
-    if (showHostJumpSheet && showHostPager) {
+    if (showHostJumpSheet && (showHostPager || showCompactInfinitePill)) {
         ChangePageSheet(
             currentPage = hostPagerPage,
             totalPages = hostPagerTotal,

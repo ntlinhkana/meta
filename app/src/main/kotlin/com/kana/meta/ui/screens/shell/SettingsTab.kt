@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -66,6 +67,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -362,7 +364,32 @@ fun SettingsTab(
         )
 
         val bottomPadding = rememberMainShellBottomPadding(extra = 12.dp)
+        val settingsListState = rememberLazyListState(
+            initialFirstVisibleItemIndex = viewModel.savedSettingsScrollIndex,
+            initialFirstVisibleItemScrollOffset = viewModel.savedSettingsScrollOffset
+        )
+        val settingsScrollToTopNonce by viewModel.settingsScrollToTopNonce.collectAsState()
+
+        LaunchedEffect(settingsListState) {
+            snapshotFlow { settingsListState.isScrollInProgress }
+                .collect { scrolling ->
+                    if (!scrolling) {
+                        viewModel.saveSettingsScrollPosition(
+                            settingsListState.firstVisibleItemIndex,
+                            settingsListState.firstVisibleItemScrollOffset
+                        )
+                    }
+                }
+        }
+
+        LaunchedEffect(settingsScrollToTopNonce) {
+            if (viewModel.consumeSettingsScrollToTop(settingsScrollToTopNonce)) {
+                settingsListState.animateScrollToItem(0, 0)
+            }
+        }
+
         LazyColumn(
+            state = settingsListState,
             modifier = Modifier
                 .weight(1f)
                 .inlineSearchContentDismiss(

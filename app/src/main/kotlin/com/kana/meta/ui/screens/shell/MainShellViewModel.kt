@@ -171,8 +171,16 @@ class MainShellViewModel(
     private val _favoriteScrollToTopNonce = MutableStateFlow(0L)
     val favoriteScrollToTopNonce: StateFlow<Long> = _favoriteScrollToTopNonce.asStateFlow()
 
+    private val _downloadedScrollToTopNonce = MutableStateFlow(0L)
+    val downloadedScrollToTopNonce: StateFlow<Long> = _downloadedScrollToTopNonce.asStateFlow()
+
+    private val _settingsScrollToTopNonce = MutableStateFlow(0L)
+    val settingsScrollToTopNonce: StateFlow<Long> = _settingsScrollToTopNonce.asStateFlow()
+
     private val homeScrollNonceTracker = OneShotScrollNonceTracker()
     private val favoriteScrollNonceTracker = OneShotScrollNonceTracker()
+    private val downloadedScrollNonceTracker = OneShotScrollNonceTracker()
+    private val settingsScrollNonceTracker = OneShotScrollNonceTracker()
 
     var savedHomeScrollIndex: Int = 0
         private set
@@ -185,6 +193,10 @@ class MainShellViewModel(
     var savedDownloadedScrollIndex: Int = 0
         private set
     var savedDownloadedScrollOffset: Int = 0
+        private set
+    var savedSettingsScrollIndex: Int = 0
+        private set
+    var savedSettingsScrollOffset: Int = 0
         private set
 
     private var homeLoadJob: Job? = null
@@ -294,6 +306,20 @@ class MainShellViewModel(
                 }
                 if (titleTypeChanged) {
                     lastTitleType = snap.titleType
+                    _homeState.update { prev ->
+                        if (prev.galleries.isEmpty()) {
+                            prev
+                        } else {
+                            prev.copy(
+                                galleries = prev.galleries
+                                    .map { it.withPreferredTitle(snap.titleType) }
+                                    .toImmutableList()
+                            )
+                        }
+                    }
+                    if (_favoriteState.value.loadedOnce) {
+                        loadFavorites(page = _favoriteState.value.page, scrollToTop = false)
+                    }
                     withContext(Dispatchers.Default) {
                         container.localLibraryIndex.reapplyTitleType(snap.titleType)
                     }
@@ -362,6 +388,32 @@ class MainShellViewModel(
         return favoriteScrollNonceTracker.consumeIfPending(nonce)
     }
 
+    fun requestFavoriteScrollToTop() {
+        savedFavoriteScrollIndex = 0
+        savedFavoriteScrollOffset = 0
+        _favoriteScrollToTopNonce.update { it + 1L }
+    }
+
+    fun consumeDownloadedScrollToTop(nonce: Long): Boolean {
+        return downloadedScrollNonceTracker.consumeIfPending(nonce)
+    }
+
+    fun requestDownloadedScrollToTop() {
+        savedDownloadedScrollIndex = 0
+        savedDownloadedScrollOffset = 0
+        _downloadedScrollToTopNonce.update { it + 1L }
+    }
+
+    fun consumeSettingsScrollToTop(nonce: Long): Boolean {
+        return settingsScrollNonceTracker.consumeIfPending(nonce)
+    }
+
+    fun requestSettingsScrollToTop() {
+        savedSettingsScrollIndex = 0
+        savedSettingsScrollOffset = 0
+        _settingsScrollToTopNonce.update { it + 1L }
+    }
+
     fun saveFavoriteScrollPosition(firstVisibleItemIndex: Int, firstVisibleItemScrollOffset: Int) {
         savedFavoriteScrollIndex = firstVisibleItemIndex.coerceAtLeast(0)
         savedFavoriteScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0)
@@ -370,6 +422,50 @@ class MainShellViewModel(
     fun saveDownloadedScrollPosition(firstVisibleItemIndex: Int, firstVisibleItemScrollOffset: Int) {
         savedDownloadedScrollIndex = firstVisibleItemIndex.coerceAtLeast(0)
         savedDownloadedScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0)
+    }
+
+    fun saveSettingsScrollPosition(firstVisibleItemIndex: Int, firstVisibleItemScrollOffset: Int) {
+        savedSettingsScrollIndex = firstVisibleItemIndex.coerceAtLeast(0)
+        savedSettingsScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0)
+    }
+
+    fun onTabSelectedOrReselected(tab: MainShellTab) {
+        if (tab != _activeTab.value) {
+            selectTab(tab)
+            return
+        }
+        _searchFabVisible.value = true
+        when (tab) {
+            MainShellTab.HOME -> {
+                if (savedHomeScrollIndex > 0 || savedHomeScrollOffset > 0) {
+                    requestHomeScrollToTop()
+                } else if (_homeState.value.page > 1) {
+                    requestHomeScrollToTop()
+                    loadHome(page = 1, forceNetwork = false)
+                } else {
+                    loadHome(page = 1, forceNetwork = true, isPullRefresh = true)
+                }
+            }
+            MainShellTab.FAVORITE -> {
+                if (savedFavoriteScrollIndex > 0 || savedFavoriteScrollOffset > 0) {
+                    requestFavoriteScrollToTop()
+                } else {
+                    loadFavorites(page = 1, scrollToTop = true)
+                }
+            }
+            MainShellTab.DOWNLOADED -> {
+                if (savedDownloadedScrollIndex > 0 || savedDownloadedScrollOffset > 0) {
+                    requestDownloadedScrollToTop()
+                } else {
+                    loadDownloaded(forceRescan = true, userInitiated = true)
+                }
+            }
+            MainShellTab.SETTINGS -> {
+                if (savedSettingsScrollIndex > 0 || savedSettingsScrollOffset > 0) {
+                    requestSettingsScrollToTop()
+                }
+            }
+        }
     }
 
     fun selectTab(tab: MainShellTab) {
@@ -625,11 +721,13 @@ class MainShellViewModel(
         removeAvoided: Boolean,
         feedLanguage: Language
     ) {
+        val activeTitleType = container.settingsStore.current.titleType
         val avoidedIds = _avoidedTagIds.value
+        val projected = feedPage.galleries.map { it.withPreferredTitle(activeTitleType) }
         val filtered = if (removeAvoided && avoidedIds.isNotEmpty()) {
-            feedPage.galleries.filterNot { g -> g.tags.hasAnyId(avoidedIds) }
+            projected.filterNot { g -> g.tags.hasAnyId(avoidedIds) }
         } else {
-            feedPage.galleries
+            projected
         }
         val enriched = enrichStatusColors(filtered).distinctBy { it.id }
         withContext(Dispatchers.IO) {

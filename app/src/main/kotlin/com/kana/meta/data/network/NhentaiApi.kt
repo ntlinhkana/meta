@@ -655,7 +655,10 @@ class NhentaiApi(
             pageCount = obj.optInt("num_pages", 0),
             language = lang,
             tags = tagList,
-            searchTitles = GallerySummary.combineSearchTitles(rawPretty, rawEng, rawJp)
+            searchTitles = GallerySummary.combineSearchTitles(rawPretty, rawEng, rawJp),
+            titlePretty = rawPretty,
+            titleEnglish = rawEng,
+            titleJapanese = rawJp
         )
     }
 

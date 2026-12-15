@@ -75,6 +75,7 @@ object ApiCachePolicy {
         return sb.toString()
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun buildFeedCacheKey(
         scope: String,
         query: String,
@@ -86,7 +87,7 @@ object ApiCachePolicy {
     ): String {
         val normScope = scope.trim().lowercase(Locale.ROOT)
         val normQuery = query.trim().lowercase(Locale.ROOT)
-        return "feed:$normScope|q=$normQuery|s=${sort.prefValue}|l=${feedLanguage.name}|t=$tagSignature|tt=${titleType.name}|p=${page.coerceAtLeast(1)}"
+        return "feed:$normScope|q=$normQuery|s=${sort.prefValue}|l=${feedLanguage.name}|t=$tagSignature|tt=ALL3|p=${page.coerceAtLeast(1)}"
     }
 
     fun buildDetailCacheKey(galleryId: Int): String = "detail:$galleryId"

@@ -225,7 +225,7 @@ fun ErgonomicPageSwitcher(
                         color = fluent.textPrimary,
                         maxLines = 1,
                         softWrap = false,
-                        overflow = TextOverflow.Clip
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -246,6 +246,55 @@ fun ErgonomicPageSwitcher(
                 height = buttonHeight,
                 iconSize = iconSize,
                 onClick = { onSelectPage(safeTotal) }
+            )
+        }
+    }
+}
+
+@Composable
+fun CompactInfinitePageIndicatorPill(
+    currentPage: Int,
+    totalPages: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (totalPages <= 1) return
+    val fluent = LocalFluentColors.current
+    val safeTotal = totalPages.coerceAtLeast(1)
+    val safePage = currentPage.coerceIn(1, safeTotal)
+    val pillBg = if (fluent.isAmoled) {
+        Color(0xE814161D)
+    } else if (fluent.isDark) {
+        Color(0xE81E222C)
+    } else {
+        fluent.surfaceElevated.copy(alpha = 0.94f)
+    }
+
+    Surface(
+        modifier = modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = pillBg,
+        border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.55f)),
+        shadowElevation = 4.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                text = "P.$safePage / $safeTotal",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = fluent.textPrimary,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

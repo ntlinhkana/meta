@@ -184,6 +184,28 @@ class FeedSubViewModel(
     private val scrollNonceTracker = OneShotScrollNonceTracker()
     private var fetchJob: Job? = null
 
+    init {
+        viewModelScope.launch {
+            var lastTitleType = container.settingsStore.current.titleType
+            container.settingsStore.state.collect { snap ->
+                if (snap.titleType != lastTitleType) {
+                    lastTitleType = snap.titleType
+                    _state.update { prev ->
+                        if (prev.galleries.isEmpty()) {
+                            prev
+                        } else {
+                            prev.copy(
+                                galleries = prev.galleries
+                                    .map { it.withPreferredTitle(snap.titleType) }
+                                    .toImmutableList()
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     var savedScrollIndex: Int = 0
         private set
     var savedScrollOffset: Int = 0
@@ -373,7 +395,9 @@ class FeedSubViewModel(
                 container.apiCache.getFeed(cacheKey)
             }
             if (!forceNetwork && cached.freshness == CacheFreshness.FRESH && cached.value != null) {
-                val rawIncoming = cached.value.galleries.distinctBy { it.id }
+                val rawIncoming = cached.value.galleries
+                    .distinctBy { it.id }
+                    .map { it.withPreferredTitle(titleType) }
                 val incoming = if (snap.removeAvoidedGalleries && !snap.ignoreOtherTagsOnClick && activeAvoidedIds.isNotEmpty()) {
                     rawIncoming.filterNot { g -> g.tags.hasAnyId(activeAvoidedIds) }
                 } else {
@@ -509,7 +533,9 @@ class FeedSubViewModel(
             }.onFailure { err ->
                 val stale = cached.value
                 if (stale != null) {
-                    val incoming = stale.galleries.distinctBy { it.id }
+                    val incoming = stale.galleries
+                        .distinctBy { it.id }
+                        .map { it.withPreferredTitle(titleType) }
                     _state.update { prev ->
                         val merged = if (append && stale.page > prev.page) {
                             (prev.galleries + incoming).distinctBy { it.id }.toImmutableList()
@@ -1353,14 +1379,16 @@ fun FeedSubScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(FloatingOverlayClusterGap)
         ) {
+            val showFullPager = !settings.infiniteScrollHome && totalPages > 1 && (galleries.isNotEmpty() || turningPage)
+            val showCompactInfinitePill = settings.infiniteScrollHome && totalPages > 1 && galleries.isNotEmpty() && fabVisible
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .animateBottomChromeSlide(),
-                contentAlignment = Alignment.CenterStart
+                contentAlignment = if (showCompactInfinitePill) Alignment.CenterEnd else Alignment.CenterStart
             ) {
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = !settings.infiniteScrollHome && totalPages > 1 && (galleries.isNotEmpty() || turningPage),
+                    visible = showFullPager,
                     enter = fadeIn(tween(240, easing = SmoothOutEasing)) +
                         slideInVertically(tween(320, easing = SmoothOutEasing)) { it },
                     exit = fadeOut(tween(200, easing = SmoothOutEasing)) +
@@ -1373,6 +1401,19 @@ fun FeedSubScreen(
                         onOpenJumpSheet = { showJumpSheet = true },
                         compactForHostFab = true,
                         fillCapsuleWidth = true
+                    )
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showCompactInfinitePill,
+                    enter = fadeIn(tween(200, easing = SmoothOutEasing)) +
+                        slideInVertically(tween(240, easing = SmoothOutEasing)) { it },
+                    exit = fadeOut(tween(160, easing = SmoothOutEasing)) +
+                        slideOutVertically(tween(200, easing = SmoothOutEasing)) { it }
+                ) {
+                    com.kana.meta.ui.components.CompactInfinitePageIndicatorPill(
+                        currentPage = page,
+                        totalPages = totalPages,
+                        onClick = { showJumpSheet = true }
                     )
                 }
             }

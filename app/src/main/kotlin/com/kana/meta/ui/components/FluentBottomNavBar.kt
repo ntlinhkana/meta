@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,6 +99,7 @@ fun FluentBottomNavBar(
     onSelectTab: (MainShellTab) -> Unit,
     onRandomClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onRandomLongClick: (() -> Unit)? = null,
     onTabLongClick: ((MainShellTab) -> Unit)? = null,
     onRandomButtonCenterChanged: ((Offset) -> Unit)? = null
 ) {
@@ -228,6 +230,7 @@ fun FluentBottomNavBar(
         EditorialScreentoneSurface(
             shape = CircleShape,
             onClick = onRandomClick,
+            onLongClick = onRandomLongClick,
             elevation = 8.dp,
             pressedScale = 0.92f,
             modifier = Modifier
@@ -265,6 +268,7 @@ private fun BottomNavTabItem(
     onLongClick: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val largeFont = LocalDensity.current.fontScale >= 1.35f
     val interactionSource = remember { MutableInteractionSource() }
     val fg by animateColorAsState(
         targetValue = if (selected) fluent.accent else fluent.textSecondary,
@@ -294,15 +298,15 @@ private fun BottomNavTabItem(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(vertical = 4.dp),
+            .padding(vertical = if (largeFont) 2.dp else 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        verticalArrangement = Arrangement.spacedBy(if (largeFont) 1.dp else 2.dp)
     ) {
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
                 .background(pillBg)
-                .padding(horizontal = 12.dp, vertical = 3.dp),
+                .padding(horizontal = if (largeFont) 10.dp else 12.dp, vertical = if (largeFont) 1.dp else 3.dp),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -310,7 +314,7 @@ private fun BottomNavTabItem(
                 contentDescription = tab.label,
                 tint = fg,
                 modifier = Modifier
-                    .size(21.dp)
+                    .size(if (largeFont) 19.dp else 21.dp)
                     .graphicsLayer {
                         val s = iconScaleState.value
                         scaleX = s

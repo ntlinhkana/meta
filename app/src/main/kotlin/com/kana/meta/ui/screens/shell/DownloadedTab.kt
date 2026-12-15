@@ -210,6 +210,16 @@ fun DownloadedTab(
         initialFirstVisibleItemIndex = viewModel.savedDownloadedScrollIndex,
         initialFirstVisibleItemScrollOffset = viewModel.savedDownloadedScrollOffset
     )
+    val scrollToTopNonce by viewModel.downloadedScrollToTopNonce.collectAsState()
+
+    LaunchedEffect(scrollToTopNonce) {
+        if (viewModel.consumeDownloadedScrollToTop(scrollToTopNonce)) {
+            if (gridState.firstVisibleItemIndex > 18) {
+                gridState.scrollToItem(12, 0)
+            }
+            gridState.animateScrollToItem(0, 0)
+        }
+    }
 
     DisposableEffect(gridState) {
         onDispose {

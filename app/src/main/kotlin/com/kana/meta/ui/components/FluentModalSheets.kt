@@ -1645,65 +1645,147 @@ fun AppUpdateSheet(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        if (state.phase == OtaPhase.DOWNLOADING) {
-                            onCancelDownload()
-                        } else {
-                            onDismiss()
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
+            val stackButtonsForFontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.35f
+            if (stackButtonsForFontScale) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(if (state.phase == OtaPhase.DOWNLOADING) "Cancel" else "Later")
+                    when (state.phase) {
+                        OtaPhase.DOWNLOADING -> {
+                            Button(
+                                onClick = {},
+                                enabled = false,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = fluent.accent,
+                                    contentColor = fluent.onAccent
+                                )
+                            ) {
+                                Text("Downloading...", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        OtaPhase.READY_TO_INSTALL -> {
+                            Button(
+                                onClick = {
+                                    if (canInstallPackages) onInstallReadyApk() else onRequestInstallPermission()
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = fluent.accent,
+                                    contentColor = fluent.onAccent
+                                )
+                            ) {
+                                Text(
+                                    text = if (canInstallPackages) "Install Now" else "Allow Installs",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        else -> {
+                            Button(
+                                onClick = onDownloadAndInstall,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = fluent.accent,
+                                    contentColor = fluent.onAccent
+                                )
+                            ) {
+                                Text("Download & Install", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (state.phase == OtaPhase.DOWNLOADING) {
+                                onCancelDownload()
+                            } else {
+                                onDismiss()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = if (state.phase == OtaPhase.DOWNLOADING) "Cancel" else "Later",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            if (state.phase == OtaPhase.DOWNLOADING) {
+                                onCancelDownload()
+                            } else {
+                                onDismiss()
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = if (state.phase == OtaPhase.DOWNLOADING) "Cancel" else "Later",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
 
-                when (state.phase) {
-                    OtaPhase.DOWNLOADING -> {
-                        Button(
-                            onClick = {},
-                            enabled = false,
-                            modifier = Modifier.weight(1.3f),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = fluent.accent,
-                                contentColor = fluent.onAccent
-                            )
-                        ) {
-                            Text("Downloading...")
+                    when (state.phase) {
+                        OtaPhase.DOWNLOADING -> {
+                            Button(
+                                onClick = {},
+                                enabled = false,
+                                modifier = Modifier.weight(1.3f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = fluent.accent,
+                                    contentColor = fluent.onAccent
+                                )
+                            ) {
+                                Text("Downloading...", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
-                    }
-                    OtaPhase.READY_TO_INSTALL -> {
-                        Button(
-                            onClick = {
-                                if (canInstallPackages) onInstallReadyApk() else onRequestInstallPermission()
-                            },
-                            modifier = Modifier.weight(1.3f),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = fluent.accent,
-                                contentColor = fluent.onAccent
-                            )
-                        ) {
-                            Text(if (canInstallPackages) "Install Now" else "Allow Installs")
+                        OtaPhase.READY_TO_INSTALL -> {
+                            Button(
+                                onClick = {
+                                    if (canInstallPackages) onInstallReadyApk() else onRequestInstallPermission()
+                                },
+                                modifier = Modifier.weight(1.3f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = fluent.accent,
+                                    contentColor = fluent.onAccent
+                                )
+                            ) {
+                                Text(
+                                    text = if (canInstallPackages) "Install Now" else "Allow Installs",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                    }
-                    else -> {
-                        Button(
-                            onClick = onDownloadAndInstall,
-                            modifier = Modifier.weight(1.3f),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = fluent.accent,
-                                contentColor = fluent.onAccent
-                            )
-                        ) {
-                            Text("Download & Install")
+                        else -> {
+                            Button(
+                                onClick = onDownloadAndInstall,
+                                modifier = Modifier.weight(1.3f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = fluent.accent,
+                                    contentColor = fluent.onAccent
+                                )
+                            ) {
+                                Text("Download & Install", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }

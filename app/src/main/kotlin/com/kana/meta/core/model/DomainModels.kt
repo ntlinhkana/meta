@@ -172,13 +172,36 @@ data class GallerySummary(
     val localFolderPath: String? = null,
     val needsHydration: Boolean = false,
     val searchTitles: String = "",
-    val formatBadge: String? = null
+    val formatBadge: String? = null,
+    val titlePretty: String = "",
+    val titleEnglish: String = "",
+    val titleJapanese: String = ""
 ) {
     val authorDisplay: String?
         get() = tags.creatorAndGroupDisplay()
 
     val parodyDisplay: String?
         get() = tags.primaryParody()
+
+    fun resolvePreferredTitle(preferred: TitleType): String {
+        val candidates = when (preferred) {
+            TitleType.PRETTY -> listOf(titlePretty, titleEnglish, titleJapanese)
+            TitleType.ENGLISH -> listOf(titleEnglish, titlePretty, titleJapanese)
+            TitleType.JAPANESE -> listOf(titleJapanese, titlePretty, titleEnglish)
+        }
+        return candidates.firstOrNull { it.trim().length > 2 }?.trim()
+            ?: candidates.firstOrNull { it.isNotBlank() }?.trim()
+            ?: title.takeIf { it.isNotBlank() }
+            ?: "Gallery #$id"
+    }
+
+    fun withPreferredTitle(preferred: TitleType): GallerySummary {
+        if (titlePretty.isBlank() && titleEnglish.isBlank() && titleJapanese.isBlank()) {
+            return this
+        }
+        val nextTitle = resolvePreferredTitle(preferred)
+        return if (nextTitle == title) this else copy(title = nextTitle)
+    }
 
     companion object {
         fun combineSearchTitles(vararg titles: String?): String {
@@ -245,7 +268,10 @@ data class GalleryDetail(
         tags = tags,
         isLocal = isLocal,
         localFolderPath = localFolderPath,
-        searchTitles = GallerySummary.combineSearchTitles(titlePretty, titleEnglish, titleJapanese)
+        searchTitles = GallerySummary.combineSearchTitles(titlePretty, titleEnglish, titleJapanese),
+        titlePretty = titlePretty,
+        titleEnglish = titleEnglish,
+        titleJapanese = titleJapanese
     )
 }
 

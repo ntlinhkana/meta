@@ -531,6 +531,9 @@ class MetaApiCache(
             if (g.localFolderPath != null) put("localPath", g.localFolderPath)
             put("needsHydration", g.needsHydration)
             if (g.searchTitles.isNotBlank()) put("searchTitles", g.searchTitles)
+            if (g.titlePretty.isNotBlank()) put("tp", g.titlePretty)
+            if (g.titleEnglish.isNotBlank()) put("te", g.titleEnglish)
+            if (g.titleJapanese.isNotBlank()) put("tj", g.titleJapanese)
         }
     }
 
@@ -550,7 +553,10 @@ class MetaApiCache(
             isLocal = obj.optBoolean("isLocal", false),
             localFolderPath = if (obj.has("localPath") && !obj.isNull("localPath")) obj.optString("localPath") else null,
             needsHydration = obj.optBoolean("needsHydration", false),
-            searchTitles = obj.optString("searchTitles", "")
+            searchTitles = obj.optString("searchTitles", ""),
+            titlePretty = obj.optString("tp", ""),
+            titleEnglish = obj.optString("te", ""),
+            titleJapanese = obj.optString("tj", "")
         )
     }
 

@@ -161,7 +161,10 @@ fun FavoriteTab(
 
     LaunchedEffect(scrollToTopNonce) {
         if (viewModel.consumeFavoriteScrollToTop(scrollToTopNonce)) {
-            gridState.scrollToItem(0, 0)
+            if (gridState.firstVisibleItemIndex > 18) {
+                gridState.scrollToItem(12, 0)
+            }
+            gridState.animateScrollToItem(0, 0)
         }
     }
 

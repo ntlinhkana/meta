@@ -172,7 +172,10 @@ fun HomeTab(
 
     LaunchedEffect(scrollToTopNonce) {
         if (viewModel.consumeHomeScrollToTop(scrollToTopNonce)) {
-            gridState.scrollToItem(0, 0)
+            if (gridState.firstVisibleItemIndex > 18) {
+                gridState.scrollToItem(12, 0)
+            }
+            gridState.animateScrollToItem(0, 0)
         }
     }
 
