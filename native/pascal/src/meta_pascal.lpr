@@ -12,6 +12,7 @@ uses
   meta_fuzzy_galleries,
   meta_img_probe,
   meta_image_crop,
+  meta_lz4,
   meta_local_scanner;
 
 const
@@ -440,6 +441,94 @@ begin
   Result := ResArr;
 end;
 
+function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLz4Compress(
+  Env: PJNIEnv;
+  Obj: jobject;
+  Src: jbyteArray
+): jbyteArray; cdecl;
+var
+  SrcLen, DstCap, OutLen: LongInt;
+  SrcBuf, DstBuf: PByte;
+  ResArr: jbyteArray;
+begin
+  if (Env = nil) or (Obj = nil) or (Src = nil) then
+    Exit(nil);
+  SrcLen := JniGetArrayLength(Env, Src);
+  if (SrcLen <= 0) or (SrcLen > META_LZ4_MAX_INPUT_SIZE) then
+    Exit(nil);
+  DstCap := MetaLz4CompressBound(SrcLen);
+  if DstCap <= 0 then
+    Exit(nil);
+
+  SrcBuf := PByte(MetaScanAlloc(PtrUInt(SrcLen)));
+  if SrcBuf = nil then
+    Exit(nil);
+  DstBuf := PByte(MetaScanAlloc(PtrUInt(DstCap)));
+  if DstBuf = nil then
+  begin
+    MetaScanFree(SrcBuf);
+    Exit(nil);
+  end;
+
+  ResArr := nil;
+  JniGetByteArrayRegion(Env, Src, 0, SrcLen, SrcBuf);
+  OutLen := MetaLz4Compress(SrcBuf, SrcLen, DstBuf, DstCap);
+  if OutLen > 0 then
+  begin
+    ResArr := JniNewByteArray(Env, OutLen);
+    if ResArr <> nil then
+      JniSetByteArrayRegion(Env, ResArr, 0, OutLen, DstBuf);
+  end;
+
+  MetaScanFree(DstBuf);
+  MetaScanFree(SrcBuf);
+  Result := ResArr;
+end;
+
+function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLz4Decompress(
+  Env: PJNIEnv;
+  Obj: jobject;
+  Src: jbyteArray;
+  OriginalLen: jint
+): jbyteArray; cdecl;
+var
+  SrcLen, DecLen: LongInt;
+  SrcBuf, DstBuf: PByte;
+  ResArr: jbyteArray;
+begin
+  if (Env = nil) or (Obj = nil) or (Src = nil) then
+    Exit(nil);
+  if (OriginalLen <= 0) or (OriginalLen > META_LZ4_MAX_INPUT_SIZE) then
+    Exit(nil);
+  SrcLen := JniGetArrayLength(Env, Src);
+  if (SrcLen <= 0) or (SrcLen > META_LZ4_MAX_INPUT_SIZE + (META_LZ4_MAX_INPUT_SIZE div 64)) then
+    Exit(nil);
+
+  SrcBuf := PByte(MetaScanAlloc(PtrUInt(SrcLen)));
+  if SrcBuf = nil then
+    Exit(nil);
+  DstBuf := PByte(MetaScanAlloc(PtrUInt(OriginalLen)));
+  if DstBuf = nil then
+  begin
+    MetaScanFree(SrcBuf);
+    Exit(nil);
+  end;
+
+  ResArr := nil;
+  JniGetByteArrayRegion(Env, Src, 0, SrcLen, SrcBuf);
+  DecLen := MetaLz4Decompress(SrcBuf, SrcLen, DstBuf, OriginalLen);
+  if DecLen = OriginalLen then
+  begin
+    ResArr := JniNewByteArray(Env, DecLen);
+    if ResArr <> nil then
+      JniSetByteArrayRegion(Env, ResArr, 0, DecLen, DstBuf);
+  end;
+
+  MetaScanFree(DstBuf);
+  MetaScanFree(SrcBuf);
+  Result := ResArr;
+end;
+
 exports
   JNI_OnLoad name 'JNI_OnLoad',
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetEngineInfo,
@@ -455,7 +544,9 @@ exports
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeListDownloadRootDirs,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeScanGalleryDirsBatch,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeProbeImageFile,
-  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeAnalyzeBitmapCrop;
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeAnalyzeBitmapCrop,
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLz4Compress,
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLz4Decompress;
 
 begin
 end.

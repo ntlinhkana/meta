@@ -277,6 +277,32 @@ object PascalEngine {
         }
     }
 
+    fun lz4Compress(input: ByteArray): ByteArray? {
+        if (!isAvailable || input.isEmpty()) {
+            return null
+        }
+        return try {
+            nativeLz4Compress(input)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun lz4Decompress(compressed: ByteArray, originalLen: Int): ByteArray? {
+        if (!isAvailable || compressed.isEmpty() || originalLen <= 0) {
+            return null
+        }
+        return try {
+            nativeLz4Decompress(compressed, originalLen)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     @JvmStatic
     private external fun nativeGetEngineInfo(): String
 
@@ -351,4 +377,10 @@ object PascalEngine {
 
     @JvmStatic
     private external fun nativeAnalyzeBitmapCrop(proxyBitmap: Bitmap): IntArray?
+
+    @JvmStatic
+    private external fun nativeLz4Compress(src: ByteArray): ByteArray?
+
+    @JvmStatic
+    private external fun nativeLz4Decompress(src: ByteArray, originalLen: Int): ByteArray?
 }

@@ -36,6 +36,8 @@ REQUIRED_EXPORTS = (
     "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeScanGalleryDirsBatch",
     "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeProbeImageFile",
     "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeAnalyzeBitmapCrop",
+    "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLz4Compress",
+    "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLz4Decompress",
 )
 
 ALLOWED_NEEDED_LIBS = {"libc.so", "libdl.so", "liblog.so", "libjnigraphics.so"}

@@ -414,7 +414,8 @@ class MetaApiCache(
             put("t", storedAtMs)
             put("p", payload)
         }
-        val bytes = envelope.toString().toByteArray(StandardCharsets.UTF_8)
+        val rawBytes = envelope.toString().toByteArray(StandardCharsets.UTF_8)
+        val bytes = MetaLz4Codec.compressFrame(rawBytes)
         val count = writeCounter.incrementAndGet()
         diskRwLock.write {
             if (isWriteSupersededOrInvalidated(fileName, prefix, seq)) return
@@ -472,7 +473,9 @@ class MetaApiCache(
         val rawText = diskRwLock.read {
             val file = File(diskDir, fileName)
             if (!file.isFile) return null
-            val text = runCatching { file.readText(StandardCharsets.UTF_8) }.getOrNull() ?: return null
+            val fileBytes = runCatching { file.readBytes() }.getOrNull() ?: return null
+            val decodedBytes = MetaLz4Codec.decompressAuto(fileBytes) ?: return null
+            val text = runCatching { String(decodedBytes, StandardCharsets.UTF_8) }.getOrNull() ?: return null
             val now = clockMs()
             synchronized(indexLock) {
                 diskIndex[fileName]?.lastAccessedMs = now

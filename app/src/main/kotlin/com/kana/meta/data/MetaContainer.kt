@@ -30,6 +30,7 @@ import com.kana.meta.data.prefs.SearchHistoryStore
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.reader.ReaderCropRepository
 import com.kana.meta.data.storage.BackupManager
+import com.kana.meta.data.storage.CacheHygieneManager
 import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.storage.LocalLibraryScanner
 import com.kana.meta.data.storage.LocalLibrarySnapshotStore
@@ -46,6 +47,7 @@ import com.kana.meta.ui.components.StatusFeedbackController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -150,6 +152,22 @@ class MetaContainer private constructor(val appContext: Context) {
     }
     val backupManager: BackupManager by lazy {
         BackupManager(appContext, database, settingsStore, searchHistoryStore)
+    }
+    val cacheHygieneManager: CacheHygieneManager by lazy {
+        CacheHygieneManager(
+            appContext = appContext,
+            storageTree = storageTree,
+            offlineLibraryBytesProvider = {
+                localLibraryIndex.items.value.sumOf { it.totalSizeBytes.coerceAtLeast(0L) }
+            },
+            protectedDownloadIdsProvider = {
+                val activeIds = downloadRepository.downloads.value.keys
+                val dbPendingIds = runCatching {
+                    database.getAllPendingDownloads().map { it.first.id }
+                }.getOrDefault(emptyList())
+                (activeIds + dbPendingIds).toSet()
+            }
+        )
     }
     val downloadRepository: DownloadRepository by lazy {
         DownloadRepository(
@@ -350,6 +368,8 @@ class MetaContainer private constructor(val appContext: Context) {
             appUpdateManager.cleanupStaleApks()
             MetaScrapeTagsWorker.schedule(appContext, force = false)
             loginManager.ensureIdentityLoaded(force = false)
+            delay(4000L)
+            runCatching { cacheHygieneManager.runStartupSweep() }
         }
     }
 

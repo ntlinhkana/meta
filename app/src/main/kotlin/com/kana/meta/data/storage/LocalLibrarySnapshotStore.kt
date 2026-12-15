@@ -16,12 +16,13 @@ import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.archive.ArchivePageUri
 import com.kana.meta.data.archive.LocalContainerFormat
 import com.kana.meta.data.archive.ParsedArchiveUri
-import java.io.BufferedInputStream
+import com.kana.meta.data.cache.MetaLz4Codec
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 
@@ -261,7 +262,16 @@ class LocalLibrarySnapshotStore(
                 return emptyList()
             }
             return try {
-                DataInputStream(BufferedInputStream(FileInputStream(snapshotFile), 32768)).use { input ->
+                val rawFileBytes = snapshotFile.readBytes()
+                val decodedBytes = MetaLz4Codec.decompressAuto(rawFileBytes) ?: run {
+                    discardCorruptLocked()
+                    return emptyList()
+                }
+                if (decodedBytes.size < 12) {
+                    discardCorruptLocked()
+                    return emptyList()
+                }
+                DataInputStream(ByteArrayInputStream(decodedBytes)).use { input ->
                     val magic = input.readInt()
                     if (magic != SNAPSHOT_MAGIC) {
                         discardCorruptLocked()
@@ -390,7 +400,8 @@ class LocalLibrarySnapshotStore(
             }
             val tmpFile = File(snapshotFile.parentFile, "${snapshotFile.name}.tmp")
             try {
-                DataOutputStream(BufferedOutputStream(FileOutputStream(tmpFile), 32768)).use { out ->
+                val rawBuffer = ByteArrayOutputStream(maxOf(4096, entries.size * 384))
+                DataOutputStream(rawBuffer).use { out ->
                     out.writeInt(SNAPSHOT_MAGIC)
                     out.writeInt(FORMAT_VERSION)
                     out.writeInt(entries.size)
@@ -432,6 +443,11 @@ class LocalLibrarySnapshotStore(
                     }
                     out.writeInt(SNAPSHOT_END_MAGIC)
                     out.flush()
+                }
+                val compressedPayload = MetaLz4Codec.compressFrame(rawBuffer.toByteArray())
+                BufferedOutputStream(FileOutputStream(tmpFile), 32768).use { fileOut ->
+                    fileOut.write(compressedPayload)
+                    fileOut.flush()
                 }
                 if (!tmpFile.renameTo(snapshotFile)) {
                     if (snapshotFile.exists()) {
