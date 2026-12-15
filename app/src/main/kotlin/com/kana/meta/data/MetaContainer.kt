@@ -80,7 +80,10 @@ class MetaContainer private constructor(val appContext: Context) {
     val cloudflareBridge: CloudflareChallengeBridge = CloudflareChallengeBridge()
     val statusFeedback: StatusFeedbackController = StatusFeedbackController()
     val powSolver: PoWSolver = PascalPoWSolver(fallback = DefaultPoWSolver())
-    val notifications: MetaNotificationHelper = MetaNotificationHelper(appContext)
+    val notifications: MetaNotificationHelper = MetaNotificationHelper(
+        appContext = appContext,
+        maxActiveProvider = { settingsStore.current.maxNotifications }
+    )
 
     private val loginManagerLazy = lazy {
         LoginManager(authStore, settingsStore, httpProvider, api, database)
@@ -168,7 +171,8 @@ class MetaContainer private constructor(val appContext: Context) {
             appContext = appContext,
             imageLoader = httpProvider.imageLoader,
             networkMonitor = networkMonitor,
-            localPageFileProvider = localLibraryIndex::getPageFile
+            localPageFileProvider = localLibraryIndex::getPageFile,
+            tier1AheadProvider = { settingsStore.current.offscreenLimit }
         )
     }
     val appUpdateManager: AppUpdateManager by lazy {

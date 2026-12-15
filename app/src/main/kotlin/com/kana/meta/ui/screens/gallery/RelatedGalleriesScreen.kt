@@ -64,11 +64,11 @@ fun RelatedGalleriesScreen(
 ) {
     val fluent = LocalFluentColors.current
     val settings by container.settingsStore.state.collectAsState()
-    val localRecords by container.localLibraryIndex.records.collectAsState()
+    val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
     val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val columns = (if (isLandscape) settings.colLandMain else settings.colPortMain).coerceIn(1, 6)
+    val columns = (if (isLandscape) settings.colLandMain.coerceIn(1, 8) else settings.colPortMain.coerceIn(1, 6))
 
     var pager by remember(seedGalleryId) { mutableStateOf<RelatedGalleryPager?>(null) }
     var items by remember(seedGalleryId) { mutableStateOf<ImmutableList<GallerySummary>>(persistentListOf()) }
@@ -239,12 +239,12 @@ fun RelatedGalleriesScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(items, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
-                        val localRec = localRecords[gallery.id]
+                        val localCover = localCovers[gallery.id]
                         FluentGalleryCard(
                             gallery = gallery,
                             showTitles = settings.showTitles,
-                            isDownloaded = localRec != null,
-                            localCoverPath = localRec?.coverFile?.absolutePath,
+                            isDownloaded = localCover != null,
+                            localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                             onClick = { onOpenGallery(gallery) }
                         )
                     }

@@ -68,15 +68,19 @@ fun HomeTab(
     val fluent = LocalFluentColors.current
     val state by viewModel.homeState.collectAsState()
     val settings by viewModel.container.settingsStore.state.collectAsState()
-    val localRecords by viewModel.container.localLibraryIndex.records.collectAsState()
+    val isTabActive = LocalTabActive.current
+    val localCovers = if (isTabActive) {
+        viewModel.container.localLibraryIndex.coverPathsById.collectAsState().value
+    } else {
+        viewModel.container.localLibraryIndex.coverPathsById.value
+    }
     val avoidedIds by viewModel.avoidedTagIds.collectAsState()
     val revealedIds by viewModel.revealedGalleryIds.collectAsState()
     val tagFilterRevision by viewModel.container.tagFilterRevision.collectAsState()
     val scrollToTopNonce by viewModel.homeScrollToTopNonce.collectAsState()
-    val isTabActive = LocalTabActive.current
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val columns = (if (isLandscape) settings.colLandMain else settings.colPortMain).coerceIn(1, 6)
+    val columns = (if (isLandscape) settings.colLandMain.coerceIn(1, 8) else settings.colPortMain.coerceIn(1, 6))
 
     val gridState = rememberLazyGridState(
         initialFirstVisibleItemIndex = viewModel.savedHomeScrollIndex,
@@ -228,7 +232,11 @@ fun HomeTab(
             (state.galleries.isNotEmpty() || state.turningPage)
 
         val isFetchingPage = (state.loading && state.galleries.isEmpty()) || state.turningPage
-        val settledPageKey = "${state.sort.prefValue}_${state.loadedPage}"
+        val settledPageKey = if (settings.infiniteScrollHome) {
+            "${state.sort.prefValue}_infinite"
+        } else {
+            "${state.sort.prefValue}_${state.loadedPage}"
+        }
 
         Box(modifier = Modifier.weight(1f)) {
             PullToRefreshBox(
@@ -290,15 +298,15 @@ fun HomeTab(
                             ) {
                                 items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                                     val hasAvoided = avoidedIds.isNotEmpty() && gallery.tags.hasAnyId(avoidedIds)
-                                    val localRec = localRecords[gallery.id]
+                                    val localCover = localCovers[gallery.id]
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         showTitles = settings.showTitles,
                                         isAvoided = hasAvoided,
                                         avoidedRevealed = gallery.id in revealedIds,
                                         onRevealAvoided = { viewModel.revealAvoidedGallery(gallery.id) },
-                                        isDownloaded = localRec != null,
-                                        localCoverPath = localRec?.coverFile?.absolutePath,
+                                        isDownloaded = localCover != null,
+                                        localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                         onClick = { onOpenGallery(gallery) }
                                     )
                                 }

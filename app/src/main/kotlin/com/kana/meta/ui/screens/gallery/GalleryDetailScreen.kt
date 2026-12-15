@@ -171,7 +171,7 @@ fun GalleryDetailScreen(
     )
     val uiState by viewModel.uiState.collectAsState()
     val settings by container.settingsStore.state.collectAsState()
-    val localRecords by container.localLibraryIndex.records.collectAsState()
+    val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
     val currentActiveId by rememberUpdatedState(uiState.activeId)
 
     var showRangeSheet by remember { mutableStateOf(false) }
@@ -308,7 +308,7 @@ fun GalleryDetailScreen(
                         HeroLoadingPreviewLayout(
                             galleryId = initialGalleryId,
                             preview = previewSummary,
-                            localCoverPath = localRecords[initialGalleryId]?.coverFile?.absolutePath,
+                            localCoverPath = localCovers[initialGalleryId]?.takeIf { it.isNotEmpty() },
                             modifier = Modifier.weight(1f)
                         )
                     } else {
@@ -402,7 +402,26 @@ fun GalleryDetailScreen(
 
                             item(span = { GridItemSpan(maxLineSpan) }, key = "read_cta_row", contentType = "read_cta") {
                                 StartReadingPrimaryCta(
-                                    onStartReading = {
+                                    resumePage = resumePage,
+                                    totalPages = shownDetail.pageCount.coerceAtLeast(shownDetail.pages.size).coerceAtLeast(1),
+                                    onPrimaryRead = {
+                                        if (resumePage > 1) {
+                                            openReaderSafely(
+                                                shownDetail.id,
+                                                resumePage,
+                                                shownDetail.localFolderPath,
+                                                protectedJump = false
+                                            )
+                                        } else {
+                                            openReaderSafely(
+                                                shownDetail.id,
+                                                1,
+                                                shownDetail.localFolderPath,
+                                                protectedJump = false
+                                            )
+                                        }
+                                    },
+                                    onStartFromFirstPage = {
                                         openReaderSafely(
                                             shownDetail.id,
                                             1,
@@ -562,12 +581,13 @@ fun GalleryDetailScreen(
                                         }
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                             items(distinctRelated, key = { "rel_${it.id}" }, contentType = { "related_card" }) { rel ->
+                                                val relCover = localCovers[rel.id]
                                                 FluentGalleryCard(
                                                     gallery = rel,
                                                     enableSharedCover = false,
                                                     showTitles = true,
-                                                    isDownloaded = localRecords[rel.id] != null,
-                                                    localCoverPath = localRecords[rel.id]?.coverFile?.absolutePath,
+                                                    isDownloaded = relCover != null,
+                                                    localCoverPath = relCover?.takeIf { it.isNotEmpty() },
                                                     onClick = { onOpenGallery(rel) },
                                                     modifier = Modifier.width(148.dp)
                                                 )
@@ -877,35 +897,76 @@ private fun HeroLoadingPreviewLayout(
 
 @Composable
 private fun StartReadingPrimaryCta(
-    onStartReading: () -> Unit
+    resumePage: Int,
+    totalPages: Int,
+    onPrimaryRead: () -> Unit,
+    onStartFromFirstPage: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val hasResume = resumePage > 1
+    val clampedTotal = totalPages.coerceAtLeast(resumePage).coerceAtLeast(1)
 
-    EditorialScreentoneSurface(
-        shape = StartReadingCtaShape,
-        onClick = onStartReading,
-        elevation = 4.dp,
-        pressedScale = 0.97f,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(50.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        EditorialScreentoneSurface(
+            shape = StartReadingCtaShape,
+            onClick = onPrimaryRead,
+            elevation = 4.dp,
+            pressedScale = 0.97f,
+            modifier = Modifier
+                .weight(1f)
+                .height(50.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = null,
-                tint = fluent.onAccent,
-                modifier = Modifier.size(22.dp)
-            )
-            Text(
-                text = "Start Reading",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = fluent.onAccent
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = fluent.onAccent,
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    text = if (hasResume) {
+                        "Continue Reading · Page $resumePage / $clampedTotal"
+                    } else {
+                        "Start Reading"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.onAccent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (hasResume) {
+            Surface(
+                modifier = Modifier
+                    .height(50.dp)
+                    .clip(StartReadingCtaShape)
+                    .clickable(onClick = onStartFromFirstPage),
+                shape = StartReadingCtaShape,
+                color = fluent.surfaceElevated,
+                border = BorderStroke(1.dp, fluent.borderStrong)
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Page 1",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary,
+                        maxLines = 1
+                    )
+                }
+            }
         }
     }
 }

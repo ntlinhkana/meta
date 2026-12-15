@@ -147,7 +147,6 @@ object SettingsSearchIndex {
         Entry("column_count", "Gallery preview grid columns", "Number of page thumbnails per row on Gallery Detail", "Reader & Display", "preview columns thumbnails gallery detail", TargetSection.MAIN_SETTING),
         Entry("default_zoom", "Default zoom", "Initial magnification scale when opening pages in the reader", "Reader & Display", "magnify scale zoom percentage reader", TargetSection.MAIN_SETTING),
         Entry("offscreen_limit", "Offscreen page preload limit", "Number of upcoming manga pages prefetched in the reader", "Reader & Display", "preload prefetch buffer cache speed reader pages", TargetSection.MAIN_SETTING),
-        Entry("zoom_one_column", "Zoom in single-column gallery preview", "Enable pinch-to-zoom directly on 1-column gallery previews", "Reader & Display", "preview pinch zoom column gallery detail", TargetSection.MAIN_SETTING),
         Entry("volume_override", "Volume button page turning", "Use hardware volume keys to turn pages in the reader", "Reader & Display", "volume keys hardware buttons turn page reader", TargetSection.MAIN_SETTING),
         Entry("disable_lock", "Keep screen awake in reader", "Prevent the screen from sleeping while reading manga", "Reader & Display", "wake lock screen timeout sleep dim reader", TargetSection.MAIN_SETTING),
         Entry("save_path", "Download storage folder", "Choose storage root directory for downloaded manga libraries", "Storage & Downloads", "storage directory sd card path download folder legacy nclientv3", TargetSection.MAIN_SETTING),

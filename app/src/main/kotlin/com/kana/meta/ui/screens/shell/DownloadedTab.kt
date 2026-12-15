@@ -119,7 +119,7 @@ fun DownloadedTab(
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val columns = (if (isLandscape) settings.colLandDownload else settings.colPortDownload).coerceIn(1, 6)
+    val columns = (if (isLandscape) settings.colLandDownload.coerceIn(1, 8) else settings.colPortDownload.coerceIn(1, 6))
 
     val activeDownloads = remember(activeDownloadsMap) {
         activeDownloadsMap.values

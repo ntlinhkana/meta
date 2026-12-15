@@ -89,24 +89,85 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     }
 
     private fun upsertGalleryInsideTx(d: SQLiteDatabase, detail: GalleryDetail) {
-        val encodedPages = GalleryPagesCodec.encodeV2Relative(
-            coverUrl = detail.coverUrl,
-            thumbnailUrl = detail.thumbnailUrl,
-            pages = detail.pages
-        )
+        val hasRemoteHttpPages = !detail.isLocal &&
+            detail.pages.isNotEmpty() &&
+            detail.pages.all { p ->
+                p.imageUrl.startsWith("http://") || p.imageUrl.startsWith("https://")
+            }
+
+        var existingPages: String? = null
+        var existingMediaId = 0
+        var existingFavCount = 0
+        var existingUpload = 0L
+        var existingEng = ""
+        var existingJp = ""
+        var existingPretty = ""
+        var existingMaxW = 0
+        var existingMaxH = 0
+        var existingMinW = 0
+        var existingMinH = 0
+
+        if (!hasRemoteHttpPages && detail.id > 0) {
+            d.rawQuery(
+                "SELECT mediaId, pages, favorite_count, upload, title_eng, title_jp, title_pretty, maxW, maxH, minW, minH " +
+                    "FROM Gallery WHERE idGallery = ?",
+                arrayOf(detail.id.toString())
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    existingMediaId = c.getInt(0)
+                    existingPages = c.getString(1)
+                    existingFavCount = c.getInt(2)
+                    existingUpload = c.getLong(3)
+                    existingEng = c.getString(4).orEmpty()
+                    existingJp = c.getString(5).orEmpty()
+                    existingPretty = c.getString(6).orEmpty()
+                    existingMaxW = c.getInt(7)
+                    existingMaxH = c.getInt(8)
+                    existingMinW = c.getInt(9)
+                    existingMinH = c.getInt(10)
+                }
+            }
+        }
+
+        val existingFormat = GalleryPagesCodec.detectFormat(existingPages)
+        val preserveExistingRemotePages = !hasRemoteHttpPages &&
+            !existingPages.isNullOrBlank() &&
+            (existingFormat == GalleryPagesCodec.Format.V2_RELATIVE ||
+                existingFormat == GalleryPagesCodec.Format.LEGACY_ABSOLUTE_URL)
+
+        val encodedPages = if (preserveExistingRemotePages) {
+            existingPages!!
+        } else {
+            val safeCover = if (detail.isLocal || detail.coverUrl.startsWith("/") || detail.coverUrl.startsWith("file:")) {
+                "/cover.jpg"
+            } else {
+                detail.coverUrl
+            }
+            val safeThumb = if (detail.isLocal || detail.thumbnailUrl.startsWith("/") || detail.thumbnailUrl.startsWith("file:")) {
+                "/thumb.jpg"
+            } else {
+                detail.thumbnailUrl
+            }
+            GalleryPagesCodec.encodeV2Relative(
+                coverUrl = safeCover,
+                thumbnailUrl = safeThumb,
+                pages = detail.pages
+            )
+        }
+
         val cv = ContentValues(12).apply {
             put("idGallery", detail.id)
-            put("title_eng", detail.titleEnglish)
-            put("title_jp", detail.titleJapanese)
-            put("title_pretty", detail.titlePretty)
-            put("favorite_count", detail.favoriteCount)
-            put("mediaId", detail.mediaId)
+            put("title_eng", detail.titleEnglish.ifBlank { existingEng })
+            put("title_jp", detail.titleJapanese.ifBlank { existingJp })
+            put("title_pretty", detail.titlePretty.ifBlank { existingPretty })
+            put("favorite_count", if (detail.favoriteCount > 0) detail.favoriteCount else existingFavCount)
+            put("mediaId", if (detail.mediaId > 0) detail.mediaId else existingMediaId)
             put("pages", encodedPages)
-            put("upload", detail.uploadDateMillis)
-            put("maxW", detail.maxSize.width)
-            put("maxH", detail.maxSize.height)
-            put("minW", detail.minSize.width)
-            put("minH", detail.minSize.height)
+            put("upload", if (detail.uploadDateMillis > 0L) detail.uploadDateMillis else existingUpload)
+            put("maxW", if (detail.maxSize.width > 0) detail.maxSize.width else existingMaxW)
+            put("maxH", if (detail.maxSize.height > 0) detail.maxSize.height else existingMaxH)
+            put("minW", if (detail.minSize.width > 0) detail.minSize.width else existingMinW)
+            put("minH", if (detail.minSize.height > 0) detail.minSize.height else existingMinH)
         }
         d.insertWithOnConflict("Gallery", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
 

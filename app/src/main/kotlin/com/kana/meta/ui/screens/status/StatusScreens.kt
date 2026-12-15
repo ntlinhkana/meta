@@ -65,10 +65,10 @@ fun StatusViewerScreen(
 ) {
     val fluent = LocalFluentColors.current
     val settings by container.settingsStore.state.collectAsState()
-    val localRecords by container.localLibraryIndex.records.collectAsState()
+    val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val columns = (if (isLandscape) settings.colLandStatus else settings.colPortStatus).coerceIn(1, 6)
+    val columns = (if (isLandscape) settings.colLandStatus.coerceIn(1, 8) else settings.colPortStatus.coerceIn(1, 6))
 
     var statuses by remember { mutableStateOf<List<ReadingStatus>>(emptyList()) }
     var activeStatus by remember { mutableStateOf(initialStatusName) }
@@ -174,12 +174,12 @@ fun StatusViewerScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
-                        val localRec = localRecords[gallery.id]
+                        val localCover = localCovers[gallery.id]
                         FluentGalleryCard(
                             gallery = gallery,
                             showTitles = settings.showTitles,
-                            isDownloaded = localRec != null,
-                            localCoverPath = localRec?.coverFile?.absolutePath,
+                            isDownloaded = localCover != null,
+                            localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                             onClick = { onOpenGallery(gallery) }
                         )
                     }

@@ -525,12 +525,12 @@ fun SettingsTab(
                             onCheckedChange = { container.settingsStore.setIgnoreOtherTagsOnClick(it) }
                         )
                         SettingsDivider()
-                        SettingsSubheading("Favorite Tag Limit")
+                        SettingsSubheading("Suggested Tag Limit")
                         FluentSlider(
                             value = settings.favoriteTagLimit.toFloat(),
                             onValueChange = { container.settingsStore.setFavoriteTagLimit(it.roundToInt()) },
                             valueRange = 0f..30f,
-                            valueLabel = "${settings.favoriteTagLimit}"
+                            valueLabel = if (settings.favoriteTagLimit == 0) "Off" else "${settings.favoriteTagLimit}"
                         )
                         SettingsDivider()
                         SettingsToggleRow(
@@ -673,13 +673,6 @@ fun SettingsTab(
                             subtitle = if (settings.volumeSide) "Volume Up = Next page" else "Volume Down = Next page",
                             checked = settings.volumeSide,
                             onCheckedChange = { container.settingsStore.flipVolumeSide() }
-                        )
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Single-Column Gallery Zoom",
-                            subtitle = "Allow zooming directly when Gallery Detail uses 1 column",
-                            checked = settings.zoomOneColumn,
-                            onCheckedChange = { container.settingsStore.setZoomOneColumn(it) }
                         )
                         SettingsDivider()
                         SettingsToggleRow(
@@ -969,9 +962,9 @@ fun SettingsTab(
                         SettingsDivider()
                         SettingsSubheading("Max Concurrent Notifications")
                         FluentSlider(
-                            value = settings.maxNotifications.toFloat(),
+                            value = settings.maxNotifications.coerceIn(1, 50).toFloat(),
                             onValueChange = { container.settingsStore.setMaxNotifications(it.roundToInt()) },
-                            valueRange = 1f..20f,
+                            valueRange = 1f..50f,
                             valueLabel = "${settings.maxNotifications}"
                         )
                         SettingsDivider()
@@ -1354,6 +1347,8 @@ private fun ColumnSliderRow(
     store: SettingsStore
 ) {
     val fluent = LocalFluentColors.current
+    val isLandscapeKey = prefKey.contains("_land_")
+    val maxColumns = if (isLandscapeKey) 8 else 6
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
             text = label,
@@ -1361,10 +1356,10 @@ private fun ColumnSliderRow(
             color = fluent.textSecondary
         )
         FluentSlider(
-            value = currentValue.toFloat(),
+            value = currentValue.coerceIn(1, maxColumns).toFloat(),
             onValueChange = { store.setGridColumn(prefKey, it.roundToInt()) },
-            valueRange = 1f..6f,
-            steps = 4,
+            valueRange = 1f..maxColumns.toFloat(),
+            steps = maxColumns - 2,
             valueLabel = "$currentValue"
         )
     }

@@ -83,14 +83,18 @@ fun FavoriteTab(
     val isTabActive = LocalTabActive.current
     val state by viewModel.favoriteState.collectAsState()
     val settings by viewModel.container.settingsStore.state.collectAsState()
-    val localRecords by viewModel.container.localLibraryIndex.records.collectAsState()
+    val localCovers = if (isTabActive) {
+        viewModel.container.localLibraryIndex.coverPathsById.collectAsState().value
+    } else {
+        viewModel.container.localLibraryIndex.coverPathsById.value
+    }
     val syncState by viewModel.container.favoriteSyncEngine.state.collectAsState()
     val account by viewModel.container.loginManager.accountState.collectAsState()
     val scrollToTopNonce by viewModel.favoriteScrollToTopNonce.collectAsState()
     val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val columns = (if (isLandscape) settings.colLandFavorite else settings.colPortFavorite).coerceIn(1, 6)
+    val columns = (if (isLandscape) settings.colLandFavorite.coerceIn(1, 8) else settings.colPortFavorite.coerceIn(1, 6))
 
     var filterText by remember { mutableStateOf(state.query) }
     var showSyncSheet by remember { mutableStateOf(false) }
@@ -134,6 +138,26 @@ fun FavoriteTab(
     LaunchedEffect(scrollToTopNonce) {
         if (viewModel.consumeFavoriteScrollToTop(scrollToTopNonce)) {
             gridState.scrollToItem(0, 0)
+        }
+    }
+
+    LaunchedEffect(gridState, settings.infiniteScrollFavorite, state.page, state.totalPages, state.loading) {
+        if (!settings.infiniteScrollFavorite) return@LaunchedEffect
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            (lastVisible.toLong() shl 32) or (info.totalItemsCount.toLong() and 0xFFFF_FFFFL)
+        }.distinctUntilChanged().collect { packed ->
+            val last = (packed ushr 32).toInt()
+            val total = (packed and 0xFFFF_FFFFL).toInt()
+            if (total > 0 && last >= total - 4 && !state.loading && state.page < state.totalPages) {
+                viewModel.loadFavorites(
+                    page = state.page + 1,
+                    query = state.query,
+                    append = true,
+                    scrollToTop = false
+                )
+            }
         }
     }
 
@@ -339,8 +363,13 @@ fun FavoriteTab(
                 val bottomPadding = rememberMainShellBottomPadding(
                     extra = if (showFloatingPager) FloatingPagerListClearance else 8.dp
                 )
+                val favoritePageKey = if (settings.infiniteScrollFavorite) {
+                    "${state.query}_infinite"
+                } else {
+                    "${state.query}_${state.page}"
+                }
                 BookPageTurnStage(
-                    pageKey = "${state.query}_${state.page}",
+                    pageKey = favoritePageKey,
                     pageDirection = state.pageDirection,
                     isLoadingPage = false,
                     loadingLabel = "Loading...",
@@ -361,12 +390,12 @@ fun FavoriteTab(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
-                                val localRec = localRecords[gallery.id]
+                                val localCover = localCovers[gallery.id]
                                 FluentGalleryCard(
                                     gallery = gallery,
                                     showTitles = settings.showTitles,
-                                    isDownloaded = localRec != null,
-                                    localCoverPath = localRec?.coverFile?.absolutePath,
+                                    isDownloaded = localCover != null,
+                                    localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                     onClick = { onOpenGallery(gallery) }
                                 )
                             }

@@ -291,34 +291,39 @@ fun SearchScreen(
         GalleryCodeJumpPolicy.parseDirectGalleryCode(queryText)
     }
 
-    LaunchedEffect(queryText) {
+    LaunchedEffect(queryText, settings.favoriteTagLimit, settings.exactTagMatch) {
+        val suggestionCap = settings.favoriteTagLimit.coerceIn(0, 30)
+        if (suggestionCap <= 0) {
+            typedSuggestions = emptyList()
+            return@LaunchedEffect
+        }
         val parsed = OnlineQueryCompiler.parseActiveSearchToken(queryText)
         if (parsed == null) {
             typedSuggestions = emptyList()
             return@LaunchedEffect
         }
         delay(95L)
-        typedSuggestions = OnlineQueryCompiler.searchTypedSuggestions(
+        val rawHits = OnlineQueryCompiler.searchTypedSuggestions(
             rawQuery = queryText,
             tagSearchIndex = container.tagSearchIndex,
-            limit = 10
+            limit = if (settings.exactTagMatch) (suggestionCap * 3).coerceAtMost(36) else suggestionCap
         )
+        typedSuggestions = if (settings.exactTagMatch) {
+            val needle = parsed.term.trim()
+            rawHits.filter { needle.isEmpty() || it.tag.name.contains(needle, ignoreCase = true) }
+                .take(suggestionCap)
+        } else {
+            rawHits.take(suggestionCap)
+        }
     }
 
-    LaunchedEffect(activeCategory, tagFilterQuery, advancedOpen) {
+    LaunchedEffect(activeCategory, tagFilterQuery, advancedOpen, settings.exactTagMatch, settings.favoriteTagLimit) {
         if (!advancedOpen) return@LaunchedEffect
         delay(80)
         val trimmed = tagFilterQuery.trim()
+        val blankCap = settings.favoriteTagLimit.coerceIn(6, 36)
         val hits = if (trimmed.isNotEmpty()) {
-            val fuzzy = container.tagSearchIndex.searchTags(
-                query = trimmed,
-                type = activeCategory,
-                minCount = 0,
-                limit = 36
-            )
-            if (fuzzy.isNotEmpty() || container.tagSearchIndex.indexedCount > 0) {
-                fuzzy
-            } else {
+            if (settings.exactTagMatch) {
                 container.database.queryTags(
                     query = trimmed,
                     type = activeCategory,
@@ -327,6 +332,25 @@ fun SearchScreen(
                     minCount = 0,
                     limit = 36
                 )
+            } else {
+                val fuzzy = container.tagSearchIndex.searchTags(
+                    query = trimmed,
+                    type = activeCategory,
+                    minCount = 0,
+                    limit = 36
+                )
+                if (fuzzy.isNotEmpty() || container.tagSearchIndex.indexedCount > 0) {
+                    fuzzy
+                } else {
+                    container.database.queryTags(
+                        query = trimmed,
+                        type = activeCategory,
+                        onlineOnly = false,
+                        sortByName = false,
+                        minCount = 0,
+                        limit = 36
+                    )
+                }
             }
         } else {
             container.database.queryTags(
@@ -335,7 +359,7 @@ fun SearchScreen(
                 onlineOnly = false,
                 sortByName = false,
                 minCount = 0,
-                limit = 36
+                limit = blankCap
             )
         }
         autocompleteTags = hits

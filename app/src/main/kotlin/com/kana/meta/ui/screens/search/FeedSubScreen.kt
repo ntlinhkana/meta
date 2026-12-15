@@ -245,13 +245,27 @@ class FeedSubViewModel(
         val prevPage = _state.value.page
         val dir = if (targetPage >= prevPage) 1 else -1
         fetchJob = viewModelScope.launch {
-            val titleType = container.settingsStore.current.titleType
+            val snap = container.settingsStore.current
+            val titleType = snap.titleType
+            val extraGlobalTags = if (!snap.ignoreOtherTagsOnClick) {
+                runCatching {
+                    container.database.getFilteredTags(includeAvoided = snap.removeAvoidedGalleries)
+                        .filterNot { currentQuery.contains(it.name, ignoreCase = true) }
+                }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            val tagSig = if (extraGlobalTags.isNotEmpty()) {
+                ApiCachePolicy.buildTagFilterSignature(extraGlobalTags, snap.removeAvoidedGalleries)
+            } else {
+                ""
+            }
             val cacheKey = ApiCachePolicy.buildFeedCacheKey(
                 scope = "search",
                 query = currentQuery,
                 sort = targetSort,
                 feedLanguage = Language.ALL,
-                tagSignature = "",
+                tagSignature = tagSig,
                 titleType = titleType,
                 page = targetPage
             )
@@ -306,7 +320,8 @@ class FeedSubViewModel(
                     rawQuery = currentQuery,
                     page = targetPage,
                     sort = targetSort,
-                    titleType = titleType
+                    titleType = titleType,
+                    extraTags = extraGlobalTags
                 )
             }
             res.onSuccess { feed ->
@@ -408,7 +423,7 @@ fun FeedSubScreen(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
-    val localRecords by container.localLibraryIndex.records.collectAsState()
+    val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
     val viewModel: FeedSubViewModel = viewModel(
         factory = FeedSubViewModel.Factory(container, query, initialSort, displayTitle)
     )
@@ -416,7 +431,7 @@ fun FeedSubScreen(
     val scrollToTopNonce by viewModel.scrollToTopNonce.collectAsState()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val columns = (if (isLandscape) settings.colLandMain else settings.colPortMain).coerceIn(1, 6)
+    val columns = (if (isLandscape) settings.colLandMain.coerceIn(1, 8) else settings.colPortMain.coerceIn(1, 6))
 
     var showJumpSheet by remember { mutableStateOf(false) }
     var fabVisible by remember { mutableStateOf(true) }
@@ -814,13 +829,13 @@ fun FeedSubScreen(
                                         key = { "local_recovery_${it.id}_${it.localFolderPath.orEmpty()}" },
                                         contentType = { "gallery_card" }
                                     ) { localSummary ->
-                                        val localRec = localRecords[localSummary.id]
+                                        val localCover = localCovers[localSummary.id]
                                         FluentGalleryCard(
                                             gallery = localSummary,
                                             showTitles = settings.showTitles,
                                             enableSharedCover = false,
                                             isDownloaded = true,
-                                            localCoverPath = localRec?.coverFile?.absolutePath ?: localSummary.thumbnailUrl,
+                                            localCoverPath = localCover?.takeIf { it.isNotEmpty() } ?: localSummary.thumbnailUrl,
                                             onClick = { onOpenGallery(localSummary) }
                                         )
                                     }
@@ -864,12 +879,12 @@ fun FeedSubScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
-                                    val localRec = localRecords[gallery.id]
+                                    val localCover = localCovers[gallery.id]
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         showTitles = settings.showTitles,
-                                        isDownloaded = localRec != null,
-                                        localCoverPath = localRec?.coverFile?.absolutePath,
+                                        isDownloaded = localCover != null,
+                                        localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                         onClick = { onOpenGallery(gallery) }
                                     )
                                 }

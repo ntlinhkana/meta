@@ -70,8 +70,13 @@ import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-class MetaNotificationHelper(private val appContext: Context) {
+class MetaNotificationHelper(
+    private val appContext: Context,
+    private val maxActiveProvider: () -> Int = { 25 }
+) {
     private val idCounter = AtomicInteger(1000)
+    private val activeIdLock = Any()
+    private val activeNotificationIds = LinkedHashSet<Int>()
 
     fun ensureChannels() {
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -101,10 +106,29 @@ class MetaNotificationHelper(private val appContext: Context) {
         ) {
             return
         }
+        var evictedId: Int? = null
+        val cap = maxActiveProvider().coerceIn(1, 50)
+        synchronized(activeIdLock) {
+            if (id !in activeNotificationIds) {
+                while (activeNotificationIds.size >= cap) {
+                    val oldest = activeNotificationIds.firstOrNull() ?: break
+                    activeNotificationIds.remove(oldest)
+                    evictedId = oldest
+                    break
+                }
+                activeNotificationIds.add(id)
+            }
+        }
+        if (evictedId != null) {
+            runCatching { NotificationManagerCompat.from(appContext).cancel(evictedId!!) }
+        }
         runCatching { NotificationManagerCompat.from(appContext).notify(id, notification) }
     }
 
     fun cancel(id: Int) {
+        synchronized(activeIdLock) {
+            activeNotificationIds.remove(id)
+        }
         runCatching { NotificationManagerCompat.from(appContext).cancel(id) }
     }
 
@@ -345,8 +369,13 @@ class DownloadRepository(
         val folder = storageTree.allocateDownloadFolder(sanitized, id)
         scanner.writeNomediaMetadata(folder, detail)
 
-        val startIdx = if (entry.rangeStart > 0) (entry.rangeStart - 1).coerceIn(0, (detail.pages.size - 1).coerceAtLeast(0)) else 0
-        val endIdx = if (entry.rangeEnd > 0) (entry.rangeEnd - 1).coerceIn(startIdx, (detail.pages.size - 1).coerceAtLeast(0)) else (detail.pages.size - 1)
+        val maxPageIdx = (detail.pages.size - 1).coerceAtLeast(0)
+        val (startIdx, endIdx) = resolveZeroBasedRangeBounds(
+            totalPages = detail.pages.size,
+            rangeStart = entry.rangeStart,
+            rangeEnd = entry.rangeEnd,
+            maxPageIdx = maxPageIdx
+        )
         val targetPages = if (detail.pages.isEmpty()) emptyList() else detail.pages.subList(startIdx, endIdx + 1)
         val totalCount = targetPages.size
         if (totalCount == 0) {
@@ -573,12 +602,35 @@ class DownloadRepository(
         return String.format(Locale.US, "%03d.%s", oneBasedPage, ext)
     }
 
+    private fun resolveZeroBasedRangeBounds(
+        totalPages: Int,
+        rangeStart: Int,
+        rangeEnd: Int,
+        maxPageIdx: Int
+    ): Pair<Int, Int> {
+        if (totalPages <= 0) return 0 to 0
+        if (rangeStart >= 1 && rangeEnd >= rangeStart) {
+            val s = (rangeStart - 1).coerceIn(0, maxPageIdx)
+            val e = (rangeEnd - 1).coerceIn(s, maxPageIdx)
+            return s to e
+        }
+        if (rangeStart == 0 && rangeEnd >= 0) {
+            val s = 0
+            val e = rangeEnd.coerceIn(0, maxPageIdx)
+            return s to e
+        }
+        return 0 to maxPageIdx
+    }
+
     private fun resolveRangeCount(totalPages: Int, rangeStart: Int, rangeEnd: Int): Int {
         if (totalPages <= 0) return 0
-        if (rangeStart > 0 && rangeEnd >= rangeStart) {
-            return (rangeEnd - rangeStart + 1).coerceAtMost(totalPages)
-        }
-        return totalPages
+        val (s, e) = resolveZeroBasedRangeBounds(
+            totalPages = totalPages,
+            rangeStart = rangeStart,
+            rangeEnd = rangeEnd,
+            maxPageIdx = totalPages - 1
+        )
+        return (e - s + 1).coerceIn(1, totalPages)
     }
 
     fun enqueueExport(item: LocalGalleryItem, asPdf: Boolean) {

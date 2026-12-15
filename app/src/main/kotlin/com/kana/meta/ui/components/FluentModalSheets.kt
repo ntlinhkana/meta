@@ -361,7 +361,7 @@ fun RangeDownloadSheet(
                 color = fluent.textPrimary
             )
             Text(
-                text = "Choose the inclusive page range to download (0-based offsets handled automatically).",
+                text = "Choose the inclusive page range to download.",
                 style = MaterialTheme.typography.bodySmall,
                 color = fluent.textSecondary
             )
@@ -407,7 +407,7 @@ fun RangeDownloadSheet(
                 }
                 Button(
                     onClick = {
-                        onConfirmRange(startPage - 1, endPage - 1)
+                        onConfirmRange(startPage, endPage)
                         onDismiss()
                     },
                     modifier = Modifier.weight(1.4f),

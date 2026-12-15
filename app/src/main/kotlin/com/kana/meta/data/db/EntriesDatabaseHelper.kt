@@ -113,7 +113,9 @@ class EntriesDatabaseHelper(private val appContext: Context) :
                 "Gallery",
                 "NOT EXISTS (SELECT 1 FROM Downloads WHERE Downloads.id_gallery = Gallery.idGallery) AND " +
                     "NOT EXISTS (SELECT 1 FROM Favorite WHERE Favorite.id_gallery = Gallery.idGallery) AND " +
-                    "NOT EXISTS (SELECT 1 FROM StatusManga WHERE StatusManga.gallery = Gallery.idGallery)",
+                    "NOT EXISTS (SELECT 1 FROM StatusManga WHERE StatusManga.gallery = Gallery.idGallery) AND " +
+                    "NOT EXISTS (SELECT 1 FROM History WHERE History.id = Gallery.idGallery) AND " +
+                    "NOT EXISTS (SELECT 1 FROM Resume WHERE Resume.id_gallery = Gallery.idGallery)",
                 null
             )
             db.delete(

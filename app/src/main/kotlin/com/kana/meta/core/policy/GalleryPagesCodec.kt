@@ -184,14 +184,19 @@ object GalleryPagesCodec {
                     while (tStart < tEnd && raw[tStart] <= ' ') tStart++
                     while (tEnd > tStart && raw[tEnd - 1] <= ' ') tEnd--
                     if (tEnd > tStart) {
-                        val hasLeadingSlash = raw[tStart] == '/'
-                        val tailLen = tEnd - tStart + if (hasLeadingSlash) 0 else 1
-                        val fullUrl = StringBuilder(imgBase.length + tailLen).apply {
+                        val normalizedTail = normalizeRelativePageTail(raw, tStart, tEnd)
+                        val fullUrl = StringBuilder(imgBase.length + normalizedTail.length).apply {
                             append(imgBase)
-                            if (!hasLeadingSlash) append('/')
-                            append(raw, tStart, tEnd)
+                            append(normalizedTail)
                         }.toString()
-                        val pageThumb = buildPageThumbUrl(thumbBase, raw, tStart, tEnd, hasLeadingSlash, idx + 1)
+                        val pageThumb = buildPageThumbUrl(
+                            thumbBase = thumbBase,
+                            raw = normalizedTail,
+                            tStart = 0,
+                            tEnd = normalizedTail.length,
+                            hasLeadingSlash = true,
+                            oneBasedPage = idx + 1
+                        )
                         pages.add(Page(index = idx, imageUrl = fullUrl, thumbUrl = pageThumb))
                         idx++
                     }
@@ -251,15 +256,50 @@ object GalleryPagesCodec {
         }
         var slash = -1
         for (i in e - 1 downTo s) {
-            if (urlOrPath[i] == '/') {
+            if (urlOrPath[i] == '/' || urlOrPath[i] == '\\') {
                 slash = i
                 break
             }
         }
-        if (slash >= s) {
-            sb.append(urlOrPath, slash, e)
-        } else {
-            sb.append('/').append(urlOrPath, s, e)
+        val nameStart = if (slash >= s) slash + 1 else s
+        sb.append(normalizeRelativePageTail(urlOrPath, nameStart, e))
+    }
+
+    private fun normalizeRelativePageTail(src: String, start: Int, end: Int): String {
+        var s = start
+        if (s < end && (src[s] == '/' || src[s] == '\\')) {
+            s++
+        }
+        if (s >= end) return "/cover.jpg"
+        var dot = -1
+        for (i in end - 1 downTo s) {
+            if (src[i] == '.') {
+                dot = i
+                break
+            }
+        }
+        if (dot > s) {
+            var allDigits = true
+            for (i in s until dot) {
+                if (src[i] !in '0'..'9') {
+                    allDigits = false
+                    break
+                }
+            }
+            if (allDigits) {
+                var trimmedStart = s
+                while (trimmedStart < dot - 1 && src[trimmedStart] == '0') {
+                    trimmedStart++
+                }
+                return buildString((end - trimmedStart) + 1) {
+                    append('/')
+                    append(src, trimmedStart, end)
+                }
+            }
+        }
+        return buildString((end - s) + 1) {
+            append('/')
+            append(src, s, end)
         }
     }
 

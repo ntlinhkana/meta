@@ -114,6 +114,9 @@ class LocalLibraryIndex(
     private val _downloadedIds = MutableStateFlow<Set<Int>>(emptySet())
     val downloadedIds: StateFlow<Set<Int>> = _downloadedIds.asStateFlow()
 
+    private val _coverPathsById = MutableStateFlow<Map<Int, String>>(emptyMap())
+    val coverPathsById: StateFlow<Map<Int, String>> = _coverPathsById.asStateFlow()
+
     private val _items = MutableStateFlow<List<LocalGalleryItem>>(emptyList())
     val items: StateFlow<List<LocalGalleryItem>> = _items.asStateFlow()
 
@@ -217,6 +220,7 @@ class LocalLibraryIndex(
             }
             _records.value = rebuiltRecords
             _downloadedIds.value = rebuiltRecords.keys.toSet()
+            _coverPathsById.value = buildCoverPathsMap(rebuiltRecords)
             _items.value = hydratedItems
             _hasHydratedOrScanned.value = true
             hasHydratedFromSnapshot = true
@@ -413,6 +417,7 @@ class LocalLibraryIndex(
             }
             _records.value = rebuilt
             _downloadedIds.value = rebuilt.keys.toSet()
+            _coverPathsById.value = buildCoverPathsMap(rebuilt)
             _items.value = items
             _hasHydratedOrScanned.value = true
             if (markCompleted) {
@@ -534,6 +539,12 @@ class LocalLibraryIndex(
             if (galleryId !in _downloadedIds.value) {
                 _downloadedIds.value = nextMap.keys.toSet()
             }
+            val coverPath = cover.absolutePath
+            if (_coverPathsById.value[galleryId] != coverPath) {
+                val nextCovers = HashMap(_coverPathsById.value)
+                nextCovers[galleryId] = coverPath
+                _coverPathsById.value = nextCovers
+            }
         }
     }
 
@@ -581,6 +592,11 @@ class LocalLibraryIndex(
             }
             _records.value = nextMap
             _downloadedIds.value = nextMap.keys.toSet()
+            if (targetId > 0 && _coverPathsById.value.containsKey(targetId)) {
+                val nextCovers = HashMap(_coverPathsById.value)
+                nextCovers.remove(targetId)
+                _coverPathsById.value = nextCovers
+            }
             _items.value = updatedItems
             updatedItems to snapshotByPath.values.toList()
         }
@@ -642,6 +658,12 @@ class LocalLibraryIndex(
             }
             _records.value = nextMap
             _downloadedIds.value = nextMap.keys.toSet()
+            val coverPath = record.coverFile?.absolutePath ?: ""
+            if (_coverPathsById.value[record.galleryId] != coverPath) {
+                val nextCovers = HashMap(_coverPathsById.value)
+                nextCovers[record.galleryId] = coverPath
+                _coverPathsById.value = nextCovers
+            }
             _items.value = updatedItems
             _hasHydratedOrScanned.value = true
             updatedItems to snapshotByPath.values.toList()
@@ -792,6 +814,15 @@ class LocalLibraryIndex(
                 isLocal = allPagesLocal || record.isComplete,
                 localFolderPath = record.directory.absolutePath
             )
+        }
+
+        private fun buildCoverPathsMap(records: Map<Int, LocalGalleryRecord>): Map<Int, String> {
+            if (records.isEmpty()) return emptyMap()
+            val out = HashMap<Int, String>(records.size * 2)
+            for ((id, rec) in records) {
+                out[id] = rec.coverFile?.absolutePath ?: ""
+            }
+            return out
         }
 
         private fun readNomediaNumPages(nomediaFile: File?): Int {

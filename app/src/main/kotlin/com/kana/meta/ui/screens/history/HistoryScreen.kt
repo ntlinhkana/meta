@@ -85,12 +85,12 @@ fun HistoryScreen(
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
-    val localRecords by container.localLibraryIndex.records.collectAsState()
+    val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
     val randomItems by container.randomHistoryStore.items.collectAsState()
     val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val columns = (if (isLandscape) settings.colLandHistory else settings.colPortHistory).coerceIn(1, 6)
+    val columns = (if (isLandscape) settings.colLandHistory.coerceIn(1, 8) else settings.colPortHistory.coerceIn(1, 6))
 
     var viewModeName by rememberSaveable { mutableStateOf(HistoryViewMode.READING.name) }
     val viewMode = remember(viewModeName) {
@@ -345,13 +345,13 @@ fun HistoryScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(displayed, key = { "${mode.name}_${it.id}" }, contentType = { "gallery_card" }) { gallery ->
-                                val localRec = localRecords[gallery.id]
+                                val localCover = localCovers[gallery.id]
                                 FluentGalleryCard(
                                     gallery = gallery,
                                     showTitles = settings.showTitles,
                                     enableSharedCover = mode == viewMode,
-                                    isDownloaded = localRec != null,
-                                    localCoverPath = localRec?.coverFile?.absolutePath,
+                                    isDownloaded = localCover != null,
+                                    localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                     onClick = { onOpenGallery(gallery) },
                                     onLongClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)

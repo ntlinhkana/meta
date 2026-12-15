@@ -97,7 +97,8 @@ class ChapterPreloadManager(
     private val usageProvider: () -> DataUsageType,
     private val isWifiProvider: () -> Boolean,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-    private val localPageFileProvider: (galleryId: Int, pageNumberOneBased: Int) -> File? = { _, _ -> null }
+    private val localPageFileProvider: (galleryId: Int, pageNumberOneBased: Int) -> File? = { _, _ -> null },
+    private val tier1AheadProvider: () -> Int = { ChapterPreloadPlanner.TIER1_AHEAD }
 ) {
     private data class CompletedKey(
         val galleryId: Int,
@@ -108,12 +109,14 @@ class ChapterPreloadManager(
         appContext: Context,
         imageLoader: ImageLoader,
         networkMonitor: NetworkMonitor,
-        localPageFileProvider: (galleryId: Int, pageNumberOneBased: Int) -> File? = { _, _ -> null }
+        localPageFileProvider: (galleryId: Int, pageNumberOneBased: Int) -> File? = { _, _ -> null },
+        tier1AheadProvider: () -> Int = { ChapterPreloadPlanner.TIER1_AHEAD }
     ) : this(
         backend = CoilPagePreloadBackend(appContext, imageLoader),
         usageProvider = { networkMonitor.currentDataUsagePolicy() },
         isWifiProvider = { networkMonitor.transport.value != TransportKind.CELLULAR },
-        localPageFileProvider = localPageFileProvider
+        localPageFileProvider = localPageFileProvider,
+        tier1AheadProvider = tier1AheadProvider
     )
 
     private val stateLock = Any()
@@ -233,43 +236,39 @@ class ChapterPreloadManager(
         if (detail.pages.isEmpty()) return
         val usage = usageProvider()
         val totalPages = detail.pages.size
-        val localPageNums = HashSet<Int>(totalPages)
-        for (page in detail.pages) {
-            if (resolveExistingLocalPageFile(detail.id, page) != null) {
-                localPageNums.add(page.index + 1)
-            }
-        }
-        val isFullyLocal = detail.isLocal ||
-            localPageNums.size >= totalPages ||
-            detail.pages.all { !it.localPath.isNullOrBlank() }
-        if (isFullyLocal) {
+        val clampedAnchor = currentPageOneBased.coerceIn(1, totalPages)
+        val declaredFullyLocal = detail.isLocal || detail.pages.all { !it.localPath.isNullOrBlank() }
+        if (declaredFullyLocal) {
             synchronized(stateLock) {
                 activeGallery = detail
-                activeAnchorPage = currentPageOneBased.coerceIn(1, totalPages)
+                activeAnchorPage = clampedAnchor
                 activeSweepJob?.cancel()
                 activeSweepJob = null
             }
             publishStatus(detail.id, totalPages, totalPages, isActive = false, allOffline = true)
             return
         }
-        if (usage == DataUsageType.NONE) {
-            if (localPageNums.isNotEmpty()) {
-                synchronized(stateLock) {
-                    activeGallery = detail
-                    activeAnchorPage = currentPageOneBased.coerceIn(1, totalPages)
-                    activeSweepJob?.cancel()
-                    activeSweepJob = null
-                }
-                publishStatus(detail.id, localPageNums.size, totalPages, isActive = false, allOffline = false)
-            }
-            return
-        }
 
-        val clampedAnchor = currentPageOneBased.coerceIn(1, totalPages)
         val completedKey = CompletedKey(detail.id, usage)
         lateinit var completedSet: MutableSet<Int>
 
         val job = scope.launch(start = CoroutineStart.LAZY) {
+            val localPageNums = HashSet<Int>(totalPages)
+            for (page in detail.pages) {
+                if (resolveExistingLocalPageFile(detail.id, page) != null) {
+                    localPageNums.add(page.index + 1)
+                }
+            }
+            if (localPageNums.size >= totalPages) {
+                publishStatus(detail.id, totalPages, totalPages, isActive = false, allOffline = true)
+                return@launch
+            }
+            if (usage == DataUsageType.NONE) {
+                if (localPageNums.isNotEmpty()) {
+                    publishStatus(detail.id, localPageNums.size, totalPages, isActive = false, allOffline = false)
+                }
+                return@launch
+            }
             if (localPageNums.isNotEmpty()) {
                 completedSet.addAll(localPageNums)
             }
@@ -280,7 +279,8 @@ class ChapterPreloadManager(
                 totalPages = totalPages,
                 currentPageOneBased = clampedAnchor,
                 completedDiskPages = completedSnapshot,
-                isLocal = false
+                isLocal = false,
+                tier1Ahead = tier1AheadProvider()
             )
 
             val tier1Pages = plan.tier1HotPages.filterNot { it in localPageNums }
