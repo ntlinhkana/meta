@@ -394,7 +394,31 @@ fun MetaNavHost(
                 localPath = localPath.ifBlank { null },
                 protectedJump = protectedJump,
                 volumeKeyEvents = volumeKeyEvents,
-                onBack = { safePopBack(entry) }
+                onBack = { safePopBack(entry) },
+                onOpenGalleryDetail = { targetSummary ->
+                    container.rememberGalleryPreview(targetSummary)
+                    navController.navigate(
+                        MetaRoutes.galleryDetail(
+                            id = targetSummary.id,
+                            localPath = targetSummary.localFolderPath.orEmpty()
+                        )
+                    ) {
+                        popUpTo(MetaRoutes.READER) { inclusive = true }
+                    }
+                },
+                onReadGalleryNow = { targetSummary ->
+                    container.rememberGalleryPreview(targetSummary)
+                    navController.navigate(
+                        MetaRoutes.reader(
+                            id = targetSummary.id,
+                            page = 1,
+                            localPath = targetSummary.localFolderPath,
+                            protectedJump = false
+                        )
+                    ) {
+                        popUpTo(MetaRoutes.READER) { inclusive = true }
+                    }
+                }
             )
         }
 

@@ -23,6 +23,7 @@ import com.kana.meta.data.network.NetworkMonitor
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.prefs.MetaAuthStore
 import com.kana.meta.data.prefs.RandomHistoryStore
+import com.kana.meta.data.prefs.ReaderOverridesStore
 import com.kana.meta.data.prefs.SearchHistoryStore
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.reader.ReaderCropRepository
@@ -57,6 +58,9 @@ class MetaContainer private constructor(val appContext: Context) {
     val authStore: MetaAuthStore by lazy { MetaAuthStore(appContext) }
     val searchHistoryStore: SearchHistoryStore by lazy { SearchHistoryStore(appContext) }
     val randomHistoryStore: RandomHistoryStore = RandomHistoryStore(appContext, asyncScope = appScope)
+    val readerOverridesStore: ReaderOverridesStore by lazy {
+        ReaderOverridesStore(File(appContext.filesDir, ReaderOverridesStore.FILE_NAME), scope = appScope)
+    }
     val storageTree: StorageTree = StorageTree(appContext, settingsStore)
 
     private val _tagFilterRevision = MutableStateFlow(0L)

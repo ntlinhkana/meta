@@ -1,5 +1,6 @@
 package com.kana.meta.ui.screens.reader
 
+import android.os.SystemClock
 import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
@@ -15,8 +16,10 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -42,6 +45,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -50,11 +54,13 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -65,11 +71,15 @@ import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.Page
+import com.kana.meta.core.policy.LocalPageColorFilter
 import com.kana.meta.core.policy.ReaderTapAction
 import com.kana.meta.core.policy.ReaderTapInvertMode
 import com.kana.meta.core.policy.ReaderTapZoneLayout
 import com.kana.meta.core.policy.ReaderTapZonePolicy
+import com.kana.meta.core.policy.SpreadSliceHalf
 import com.kana.meta.data.reader.ImageHeaderProber
+import com.kana.meta.data.reader.PageCropMetrics
+import com.kana.meta.data.reader.ReaderCropRepository
 import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +89,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private const val FALLBACK_PAGE_ASPECT_RATIO: Float = 100f / 141f
 private const val DOUBLE_TAP_TIMEOUT_MS: Long = 220L
@@ -87,6 +98,55 @@ private const val VERTICAL_MAX_SCALE: Float = 5.0f
 private const val WEBTOON_MAX_SCALE: Float = 3.0f
 private const val PAGED_DOUBLE_TAP_SCALE: Float = 2.4f
 private const val WEBTOON_DOUBLE_TAP_SCALE: Float = 2.0f
+
+private fun Modifier.subRegionCropFrame(
+    u0: Float,
+    v0: Float,
+    u1: Float,
+    v1: Float,
+    fillWidthLayout: Boolean,
+    effectiveAspectRatio: Float
+): Modifier {
+    val spanU = (u1 - u0).coerceIn(0.10f, 1f)
+    val spanV = (v1 - v0).coerceIn(0.10f, 1f)
+    val isIdentity = spanU >= 0.995f && spanV >= 0.995f
+    if (isIdentity) return this
+    return this
+        .clipToBounds()
+        .layout { measurable, constraints ->
+            val maxW = constraints.maxWidth.coerceAtLeast(1)
+            val maxH = constraints.maxHeight.coerceAtLeast(1)
+            val frameW: Int
+            val frameH: Int
+            if (fillWidthLayout) {
+                frameW = maxW
+                frameH = if (constraints.hasBoundedHeight && maxH < Constraints.Infinity) {
+                    maxH
+                } else {
+                    (maxW / effectiveAspectRatio.coerceAtLeast(0.015f)).roundToInt().coerceAtLeast(1)
+                }
+            } else {
+                val viewRatio = maxW.toFloat() / maxH.toFloat()
+                if (effectiveAspectRatio >= viewRatio) {
+                    frameW = maxW
+                    frameH = (maxW / effectiveAspectRatio).roundToInt().coerceIn(1, maxH)
+                } else {
+                    frameH = maxH
+                    frameW = (maxH * effectiveAspectRatio).roundToInt().coerceIn(1, maxW)
+                }
+            }
+            val fullW = (frameW / spanU).roundToInt().coerceAtLeast(1)
+            val fullH = (frameH / spanV).roundToInt().coerceAtLeast(1)
+            val placeable = measurable.measure(Constraints.fixed(fullW, fullH))
+            val frameLeft = (maxW - frameW) / 2
+            val frameTop = (maxH - frameH) / 2
+            val innerX = (-u0 * fullW).roundToInt()
+            val innerY = (-v0 * fullH).roundToInt()
+            layout(maxW, if (fillWidthLayout) frameH else maxH) {
+                placeable.place(frameLeft + innerX, frameTop + innerY)
+            }
+        }
+}
 
 @Composable
 fun ZoomableMangaPage(
@@ -102,14 +162,22 @@ fun ZoomableMangaPage(
     modifier: Modifier = Modifier,
     tapInvertMode: ReaderTapInvertMode = ReaderTapInvertMode.NONE,
     useRtl: Boolean = false,
+    navigateToPan: Boolean = true,
+    autoCropBorders: Boolean = false,
+    sliceHalf: SpreadSliceHalf? = null,
+    cropRepository: ReaderCropRepository? = null,
+    stabilizedCropMetrics: PageCropMetrics? = null,
+    onRawCropAnalyzed: ((pageIndex: Int, metrics: PageCropMetrics) -> Unit)? = null,
     dataUsageType: DataUsageType = DataUsageType.FULL,
     localLibraryIndex: LocalLibraryIndex? = null,
     isParentScrolling: () -> Boolean = { false },
     externalTransformPaused: () -> Boolean = { false },
+    onUserTouchChanged: ((Boolean) -> Unit)? = null,
     onLongPressPage: (isReady: Boolean, isFailed: Boolean) -> Unit = { _, _ -> },
     onPageLoadStateChanged: ((pageIndex: Int, isReady: Boolean, isFailed: Boolean) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val pageColorFilter = LocalPageColorFilter.current
     val context = LocalContext.current
     val density = LocalDensity.current
     val hostView = LocalView.current
@@ -121,6 +189,8 @@ fun ZoomableMangaPage(
     val currentOnTapMenu by rememberUpdatedState(onTapMenu)
     val currentOnLongPressPage by rememberUpdatedState(onLongPressPage)
     val currentOnLoadStateChanged by rememberUpdatedState(onPageLoadStateChanged)
+    val currentOnRawCropAnalyzed by rememberUpdatedState(onRawCropAnalyzed)
+    val currentOnUserTouchChanged by rememberUpdatedState(onUserTouchChanged)
     val currentIsParentScrolling by rememberUpdatedState(isParentScrolling)
     val currentExternalTransformPaused by rememberUpdatedState(externalTransformPaused)
 
@@ -147,7 +217,7 @@ fun ZoomableMangaPage(
     var tallPlan by remember(galleryId, page.index, retryNonce) {
         mutableStateOf<TallStripPlan?>(null)
     }
-    var resolvedRatio by remember(galleryId, page.index, page.width, page.height, minAspectRatio) {
+    var baseRatio by remember(galleryId, page.index, page.width, page.height, minAspectRatio) {
         val initial = if (page.width > 0 && page.height > 0) {
             (page.width.toFloat() / page.height.toFloat()).coerceIn(minAspectRatio, 4.0f)
         } else {
@@ -163,51 +233,9 @@ fun ZoomableMangaPage(
             }
             if (probed != null && probed.hasValidDimensions) {
                 val measured = (probed.width.toFloat() / probed.height.toFloat()).coerceIn(minAspectRatio, 4.0f)
-                if (abs(measured - resolvedRatio) > 0.01f) {
-                    resolvedRatio = measured
+                if (abs(measured - baseRatio) > 0.01f) {
+                    baseRatio = measured
                 }
-            }
-        }
-    }
-
-    val clampedInitialScale = if (webtoonMode) 1f else initialScale.coerceIn(1f, 4f)
-    var currentScale by remember(galleryId, page.index) { mutableFloatStateOf(clampedInitialScale) }
-    var offsetX by remember(galleryId, page.index) { mutableFloatStateOf(0f) }
-    var offsetY by remember(galleryId, page.index) { mutableFloatStateOf(0f) }
-    var localTransformFlags by remember(galleryId, page.index) { mutableIntStateOf(ReaderGestureMath.TRANSFORM_FLAG_NONE) }
-    val activeAnimJobHolder = remember(galleryId, page.index) { arrayOfNulls<Job>(1) }
-    val activeFlingJobHolder = remember(galleryId, page.index) { arrayOfNulls<Job>(1) }
-
-    val fillWidthLayout = inVerticalList || webtoonMode
-
-    LaunchedEffect(clampedInitialScale, webtoonMode) {
-        if (webtoonMode) {
-            activeAnimJobHolder[0]?.cancel()
-            activeFlingJobHolder[0]?.cancel()
-            currentScale = 1f
-            offsetX = 0f
-            offsetY = 0f
-            return@LaunchedEffect
-        }
-        if (abs(currentScale - clampedInitialScale) > 0.05f && currentScale <= 1.05f) {
-            activeAnimJobHolder[0]?.cancel()
-            activeFlingJobHolder[0]?.cancel()
-            currentScale = clampedInitialScale
-            val bounds = ReaderGestureMath.computeBounds(viewportSize, resolvedRatio, fillWidthLayout, clampedInitialScale)
-            offsetX = bounds.clampX(offsetX)
-            offsetY = bounds.clampY(offsetY)
-        }
-    }
-
-    LaunchedEffect(viewportSize, resolvedRatio, fillWidthLayout) {
-        if (viewportSize.width > 0 && viewportSize.height > 0 && !webtoonMode) {
-            if (currentScale <= 1.005f) {
-                offsetX = 0f
-                offsetY = 0f
-            } else {
-                val bounds = ReaderGestureMath.computeBounds(viewportSize, resolvedRatio, fillWidthLayout, currentScale)
-                offsetX = bounds.clampX(offsetX)
-                offsetY = bounds.clampY(offsetY)
             }
         }
     }
@@ -225,7 +253,88 @@ fun ZoomableMangaPage(
         )
     }
 
-    val zoomedDeepInPaged = !webtoonMode && currentScale >= 1.85f
+    var localCropMetrics by remember(galleryId, page.index, retryNonce) {
+        mutableStateOf(cropRepository?.peekCachedRaw(resolvedLocalPath ?: cacheKey))
+    }
+    val needCropInspection = cropRepository != null &&
+        (autoCropBorders || sliceHalf != null || currentOnRawCropAnalyzed != null)
+
+    LaunchedEffect(needCropInspection, galleryId, page.index, resolvedLocalFile, cacheKey, imageState) {
+        if (!needCropInspection || cropRepository == null) return@LaunchedEffect
+        val readyForCrop = hasLocalPath || imageState is AsyncImagePainter.State.Success
+        if (!readyForCrop) return@LaunchedEffect
+        val analyzed = cropRepository.analyzePageSource(resolvedLocalFile, cacheKey)
+        localCropMetrics = analyzed
+        currentOnRawCropAnalyzed?.invoke(page.index, analyzed)
+    }
+
+    val activeCrop = stabilizedCropMetrics ?: localCropMetrics
+    val cropU0Base = if (autoCropBorders && activeCrop != null && activeCrop.isCropped) activeCrop.leftFrac else 0f
+    val cropU1Base = if (autoCropBorders && activeCrop != null && activeCrop.isCropped) activeCrop.rightFrac else 1f
+    val cropV0 = if (autoCropBorders && activeCrop != null && activeCrop.isCropped && !webtoonMode) activeCrop.topFrac else 0f
+    val cropV1 = if (autoCropBorders && activeCrop != null && activeCrop.isCropped && !webtoonMode) activeCrop.bottomFrac else 1f
+    val seamU = (activeCrop?.gutterXFrac ?: 0.5f).coerceIn(0.38f, 0.62f)
+    val cropU0 = when (sliceHalf) {
+        SpreadSliceHalf.LEFT_HALF -> cropU0Base
+        SpreadSliceHalf.RIGHT_HALF -> seamU.coerceAtLeast(cropU0Base)
+        null -> cropU0Base
+    }
+    val cropU1 = when (sliceHalf) {
+        SpreadSliceHalf.LEFT_HALF -> seamU.coerceAtMost(cropU1Base)
+        SpreadSliceHalf.RIGHT_HALF -> cropU1Base
+        null -> cropU1Base
+    }
+    val effectiveRatio = remember(baseRatio, cropU0, cropU1, cropV0, cropV1, minAspectRatio) {
+        val uSpan = (cropU1 - cropU0).coerceIn(0.15f, 1f)
+        val vSpan = (cropV1 - cropV0).coerceIn(0.15f, 1f)
+        (baseRatio * (uSpan / vSpan)).coerceIn(minAspectRatio, 4.0f)
+    }
+
+    val clampedInitialScale = if (webtoonMode) 1f else initialScale.coerceIn(1f, 4f)
+    var currentScale by remember(galleryId, page.index, sliceHalf) { mutableFloatStateOf(clampedInitialScale) }
+    var offsetX by remember(galleryId, page.index, sliceHalf) { mutableFloatStateOf(0f) }
+    var offsetY by remember(galleryId, page.index, sliceHalf) { mutableFloatStateOf(0f) }
+    var localTransformFlags by remember(galleryId, page.index, sliceHalf) {
+        mutableIntStateOf(ReaderGestureMath.TRANSFORM_FLAG_NONE)
+    }
+    val activeAnimJobHolder = remember(galleryId, page.index, sliceHalf) { arrayOfNulls<Job>(1) }
+    val activeFlingJobHolder = remember(galleryId, page.index, sliceHalf) { arrayOfNulls<Job>(1) }
+
+    val fillWidthLayout = inVerticalList || webtoonMode
+
+    LaunchedEffect(clampedInitialScale, webtoonMode) {
+        if (webtoonMode) {
+            activeAnimJobHolder[0]?.cancel()
+            activeFlingJobHolder[0]?.cancel()
+            currentScale = 1f
+            offsetX = 0f
+            offsetY = 0f
+            return@LaunchedEffect
+        }
+        if (abs(currentScale - clampedInitialScale) > 0.05f && currentScale <= 1.05f) {
+            activeAnimJobHolder[0]?.cancel()
+            activeFlingJobHolder[0]?.cancel()
+            currentScale = clampedInitialScale
+            val bounds = ReaderGestureMath.computeBounds(viewportSize, effectiveRatio, fillWidthLayout, clampedInitialScale)
+            offsetX = bounds.clampX(offsetX)
+            offsetY = bounds.clampY(offsetY)
+        }
+    }
+
+    LaunchedEffect(viewportSize, effectiveRatio, fillWidthLayout) {
+        if (viewportSize.width > 0 && viewportSize.height > 0 && !webtoonMode) {
+            if (currentScale <= 1.005f) {
+                offsetX = 0f
+                offsetY = 0f
+            } else {
+                val bounds = ReaderGestureMath.computeBounds(viewportSize, effectiveRatio, fillWidthLayout, currentScale)
+                offsetX = bounds.clampX(offsetX)
+                offsetY = bounds.clampY(offsetY)
+            }
+        }
+    }
+
+    val zoomedDeepInPaged = !webtoonMode && sliceHalf == null && !autoCropBorders && currentScale >= 1.85f
     LaunchedEffect(webtoonMode, zoomedDeepInPaged, galleryId, page.index, resolvedLocalPath, cacheKey, imageState, retryNonce) {
         val shouldInspect = webtoonMode || zoomedDeepInPaged
         if (!shouldInspect) {
@@ -247,14 +356,16 @@ fun ZoomableMangaPage(
             tallPlan = plan
             if (inVerticalList) {
                 val nextRatio = plan.aspectRatio.coerceIn(minAspectRatio, 4.0f)
-                if (abs(nextRatio - resolvedRatio) > 0.01f) {
-                    resolvedRatio = nextRatio
+                if (abs(nextRatio - baseRatio) > 0.01f) {
+                    baseRatio = nextRatio
                 }
             }
         }
     }
 
-    val loadedTiles = remember(galleryId, page.index, retryNonce) { mutableStateMapOf<Int, androidx.compose.ui.graphics.ImageBitmap>() }
+    val loadedTiles = remember(galleryId, page.index, retryNonce) {
+        mutableStateMapOf<Int, androidx.compose.ui.graphics.ImageBitmap>()
+    }
     var visibleSliceRangePacked by remember(galleryId, page.index, retryNonce) { mutableIntStateOf(0) }
     var lifecycleResumeEpoch by remember { mutableIntStateOf(0) }
 
@@ -340,10 +451,48 @@ fun ZoomableMangaPage(
     val quickScaleSpanPx = with(density) { 200.dp.toPx() }
     val decaySpec = remember(density) { splineBasedDecay<Float>(density) }
 
+    fun handleZoomedPanOrTurn(action: ReaderTapAction) {
+        if (!navigateToPan || currentScale <= 1.08f) {
+            if (action == ReaderTapAction.PREV) currentOnTapPrev() else currentOnTapNext()
+            return
+        }
+        val vw = viewportSize.width.toFloat().coerceAtLeast(1f)
+        val bounds = ReaderGestureMath.computeBounds(viewportSize, effectiveRatio, fillWidthLayout, currentScale)
+        val edgeX = bounds.edgeX(offsetX)
+        val forwardStepSign = if (useRtl && !inVerticalList) 1f else -1f
+        val stepSign = if (action == ReaderTapAction.NEXT) forwardStepSign else -forwardStepSign
+        val canPanMore = (stepSign < 0f && edgeX != ScrollEdge.END && edgeX != ScrollEdge.BOTH) ||
+            (stepSign > 0f && edgeX != ScrollEdge.START && edgeX != ScrollEdge.BOTH)
+        if (canPanMore) {
+            activeAnimJobHolder[0]?.cancel()
+            val startOx = offsetX
+            val targetOx = bounds.clampX(startOx + stepSign * vw * 0.75f)
+            activeAnimJobHolder[0] = scope.launch {
+                localTransformFlags = ReaderGestureMath.TRANSFORM_FLAG_OFFSET
+                try {
+                    animate(
+                        initialValue = startOx,
+                        targetValue = targetOx,
+                        animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing)
+                    ) { v, _ ->
+                        offsetX = v
+                    }
+                } finally {
+                    localTransformFlags = ReaderGestureMath.TRANSFORM_FLAG_NONE
+                }
+            }
+        } else {
+            currentScale = clampedInitialScale
+            offsetX = 0f
+            offsetY = 0f
+            if (action == ReaderTapAction.PREV) currentOnTapPrev() else currentOnTapNext()
+        }
+    }
+
     val baseContainerModifier = if (inVerticalList) {
         modifier
             .fillMaxWidth()
-            .aspectRatio(resolvedRatio)
+            .aspectRatio(effectiveRatio)
             .heightIn(min = if (webtoonMode) 120.dp else 240.dp)
     } else {
         modifier.fillMaxSize()
@@ -377,17 +526,20 @@ fun ZoomableMangaPage(
         positionedModifier.pointerInput(
             galleryId,
             page.index,
+            sliceHalf,
             inVerticalList,
             tapZoneLayout,
             tapInvertMode,
-            useRtl
+            useRtl,
+            navigateToPan
         ) {
             var lastArmedTapUptimeMs = -1000L
             var lastArmedTapPos = Offset.Zero
-            var pendingMenuTapJob: Job? = null
+            var pendingSingleTapJob: Job? = null
 
             awaitEachGesture {
                 val firstDown = awaitFirstDown(requireUnconsumed = false)
+                currentOnUserTouchChanged?.invoke(true)
                 val downPos = firstDown.position
                 val downUptime = firstDown.uptimeMillis
                 val primaryId = firstDown.id
@@ -407,7 +559,7 @@ fun ZoomableMangaPage(
                     (downPos - lastArmedTapPos).getDistance() <= doubleTapSlopPx
 
                 if (isSecondTapCandidate) {
-                    pendingMenuTapJob?.cancel()
+                    pendingSingleTapJob?.cancel()
                     lastArmedTapUptimeMs = -1000L
                 }
 
@@ -467,7 +619,7 @@ fun ZoomableMangaPage(
                             hadMultiTouch = true
                             notInterceptEventsUntilUp = false
                             longPressJob?.cancel()
-                            pendingMenuTapJob?.cancel()
+                            pendingSingleTapJob?.cancel()
                         }
 
                         val disp = (primaryPos - downPos).getDistance()
@@ -500,7 +652,7 @@ fun ZoomableMangaPage(
                                 offsetX = 0f
                                 offsetY = 0f
                             } else {
-                                val bounds = ReaderGestureMath.computeBounds(viewportSize, resolvedRatio, fillWidthLayout, nextScale)
+                                val bounds = ReaderGestureMath.computeBounds(viewportSize, effectiveRatio, fillWidthLayout, nextScale)
                                 val clamped = bounds.clamp(rawOffset)
                                 currentScale = nextScale
                                 offsetX = clamped.x
@@ -528,7 +680,7 @@ fun ZoomableMangaPage(
                                 offsetX = 0f
                                 offsetY = 0f
                             } else {
-                                val bounds = ReaderGestureMath.computeBounds(viewportSize, resolvedRatio, fillWidthLayout, nextScale)
+                                val bounds = ReaderGestureMath.computeBounds(viewportSize, effectiveRatio, fillWidthLayout, nextScale)
                                 val clamped = bounds.clamp(rawOffset)
                                 currentScale = nextScale
                                 offsetX = clamped.x
@@ -539,7 +691,7 @@ fun ZoomableMangaPage(
                                 if (c.positionChanged()) c.consume()
                             }
                         } else if (!hadMultiTouch && !isQuickScaling && currentScale > 1.01f && !notInterceptEventsUntilUp && panChange != Offset.Zero) {
-                            val bounds = ReaderGestureMath.computeBounds(viewportSize, resolvedRatio, fillWidthLayout, currentScale)
+                            val bounds = ReaderGestureMath.computeBounds(viewportSize, effectiveRatio, fillWidthLayout, currentScale)
                             val edgeX = bounds.edgeX(offsetX)
                             val edgeY = bounds.edgeY(offsetY)
                             val release = ReaderGestureMath.shouldReleaseSingleFingerPanToParent(
@@ -565,6 +717,7 @@ fun ZoomableMangaPage(
                     } while (event.changes.any { it.pressed })
                 } finally {
                     longPressJob?.cancel()
+                    currentOnUserTouchChanged?.invoke(false)
                 }
 
                 localTransformFlags = ReaderGestureMath.TRANSFORM_FLAG_NONE
@@ -583,7 +736,7 @@ fun ZoomableMangaPage(
                                     AnimationState(0f, vx).animateDecay(decaySpec) {
                                         val delta = value - lastVal
                                         lastVal = value
-                                        val b = ReaderGestureMath.computeBounds(viewportSize, resolvedRatio, fillWidthLayout, currentScale)
+                                        val b = ReaderGestureMath.computeBounds(viewportSize, effectiveRatio, fillWidthLayout, currentScale)
                                         val nextX = b.clampX(offsetX + delta)
                                         val hitBound = abs(nextX - (offsetX + delta)) > 0.5f
                                         offsetX = nextX
@@ -595,7 +748,7 @@ fun ZoomableMangaPage(
                                     AnimationState(0f, vy).animateDecay(decaySpec) {
                                         val delta = value - lastVal
                                         lastVal = value
-                                        val b = ReaderGestureMath.computeBounds(viewportSize, resolvedRatio, fillWidthLayout, currentScale)
+                                        val b = ReaderGestureMath.computeBounds(viewportSize, effectiveRatio, fillWidthLayout, currentScale)
                                         val nextY = b.clampY(offsetY + delta)
                                         val hitBound = abs(nextY - (offsetY + delta)) > 0.5f
                                         offsetY = nextY
@@ -635,7 +788,7 @@ fun ZoomableMangaPage(
                                 previousScale = startScale,
                                 nextScale = targetScale
                             )
-                            ReaderGestureMath.computeBounds(viewportSize, resolvedRatio, fillWidthLayout, targetScale)
+                            ReaderGestureMath.computeBounds(viewportSize, effectiveRatio, fillWidthLayout, targetScale)
                                 .clamp(rawTarget)
                         }
                         activeAnimJobHolder[0] = scope.launch {
@@ -663,7 +816,7 @@ fun ZoomableMangaPage(
                             invertMode = tapInvertMode
                         )
                         if (currentScale <= 1.01f && (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT)) {
-                            pendingMenuTapJob?.cancel()
+                            pendingSingleTapJob?.cancel()
                             lastArmedTapUptimeMs = -1000L
                             if (action == ReaderTapAction.PREV) {
                                 currentOnTapPrev()
@@ -673,11 +826,15 @@ fun ZoomableMangaPage(
                         } else {
                             lastArmedTapUptimeMs = lastUpUptime
                             lastArmedTapPos = downPos
-                            pendingMenuTapJob?.cancel()
-                            pendingMenuTapJob = scope.launch {
+                            pendingSingleTapJob?.cancel()
+                            pendingSingleTapJob = scope.launch {
                                 delay(DOUBLE_TAP_TIMEOUT_MS)
                                 lastArmedTapUptimeMs = -1000L
-                                currentOnTapMenu()
+                                if (navigateToPan && currentScale > 1.08f && (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT)) {
+                                    handleZoomedPanOrTurn(action)
+                                } else {
+                                    currentOnTapMenu()
+                                }
                             }
                         }
                     }
@@ -705,31 +862,42 @@ fun ZoomableMangaPage(
                 }
         }
 
+        val hasSubCrop = (cropU1 - cropU0) < 0.995f || (cropV1 - cropV0) < 0.995f
+        val artworkFrameModifier = transformLayerModifier.subRegionCropFrame(
+            u0 = cropU0,
+            v0 = cropV0,
+            u1 = cropU1,
+            v1 = cropV1,
+            fillWidthLayout = fillWidthLayout,
+            effectiveAspectRatio = effectiveRatio
+        )
+
         val showBaseAsyncImage = activePlan == null || loadedTiles.size < activePlan.slices.size
         if (showBaseAsyncImage) {
             AsyncImage(
                 model = request,
                 contentDescription = "Page ${page.index + 1}",
-                contentScale = if (fillWidthLayout) ContentScale.FillWidth else ContentScale.Fit,
+                colorFilter = pageColorFilter,
+                contentScale = if (fillWidthLayout || hasSubCrop) ContentScale.FillBounds else ContentScale.Fit,
                 onState = { state ->
                     imageState = state
                     if (state is AsyncImagePainter.State.Success) {
                         val intrinsic = state.painter.intrinsicSize
                         if (intrinsic.width > 0f && intrinsic.height > 0f && page.width <= 0) {
                             val measured = (intrinsic.width / intrinsic.height).coerceIn(minAspectRatio, 4.0f)
-                            if (abs(measured - resolvedRatio) > 0.02f) {
-                                resolvedRatio = measured
+                            if (abs(measured - baseRatio) > 0.02f) {
+                                baseRatio = measured
                             }
                         }
                     }
                 },
-                modifier = transformLayerModifier
+                modifier = artworkFrameModifier
             )
         }
 
         if (activePlan != null && activePlan.slices.isNotEmpty()) {
             Column(
-                modifier = transformLayerModifier
+                modifier = artworkFrameModifier
             ) {
                 activePlan.slices.forEach { slice ->
                     val sliceRatio = (slice.width.toFloat() / slice.height.toFloat()).coerceIn(0.05f, 16.0f)
@@ -738,6 +906,7 @@ fun ZoomableMangaPage(
                         Image(
                             bitmap = bmp,
                             contentDescription = "Page ${page.index + 1} slice ${slice.index + 1}",
+                            colorFilter = pageColorFilter,
                             contentScale = ContentScale.FillWidth,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -791,6 +960,443 @@ fun ZoomableMangaPage(
 }
 
 @Composable
+fun DoublePairMangaSpread(
+    galleryId: Int,
+    firstPage: Page,
+    secondPage: Page,
+    rtlOrder: Boolean,
+    initialScale: Float,
+    tapZoneLayout: ReaderTapZoneLayout,
+    tapInvertMode: ReaderTapInvertMode,
+    navigateToPan: Boolean,
+    dataUsageType: DataUsageType,
+    localLibraryIndex: LocalLibraryIndex?,
+    isParentScrolling: () -> Boolean,
+    onUserTouchChanged: ((Boolean) -> Unit)? = null,
+    onTapPrev: () -> Unit,
+    onTapNext: () -> Unit,
+    onTapMenu: () -> Unit,
+    onLongPressHalf: (page: Page, isReady: Boolean, isFailed: Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val pageColorFilter = LocalPageColorFilter.current
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+
+    val leftPage = if (rtlOrder) secondPage else firstPage
+    val rightPage = if (rtlOrder) firstPage else secondPage
+
+    val currentOnTapPrev by rememberUpdatedState(onTapPrev)
+    val currentOnTapNext by rememberUpdatedState(onTapNext)
+    val currentOnTapMenu by rememberUpdatedState(onTapMenu)
+    val currentOnLongPressHalf by rememberUpdatedState(onLongPressHalf)
+    val currentIsParentScrolling by rememberUpdatedState(isParentScrolling)
+    val currentOnUserTouchChanged by rememberUpdatedState(onUserTouchChanged)
+
+    val leftSource = remember(galleryId, leftPage.index, leftPage.imageUrl, leftPage.localPath, dataUsageType, localLibraryIndex) {
+        ReaderPageSourceResolver.resolve(galleryId, leftPage, dataUsageType, localLibraryIndex)
+    }
+    val rightSource = remember(galleryId, rightPage.index, rightPage.imageUrl, rightPage.localPath, dataUsageType, localLibraryIndex) {
+        ReaderPageSourceResolver.resolve(galleryId, rightPage, dataUsageType, localLibraryIndex)
+    }
+
+    val leftReq = remember(context, galleryId, leftPage.index, leftSource) {
+        ReaderImageRequestFactory.buildRequest(
+            context = context,
+            galleryId = galleryId,
+            page = leftPage,
+            overrideUrl = leftSource.remoteUrl,
+            resolvedLocalFile = leftSource.localFile
+        )
+    }
+    val rightReq = remember(context, galleryId, rightPage.index, rightSource) {
+        ReaderImageRequestFactory.buildRequest(
+            context = context,
+            galleryId = galleryId,
+            page = rightPage,
+            overrideUrl = rightSource.remoteUrl,
+            resolvedLocalFile = rightSource.localFile
+        )
+    }
+
+    var leftState by remember(galleryId, leftPage.index) {
+        mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
+    }
+    var rightState by remember(galleryId, rightPage.index) {
+        mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
+    }
+
+    val combinedRatio = remember(leftPage.width, leftPage.height, rightPage.width, rightPage.height) {
+        val r1 = if (leftPage.width > 0 && leftPage.height > 0) leftPage.width.toFloat() / leftPage.height.toFloat() else FALLBACK_PAGE_ASPECT_RATIO
+        val r2 = if (rightPage.width > 0 && rightPage.height > 0) rightPage.width.toFloat() / rightPage.height.toFloat() else FALLBACK_PAGE_ASPECT_RATIO
+        (r1 + r2).coerceIn(0.6f, 4.5f)
+    }
+
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    val clampedInitial = initialScale.coerceIn(1f, 4f)
+    var currentScale by remember(galleryId, firstPage.index, secondPage.index) { mutableFloatStateOf(clampedInitial) }
+    var offsetX by remember(galleryId, firstPage.index, secondPage.index) { mutableFloatStateOf(0f) }
+    var offsetY by remember(galleryId, firstPage.index, secondPage.index) { mutableFloatStateOf(0f) }
+    val animJobHolder = remember(galleryId, firstPage.index, secondPage.index) { arrayOfNulls<Job>(1) }
+    val flingJobHolder = remember(galleryId, firstPage.index, secondPage.index) { arrayOfNulls<Job>(1) }
+
+    val backBezelPx = with(density) { 24.dp.toPx() }
+    val doubleTapSlopPx = with(density) { 42.dp.toPx() }
+    val quickScaleSpanPx = with(density) { 200.dp.toPx() }
+    val decaySpec = remember(density) { splineBasedDecay<Float>(density) }
+
+    LaunchedEffect(viewportSize, combinedRatio) {
+        if (viewportSize.width > 0 && viewportSize.height > 0) {
+            if (currentScale <= 1.005f) {
+                offsetX = 0f
+                offsetY = 0f
+            } else {
+                val b = ReaderGestureMath.computeBounds(viewportSize, combinedRatio, fillWidthLayout = false, scale = currentScale)
+                offsetX = b.clampX(offsetX)
+                offsetY = b.clampY(offsetY)
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onSizeChanged { sz ->
+                if (sz != viewportSize) viewportSize = sz
+            }
+            .pointerInput(galleryId, firstPage.index, secondPage.index, rtlOrder, tapZoneLayout, tapInvertMode, navigateToPan) {
+                var lastArmedTapUptimeMs = -1000L
+                var lastArmedTapPos = Offset.Zero
+                var pendingSingleTapJob: Job? = null
+
+                awaitEachGesture {
+                    val firstDown = awaitFirstDown(requireUnconsumed = false)
+                    currentOnUserTouchChanged?.invoke(true)
+                    val downPos = firstDown.position
+                    val downUptime = firstDown.uptimeMillis
+                    val primaryId = firstDown.id
+                    val vw = viewportSize.width.toFloat().coerceAtLeast(1f)
+                    val vh = viewportSize.height.toFloat().coerceAtLeast(1f)
+                    val inBackBezel = downPos.x < backBezelPx || downPos.x > (vw - backBezelPx)
+
+                    val wasFlingingOnDown = (flingJobHolder[0]?.isActive == true) || currentIsParentScrolling()
+                    if (flingJobHolder[0]?.isActive == true) {
+                        flingJobHolder[0]?.cancel()
+                    }
+
+                    val isSecondTapCandidate = !inBackBezel &&
+                        !wasFlingingOnDown &&
+                        (downUptime - lastArmedTapUptimeMs) in 1L..DOUBLE_TAP_TIMEOUT_MS &&
+                        (downPos - lastArmedTapPos).getDistance() <= doubleTapSlopPx
+
+                    if (isSecondTapCandidate) {
+                        pendingSingleTapJob?.cancel()
+                        lastArmedTapUptimeMs = -1000L
+                    }
+
+                    val quickScaleFocal = if (isSecondTapCandidate) lastArmedTapPos else downPos
+                    val quickScaleAnchorScale = currentScale
+                    val quickScaleAnchorOffset = Offset(offsetX, offsetY)
+
+                    var movedPastSlop = false
+                    var hadMultiTouch = false
+                    var isQuickScaling = false
+                    var notInterceptEventsUntilUp = false
+                    var longPressFired = false
+                    var externalConsumed = false
+                    val touchSlop = viewConfiguration.touchSlop
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(downUptime, downPos)
+
+                    val longPressJob: Job? = if (!inBackBezel && !wasFlingingOnDown && !isSecondTapCandidate) {
+                        scope.launch {
+                            delay(viewConfiguration.longPressTimeoutMillis)
+                            if (!movedPastSlop && !hadMultiTouch && !externalConsumed) {
+                                longPressFired = true
+                                val unscaledX = (downPos.x - offsetX) / currentScale.coerceAtLeast(1f)
+                                val pickedLeft = unscaledX < vw * 0.5f
+                                val pickedPage = if (pickedLeft) leftPage else rightPage
+                                val pickedState = if (pickedLeft) leftState else rightState
+                                currentOnLongPressHalf(
+                                    pickedPage,
+                                    pickedState is AsyncImagePainter.State.Success,
+                                    pickedState is AsyncImagePainter.State.Error
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    }
+
+                    var lastUpUptime = downUptime
+
+                    try {
+                        do {
+                            val event = awaitPointerEvent()
+                            var pressedCount = 0
+                            var primaryPos = downPos
+                            for (i in event.changes.indices) {
+                                val c = event.changes[i]
+                                if (c.isConsumed) externalConsumed = true
+                                if (c.pressed) {
+                                    pressedCount++
+                                    if (c.id == primaryId) {
+                                        primaryPos = c.position
+                                        velocityTracker.addPosition(c.uptimeMillis, c.position)
+                                    }
+                                } else if (c.id == primaryId) {
+                                    lastUpUptime = c.uptimeMillis
+                                }
+                            }
+                            if (pressedCount >= 2) {
+                                hadMultiTouch = true
+                                notInterceptEventsUntilUp = false
+                                longPressJob?.cancel()
+                                pendingSingleTapJob?.cancel()
+                            }
+                            if ((primaryPos - downPos).getDistance() > touchSlop) {
+                                movedPastSlop = true
+                                longPressJob?.cancel()
+                            }
+                            if (externalConsumed) longPressJob?.cancel()
+
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+
+                            if (pressedCount >= 2 || zoomChange != 1f) {
+                                animJobHolder[0]?.cancel()
+                                val prevScale = currentScale
+                                val nextScale = (prevScale * zoomChange).coerceIn(1f, PAGED_MAX_SCALE)
+                                val centroid = event.calculateCentroid(useCurrent = true)
+                                val rawOffset = ReaderGestureMath.computeFocalOffset(
+                                    focalPoint = centroid,
+                                    previousOffset = Offset(offsetX, offsetY),
+                                    previousScale = prevScale,
+                                    nextScale = nextScale,
+                                    panDelta = panChange
+                                )
+                                if (nextScale <= 1.005f) {
+                                    currentScale = 1f
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                } else {
+                                    val b = ReaderGestureMath.computeBounds(viewportSize, combinedRatio, false, nextScale)
+                                    val clamped = b.clamp(rawOffset)
+                                    currentScale = nextScale
+                                    offsetX = clamped.x
+                                    offsetY = clamped.y
+                                }
+                                for (i in event.changes.indices) {
+                                    val c = event.changes[i]
+                                    if (pressedCount >= 2 || c.positionChanged()) c.consume()
+                                }
+                            } else if (isSecondTapCandidate && !hadMultiTouch && (isQuickScaling || abs(primaryPos.y - downPos.y) > touchSlop)) {
+                                isQuickScaling = true
+                                animJobHolder[0]?.cancel()
+                                val totalPanY = primaryPos.y - downPos.y
+                                val factor = (1f + totalPanY / quickScaleSpanPx).coerceAtLeast(0.20f)
+                                val nextScale = (quickScaleAnchorScale * factor).coerceIn(1f, PAGED_MAX_SCALE)
+                                val rawOffset = ReaderGestureMath.computeFocalOffset(
+                                    focalPoint = quickScaleFocal,
+                                    previousOffset = quickScaleAnchorOffset,
+                                    previousScale = quickScaleAnchorScale,
+                                    nextScale = nextScale
+                                )
+                                if (nextScale <= 1.005f) {
+                                    currentScale = 1f
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                } else {
+                                    val b = ReaderGestureMath.computeBounds(viewportSize, combinedRatio, false, nextScale)
+                                    val clamped = b.clamp(rawOffset)
+                                    currentScale = nextScale
+                                    offsetX = clamped.x
+                                    offsetY = clamped.y
+                                }
+                                for (i in event.changes.indices) {
+                                    val c = event.changes[i]
+                                    if (c.positionChanged()) c.consume()
+                                }
+                            } else if (!hadMultiTouch && !isQuickScaling && currentScale > 1.01f && !notInterceptEventsUntilUp && panChange != Offset.Zero) {
+                                val b = ReaderGestureMath.computeBounds(viewportSize, combinedRatio, false, currentScale)
+                                val release = ReaderGestureMath.shouldReleaseSingleFingerPanToParent(
+                                    dx = panChange.x,
+                                    dy = panChange.y,
+                                    edgeX = b.edgeX(offsetX),
+                                    edgeY = b.edgeY(offsetY),
+                                    parentScrollsVertically = false
+                                )
+                                if (release) {
+                                    notInterceptEventsUntilUp = true
+                                } else {
+                                    animJobHolder[0]?.cancel()
+                                    offsetX = b.clampX(offsetX + panChange.x)
+                                    offsetY = b.clampY(offsetY + panChange.y)
+                                    for (i in event.changes.indices) {
+                                        val c = event.changes[i]
+                                        if (c.positionChanged()) c.consume()
+                                    }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    } finally {
+                        longPressJob?.cancel()
+                        currentOnUserTouchChanged?.invoke(false)
+                    }
+
+                    if (!hadMultiTouch && !isQuickScaling && !notInterceptEventsUntilUp && movedPastSlop && currentScale > 1.01f) {
+                        val vel = velocityTracker.calculateVelocity()
+                        val vx = vel.x.coerceIn(-7000f, 7000f)
+                        val vy = vel.y.coerceIn(-7000f, 7000f)
+                        if (abs(vx) > 140f || abs(vy) > 140f) {
+                            flingJobHolder[0]?.cancel()
+                            flingJobHolder[0] = scope.launch {
+                                val jobX = launch {
+                                    var lastVal = 0f
+                                    AnimationState(0f, vx).animateDecay(decaySpec) {
+                                        val delta = value - lastVal
+                                        lastVal = value
+                                        val b = ReaderGestureMath.computeBounds(viewportSize, combinedRatio, false, currentScale)
+                                        val nextX = b.clampX(offsetX + delta)
+                                        val hit = abs(nextX - (offsetX + delta)) > 0.5f
+                                        offsetX = nextX
+                                        if (hit) cancelAnimation()
+                                    }
+                                }
+                                val jobY = launch {
+                                    var lastVal = 0f
+                                    AnimationState(0f, vy).animateDecay(decaySpec) {
+                                        val delta = value - lastVal
+                                        lastVal = value
+                                        val b = ReaderGestureMath.computeBounds(viewportSize, combinedRatio, false, currentScale)
+                                        val nextY = b.clampY(offsetY + delta)
+                                        val hit = abs(nextY - (offsetY + delta)) > 0.5f
+                                        offsetY = nextY
+                                        if (hit) cancelAnimation()
+                                    }
+                                }
+                                jobX.join()
+                                jobY.join()
+                            }
+                        }
+                    }
+
+                    val cleanTap = !movedPastSlop && !hadMultiTouch && !isQuickScaling &&
+                        !longPressFired && !externalConsumed && !inBackBezel && !wasFlingingOnDown
+
+                    if (cleanTap) {
+                        if (isSecondTapCandidate) {
+                            animJobHolder[0]?.cancel()
+                            val s0 = currentScale
+                            val ox0 = offsetX
+                            val oy0 = offsetY
+                            val s1 = if (s0 > 1.18f) 1f else PAGED_DOUBLE_TAP_SCALE
+                            val o1 = if (s1 <= 1.005f) {
+                                Offset.Zero
+                            } else {
+                                val raw = ReaderGestureMath.computeFocalOffset(quickScaleFocal, Offset(ox0, oy0), s0, s1)
+                                ReaderGestureMath.computeBounds(viewportSize, combinedRatio, false, s1).clamp(raw)
+                            }
+                            animJobHolder[0] = scope.launch {
+                                animate(0f, 1f, animationSpec = tween(220, easing = FastOutSlowInEasing)) { f, _ ->
+                                    currentScale = s0 + (s1 - s0) * f
+                                    offsetX = ox0 + (o1.x - ox0) * f
+                                    offsetY = oy0 + (o1.y - oy0) * f
+                                }
+                            }
+                        } else {
+                            val action = ReaderTapZonePolicy.resolveAction(
+                                relX = downPos.x / vw,
+                                relY = downPos.y / vh,
+                                layout = tapZoneLayout,
+                                useRtl = rtlOrder,
+                                invertMode = tapInvertMode
+                            )
+                            if (currentScale <= 1.01f && (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT)) {
+                                pendingSingleTapJob?.cancel()
+                                lastArmedTapUptimeMs = -1000L
+                                if (action == ReaderTapAction.PREV) currentOnTapPrev() else currentOnTapNext()
+                            } else {
+                                lastArmedTapUptimeMs = lastUpUptime
+                                lastArmedTapPos = downPos
+                                pendingSingleTapJob?.cancel()
+                                pendingSingleTapJob = scope.launch {
+                                    delay(DOUBLE_TAP_TIMEOUT_MS)
+                                    lastArmedTapUptimeMs = -1000L
+                                    if (navigateToPan && currentScale > 1.08f && (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT)) {
+                                        val b = ReaderGestureMath.computeBounds(viewportSize, combinedRatio, false, currentScale)
+                                        val edgeX = b.edgeX(offsetX)
+                                        val fwdSign = if (rtlOrder) 1f else -1f
+                                        val sign = if (action == ReaderTapAction.NEXT) fwdSign else -fwdSign
+                                        val canPan = (sign < 0f && edgeX != ScrollEdge.END && edgeX != ScrollEdge.BOTH) ||
+                                            (sign > 0f && edgeX != ScrollEdge.START && edgeX != ScrollEdge.BOTH)
+                                        if (canPan) {
+                                            val startOx = offsetX
+                                            val targetOx = b.clampX(startOx + sign * vw * 0.75f)
+                                            animJobHolder[0]?.cancel()
+                                            animJobHolder[0] = scope.launch {
+                                                animate(startOx, targetOx, animationSpec = tween(230, easing = FastOutSlowInEasing)) { v, _ ->
+                                                    offsetX = v
+                                                }
+                                            }
+                                        } else {
+                                            currentScale = clampedInitial
+                                            offsetX = 0f
+                                            offsetY = 0f
+                                            if (action == ReaderTapAction.PREV) currentOnTapPrev() else currentOnTapNext()
+                                        }
+                                    } else {
+                                        currentOnTapMenu()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    transformOrigin = TransformOrigin(0f, 0f)
+                    val s = currentScale
+                    scaleX = s
+                    scaleY = s
+                    translationX = offsetX
+                    translationY = offsetY
+                },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AsyncImage(
+                model = leftReq,
+                contentDescription = "Page ${leftPage.index + 1}",
+                colorFilter = pageColorFilter,
+                contentScale = ContentScale.Fit,
+                alignment = Alignment.CenterEnd,
+                onState = { leftState = it },
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+            AsyncImage(
+                model = rightReq,
+                contentDescription = "Page ${rightPage.index + 1}",
+                colorFilter = pageColorFilter,
+                contentScale = ContentScale.Fit,
+                alignment = Alignment.CenterStart,
+                onState = { rightState = it },
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+        }
+    }
+}
+
+@Composable
 fun WebtoonZoomContainer(
     listState: LazyListState,
     hasTopSpacerItem: Boolean,
@@ -803,6 +1409,7 @@ fun WebtoonZoomContainer(
     onLongPressPageIndex: (pageIndexZeroBased: Int) -> Unit,
     onTransformActiveChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    onUserTouchChanged: ((Boolean) -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     val density = LocalDensity.current
@@ -812,6 +1419,7 @@ fun WebtoonZoomContainer(
     val currentOnTapMenu by rememberUpdatedState(onTapMenu)
     val currentOnLongPressIdx by rememberUpdatedState(onLongPressPageIndex)
     val currentOnTransformChanged by rememberUpdatedState(onTransformActiveChanged)
+    val currentOnUserTouchChanged by rememberUpdatedState(onUserTouchChanged)
 
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var currentScale by remember { mutableFloatStateOf(1f) }
@@ -822,7 +1430,7 @@ fun WebtoonZoomContainer(
 
     LaunchedEffect(listState.isScrollInProgress) {
         if (!listState.isScrollInProgress) {
-            lastScrollStopMs = android.os.SystemClock.uptimeMillis()
+            lastScrollStopMs = SystemClock.uptimeMillis()
         }
     }
 
@@ -872,6 +1480,7 @@ fun WebtoonZoomContainer(
 
                 awaitEachGesture {
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
+                    currentOnUserTouchChanged?.invoke(true)
                     val downPos = firstDown.position
                     val downUptime = firstDown.uptimeMillis
                     val primaryId = firstDown.id
@@ -1022,6 +1631,7 @@ fun WebtoonZoomContainer(
                         } while (event.changes.any { it.pressed })
                     } finally {
                         longPressJob?.cancel()
+                        currentOnUserTouchChanged?.invoke(false)
                     }
 
                     currentOnTransformChanged(false)

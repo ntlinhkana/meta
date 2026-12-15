@@ -77,6 +77,9 @@ import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.OtaUpdatePolicy
+import com.kana.meta.core.policy.ReaderColorPreset
+import com.kana.meta.core.policy.ReaderSpreadMode
+import com.kana.meta.core.policy.ReaderTapZoneLayout
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.policy.SettingsSearchIndex
 import com.kana.meta.core.util.FormattingUtils
@@ -654,12 +657,68 @@ fun SettingsTab(
                             valueLabel = "${settings.offscreenLimit}"
                         )
                         SettingsDivider()
+                        SettingsSubheading("Tap Zone Layout")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ReaderTapZoneLayout.entries.forEach { layout ->
+                                FluentChip(
+                                    label = layout.displayLabel,
+                                    selected = settings.readerTapZoneLayout == layout,
+                                    onClick = { container.settingsStore.setReaderTapZoneLayout(layout) }
+                                )
+                            }
+                        }
+                        SettingsDivider()
                         SettingsToggleRow(
-                            title = "Edge Tap Navigation",
-                            subtitle = "Tap left/right 20% edges in reader to turn pages",
-                            checked = settings.edgeTapZones,
-                            onCheckedChange = { container.settingsStore.setEdgeTapZones(it) }
+                            title = "Pan Across Zoomed Spreads on Tap",
+                            subtitle = "Pan across zoomed-in wide pages before turning to the next page",
+                            checked = settings.readerNavigateToPan,
+                            onCheckedChange = { container.settingsStore.setReaderNavigateToPan(it) }
                         )
+                        SettingsDivider()
+                        SettingsSubheading("Paged Spread Mode")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ReaderSpreadMode.entries.forEach { sm ->
+                                FluentChip(
+                                    label = sm.displayLabel,
+                                    selected = settings.readerSpreadMode == sm,
+                                    onClick = { container.settingsStore.setReaderSpreadMode(sm) }
+                                )
+                            }
+                        }
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Auto-Crop Page Margins",
+                            subtitle = "Trim surrounding blank scan borders automatically in reader",
+                            checked = settings.readerAutoCropBorders,
+                            onCheckedChange = { container.settingsStore.setReaderAutoCropBorders(it) }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Auto-Detect Long-Strip Webtoons",
+                            subtitle = "Automatically open tall vertical strip chapters in Webtoon mode",
+                            checked = settings.readerAutoWebtoonDetect,
+                            onCheckedChange = { container.settingsStore.setReaderAutoWebtoonDetect(it) }
+                        )
+                        SettingsDivider()
+                        SettingsSubheading("Page Color Filter")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ReaderColorPreset.entries.forEach { preset ->
+                                FluentChip(
+                                    label = preset.displayLabel,
+                                    selected = settings.readerColorPreset == preset,
+                                    onClick = { container.settingsStore.setReaderColorPreset(preset) }
+                                )
+                            }
+                        }
                         SettingsDivider()
                         SettingsToggleRow(
                             title = "Volume Key Page Turn",

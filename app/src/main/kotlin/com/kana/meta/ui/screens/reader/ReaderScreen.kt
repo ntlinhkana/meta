@@ -4,12 +4,14 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.os.Build
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDp
@@ -55,6 +57,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material.icons.rounded.ViewDay
 import androidx.compose.material.icons.rounded.ViewStream
@@ -72,6 +75,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -86,6 +90,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -107,22 +112,30 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.kana.meta.R
+import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Page
 import com.kana.meta.core.model.ReadingMode
+import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.policy.CornerPillReadoutMode
 import com.kana.meta.core.policy.GalleryTagClassifier
+import com.kana.meta.core.policy.LocalPageColorFilter
 import com.kana.meta.core.policy.PageImageSourceKind
 import com.kana.meta.core.policy.PageSourceResolution
+import com.kana.meta.core.policy.ReaderColorPreset
 import com.kana.meta.core.policy.ReaderHudScrollStateMachine
 import com.kana.meta.core.policy.ReaderLocationState
 import com.kana.meta.core.policy.ReaderLocationTracker
-import com.kana.meta.core.policy.ReaderTapInvertMode
-import com.kana.meta.core.policy.ReaderTapZoneLayout
+import com.kana.meta.core.policy.ReaderSpreadMode
+import com.kana.meta.core.policy.ReaderVirtualSlot
+import com.kana.meta.core.policy.ReaderVisualPolicy
+import com.kana.meta.core.policy.RelatedQueryPlanner
 import com.kana.meta.core.policy.ResumeProgressPolicy
 import com.kana.meta.core.policy.ResumeSessionState
 import com.kana.meta.core.policy.ResumeUpdateDecision
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.prefs.GalleryReaderOverride
+import com.kana.meta.data.reader.PageCropMetrics
 import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.storage.SaveImageResult
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
@@ -145,6 +158,9 @@ private data class LongPressedPageTarget(
     val isFailed: Boolean
 )
 
+private const val COMPLETED_STATUS_NAME: String = "Completed"
+private const val COMPLETED_STATUS_DEFAULT_COLOR: Int = 0xFF2E7D32.toInt()
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ReaderScreen(
@@ -154,7 +170,9 @@ fun ReaderScreen(
     localPath: String?,
     protectedJump: Boolean = false,
     volumeKeyEvents: SharedFlow<Int>,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenGalleryDetail: (GallerySummary) -> Unit = {},
+    onReadGalleryNow: (GallerySummary) -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -163,6 +181,8 @@ fun ReaderScreen(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val settings by container.settingsStore.state.collectAsState()
+    val overridesMap by container.readerOverridesStore.overrides.collectAsState()
+    val localCoverPathsById by container.localLibraryIndex.coverPathsById.collectAsState()
 
     val cachedInitial = remember(galleryId, localPath) {
         val cached = container.galleryDetailCache.get(galleryId)?.detail?.takeIf { d ->
@@ -203,9 +223,21 @@ fun ReaderScreen(
 
     var readingModeMenuExpanded by remember { mutableStateOf(false) }
     var showJumpSheet by remember { mutableStateOf(false) }
+    var showVisualStudio by remember { mutableStateOf(false) }
     var actionSheetTarget by remember { mutableStateOf<LongPressedPageTarget?>(null) }
     var webtoonTransformActive by remember { mutableStateOf(false) }
+    var userTouchingPage by remember { mutableStateOf(false) }
+    var autoScrollActive by rememberSaveable(galleryId) { mutableStateOf(false) }
+    var tapZonePreviewEpoch by remember { mutableIntStateOf(0) }
+    var tapZonePreviewVisible by remember { mutableStateOf(false) }
+    var readerViewportWidthPx by remember { mutableIntStateOf(0) }
     var readerViewportHeightPx by remember { mutableIntStateOf(0) }
+
+    var isFavorited by remember(galleryId) { mutableStateOf(false) }
+    var isCompletedStatus by remember(galleryId) { mutableStateOf(false) }
+    var nextPartCandidate by remember(galleryId) { mutableStateOf<GallerySummary?>(null) }
+    var similarInLibrary by remember(galleryId) { mutableStateOf<List<GallerySummary>>(emptyList()) }
+    var onEndContinuitySlot by remember(galleryId) { mutableStateOf(false) }
 
     var medianSecondsPerPage by remember(galleryId) { mutableFloatStateOf(8.0f) }
     val paceSamples = remember(galleryId) { FloatArray(9) }
@@ -215,11 +247,37 @@ fun ReaderScreen(
     var lastObservedPacePage by remember(galleryId) { mutableIntStateOf(-1) }
     var clockText by remember { mutableStateOf(ReaderLocationTracker.currentClockText()) }
 
+    val activeGalleryId = detail?.id ?: galleryId
+    val activeOverride = if (activeGalleryId > 0) overridesMap[activeGalleryId] else null
+    val autoDetectedWebtoon = remember(detail?.pages, settings.readerAutoWebtoonDetect) {
+        settings.readerAutoWebtoonDetect && ReaderVisualPolicy.shouldAutoDetectWebtoon(detail?.pages.orEmpty())
+    }
+
+    val effectiveReadingMode = activeOverride?.readingMode
+        ?: if (autoDetectedWebtoon) ReadingMode.WEBTOON else settings.readingMode
+    val effectiveUseRtl = activeOverride?.useRtl ?: settings.useRtl
+    val effectiveAutoCrop = activeOverride?.autoCropBorders ?: settings.readerAutoCropBorders
+    val effectiveSpreadMode = activeOverride?.spreadMode ?: settings.readerSpreadMode
+    val effectiveCoverSingle = activeOverride?.coverSingleInSpread ?: settings.readerSpreadCoverSingle
+    val effectiveColorPreset = activeOverride?.colorPreset ?: settings.readerColorPreset
+    val activeTapZoneLayout = settings.readerTapZoneLayout
+    val activeTapInvertMode = settings.readerTapInvertMode
+
+    val rawCropByPage = remember(activeGalleryId) { mutableStateMapOf<Int, PageCropMetrics>() }
+    val cropRevision = rawCropByPage.size
+
     LaunchedEffect(undoFlashEpoch) {
         if (undoFlashEpoch <= 0) return@LaunchedEffect
         undoFlashVisible = true
         delay(4500L)
         undoFlashVisible = false
+    }
+
+    LaunchedEffect(tapZonePreviewEpoch) {
+        if (tapZonePreviewEpoch <= 0) return@LaunchedEffect
+        tapZonePreviewVisible = true
+        delay(1700L)
+        tapZonePreviewVisible = false
     }
 
     LaunchedEffect(cornerPillMode) {
@@ -240,14 +298,9 @@ fun ReaderScreen(
         container.networkMonitor.currentDataUsagePolicy()
     }
 
-    val isWebtoon = settings.readingMode == ReadingMode.WEBTOON
-    val isVertical = settings.readingMode == ReadingMode.VERTICAL
+    val isWebtoon = effectiveReadingMode == ReadingMode.WEBTOON
+    val isVertical = effectiveReadingMode == ReadingMode.VERTICAL
     val isListMode = isWebtoon || isVertical
-    val activeTapZoneLayout = if (settings.edgeTapZones) {
-        ReaderTapZoneLayout.RIGHT_AND_LEFT
-    } else {
-        ReaderTapZoneLayout.DISABLED
-    }
 
     LaunchedEffect(galleryId, localPath) {
         if (detail == null) loading = true
@@ -314,7 +367,14 @@ fun ReaderScreen(
         loaded.onSuccess { d ->
             detail = d
             loading = false
-            val dbResume = container.database.getResumePage(d.id)
+            val badges = if (d.id > 0) {
+                runCatching { container.database.loadGalleryBadges(d.id) }.getOrNull()
+            } else {
+                null
+            }
+            val dbResume = (badges?.resumePage ?: if (d.id > 0) container.database.getResumePage(d.id) else 0).coerceAtLeast(0)
+            isFavorited = badges?.isFavorite ?: false
+            isCompletedStatus = badges?.currentStatus?.name?.equals(COMPLETED_STATUS_NAME, ignoreCase = true) == true
             bookmarkedPage = dbResume
             val maxIdx = (d.pages.size - 1).coerceAtLeast(0)
             val resolvedZero = if (!hasInitializedStartPage) {
@@ -331,7 +391,13 @@ fun ReaderScreen(
                 openedPage = resolvedZero + 1,
                 startInProtectedJump = protectedJump
             )
-            hudState = hudMachine.reset(isWebtoon = isWebtoon, startsInTopSpacer = resolvedZero == 0)
+            val startAsWebtoon = (activeOverride?.readingMode
+                ?: if (settings.readerAutoWebtoonDetect && ReaderVisualPolicy.shouldAutoDetectWebtoon(d.pages)) {
+                    ReadingMode.WEBTOON
+                } else {
+                    settings.readingMode
+                }) == ReadingMode.WEBTOON
+            hudState = hudMachine.reset(isWebtoon = startAsWebtoon, startsInTopSpacer = resolvedZero == 0)
             container.chapterPreloadManager.onEnterReader(d.id, d, resolvedZero + 1)
             if (d.id > 0) {
                 container.database.upsertGalleryAndAddHistory(
@@ -343,6 +409,57 @@ fun ReaderScreen(
         }.onFailure { err ->
             loading = false
             errorMessage = err.message ?: "Unable to load pages"
+        }
+    }
+
+    LaunchedEffect(detail, settings.titleType, settings.feedLanguage, settings.removeAvoidedGalleries) {
+        val d = detail ?: return@LaunchedEffect
+        withContext(Dispatchers.Default) {
+            val offlineItems = container.localLibraryIndex.items.value
+            val offlineSummaries = ArrayList<GallerySummary>(offlineItems.size + d.related.size)
+            for (item in offlineItems) {
+                if (item.id != d.id) {
+                    offlineSummaries.add(item.toSummary())
+                }
+            }
+            val combinedPool = ArrayList<GallerySummary>(offlineSummaries.size + d.related.size)
+            val seenPool = HashSet<Int>(offlineSummaries.size + d.related.size + 4)
+            for (s in offlineSummaries) {
+                if (s.id <= 0 || seenPool.add(s.id)) combinedPool.add(s)
+            }
+            for (r in d.related) {
+                if (r.id > 0 && r.id != d.id && seenPool.add(r.id)) combinedPool.add(r)
+            }
+
+            val detectedSequel = ReaderVisualPolicy.detectNextPartCandidate(
+                currentGalleryId = d.id,
+                currentTitle = d.displayTitle(settings.titleType),
+                candidates = combinedPool
+            )
+            val avoided = runCatching { container.database.getAvoidedTags(settings.useAccountTags) }.getOrDefault(emptyList())
+            val plan = RelatedQueryPlanner.buildPlan(
+                sourceGalleryId = d.id,
+                sourceTags = d.tags.allTags,
+                sourceLanguage = d.language,
+                userOnlyLanguage = settings.feedLanguage,
+                globalAvoidedTags = avoided
+            )
+            val seenRanked = HashSet<Int>().apply {
+                if (d.id > 0) add(d.id)
+                if (detectedSequel != null && detectedSequel.id > 0) add(detectedSequel.id)
+            }
+            val rankedSimilar = RelatedQueryPlanner.filterAndRankCandidates(
+                plan = plan,
+                candidates = combinedPool,
+                seenIds = seenRanked,
+                removeAvoided = settings.removeAvoidedGalleries,
+                idOf = { it.id },
+                languageOf = { it.language },
+                tagsOf = { it.tags.allTags }
+            ).take(4)
+
+            nextPartCandidate = detectedSequel
+            similarInLibrary = rankedSimilar
         }
     }
 
@@ -358,6 +475,49 @@ fun ReaderScreen(
         }
         onDispose {
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    DisposableEffect(settings.readerBrightnessLevel) {
+        val activity = context.findActivity()
+        val window = activity?.window
+        if (window != null) {
+            val overrideVal = ReaderVisualPolicy.resolveWindowBrightnessOverride(settings.readerBrightnessLevel)
+            val attrs = window.attributes
+            attrs.screenBrightness = overrideVal ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            window.attributes = attrs
+        }
+        onDispose {
+            if (window != null) {
+                val attrs = window.attributes
+                attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                window.attributes = attrs
+            }
+        }
+    }
+
+    DisposableEffect(settings.readerBleedCutout) {
+        val activity = context.findActivity()
+        val window = activity?.window
+        val prevCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null) {
+            val prev = window.attributes.layoutInDisplayCutoutMode
+            val attrs = window.attributes
+            attrs.layoutInDisplayCutoutMode = if (settings.readerBleedCutout) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+            }
+            window.attributes = attrs
+            prev
+        } else {
+            null
+        }
+        onDispose {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null && prevCutoutMode != null) {
+                val attrs = window.attributes
+                attrs.layoutInDisplayCutoutMode = prevCutoutMode
+                window.attributes = attrs
+            }
         }
     }
 
@@ -395,21 +555,122 @@ fun ReaderScreen(
 
     val pages = detail?.pages.orEmpty()
     val totalPages = pages.size.coerceAtLeast(1)
+    val isLandscapeViewport = readerViewportWidthPx > (readerViewportHeightPx * 1.08f) && readerViewportHeightPx > 0
+
+    val widePageFlags = remember(pages, cropRevision) {
+        val wide = HashSet<Int>()
+        for ((idx, m) in rawCropByPage) {
+            if (m.isWideSpread) wide.add(idx)
+        }
+        wide
+    }
+
+    val virtualSlots = remember(
+        pages,
+        effectiveSpreadMode,
+        isLandscapeViewport,
+        effectiveCoverSingle,
+        effectiveUseRtl,
+        widePageFlags,
+        isListMode
+    ) {
+        if (isListMode) {
+            emptyList()
+        } else {
+            ReaderVisualPolicy.buildVirtualSlots(
+                pages = pages,
+                spreadMode = effectiveSpreadMode,
+                isLandscapeViewport = isLandscapeViewport,
+                coverAsSingle = effectiveCoverSingle,
+                useRtl = effectiveUseRtl,
+                widePageFlags = widePageFlags,
+                appendContinuitySlot = true
+            )
+        }
+    }
+
+    val initialSlotIndex = remember(virtualSlots) {
+        if (virtualSlots.isEmpty()) {
+            currentPageZero.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+        } else {
+            ReaderVisualPolicy.slotIndexForPageZero(virtualSlots, currentPageZero)
+        }
+    }
+
     val pagerState = rememberPagerState(
-        initialPage = currentPageZero.coerceIn(0, (pages.size - 1).coerceAtLeast(0)),
-        pageCount = { pages.size.coerceAtLeast(1) }
+        initialPage = initialSlotIndex,
+        pageCount = {
+            if (isListMode) pages.size.coerceAtLeast(1) else virtualSlots.size.coerceAtLeast(1)
+        }
     )
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = currentPageZero.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
     )
 
-    LaunchedEffect(pages.size, isListMode, isWebtoon) {
+    LaunchedEffect(pages.size, isListMode, isWebtoon, virtualSlots.size) {
         if (pages.isEmpty()) return@LaunchedEffect
         val target = currentPageZero.coerceIn(0, pages.lastIndex)
         if (isListMode) {
             listState.scrollToItem(if (isWebtoon) target + 1 else target)
+        } else if (virtualSlots.isNotEmpty()) {
+            val targetSlot = ReaderVisualPolicy.slotIndexForPageZero(virtualSlots, target)
+            if (pagerState.currentPage != targetSlot && !onEndContinuitySlot) {
+                pagerState.scrollToPage(targetSlot)
+            }
+        }
+    }
+
+    LaunchedEffect(
+        autoScrollActive,
+        settings.readerAutoScrollSpeedDp,
+        isListMode,
+        userTouchingPage,
+        webtoonTransformActive,
+        showVisualStudio,
+        showJumpSheet,
+        actionSheetTarget
+    ) {
+        if (!autoScrollActive || pages.isEmpty()) return@LaunchedEffect
+        val paused = userTouchingPage ||
+            webtoonTransformActive ||
+            showVisualStudio ||
+            showJumpSheet ||
+            actionSheetTarget != null ||
+            isScrubbing
+        if (paused) return@LaunchedEffect
+
+        if (isListMode) {
+            val pxPerSec = with(density) { settings.readerAutoScrollSpeedDp.dp.toPx() }
+            var lastFrameNs = 0L
+            while (autoScrollActive) {
+                withFrameNanos { nowNs ->
+                    if (lastFrameNs != 0L) {
+                        val dtSec = ((nowNs - lastFrameNs) / 1_000_000_000f).coerceIn(0f, 0.08f)
+                        val deltaPx = pxPerSec * dtSec
+                        if (deltaPx > 0.05f) {
+                            val consumed = listState.dispatchRawDelta(deltaPx)
+                            if (abs(consumed) < 0.02f && !listState.canScrollForward) {
+                                autoScrollActive = false
+                            }
+                        }
+                    }
+                    lastFrameNs = nowNs
+                }
+            }
         } else {
-            pagerState.scrollToPage(target)
+            val intervalMs = (240_000L / settings.readerAutoScrollSpeedDp.coerceIn(30, 360)).coerceIn(900L, 8000L)
+            while (autoScrollActive) {
+                delay(intervalMs)
+                val nextSlot = pagerState.currentPage + 1
+                if (nextSlot < virtualSlots.size) {
+                    pagerState.animateScrollToPage(nextSlot)
+                    if (virtualSlots.getOrNull(nextSlot) is ReaderVirtualSlot.EndContinuity) {
+                        autoScrollActive = false
+                    }
+                } else {
+                    autoScrollActive = false
+                }
+            }
         }
     }
 
@@ -456,12 +717,19 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(pagerState, isListMode, pages.size) {
-        if (isListMode || pages.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(pagerState, isListMode, virtualSlots) {
+        if (isListMode || virtualSlots.isEmpty() || pages.isEmpty()) return@LaunchedEffect
         snapshotFlow { pagerState.currentPage }
             .distinctUntilChanged()
-            .collect { pageIdx ->
-                currentPageZero = pageIdx.coerceIn(0, pages.lastIndex)
+            .collect { slotIdx ->
+                val slot = virtualSlots.getOrNull(slotIdx)
+                if (slot is ReaderVirtualSlot.EndContinuity) {
+                    onEndContinuitySlot = true
+                    currentPageZero = pages.lastIndex
+                } else if (slot != null) {
+                    onEndContinuitySlot = false
+                    currentPageZero = slot.primaryPageZero.coerceIn(0, pages.lastIndex)
+                }
             }
     }
 
@@ -481,8 +749,9 @@ fun ReaderScreen(
         snapshotFlow { listState.firstVisibleItemIndex }
             .distinctUntilChanged()
             .collect { firstIdx ->
-                val pageIdx = if (isWebtoon) (firstIdx - 1).coerceAtLeast(0) else firstIdx
-                currentPageZero = pageIdx.coerceIn(0, pages.lastIndex)
+                val rawPageIdx = if (isWebtoon) firstIdx - 1 else firstIdx
+                onEndContinuitySlot = rawPageIdx >= pages.size
+                currentPageZero = rawPageIdx.coerceIn(0, pages.lastIndex)
             }
     }
 
@@ -534,14 +803,18 @@ fun ReaderScreen(
             )
             undoFlashEpoch++
         }
+        onEndContinuitySlot = false
         currentPageZero = clamped
         scope.launch {
             if (isListMode) {
                 listState.scrollToItem(if (isWebtoon) clamped + 1 else clamped)
-            } else if (animate && abs(clamped - pagerState.currentPage) <= 2) {
-                pagerState.animateScrollToPage(clamped)
-            } else {
-                pagerState.scrollToPage(clamped)
+            } else if (virtualSlots.isNotEmpty()) {
+                val targetSlot = ReaderVisualPolicy.slotIndexForPageZero(virtualSlots, clamped)
+                if (animate && abs(targetSlot - pagerState.currentPage) <= 2) {
+                    pagerState.animateScrollToPage(targetSlot)
+                } else {
+                    pagerState.scrollToPage(targetSlot)
+                }
             }
         }
     }
@@ -553,9 +826,15 @@ fun ReaderScreen(
             scope.launch {
                 listState.animateScrollBy(if (forward) stepPx else -stepPx)
             }
-        } else {
+        } else if (isVertical) {
             val next = if (forward) currentPageZero + 1 else currentPageZero - 1
             jumpToPageZero(next, animate = true, recordInUndoStack = false)
+        } else if (virtualSlots.isNotEmpty()) {
+            val nextSlot = (if (forward) pagerState.currentPage + 1 else pagerState.currentPage - 1)
+                .coerceIn(0, virtualSlots.lastIndex)
+            scope.launch {
+                pagerState.animateScrollToPage(nextSlot)
+            }
         }
     }
 
@@ -563,10 +842,11 @@ fun ReaderScreen(
         pages.isNotEmpty() &&
         actionSheetTarget == null &&
         !showJumpSheet &&
+        !showVisualStudio &&
         !readingModeMenuExpanded
 
     if (shouldInterceptVolumeKeys) {
-        LaunchedEffect(volumeKeyEvents, settings.volumeSide, pages.size, isWebtoon) {
+        LaunchedEffect(volumeKeyEvents, settings.volumeSide, pages.size, isWebtoon, virtualSlots.size) {
             volumeKeyEvents.collect { keyCode ->
                 val forward = if (settings.volumeSide) {
                     keyCode == KeyEvent.KEYCODE_VOLUME_UP
@@ -579,9 +859,23 @@ fun ReaderScreen(
     }
 
     val initialScale = (settings.defaultZoomPercent / 100f).coerceIn(1f, 4f)
-    val readerBg = if (fluent.isAmoled) Color.Black else fluent.canvas
+    val detectedBgArgb = rawCropByPage[currentPageZero]?.bgArgb
+    val targetCanvasBg = ReaderVisualPolicy.resolveCanvasBackground(
+        mode = settings.readerBackgroundMode,
+        isAmoledTheme = fluent.isAmoled,
+        themeCanvas = fluent.canvas,
+        detectedPageBgArgb = detectedBgArgb
+    )
+    val animatedCanvasBg by animateColorAsState(
+        targetValue = targetCanvasBg,
+        animationSpec = tween(durationMillis = 220),
+        label = "readerSmartCanvasBg"
+    )
+    val pageColorFilter = remember(effectiveColorPreset, settings.readerCustomFilterArgb) {
+        ReaderVisualPolicy.buildPageColorFilter(effectiveColorPreset, settings.readerCustomFilterArgb)
+    }
+    val subZeroDimAlpha = ReaderVisualPolicy.resolveSubZeroDimOverlayAlpha(settings.readerBrightnessLevel)
     val topBarHeightDp = with(density) { measuredTopBarPx.toDp() }.coerceAtLeast(64.dp)
-    val activeGalleryId = detail?.id ?: galleryId
     val pageLoadStates = remember(activeGalleryId) { mutableStateMapOf<Int, Pair<Boolean, Boolean>>() }
 
     fun exitReaderCleanly() {
@@ -593,13 +887,83 @@ fun ReaderScreen(
         onBack()
     }
 
-    BackHandler(onBack = ::exitReaderCleanly)
+    BackHandler(enabled = showVisualStudio) {
+        showVisualStudio = false
+    }
+    BackHandler(enabled = !showVisualStudio, onBack = ::exitReaderCleanly)
+
+    fun toggleCurrentGalleryFavorite() {
+        val d = detail ?: return
+        if (d.id <= 0) return
+        val nextFav = !isFavorited
+        isFavorited = nextFav
+        container.galleryDetailCache.updateBadges(galleryId = d.id, isFavorite = nextFav)
+        scope.launch {
+            if (nextFav) {
+                container.database.addFavorite(d)
+                container.statusFeedback.show("Added to Favorites")
+            } else {
+                container.database.removeFavorite(d.id)
+                container.statusFeedback.show("Removed from Favorites")
+            }
+        }
+    }
+
+    fun toggleCurrentGalleryCompleted() {
+        val d = detail ?: return
+        if (d.id <= 0) return
+        val nextDone = !isCompletedStatus
+        isCompletedStatus = nextDone
+        scope.launch {
+            if (nextDone) {
+                val existing = container.database.getAllStatuses()
+                    .firstOrNull { it.name.equals(COMPLETED_STATUS_NAME, ignoreCase = true) }
+                    ?: ReadingStatus(COMPLETED_STATUS_NAME, COMPLETED_STATUS_DEFAULT_COLOR)
+                container.database.setGalleryStatus(d, existing)
+                container.galleryDetailCache.updateBadges(
+                    galleryId = d.id,
+                    readingStatus = existing,
+                    updateStatus = true
+                )
+                container.statusFeedback.show("Marked as Completed")
+            } else {
+                container.database.setGalleryStatus(d, null)
+                container.galleryDetailCache.updateBadges(
+                    galleryId = d.id,
+                    readingStatus = null,
+                    updateStatus = true
+                )
+                container.statusFeedback.show("Cleared Completed status")
+            }
+        }
+    }
+
+    @Composable
+    fun RenderContinuitySlot() {
+        ReaderContinuityCard(
+            galleryTitle = detail?.displayTitle(settings.titleType) ?: "Gallery #$activeGalleryId",
+            totalPages = pages.size,
+            isFavorited = isFavorited,
+            isCompletedStatus = isCompletedStatus,
+            nextPartCandidate = nextPartCandidate,
+            similarInLibrary = similarInLibrary,
+            localCoverPathsById = localCoverPathsById,
+            onToggleFavorite = ::toggleCurrentGalleryFavorite,
+            onToggleCompleted = ::toggleCurrentGalleryCompleted,
+            onReadGalleryNow = onReadGalleryNow,
+            onOpenGalleryDetail = onOpenGalleryDetail,
+            onFinishAndExit = ::exitReaderCleanly
+        )
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(readerBg)
+            .background(animatedCanvasBg)
             .onSizeChanged { sz ->
+                if (sz.width > 0 && sz.width != readerViewportWidthPx) {
+                    readerViewportWidthPx = sz.width
+                }
                 if (sz.height > 0 && sz.height != readerViewportHeightPx) {
                     readerViewportHeightPx = sz.height
                 }
@@ -620,143 +984,258 @@ fun ReaderScreen(
                 )
             }
             pages.isNotEmpty() -> {
-                if (isWebtoon) {
-                    WebtoonZoomContainer(
-                        listState = listState,
-                        hasTopSpacerItem = true,
-                        pageCount = pages.size,
-                        tapZoneLayout = activeTapZoneLayout,
-                        tapInvertMode = ReaderTapInvertMode.NONE,
-                        onTapPrev = { stepReaderByDirection(forward = false) },
-                        onTapNext = { stepReaderByDirection(forward = true) },
-                        onTapMenu = { hudState = hudMachine.onCenterImageTapped() },
-                        onLongPressPageIndex = { idx ->
-                            val targetPage = pages.getOrNull(idx) ?: return@WebtoonZoomContainer
-                            val statePair = pageLoadStates[idx]
-                            val ready = statePair?.first ?: true
-                            val failed = statePair?.second ?: false
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            actionSheetTarget = LongPressedPageTarget(
-                                page = targetPage,
-                                isReady = ready,
-                                isFailed = failed
-                            )
-                        },
-                        onTransformActiveChanged = { active ->
-                            webtoonTransformActive = active
+                CompositionLocalProvider(LocalPageColorFilter provides pageColorFilter) {
+                    if (isWebtoon) {
+                        WebtoonZoomContainer(
+                            listState = listState,
+                            hasTopSpacerItem = true,
+                            pageCount = pages.size,
+                            tapZoneLayout = activeTapZoneLayout,
+                            tapInvertMode = activeTapInvertMode,
+                            onTapPrev = { stepReaderByDirection(forward = false) },
+                            onTapNext = { stepReaderByDirection(forward = true) },
+                            onTapMenu = { hudState = hudMachine.onCenterImageTapped() },
+                            onLongPressPageIndex = { idx ->
+                                val targetPage = pages.getOrNull(idx) ?: return@WebtoonZoomContainer
+                                val statePair = pageLoadStates[idx]
+                                val ready = statePair?.first ?: true
+                                val failed = statePair?.second ?: false
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                actionSheetTarget = LongPressedPageTarget(
+                                    page = targetPage,
+                                    isReady = ready,
+                                    isFailed = failed
+                                )
+                            },
+                            onTransformActiveChanged = { active ->
+                                webtoonTransformActive = active
+                            },
+                            onUserTouchChanged = { touching ->
+                                userTouchingPage = touching
+                            }
+                        ) {
+                            LazyColumn(
+                                state = listState,
+                                userScrollEnabled = !webtoonTransformActive,
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(0.dp)
+                            ) {
+                                item(key = "webtoon_top_spacer", contentType = "webtoon_spacer") {
+                                    Spacer(Modifier.height(topBarHeightDp))
+                                }
+                                itemsIndexed(
+                                    items = pages,
+                                    key = { _, p -> "reader_page_${p.index}" },
+                                    contentType = { _, _ -> "reader_page" }
+                                ) { _, pageItem ->
+                                    val stabilizedCrop = remember(pageItem.index, cropRevision, effectiveAutoCrop) {
+                                        if (effectiveAutoCrop) {
+                                            container.readerCropRepository.stabilizeForPage(pageItem.index, rawCropByPage)
+                                        } else {
+                                            rawCropByPage[pageItem.index]
+                                        }
+                                    }
+                                    ZoomableMangaPage(
+                                        galleryId = activeGalleryId,
+                                        page = pageItem,
+                                        initialScale = 1f,
+                                        inVerticalList = true,
+                                        webtoonMode = true,
+                                        tapZoneLayout = activeTapZoneLayout,
+                                        onTapPrev = {},
+                                        onTapNext = {},
+                                        onTapMenu = {},
+                                        autoCropBorders = effectiveAutoCrop,
+                                        cropRepository = container.readerCropRepository,
+                                        stabilizedCropMetrics = stabilizedCrop,
+                                        onRawCropAnalyzed = if (effectiveAutoCrop || settings.readerBackgroundMode.storageKey == 1) {
+                                            { idx, metrics -> rawCropByPage[idx] = metrics }
+                                        } else {
+                                            null
+                                        },
+                                        dataUsageType = dataUsageType,
+                                        localLibraryIndex = container.localLibraryIndex,
+                                        isParentScrolling = { listState.isScrollInProgress },
+                                        externalTransformPaused = { webtoonTransformActive },
+                                        onPageLoadStateChanged = { idx, ready, failed ->
+                                            pageLoadStates[idx] = ready to failed
+                                        }
+                                    )
+                                }
+                                item(key = "reader_continuity_footer", contentType = "continuity_footer") {
+                                    RenderContinuitySlot()
+                                }
+                            }
                         }
-                    ) {
+                    } else if (isVertical) {
                         LazyColumn(
                             state = listState,
-                            userScrollEnabled = !webtoonTransformActive,
                             modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(0.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            item(key = "webtoon_top_spacer", contentType = "webtoon_spacer") {
-                                Spacer(Modifier.height(topBarHeightDp))
-                            }
                             itemsIndexed(
                                 items = pages,
                                 key = { _, p -> "reader_page_${p.index}" },
                                 contentType = { _, _ -> "reader_page" }
                             ) { _, pageItem ->
+                                val stabilizedCrop = remember(pageItem.index, cropRevision, effectiveAutoCrop) {
+                                    if (effectiveAutoCrop) {
+                                        container.readerCropRepository.stabilizeForPage(pageItem.index, rawCropByPage)
+                                    } else {
+                                        rawCropByPage[pageItem.index]
+                                    }
+                                }
                                 ZoomableMangaPage(
                                     galleryId = activeGalleryId,
                                     page = pageItem,
-                                    initialScale = 1f,
+                                    initialScale = initialScale,
                                     inVerticalList = true,
-                                    webtoonMode = true,
+                                    webtoonMode = false,
                                     tapZoneLayout = activeTapZoneLayout,
-                                    onTapPrev = {},
-                                    onTapNext = {},
-                                    onTapMenu = {},
+                                    tapInvertMode = activeTapInvertMode,
+                                    useRtl = false,
+                                    navigateToPan = settings.readerNavigateToPan,
+                                    autoCropBorders = effectiveAutoCrop,
+                                    cropRepository = container.readerCropRepository,
+                                    stabilizedCropMetrics = stabilizedCrop,
+                                    onRawCropAnalyzed = if (effectiveAutoCrop || settings.readerBackgroundMode.storageKey == 1) {
+                                        { idx, metrics -> rawCropByPage[idx] = metrics }
+                                    } else {
+                                        null
+                                    },
                                     dataUsageType = dataUsageType,
                                     localLibraryIndex = container.localLibraryIndex,
                                     isParentScrolling = { listState.isScrollInProgress },
-                                    externalTransformPaused = { webtoonTransformActive },
-                                    onPageLoadStateChanged = { idx, ready, failed ->
-                                        pageLoadStates[idx] = ready to failed
+                                    onUserTouchChanged = { userTouchingPage = it },
+                                    onTapPrev = { stepReaderByDirection(forward = false) },
+                                    onTapNext = { stepReaderByDirection(forward = true) },
+                                    onTapMenu = { hudState = hudMachine.onCenterImageTapped() },
+                                    onLongPressPage = { isReady, isFailed ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        actionSheetTarget = LongPressedPageTarget(
+                                            page = pageItem,
+                                            isReady = isReady,
+                                            isFailed = isFailed
+                                        )
                                     }
                                 )
                             }
+                            item(key = "reader_continuity_footer", contentType = "continuity_footer") {
+                                RenderContinuitySlot()
+                            }
                         }
-                    }
-                } else if (isVertical) {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        itemsIndexed(
-                            items = pages,
-                            key = { _, p -> "reader_page_${p.index}" },
-                            contentType = { _, _ -> "reader_page" }
-                        ) { _, pageItem ->
-                            ZoomableMangaPage(
-                                galleryId = activeGalleryId,
-                                page = pageItem,
-                                initialScale = initialScale,
-                                inVerticalList = true,
-                                webtoonMode = false,
-                                tapZoneLayout = activeTapZoneLayout,
-                                tapInvertMode = ReaderTapInvertMode.NONE,
-                                useRtl = false,
-                                dataUsageType = dataUsageType,
-                                localLibraryIndex = container.localLibraryIndex,
-                                isParentScrolling = { listState.isScrollInProgress },
-                                onTapPrev = { stepReaderByDirection(forward = false) },
-                                onTapNext = { stepReaderByDirection(forward = true) },
-                                onTapMenu = { hudState = hudMachine.onCenterImageTapped() },
-                                onLongPressPage = { isReady, isFailed ->
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    actionSheetTarget = LongPressedPageTarget(
+                    } else {
+                        HorizontalPager(
+                            state = pagerState,
+                            reverseLayout = effectiveUseRtl,
+                            beyondViewportPageCount = settings.offscreenLimit.coerceIn(1, 3),
+                            modifier = Modifier.fillMaxSize()
+                        ) { slotIdx ->
+                            when (val slot = virtualSlots.getOrNull(slotIdx)) {
+                                is ReaderVirtualSlot.Single -> {
+                                    val pageItem = slot.page
+                                    val shouldRunCrop = effectiveAutoCrop ||
+                                        slot.sliceHalf != null ||
+                                        effectiveSpreadMode == ReaderSpreadMode.SPLIT_WIDE ||
+                                        settings.readerBackgroundMode.storageKey == 1
+                                    val stabilizedCrop = remember(pageItem.index, cropRevision, effectiveAutoCrop) {
+                                        if (effectiveAutoCrop) {
+                                            container.readerCropRepository.stabilizeForPage(pageItem.index, rawCropByPage)
+                                        } else {
+                                            rawCropByPage[pageItem.index]
+                                        }
+                                    }
+                                    ZoomableMangaPage(
+                                        galleryId = activeGalleryId,
                                         page = pageItem,
-                                        isReady = isReady,
-                                        isFailed = isFailed
+                                        initialScale = initialScale,
+                                        inVerticalList = false,
+                                        webtoonMode = false,
+                                        tapZoneLayout = activeTapZoneLayout,
+                                        tapInvertMode = activeTapInvertMode,
+                                        useRtl = effectiveUseRtl,
+                                        navigateToPan = settings.readerNavigateToPan,
+                                        autoCropBorders = effectiveAutoCrop,
+                                        sliceHalf = slot.sliceHalf,
+                                        cropRepository = container.readerCropRepository,
+                                        stabilizedCropMetrics = stabilizedCrop,
+                                        onRawCropAnalyzed = if (shouldRunCrop) {
+                                            { idx, metrics -> rawCropByPage[idx] = metrics }
+                                        } else {
+                                            null
+                                        },
+                                        dataUsageType = dataUsageType,
+                                        localLibraryIndex = container.localLibraryIndex,
+                                        isParentScrolling = { pagerState.isScrollInProgress },
+                                        onUserTouchChanged = { userTouchingPage = it },
+                                        onTapPrev = { stepReaderByDirection(forward = false) },
+                                        onTapNext = { stepReaderByDirection(forward = true) },
+                                        onTapMenu = { hudState = hudMachine.onCenterImageTapped() },
+                                        onLongPressPage = { isReady, isFailed ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            actionSheetTarget = LongPressedPageTarget(
+                                                page = pageItem,
+                                                isReady = isReady,
+                                                isFailed = isFailed
+                                            )
+                                        }
                                     )
                                 }
-                            )
-                        }
-                    }
-                } else {
-                    HorizontalPager(
-                        state = pagerState,
-                        reverseLayout = settings.useRtl,
-                        beyondViewportPageCount = settings.offscreenLimit.coerceIn(1, 3),
-                        modifier = Modifier.fillMaxSize()
-                    ) { index ->
-                        val pageItem = pages[index]
-                        ZoomableMangaPage(
-                            galleryId = activeGalleryId,
-                            page = pageItem,
-                            initialScale = initialScale,
-                            inVerticalList = false,
-                            webtoonMode = false,
-                            tapZoneLayout = activeTapZoneLayout,
-                            tapInvertMode = ReaderTapInvertMode.NONE,
-                            useRtl = settings.useRtl,
-                            dataUsageType = dataUsageType,
-                            localLibraryIndex = container.localLibraryIndex,
-                            isParentScrolling = { pagerState.isScrollInProgress },
-                            onTapPrev = { stepReaderByDirection(forward = false) },
-                            onTapNext = { stepReaderByDirection(forward = true) },
-                            onTapMenu = { hudState = hudMachine.onCenterImageTapped() },
-                            onLongPressPage = { isReady, isFailed ->
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                actionSheetTarget = LongPressedPageTarget(
-                                    page = pageItem,
-                                    isReady = isReady,
-                                    isFailed = isFailed
-                                )
+                                is ReaderVirtualSlot.DoublePair -> {
+                                    DoublePairMangaSpread(
+                                        galleryId = activeGalleryId,
+                                        firstPage = slot.firstPage,
+                                        secondPage = slot.secondPage,
+                                        rtlOrder = slot.rtlOrder,
+                                        initialScale = initialScale,
+                                        tapZoneLayout = activeTapZoneLayout,
+                                        tapInvertMode = activeTapInvertMode,
+                                        navigateToPan = settings.readerNavigateToPan,
+                                        dataUsageType = dataUsageType,
+                                        localLibraryIndex = container.localLibraryIndex,
+                                        isParentScrolling = { pagerState.isScrollInProgress },
+                                        onUserTouchChanged = { userTouchingPage = it },
+                                        onTapPrev = { stepReaderByDirection(forward = false) },
+                                        onTapNext = { stepReaderByDirection(forward = true) },
+                                        onTapMenu = { hudState = hudMachine.onCenterImageTapped() },
+                                        onLongPressHalf = { pickedPage, isReady, isFailed ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            actionSheetTarget = LongPressedPageTarget(
+                                                page = pickedPage,
+                                                isReady = isReady,
+                                                isFailed = isFailed
+                                            )
+                                        }
+                                    )
+                                }
+                                ReaderVirtualSlot.EndContinuity -> {
+                                    RenderContinuitySlot()
+                                }
+                                null -> Unit
                             }
-                        )
+                        }
                     }
                 }
             }
         }
 
+        if (subZeroDimAlpha > 0.005f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = subZeroDimAlpha))
+            )
+        }
+
+        TapZonePreviewOverlay(
+            visible = tapZonePreviewVisible,
+            layout = activeTapZoneLayout,
+            useRtl = effectiveUseRtl && !isListMode,
+            invertMode = activeTapInvertMode
+        )
+
         AnimatedVisibility(
-            visible = hudState.topBarVisible,
+            visible = hudState.topBarVisible && !showVisualStudio,
             enter = fadeIn(tween(170)) + slideInVertically(tween(190)) { -it },
             exit = fadeOut(tween(150)) + slideOutVertically(tween(160)) { -it },
             modifier = Modifier
@@ -780,7 +1259,7 @@ fun ReaderScreen(
                         .statusBarsPadding()
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     FluentIconButton(
                         iconRes = R.drawable.ic_arrow_back,
@@ -914,8 +1393,34 @@ fun ReaderScreen(
                             container.statusFeedback.show("Bookmarked page $p")
                         }
                     )
+
+                    val hasStudioCustomizations = activeOverride != null ||
+                        effectiveColorPreset != ReaderColorPreset.OFF ||
+                        settings.readerBrightnessLevel != 0 ||
+                        effectiveAutoCrop ||
+                        effectiveSpreadMode != ReaderSpreadMode.SINGLE ||
+                        autoScrollActive
+                    Surface(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showVisualStudio = true },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (hasStudioCustomizations) fluent.accentContainer else fluent.surface,
+                        border = BorderStroke(1.dp, if (hasStudioCustomizations) fluent.accent else fluent.border)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = "Reader visual and layout studio",
+                                tint = if (hasStudioCustomizations) fluent.accent else fluent.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
                     Box {
-                        val modeIcon = when (settings.readingMode) {
+                        val modeIcon = when (effectiveReadingMode) {
                             ReadingMode.PAGED -> Icons.Rounded.ViewCarousel
                             ReadingMode.VERTICAL -> Icons.Rounded.ViewDay
                             ReadingMode.WEBTOON -> Icons.Rounded.ViewStream
@@ -932,7 +1437,7 @@ fun ReaderScreen(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = modeIcon,
-                                    contentDescription = "Reading mode: ${settings.readingMode.displayLabel}",
+                                    contentDescription = "Reading mode: ${effectiveReadingMode.displayLabel}",
                                     tint = fluent.textPrimary,
                                     modifier = Modifier.size(20.dp)
                                 )
@@ -948,12 +1453,16 @@ fun ReaderScreen(
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            text = "Mode: ${mode.displayLabel}${if (settings.readingMode == mode) " ✓" else ""}"
+                                            text = "Mode: ${mode.displayLabel}${if (effectiveReadingMode == mode) " ✓" else ""}"
                                         )
                                     },
                                     onClick = {
                                         readingModeMenuExpanded = false
-                                        container.settingsStore.setReadingMode(mode)
+                                        if (activeOverride != null && activeGalleryId > 0) {
+                                            container.readerOverridesStore.upsert(activeOverride.copy(readingMode = mode))
+                                        } else {
+                                            container.settingsStore.setReadingMode(mode)
+                                        }
                                     }
                                 )
                             }
@@ -963,7 +1472,7 @@ fun ReaderScreen(
             }
         }
 
-        if (pages.isNotEmpty()) {
+        if (pages.isNotEmpty() && !showVisualStudio && !onEndContinuitySlot) {
             val activeOneBased = if (isScrubbing && scrubPreviewPageOneBased > 0) {
                 scrubPreviewPageOneBased
             } else {
@@ -985,6 +1494,19 @@ fun ReaderScreen(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (autoScrollActive) {
+                    AutoScrollFloatingPill(
+                        active = autoScrollActive,
+                        speedDpPerSec = settings.readerAutoScrollSpeedDp,
+                        onToggleActive = { autoScrollActive = !autoScrollActive },
+                        onStepSpeed = { step ->
+                            container.settingsStore.setReaderAutoScrollSpeedDp(
+                                (settings.readerAutoScrollSpeedDp + step).coerceIn(30, 360)
+                            )
+                        }
+                    )
+                }
+
                 AnimatedVisibility(
                     visible = showJumpChips,
                     enter = fadeIn(tween(150)) + slideInVertically(tween(170)) { it / 2 },
@@ -1130,9 +1652,9 @@ fun ReaderScreen(
                         bookmarkedPageOneBased = bookmarkedPage,
                         pinnedPageOneBased = locationState.pinnedPageOneBased,
                         checkpointPagesOneBased = locationState.undoPagesOneBased,
-                        useRtl = settings.useRtl && !isListMode,
-                        onPreviousPage = { jumpToPageZero(currentPageZero - 1) },
-                        onNextPage = { jumpToPageZero(currentPageZero + 1) },
+                        useRtl = effectiveUseRtl && !isListMode,
+                        onPreviousPage = { stepReaderByDirection(forward = false) },
+                        onNextPage = { stepReaderByDirection(forward = true) },
                         onScrubStart = {
                             isScrubbing = true
                             scrubOriginPageOneBased = currentPageZero + 1
@@ -1180,6 +1702,112 @@ fun ReaderScreen(
                 }
             }
         }
+
+        ReaderVisualStudioOverlay(
+            visible = showVisualStudio,
+            galleryId = activeGalleryId,
+            hasGalleryOverride = activeOverride != null,
+            effectiveReadingMode = effectiveReadingMode,
+            effectiveUseRtl = effectiveUseRtl,
+            effectiveAutoCrop = effectiveAutoCrop,
+            effectiveSpreadMode = effectiveSpreadMode,
+            effectiveCoverSingle = effectiveCoverSingle,
+            effectiveColorPreset = effectiveColorPreset,
+            customFilterArgb = settings.readerCustomFilterArgb,
+            brightnessLevel = settings.readerBrightnessLevel,
+            backgroundMode = settings.readerBackgroundMode,
+            bleedCutout = settings.readerBleedCutout,
+            keepScreenOn = settings.disableLock,
+            tapZoneLayout = activeTapZoneLayout,
+            tapInvertMode = activeTapInvertMode,
+            navigateToPan = settings.readerNavigateToPan,
+            autoScrollActive = autoScrollActive,
+            autoScrollSpeedDp = settings.readerAutoScrollSpeedDp,
+            onDismiss = { showVisualStudio = false },
+            onSelectReadingMode = { nextMode ->
+                if (activeOverride != null && activeGalleryId > 0) {
+                    container.readerOverridesStore.upsert(activeOverride.copy(readingMode = nextMode))
+                } else {
+                    container.settingsStore.setReadingMode(nextMode)
+                }
+            },
+            onToggleUseRtl = { nextRtl ->
+                if (activeOverride != null && activeGalleryId > 0) {
+                    container.readerOverridesStore.upsert(activeOverride.copy(useRtl = nextRtl))
+                } else {
+                    container.settingsStore.setUseRtl(nextRtl)
+                }
+            },
+            onToggleAutoCrop = { nextCrop ->
+                if (activeOverride != null && activeGalleryId > 0) {
+                    container.readerOverridesStore.upsert(activeOverride.copy(autoCropBorders = nextCrop))
+                } else {
+                    container.settingsStore.setReaderAutoCropBorders(nextCrop)
+                }
+            },
+            onSelectSpreadMode = { nextSpread ->
+                if (activeOverride != null && activeGalleryId > 0) {
+                    container.readerOverridesStore.upsert(activeOverride.copy(spreadMode = nextSpread))
+                } else {
+                    container.settingsStore.setReaderSpreadMode(nextSpread)
+                }
+            },
+            onToggleCoverSingle = { nextSingle ->
+                if (activeOverride != null && activeGalleryId > 0) {
+                    container.readerOverridesStore.upsert(activeOverride.copy(coverSingleInSpread = nextSingle))
+                } else {
+                    container.settingsStore.setReaderSpreadCoverSingle(nextSingle)
+                }
+            },
+            onSelectColorPreset = { nextPreset ->
+                if (activeOverride != null && activeGalleryId > 0) {
+                    container.readerOverridesStore.upsert(activeOverride.copy(colorPreset = nextPreset))
+                } else {
+                    container.settingsStore.setReaderColorPreset(nextPreset)
+                }
+            },
+            onUpdateCustomFilterArgb = { container.settingsStore.setReaderCustomFilterArgb(it) },
+            onUpdateBrightnessLevel = { container.settingsStore.setReaderBrightnessLevel(it) },
+            onSelectBackgroundMode = { container.settingsStore.setReaderBackgroundMode(it) },
+            onToggleBleedCutout = { container.settingsStore.setReaderBleedCutout(it) },
+            onToggleKeepScreenOn = { container.settingsStore.setDisableLock(it) },
+            onSelectTapZoneLayout = { layout ->
+                container.settingsStore.setReaderTapZoneLayout(layout)
+                if (layout.storageKey != 4) {
+                    tapZonePreviewEpoch++
+                }
+            },
+            onSelectTapInvertMode = { inv ->
+                container.settingsStore.setReaderTapInvertMode(inv)
+                tapZonePreviewEpoch++
+            },
+            onPreviewTapZones = { tapZonePreviewEpoch++ },
+            onToggleNavigateToPan = { container.settingsStore.setReaderNavigateToPan(it) },
+            onToggleAutoScroll = { autoScrollActive = it },
+            onUpdateAutoScrollSpeed = { container.settingsStore.setReaderAutoScrollSpeedDp(it) },
+            onSaveGalleryOverride = {
+                if (activeGalleryId > 0) {
+                    container.readerOverridesStore.upsert(
+                        GalleryReaderOverride(
+                            galleryId = activeGalleryId,
+                            readingMode = effectiveReadingMode,
+                            useRtl = effectiveUseRtl,
+                            autoCropBorders = effectiveAutoCrop,
+                            spreadMode = effectiveSpreadMode,
+                            coverSingleInSpread = effectiveCoverSingle,
+                            colorPreset = effectiveColorPreset
+                        )
+                    )
+                    container.statusFeedback.show("Saved reader layout for #$activeGalleryId")
+                }
+            },
+            onClearGalleryOverride = {
+                if (activeGalleryId > 0) {
+                    container.readerOverridesStore.clearForGallery(activeGalleryId)
+                    container.statusFeedback.show("Restored global reader defaults")
+                }
+            }
+        )
     }
 
     if (showJumpSheet && pages.isNotEmpty()) {

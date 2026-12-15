@@ -1,0 +1,1082 @@
+package com.kana.meta.ui.screens.reader
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.ReadingMode
+import com.kana.meta.core.policy.ReaderBackgroundMode
+import com.kana.meta.core.policy.ReaderColorPreset
+import com.kana.meta.core.policy.ReaderSpreadMode
+import com.kana.meta.core.policy.ReaderTapAction
+import com.kana.meta.core.policy.ReaderTapInvertMode
+import com.kana.meta.core.policy.ReaderTapZoneLayout
+import com.kana.meta.core.policy.ReaderTapZonePolicy
+import com.kana.meta.ui.theme.LocalFluentColors
+import java.io.File
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ReaderVisualStudioOverlay(
+    visible: Boolean,
+    galleryId: Int,
+    hasGalleryOverride: Boolean,
+    effectiveReadingMode: ReadingMode,
+    effectiveUseRtl: Boolean,
+    effectiveAutoCrop: Boolean,
+    effectiveSpreadMode: ReaderSpreadMode,
+    effectiveCoverSingle: Boolean,
+    effectiveColorPreset: ReaderColorPreset,
+    customFilterArgb: Int,
+    brightnessLevel: Int,
+    backgroundMode: ReaderBackgroundMode,
+    bleedCutout: Boolean,
+    keepScreenOn: Boolean,
+    tapZoneLayout: ReaderTapZoneLayout,
+    tapInvertMode: ReaderTapInvertMode,
+    navigateToPan: Boolean,
+    autoScrollActive: Boolean,
+    autoScrollSpeedDp: Int,
+    onDismiss: () -> Unit,
+    onSelectReadingMode: (ReadingMode) -> Unit,
+    onToggleUseRtl: (Boolean) -> Unit,
+    onToggleAutoCrop: (Boolean) -> Unit,
+    onSelectSpreadMode: (ReaderSpreadMode) -> Unit,
+    onToggleCoverSingle: (Boolean) -> Unit,
+    onSelectColorPreset: (ReaderColorPreset) -> Unit,
+    onUpdateCustomFilterArgb: (Int) -> Unit,
+    onUpdateBrightnessLevel: (Int) -> Unit,
+    onSelectBackgroundMode: (ReaderBackgroundMode) -> Unit,
+    onToggleBleedCutout: (Boolean) -> Unit,
+    onToggleKeepScreenOn: (Boolean) -> Unit,
+    onSelectTapZoneLayout: (ReaderTapZoneLayout) -> Unit,
+    onSelectTapInvertMode: (ReaderTapInvertMode) -> Unit,
+    onPreviewTapZones: () -> Unit,
+    onToggleNavigateToPan: (Boolean) -> Unit,
+    onToggleAutoScroll: (Boolean) -> Unit,
+    onUpdateAutoScrollSpeed: (Int) -> Unit,
+    onSaveGalleryOverride: () -> Unit,
+    onClearGalleryOverride: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    var activeTab by rememberSaveable { mutableIntStateOf(0) }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(150)) + slideInVertically(tween(190)) { it / 2 },
+        exit = fadeOut(tween(130)) + slideOutVertically(tween(160)) { it / 2 },
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    )
+            )
+
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .heightIn(max = 360.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    ),
+                shape = RoundedCornerShape(22.dp),
+                color = fluent.surfaceElevated.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, fluent.borderStrong),
+                shadowElevation = 10.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            StudioTabPill("Display", selected = activeTab == 0) { activeTab = 0 }
+                            StudioTabPill("Layout", selected = activeTab == 1) { activeTab = 1 }
+                            StudioTabPill("Controls", selected = activeTab == 2) { activeTab = 2 }
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onDismiss),
+                            shape = CircleShape,
+                            color = fluent.surface,
+                            border = BorderStroke(1.dp, fluent.border)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Close studio",
+                                    tint = fluent.textPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        when (activeTab) {
+                            0 -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    val brightText = when {
+                                        brightnessLevel == 0 -> "Brightness: System"
+                                        brightnessLevel < 0 -> "OLED Sub-Zero Dim: $brightnessLevel%"
+                                        else -> "Brightness Override: +$brightnessLevel%"
+                                    }
+                                    Text(
+                                        text = brightText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.textPrimary
+                                    )
+                                    if (brightnessLevel != 0) {
+                                        StudioChoiceChip(label = "Reset", selected = false) {
+                                            onUpdateBrightnessLevel(0)
+                                        }
+                                    }
+                                }
+                                Slider(
+                                    value = brightnessLevel.toFloat(),
+                                    onValueChange = { onUpdateBrightnessLevel(it.roundToInt()) },
+                                    valueRange = -75f..100f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = fluent.accent,
+                                        activeTrackColor = fluent.accent
+                                    )
+                                )
+
+                                StudioSectionLabel("Page Color & Contrast (Live Preview)")
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    ReaderColorPreset.entries.forEach { preset ->
+                                        StudioChoiceChip(
+                                            label = preset.displayLabel,
+                                            selected = effectiveColorPreset == preset,
+                                            onClick = { onSelectColorPreset(preset) }
+                                        )
+                                    }
+                                }
+
+                                if (effectiveColorPreset == ReaderColorPreset.CUSTOM) {
+                                    val curA = (customFilterArgb ushr 24) and 0xFF
+                                    val curR = (customFilterArgb ushr 16) and 0xFF
+                                    val curG = (customFilterArgb ushr 8) and 0xFF
+                                    val curB = customFilterArgb and 0xFF
+                                    CustomChannelSlider("Strength", curA) { nextA ->
+                                        onUpdateCustomFilterArgb((nextA shl 24) or (curR shl 16) or (curG shl 8) or curB)
+                                    }
+                                    CustomChannelSlider("Red", curR) { nextR ->
+                                        onUpdateCustomFilterArgb((curA shl 24) or (nextR shl 16) or (curG shl 8) or curB)
+                                    }
+                                    CustomChannelSlider("Green", curG) { nextG ->
+                                        onUpdateCustomFilterArgb((curA shl 24) or (curR shl 16) or (nextG shl 8) or curB)
+                                    }
+                                    CustomChannelSlider("Blue", curB) { nextB ->
+                                        onUpdateCustomFilterArgb((curA shl 24) or (curR shl 16) or (curG shl 8) or nextB)
+                                    }
+                                }
+
+                                StudioSectionLabel("Canvas Background")
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    ReaderBackgroundMode.entries.forEach { bgMode ->
+                                        StudioChoiceChip(
+                                            label = bgMode.displayLabel,
+                                            selected = backgroundMode == bgMode,
+                                            onClick = { onSelectBackgroundMode(bgMode) }
+                                        )
+                                    }
+                                }
+
+                                StudioCompactToggle("Bleed Into Display Cutout", bleedCutout, onToggleBleedCutout)
+                                StudioCompactToggle("Keep Screen Awake", keepScreenOn, onToggleKeepScreenOn)
+                            }
+
+                            1 -> {
+                                StudioSectionLabel("Reading Mode")
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    ReadingMode.entries.forEach { rm ->
+                                        StudioChoiceChip(
+                                            label = rm.displayLabel,
+                                            selected = effectiveReadingMode == rm,
+                                            onClick = { onSelectReadingMode(rm) }
+                                        )
+                                    }
+                                }
+
+                                if (effectiveReadingMode == ReadingMode.PAGED) {
+                                    StudioCompactToggle("Right-to-Left (RTL)", effectiveUseRtl, onToggleUseRtl)
+                                    StudioSectionLabel("Double Spreads & Wide Gutter Split")
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        ReaderSpreadMode.entries.forEach { sm ->
+                                            StudioChoiceChip(
+                                                label = sm.displayLabel,
+                                                selected = effectiveSpreadMode == sm,
+                                                onClick = { onSelectSpreadMode(sm) }
+                                            )
+                                        }
+                                    }
+                                    if (effectiveSpreadMode == ReaderSpreadMode.DOUBLE || effectiveSpreadMode == ReaderSpreadMode.AUTOMATIC) {
+                                        StudioCompactToggle(
+                                            label = "Keep Page 1 Solo (1 | 2-3 Cover Shift)",
+                                            checked = effectiveCoverSingle,
+                                            onCheckedChange = onToggleCoverSingle
+                                        )
+                                    }
+                                }
+
+                                StudioCompactToggle(
+                                    label = "Auto-Crop Blank Borders",
+                                    checked = effectiveAutoCrop,
+                                    onCheckedChange = onToggleAutoCrop
+                                )
+
+                                if (galleryId > 0) {
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = fluent.surface,
+                                        border = BorderStroke(1.dp, if (hasGalleryOverride) fluent.accent else fluent.border)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = if (hasGalleryOverride) "Per-Gallery Override Active" else "Using Global Defaults",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (hasGalleryOverride) fluent.accent else fluent.textPrimary
+                                                )
+                                                Text(
+                                                    text = "Pin mode, crop, spread & filter for #$galleryId",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = fluent.textSecondary
+                                                )
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                StudioChoiceChip(
+                                                    label = "Pin Here",
+                                                    selected = hasGalleryOverride,
+                                                    onClick = onSaveGalleryOverride
+                                                )
+                                                if (hasGalleryOverride) {
+                                                    StudioChoiceChip(
+                                                        label = "Reset",
+                                                        selected = false,
+                                                        onClick = onClearGalleryOverride
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            2 -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    StudioSectionLabel("Tap Zone Layout")
+                                    StudioChoiceChip(
+                                        label = "Preview Zones",
+                                        selected = false,
+                                        onClick = onPreviewTapZones
+                                    )
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    ReaderTapZoneLayout.entries.forEach { layout ->
+                                        StudioChoiceChip(
+                                            label = layout.displayLabel,
+                                            selected = tapZoneLayout == layout,
+                                            onClick = { onSelectTapZoneLayout(layout) }
+                                        )
+                                    }
+                                }
+
+                                if (tapZoneLayout != ReaderTapZoneLayout.DISABLED) {
+                                    StudioSectionLabel("Invert Tap Zones")
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        ReaderTapInvertMode.entries.forEach { inv ->
+                                            StudioChoiceChip(
+                                                label = inv.displayLabel,
+                                                selected = tapInvertMode == inv,
+                                                onClick = { onSelectTapInvertMode(inv) }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                StudioCompactToggle(
+                                    label = "Pan Zoomed Spreads Before Turning",
+                                    checked = navigateToPan,
+                                    onCheckedChange = onToggleNavigateToPan
+                                )
+
+                                StudioCompactToggle(
+                                    label = "Hands-Free Auto-Scroll",
+                                    checked = autoScrollActive,
+                                    onCheckedChange = onToggleAutoScroll
+                                )
+                                Text(
+                                    text = "Auto-Scroll Speed: $autoScrollSpeedDp dp/s",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = fluent.textSecondary
+                                )
+                                Slider(
+                                    value = autoScrollSpeedDp.toFloat(),
+                                    onValueChange = { onUpdateAutoScrollSpeed(it.roundToInt()) },
+                                    valueRange = 30f..360f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = fluent.accent,
+                                        activeTrackColor = fluent.accent
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioTabPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    Surface(
+        modifier = Modifier
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        shape = CircleShape,
+        color = if (selected) fluent.accent else fluent.surface,
+        border = BorderStroke(1.dp, if (selected) fluent.accent else fluent.border)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = if (selected) fluent.onAccent else fluent.textPrimary,
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp)
+        )
+    }
+}
+
+@Composable
+private fun StudioChoiceChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) fluent.accentContainer else fluent.surface,
+        border = BorderStroke(1.dp, if (selected) fluent.accent else fluent.border)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) fluent.accent else fluent.textPrimary,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+        )
+    }
+}
+
+@Composable
+private fun StudioSectionLabel(text: String) {
+    val fluent = LocalFluentColors.current
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = fluent.textSecondary
+    )
+}
+
+@Composable
+private fun StudioCompactToggle(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            color = fluent.textPrimary,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
+    }
+}
+
+@Composable
+private fun CustomChannelSlider(
+    label: String,
+    value: Int,
+    onValueChange: (Int) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "$label: $value",
+            style = MaterialTheme.typography.labelSmall,
+            color = fluent.textSecondary,
+            modifier = Modifier.width(84.dp)
+        )
+        Slider(
+            value = value.toFloat(),
+            onValueChange = { onValueChange(it.roundToInt().coerceIn(0, 255)) },
+            valueRange = 0f..255f,
+            modifier = Modifier.weight(1f),
+            colors = SliderDefaults.colors(
+                thumbColor = fluent.accent,
+                activeTrackColor = fluent.accent
+            )
+        )
+    }
+}
+
+@Composable
+fun AutoScrollFloatingPill(
+    active: Boolean,
+    speedDpPerSec: Int,
+    onToggleActive: () -> Unit,
+    onStepSpeed: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    Surface(
+        modifier = modifier,
+        shape = CircleShape,
+        color = fluent.surfaceElevated.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.70f)),
+        shadowElevation = 5.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(fluent.accentContainer)
+                    .clickable(onClick = onToggleActive),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (active) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (active) "Pause auto-scroll" else "Resume auto-scroll",
+                    tint = fluent.accent,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Text(
+                text = "−",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = fluent.textPrimary,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable { onStepSpeed(-20) }
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+            Text(
+                text = "${speedDpPerSec}dp/s",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = fluent.textPrimary
+            )
+            Text(
+                text = "+",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = fluent.textPrimary,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable { onStepSpeed(20) }
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun TapZonePreviewOverlay(
+    visible: Boolean,
+    layout: ReaderTapZoneLayout,
+    useRtl: Boolean,
+    invertMode: ReaderTapInvertMode,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(140)),
+        exit = fadeOut(tween(320)),
+        modifier = modifier.fillMaxSize()
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            val prevColor = Color(0x523B82F6)
+            val nextColor = Color(0x5210B981)
+            val menuColor = Color(0x456B7280)
+            val gridStroke = Color.White.copy(alpha = 0.22f)
+
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cols = 20
+                val rows = 20
+                val cellW = size.width / cols
+                val cellH = size.height / rows
+                for (r in 0 until rows) {
+                    val relY = (r + 0.5f) / rows
+                    for (c in 0 until cols) {
+                        val relX = (c + 0.5f) / cols
+                        val act = ReaderTapZonePolicy.resolveAction(relX, relY, layout, useRtl, invertMode)
+                        val fill = when (act) {
+                            ReaderTapAction.PREV -> prevColor
+                            ReaderTapAction.NEXT -> nextColor
+                            ReaderTapAction.MENU -> menuColor
+                        }
+                        drawRect(
+                            color = fill,
+                            topLeft = Offset(c * cellW, r * cellH),
+                            size = Size(cellW + 0.5f, cellH + 0.5f)
+                        )
+                    }
+                }
+                drawRect(
+                    color = gridStroke,
+                    size = size,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+            }
+
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(16.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = fluent.surfaceElevated.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, fluent.borderStrong),
+                shadowElevation = 6.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Tap Zones · ${layout.displayLabel}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ZoneLegendDot(color = Color(0xFF3B82F6), label = "Previous")
+                        ZoneLegendDot(color = Color(0xFF9CA3AF), label = "HUD / Zoom")
+                        ZoneLegendDot(color = Color(0xFF10B981), label = "Next")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZoneLegendDot(color: Color, label: String) {
+    val fluent = LocalFluentColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(10.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = fluent.textSecondary
+        )
+    }
+}
+
+@Composable
+fun ReaderContinuityCard(
+    galleryTitle: String,
+    totalPages: Int,
+    isFavorited: Boolean,
+    isCompletedStatus: Boolean,
+    nextPartCandidate: GallerySummary?,
+    similarInLibrary: List<GallerySummary>,
+    localCoverPathsById: Map<Int, String>,
+    onToggleFavorite: () -> Unit,
+    onToggleCompleted: () -> Unit,
+    onReadGalleryNow: (GallerySummary) -> Unit,
+    onOpenGalleryDetail: (GallerySummary) -> Unit,
+    onFinishAndExit: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val context = LocalContext.current
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Spacer(Modifier.height(24.dp))
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = fluent.surfaceElevated,
+            border = BorderStroke(1.dp, fluent.borderStrong)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "END OF GALLERY · $totalPages PAGES",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.accent
+                )
+                Text(
+                    text = galleryTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onToggleFavorite),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isFavorited) fluent.accentContainer else fluent.surface,
+                        border = BorderStroke(1.dp, if (isFavorited) fluent.accent else fluent.border)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isFavorited) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = null,
+                                tint = if (isFavorited) fluent.accent else fluent.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isFavorited) "Favorited" else "Favorite",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isFavorited) fluent.accent else fluent.textPrimary
+                            )
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onToggleCompleted),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isCompletedStatus) fluent.accentContainer else fluent.surface,
+                        border = BorderStroke(1.dp, if (isCompletedStatus) fluent.accent else fluent.border)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = if (isCompletedStatus) fluent.accent else fluent.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isCompletedStatus) "Completed" else "Mark Completed",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isCompletedStatus) fluent.accent else fluent.textPrimary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (nextPartCandidate != null) {
+            val localCover = localCoverPathsById[nextPartCandidate.id]?.takeIf { it.isNotBlank() }?.let(::File)
+            val req = remember(context, nextPartCandidate.id, nextPartCandidate.thumbnailUrl, localCover?.path) {
+                ImageRequest.Builder(context)
+                    .data(localCover ?: nextPartCandidate.thumbnailUrl)
+                    .diskCachePolicy(if (localCover != null) CachePolicy.DISABLED else CachePolicy.ENABLED)
+                    .crossfade(false)
+                    .build()
+            }
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = fluent.surfaceElevated,
+                border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.65f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "DETECTED NEXT PART",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.accent
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AsyncImage(
+                            model = req,
+                            contentDescription = nextPartCandidate.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .width(64.dp)
+                                .height(90.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = nextPartCandidate.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val metaBits = buildString {
+                                if (nextPartCandidate.pageCount > 0) append("${nextPartCandidate.pageCount}P")
+                                if (localCover != null || nextPartCandidate.isLocal) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append("Offline")
+                                }
+                            }
+                            if (metaBits.isNotEmpty()) {
+                                Text(
+                                    text = metaBits,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = fluent.textSecondary
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { onReadGalleryNow(nextPartCandidate) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = fluent.accent,
+                                contentColor = fluent.onAccent
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Read Next Part", fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onOpenGalleryDetail(nextPartCandidate) },
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Details")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (similarInLibrary.isNotEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = fluent.surfaceElevated,
+                border = BorderStroke(1.dp, fluent.border)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "MORE TO READ NEXT",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textSecondary
+                    )
+                    similarInLibrary.take(3).forEach { cand ->
+                        val localCover = localCoverPathsById[cand.id]?.takeIf { it.isNotBlank() }?.let(::File)
+                        val req = remember(context, cand.id, cand.thumbnailUrl, localCover?.path) {
+                            ImageRequest.Builder(context)
+                                .data(localCover ?: cand.thumbnailUrl)
+                                .diskCachePolicy(if (localCover != null) CachePolicy.DISABLED else CachePolicy.ENABLED)
+                                .crossfade(false)
+                                .build()
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onOpenGalleryDetail(cand) }
+                                .padding(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AsyncImage(
+                                model = req,
+                                contentDescription = cand.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .width(46.dp)
+                                    .height(64.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = cand.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = fluent.textPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val sub = buildString {
+                                    cand.authorDisplay?.let { append(it) }
+                                    if (cand.pageCount > 0) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append("${cand.pageCount}P")
+                                    }
+                                    if (localCover != null || cand.isLocal) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append("Offline")
+                                    }
+                                }
+                                if (sub.isNotEmpty()) {
+                                    Text(
+                                        text = sub,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = fluent.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Read",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onReadGalleryNow(cand) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        OutlinedButton(
+            onClick = onFinishAndExit,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Back to Gallery Detail")
+        }
+
+        Spacer(Modifier.height(72.dp))
+    }
+}

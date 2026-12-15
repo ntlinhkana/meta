@@ -12,6 +12,12 @@ import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.OnboardingDefaults
+import com.kana.meta.core.policy.ReaderBackgroundMode
+import com.kana.meta.core.policy.ReaderColorPreset
+import com.kana.meta.core.policy.ReaderSpreadMode
+import com.kana.meta.core.policy.ReaderTapInvertMode
+import com.kana.meta.core.policy.ReaderTapZoneLayout
+import com.kana.meta.core.policy.ReaderVisualPolicy
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.policy.ThemePolicy
 import com.kana.meta.core.util.UrlUtils
@@ -82,7 +88,20 @@ data class MetaSettingsSnapshot(
     val lastTagsVersion: Int,
     val maxKnownId: Int,
     val checkUpdateOnStartup: Boolean,
-    val receiveBetaUpdates: Boolean
+    val receiveBetaUpdates: Boolean,
+    val readerTapZoneLayout: ReaderTapZoneLayout = ReaderTapZoneLayout.RIGHT_AND_LEFT,
+    val readerTapInvertMode: ReaderTapInvertMode = ReaderTapInvertMode.NONE,
+    val readerNavigateToPan: Boolean = true,
+    val readerAutoCropBorders: Boolean = false,
+    val readerSpreadMode: ReaderSpreadMode = ReaderSpreadMode.SINGLE,
+    val readerSpreadCoverSingle: Boolean = true,
+    val readerBackgroundMode: ReaderBackgroundMode = ReaderBackgroundMode.THEME,
+    val readerColorPreset: ReaderColorPreset = ReaderColorPreset.OFF,
+    val readerCustomFilterArgb: Int = ReaderVisualPolicy.DEFAULT_CUSTOM_FILTER_ARGB,
+    val readerBrightnessLevel: Int = 0,
+    val readerBleedCutout: Boolean = true,
+    val readerAutoWebtoonDetect: Boolean = true,
+    val readerAutoScrollSpeedDp: Int = 95
 ) {
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
@@ -273,9 +292,105 @@ class SettingsStore(private val appContext: Context) {
     }
 
     fun setEdgeTapZones(enabled: Boolean) {
-        if (current.edgeTapZones == enabled) return
-        prefs.edit().putBoolean(KEY_CHANGE_PAGE_BUTTONS, enabled).apply()
-        _state.update { it.copy(edgeTapZones = enabled) }
+        val nextLayout = if (enabled) {
+            if (current.readerTapZoneLayout == ReaderTapZoneLayout.DISABLED) {
+                ReaderTapZoneLayout.RIGHT_AND_LEFT
+            } else {
+                current.readerTapZoneLayout
+            }
+        } else {
+            ReaderTapZoneLayout.DISABLED
+        }
+        if (current.edgeTapZones == enabled && current.readerTapZoneLayout == nextLayout) return
+        prefs.edit()
+            .putBoolean(KEY_CHANGE_PAGE_BUTTONS, enabled)
+            .putInt(KEY_READER_TAP_ZONE_LAYOUT, nextLayout.storageKey)
+            .apply()
+        _state.update { it.copy(edgeTapZones = enabled, readerTapZoneLayout = nextLayout) }
+    }
+
+    fun setReaderTapZoneLayout(layout: ReaderTapZoneLayout) {
+        val enabled = layout != ReaderTapZoneLayout.DISABLED
+        if (current.readerTapZoneLayout == layout && current.edgeTapZones == enabled) return
+        prefs.edit()
+            .putInt(KEY_READER_TAP_ZONE_LAYOUT, layout.storageKey)
+            .putBoolean(KEY_CHANGE_PAGE_BUTTONS, enabled)
+            .apply()
+        _state.update { it.copy(readerTapZoneLayout = layout, edgeTapZones = enabled) }
+    }
+
+    fun setReaderTapInvertMode(mode: ReaderTapInvertMode) {
+        if (current.readerTapInvertMode == mode) return
+        prefs.edit().putInt(KEY_READER_TAP_INVERT, mode.storageKey).apply()
+        _state.update { it.copy(readerTapInvertMode = mode) }
+    }
+
+    fun setReaderNavigateToPan(enabled: Boolean) {
+        if (current.readerNavigateToPan == enabled) return
+        prefs.edit().putBoolean(KEY_READER_NAVIGATE_TO_PAN, enabled).apply()
+        _state.update { it.copy(readerNavigateToPan = enabled) }
+    }
+
+    fun setReaderAutoCropBorders(enabled: Boolean) {
+        if (current.readerAutoCropBorders == enabled) return
+        prefs.edit().putBoolean(KEY_READER_AUTO_CROP, enabled).apply()
+        _state.update { it.copy(readerAutoCropBorders = enabled) }
+    }
+
+    fun setReaderSpreadMode(mode: ReaderSpreadMode) {
+        if (current.readerSpreadMode == mode) return
+        prefs.edit().putInt(KEY_READER_SPREAD_MODE, mode.storageKey).apply()
+        _state.update { it.copy(readerSpreadMode = mode) }
+    }
+
+    fun setReaderSpreadCoverSingle(single: Boolean) {
+        if (current.readerSpreadCoverSingle == single) return
+        prefs.edit().putBoolean(KEY_READER_SPREAD_COVER_SINGLE, single).apply()
+        _state.update { it.copy(readerSpreadCoverSingle = single) }
+    }
+
+    fun setReaderBackgroundMode(mode: ReaderBackgroundMode) {
+        if (current.readerBackgroundMode == mode) return
+        prefs.edit().putInt(KEY_READER_BG_MODE, mode.storageKey).apply()
+        _state.update { it.copy(readerBackgroundMode = mode) }
+    }
+
+    fun setReaderColorPreset(preset: ReaderColorPreset) {
+        if (current.readerColorPreset == preset) return
+        prefs.edit().putInt(KEY_READER_COLOR_PRESET, preset.storageKey).apply()
+        _state.update { it.copy(readerColorPreset = preset) }
+    }
+
+    fun setReaderCustomFilterArgb(argb: Int) {
+        if (current.readerCustomFilterArgb == argb) return
+        prefs.edit().putInt(KEY_READER_CUSTOM_FILTER_ARGB, argb).apply()
+        _state.update { it.copy(readerCustomFilterArgb = argb) }
+    }
+
+    fun setReaderBrightnessLevel(level: Int) {
+        val clamped = level.coerceIn(-75, 100)
+        if (current.readerBrightnessLevel == clamped) return
+        prefs.edit().putInt(KEY_READER_BRIGHTNESS_LEVEL, clamped).apply()
+        _state.update { it.copy(readerBrightnessLevel = clamped) }
+    }
+
+    fun setReaderBleedCutout(enabled: Boolean) {
+        if (current.readerBleedCutout == enabled) return
+        prefs.edit().putBoolean(KEY_READER_BLEED_CUTOUT, enabled).apply()
+        _state.update { it.copy(readerBleedCutout = enabled) }
+    }
+
+    fun setReaderAutoWebtoonDetect(enabled: Boolean) {
+        if (current.readerAutoWebtoonDetect == enabled) return
+        prefs.edit().putBoolean(KEY_READER_AUTO_WEBTOON, enabled).apply()
+        _state.update { it.copy(readerAutoWebtoonDetect = enabled) }
+    }
+
+    fun setReaderAutoScrollSpeedDp(speedDp: Int) {
+        val clamped = speedDp.coerceIn(30, 360)
+        if (current.readerAutoScrollSpeedDp == clamped) return
+        prefs.edit().putInt(KEY_READER_AUTOSCROLL_SPEED, clamped).apply()
+        _state.update { it.copy(readerAutoScrollSpeedDp = clamped) }
     }
 
     fun setShowTitles(enabled: Boolean) {
@@ -600,6 +715,13 @@ class SettingsStore(private val appContext: Context) {
         }
         val safeHistoryCap = if (rawHistoryCap <= 0) 1000 else rawHistoryCap.coerceIn(1, 1000)
 
+        val edgeTapFlag = readBooleanFrom(all, KEY_CHANGE_PAGE_BUTTONS, true)
+        val resolvedTapLayout = if (all.containsKey(KEY_READER_TAP_ZONE_LAYOUT)) {
+            ReaderTapZoneLayout.fromStorageKey(readIntFrom(all, KEY_READER_TAP_ZONE_LAYOUT, 0))
+        } else {
+            if (edgeTapFlag) ReaderTapZoneLayout.RIGHT_AND_LEFT else ReaderTapZoneLayout.DISABLED
+        }
+
         return MetaSettingsSnapshot(
             themeMode = themeMode,
             lastDarkThemePref = lastDark,
@@ -616,7 +738,7 @@ class SettingsStore(private val appContext: Context) {
             volumeOverride = readBooleanFrom(all, KEY_VOLUME_OVERRIDE, true),
             volumeSide = readBooleanFrom(all, KEY_VOLUME_SIDE, true),
             disableLock = readBooleanFrom(all, KEY_DISABLE_LOCK, false),
-            edgeTapZones = readBooleanFrom(all, KEY_CHANGE_PAGE_BUTTONS, true),
+            edgeTapZones = resolvedTapLayout != ReaderTapZoneLayout.DISABLED,
             showTitles = readBooleanFrom(all, KEY_SHOW_TITLES, true),
             keepSearchHistory = readBooleanFrom(all, KEY_KEEP_HISTORY, true),
             exactTagMatch = readBooleanFrom(all, KEY_PRECISE_TAG, false),
@@ -657,7 +779,20 @@ class SettingsStore(private val appContext: Context) {
             lastTagsVersion = readIntFrom(all, KEY_LAST_TAGS_VERSION, -1),
             maxKnownId = readIntFrom(all, KEY_MAX_ID, 300000),
             checkUpdateOnStartup = readBooleanFrom(all, KEY_CHECK_UPDATE, true),
-            receiveBetaUpdates = readBooleanFrom(all, KEY_BETA_UPDATES, DEFAULT_RECEIVE_BETA_UPDATES)
+            receiveBetaUpdates = readBooleanFrom(all, KEY_BETA_UPDATES, DEFAULT_RECEIVE_BETA_UPDATES),
+            readerTapZoneLayout = resolvedTapLayout,
+            readerTapInvertMode = ReaderTapInvertMode.fromStorageKey(readIntFrom(all, KEY_READER_TAP_INVERT, 0)),
+            readerNavigateToPan = readBooleanFrom(all, KEY_READER_NAVIGATE_TO_PAN, true),
+            readerAutoCropBorders = readBooleanFrom(all, KEY_READER_AUTO_CROP, false),
+            readerSpreadMode = ReaderSpreadMode.fromStorageKey(readIntFrom(all, KEY_READER_SPREAD_MODE, 0)),
+            readerSpreadCoverSingle = readBooleanFrom(all, KEY_READER_SPREAD_COVER_SINGLE, true),
+            readerBackgroundMode = ReaderBackgroundMode.fromStorageKey(readIntFrom(all, KEY_READER_BG_MODE, 0)),
+            readerColorPreset = ReaderColorPreset.fromStorageKey(readIntFrom(all, KEY_READER_COLOR_PRESET, 0)),
+            readerCustomFilterArgb = readIntFrom(all, KEY_READER_CUSTOM_FILTER_ARGB, ReaderVisualPolicy.DEFAULT_CUSTOM_FILTER_ARGB),
+            readerBrightnessLevel = readIntFrom(all, KEY_READER_BRIGHTNESS_LEVEL, 0).coerceIn(-75, 100),
+            readerBleedCutout = readBooleanFrom(all, KEY_READER_BLEED_CUTOUT, true),
+            readerAutoWebtoonDetect = readBooleanFrom(all, KEY_READER_AUTO_WEBTOON, true),
+            readerAutoScrollSpeedDp = readIntFrom(all, KEY_READER_AUTOSCROLL_SPEED, 95).coerceIn(30, 360)
         )
     }
 
@@ -767,6 +902,19 @@ class SettingsStore(private val appContext: Context) {
         const val KEY_MAX_ID: String = "max_id"
         const val KEY_CHECK_UPDATE: String = "check_update"
         const val KEY_BETA_UPDATES: String = "meta_beta_updates"
+        const val KEY_READER_TAP_ZONE_LAYOUT: String = "meta_reader_tap_zone_layout"
+        const val KEY_READER_TAP_INVERT: String = "meta_reader_tap_invert"
+        const val KEY_READER_NAVIGATE_TO_PAN: String = "meta_reader_navigate_to_pan"
+        const val KEY_READER_AUTO_CROP: String = "meta_reader_auto_crop"
+        const val KEY_READER_SPREAD_MODE: String = "meta_reader_spread_mode"
+        const val KEY_READER_SPREAD_COVER_SINGLE: String = "meta_reader_spread_cover_single"
+        const val KEY_READER_BG_MODE: String = "meta_reader_bg_mode"
+        const val KEY_READER_COLOR_PRESET: String = "meta_reader_color_preset"
+        const val KEY_READER_CUSTOM_FILTER_ARGB: String = "meta_reader_custom_filter_argb"
+        const val KEY_READER_BRIGHTNESS_LEVEL: String = "meta_reader_brightness_level"
+        const val KEY_READER_BLEED_CUTOUT: String = "meta_reader_bleed_cutout"
+        const val KEY_READER_AUTO_WEBTOON: String = "meta_reader_auto_webtoon"
+        const val KEY_READER_AUTOSCROLL_SPEED: String = "meta_reader_autoscroll_speed"
         const val DEFAULT_RECEIVE_BETA_UPDATES: Boolean = false
     }
 }
