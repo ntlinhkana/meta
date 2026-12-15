@@ -274,7 +274,8 @@ data class LocalGalleryItem(
     override val sortDateMillis: Long,
     override val sortPageCount: Int,
     override val sortArtist: String,
-    override val sortGroup: String
+    override val sortGroup: String,
+    val totalSizeBytes: Long = 0L
 ) : SortableLocalItem {
     fun toSummary(): GallerySummary = GallerySummary(
         id = id,

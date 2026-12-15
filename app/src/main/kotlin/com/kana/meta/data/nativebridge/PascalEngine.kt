@@ -1,5 +1,7 @@
 package com.kana.meta.data.nativebridge
 
+import android.graphics.Bitmap
+import android.os.Build
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -228,13 +230,46 @@ object PascalEngine {
 
     fun scanGalleryDirsBatch(
         pathsConcatUtf8: ByteArray,
-        pathOffsets: IntArray
+        pathOffsets: IntArray,
+        probeHeaders: Boolean = false
     ): ByteArray? {
         if (!isAvailable || pathsConcatUtf8.isEmpty() || pathOffsets.size < 2) {
             return null
         }
         return try {
-            nativeScanGalleryDirsBatch(pathsConcatUtf8, pathOffsets)
+            nativeScanGalleryDirsBatch(pathsConcatUtf8, pathOffsets, probeHeaders)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun probeImageFile(
+        pathUtf8: ByteArray,
+        verifyTail: Boolean = false
+    ): IntArray? {
+        if (!isAvailable || pathUtf8.isEmpty()) {
+            return null
+        }
+        return try {
+            nativeProbeImageFile(pathUtf8, verifyTail)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun analyzeBitmapCrop(proxyBitmap: Bitmap): IntArray? {
+        if (!isAvailable || proxyBitmap.isRecycled) {
+            return null
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && proxyBitmap.config == Bitmap.Config.HARDWARE) {
+            return null
+        }
+        return try {
+            nativeAnalyzeBitmapCrop(proxyBitmap)
         } catch (_: UnsatisfiedLinkError) {
             null
         } catch (_: Throwable) {
@@ -304,6 +339,16 @@ object PascalEngine {
     @JvmStatic
     private external fun nativeScanGalleryDirsBatch(
         pathsConcatUtf8: ByteArray,
-        pathOffsets: IntArray
+        pathOffsets: IntArray,
+        probeHeaders: Boolean
     ): ByteArray?
+
+    @JvmStatic
+    private external fun nativeProbeImageFile(
+        pathUtf8: ByteArray,
+        verifyTail: Boolean
+    ): IntArray?
+
+    @JvmStatic
+    private external fun nativeAnalyzeBitmapCrop(proxyBitmap: Bitmap): IntArray?
 }

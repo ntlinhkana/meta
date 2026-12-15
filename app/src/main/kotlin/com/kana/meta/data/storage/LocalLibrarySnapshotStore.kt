@@ -4,6 +4,7 @@ import android.content.Context
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.Page
+import com.kana.meta.core.model.Size
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagStatus
@@ -36,7 +37,10 @@ data class LocalLibrarySnapshotEntry(
     val coverRelativeName: String,
     val pageNumbers: IntArray,
     val pageRelativeNames: List<String>,
-    val tags: TagList
+    val tags: TagList,
+    val totalSizeBytes: Long = 0L,
+    val pageWidths: IntArray = IntArray(0),
+    val pageHeights: IntArray = IntArray(0)
 ) {
     fun toLocalGalleryItem(preferredTitle: TitleType): LocalGalleryItem {
         val dir = File(dirPath)
@@ -44,15 +48,31 @@ data class LocalLibrarySnapshotEntry(
         val cleanBase = dirPath.trimEnd('/', '\\')
         val sep = File.separatorChar
         val pages = ArrayList<Page>(pageRelativeNames.size)
+        var maxW = 0
+        var maxH = 0
+        var minW = Int.MAX_VALUE
+        var minH = Int.MAX_VALUE
+        var hasDims = false
         for (i in pageRelativeNames.indices) {
             val relName = pageRelativeNames[i]
             val absPath = "$cleanBase$sep$relName"
             val fileUri = LocalLibraryScanner.fileUrlFromPath(absPath)
+            val w = if (i < pageWidths.size) pageWidths[i].coerceAtLeast(0) else 0
+            val h = if (i < pageHeights.size) pageHeights[i].coerceAtLeast(0) else 0
+            if (w > 0 && h > 0) {
+                hasDims = true
+                if (w > maxW) maxW = w
+                if (h > maxH) maxH = h
+                if (w < minW) minW = w
+                if (h < minH) minH = h
+            }
             pages.add(
                 Page(
                     index = i,
                     imageUrl = fileUri,
                     thumbUrl = fileUri,
+                    width = w,
+                    height = h,
                     localPath = absPath
                 )
             )
@@ -79,7 +99,9 @@ data class LocalLibrarySnapshotEntry(
             tags = tags,
             language = lang,
             isLocal = true,
-            localFolderPath = dirPath
+            localFolderPath = dirPath,
+            maxSize = if (hasDims) Size(maxW, maxH) else Size(),
+            minSize = if (hasDims) Size(minW, minH) else Size()
         )
         val resolvedTitle = detail.displayTitle(preferredTitle)
         val firstArtist = tags.forType(TagType.ARTIST).firstOrNull()?.name.orEmpty()
@@ -104,7 +126,8 @@ data class LocalLibrarySnapshotEntry(
             sortDateMillis = effectiveDate,
             sortPageCount = pages.size,
             sortArtist = LocalSortComparators.normalizeKey(firstArtist),
-            sortGroup = LocalSortComparators.normalizeKey(firstGroup)
+            sortGroup = LocalSortComparators.normalizeKey(firstGroup),
+            totalSizeBytes = totalSizeBytes
         )
     }
 
@@ -118,6 +141,8 @@ data class LocalLibrarySnapshotEntry(
             val detail = item.detail
             val pageCount = item.pageFiles.size
             val nums = IntArray(pageCount)
+            val widths = IntArray(pageCount)
+            val heights = IntArray(pageCount)
             val relNames = ArrayList<String>(pageCount)
             for (i in 0 until pageCount) {
                 val p = item.pageFiles[i]
@@ -125,6 +150,8 @@ data class LocalLibrarySnapshotEntry(
                 val rel = extractFileName(path)
                 val parsed = LocalLibraryScanner.parsePageNumber(rel)
                 nums[i] = if (parsed > 0) parsed else i + 1
+                widths[i] = p.width.coerceIn(0, 65535)
+                heights[i] = p.height.coerceIn(0, 65535)
                 relNames.add(rel)
             }
             val coverRel = extractFileName(item.coverFilePath)
@@ -151,7 +178,10 @@ data class LocalLibrarySnapshotEntry(
                 coverRelativeName = coverRel,
                 pageNumbers = nums,
                 pageRelativeNames = relNames,
-                tags = item.tags
+                tags = item.tags,
+                totalSizeBytes = item.totalSizeBytes,
+                pageWidths = widths,
+                pageHeights = heights
             )
         }
 
@@ -183,7 +213,7 @@ class LocalLibrarySnapshotStore(
                         return emptyList()
                     }
                     val version = input.readInt()
-                    if (version != FORMAT_VERSION) {
+                    if (version != FORMAT_VERSION_V1 && version != FORMAT_VERSION) {
                         discardCorruptLocked()
                         return emptyList()
                     }
@@ -197,6 +227,7 @@ class LocalLibrarySnapshotStore(
                         val dirPath = readString(input, MAX_STRING_BYTES)
                         val dirMtimeSec = input.readLong()
                         val nomediaMtimeSec = input.readLong()
+                        val totalSizeBytes = if (version >= FORMAT_VERSION) input.readLong().coerceAtLeast(0L) else 0L
                         val galleryId = input.readInt()
                         val mediaId = input.readInt()
                         val uploadDateMillis = input.readLong()
@@ -214,9 +245,15 @@ class LocalLibrarySnapshotStore(
                             return emptyList()
                         }
                         val pageNums = IntArray(pageCount)
+                        val pageWidths = IntArray(pageCount)
+                        val pageHeights = IntArray(pageCount)
                         val pageNames = ArrayList<String>(pageCount)
                         for (p in 0 until pageCount) {
                             pageNums[p] = input.readInt()
+                            if (version >= FORMAT_VERSION) {
+                                pageWidths[p] = input.readUnsignedShort()
+                                pageHeights[p] = input.readUnsignedShort()
+                            }
                             pageNames.add(readString(input, MAX_FILENAME_BYTES))
                         }
 
@@ -267,7 +304,10 @@ class LocalLibrarySnapshotStore(
                                     coverRelativeName = coverRel,
                                     pageNumbers = pageNums,
                                     pageRelativeNames = pageNames,
-                                    tags = tagsList
+                                    tags = tagsList,
+                                    totalSizeBytes = totalSizeBytes,
+                                    pageWidths = pageWidths,
+                                    pageHeights = pageHeights
                                 )
                             )
                         }
@@ -303,6 +343,7 @@ class LocalLibrarySnapshotStore(
                         writeString(out, entry.dirPath)
                         out.writeLong(entry.dirMtimeSec)
                         out.writeLong(entry.nomediaMtimeSec)
+                        out.writeLong(entry.totalSizeBytes.coerceAtLeast(0L))
                         out.writeInt(entry.galleryId)
                         out.writeInt(entry.mediaId)
                         out.writeLong(entry.uploadDateMillis)
@@ -318,6 +359,10 @@ class LocalLibrarySnapshotStore(
                         out.writeInt(pCount)
                         for (p in 0 until pCount) {
                             out.writeInt(entry.pageNumbers[p])
+                            val w = if (p < entry.pageWidths.size) entry.pageWidths[p].coerceIn(0, 65535) else 0
+                            val h = if (p < entry.pageHeights.size) entry.pageHeights[p].coerceIn(0, 65535) else 0
+                            out.writeShort(w)
+                            out.writeShort(h)
                             writeString(out, entry.pageRelativeNames[p])
                         }
 
@@ -390,7 +435,8 @@ class LocalLibrarySnapshotStore(
         const val SNAPSHOT_FILE_NAME: String = "meta_local_library_snapshot.bin"
         private const val SNAPSHOT_MAGIC: Int = 0x4D4C5353
         private const val SNAPSHOT_END_MAGIC: Int = 0x4D4C5345
-        private const val FORMAT_VERSION: Int = 1
+        private const val FORMAT_VERSION_V1: Int = 1
+        private const val FORMAT_VERSION: Int = 2
         private const val MAX_ENTRIES: Int = 100_000
         private const val MAX_PAGES_PER_ENTRY: Int = 32_768
         private const val MAX_TAGS_PER_ENTRY: Int = 4_096

@@ -778,6 +778,19 @@ class LocalLibraryIndex(
         ): GalleryDetail {
             val localPages = record.pageFilesByNumber
             if (localPages.isEmpty()) return base
+            val localDimsByPageNum: Map<Int, Pair<Int, Int>> = record.localGalleryItem?.pageFiles
+                ?.let { pList ->
+                    val map = HashMap<Int, Pair<Int, Int>>(pList.size * 2)
+                    for (lp in pList) {
+                        if (lp.width > 0 && lp.height > 0) {
+                            val rel = lp.localPath?.let { File(it).name }.orEmpty()
+                            val pNum = LocalLibraryScanner.parsePageNumber(rel).let { if (it > 0) it else lp.index + 1 }
+                            map[pNum] = lp.width to lp.height
+                        }
+                    }
+                    map
+                }
+                .orEmpty()
             val mergedPages: List<Page> = if (base.pages.isNotEmpty()) {
                 base.pages.map { page ->
                     val pageNum = page.index + 1
@@ -787,8 +800,13 @@ class LocalLibraryIndex(
                     } else {
                         null
                     }
+                    val fallbackDims = if (page.width <= 0 || page.height <= 0) localDimsByPageNum[pageNum] else null
+                    val nextW = fallbackDims?.first ?: page.width
+                    val nextH = fallbackDims?.second ?: page.height
                     if (localFile != null) {
-                        page.copy(localPath = localFile.absolutePath)
+                        page.copy(localPath = localFile.absolutePath, width = nextW, height = nextH)
+                    } else if (fallbackDims != null) {
+                        page.copy(width = nextW, height = nextH)
                     } else {
                         page
                     }

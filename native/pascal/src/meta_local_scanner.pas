@@ -65,10 +65,14 @@ function MetaScanGalleryDirsBatch(
   PathsBytesLen: LongInt;
   PathOffsets: PLongInt;
   BatchCount: LongInt;
+  ProbeHeaders: Boolean;
   out OutBuf: TMetaScanBuffer
 ): Boolean;
 
 implementation
+
+uses
+  meta_img_probe;
 
 const
   DT_UNKNOWN = 0;
@@ -169,6 +173,8 @@ type
     PageNum: LongInt;
     NameOff: LongInt;
     NameLen: Word;
+    ImgW: Word;
+    ImgH: Word;
   end;
   PPageRec = ^TPageRec;
 
@@ -642,6 +648,7 @@ function MetaScanGalleryDirsBatch(
   PathsBytesLen: LongInt;
   PathOffsets: PLongInt;
   BatchCount: LongInt;
+  ProbeHeaders: Boolean;
   out OutBuf: TMetaScanBuffer
 ): Boolean;
 var
@@ -655,15 +662,17 @@ var
   PageNames: TMetaScanBuffer;
   Idx, PathStart, PathEnd, PathLen, I: LongInt;
   Dir: Pointer;
-  DirFd, FileFd: LongInt;
+  DirFd, FileFd, ImgFd: LongInt;
   DirSt, EntrySt, NoSt: TAndroidStat;
+  ProbeInfo: TMetaImageProbeInfo;
   Entry: PAndroidDirent;
   NamePtr: PAnsiChar;
   NameLen: LongInt;
   Flags: Byte;
-  DirMtimeSec, NomediaMtimeSec: Int64;
+  DirMtimeSec, NomediaMtimeSec, TotalSizeBytes, FileBytes: Int64;
   DetectedId, ParsedId, PageNum: LongInt;
-  IsReg: Boolean;
+  PageW, PageH: Word;
+  IsReg, HasEntryStat: Boolean;
   TotalRead, ChunkRead: PtrInt;
   NewCap: LongInt;
   NewPages: PPageRec;
@@ -706,6 +715,7 @@ begin
     Flags := 0;
     DirMtimeSec := 0;
     NomediaMtimeSec := 0;
+    TotalSizeBytes := 0;
     DetectedId := -1;
     CoverLen := 0;
     NomediaLen := 0;
@@ -735,12 +745,16 @@ begin
           if (NameLen > 0) and (not IsDotOrDotDot(NamePtr, NameLen)) then
           begin
             IsReg := False;
+            HasEntryStat := False;
             if Entry^.d_type = DT_REG then
               IsReg := True
             else if (Entry^.d_type = DT_UNKNOWN) or (Entry^.d_type = DT_LNK) then
             begin
               if (DirFd >= 0) and (c_fstatat(DirFd, NamePtr, @EntrySt, 0) = 0) then
+              begin
                 IsReg := (EntrySt.st_mode and S_IFMT) = S_IFREG;
+                HasEntryStat := True;
+              end;
             end;
 
             if IsReg then
@@ -754,7 +768,11 @@ begin
                   if FileFd >= 0 then
                   begin
                     if c_fstat(FileFd, @NoSt) = 0 then
+                    begin
                       NomediaMtimeSec := ExtractStatMtimeSec(NoSt);
+                      if NoSt.st_size > 0 then
+                        Inc(TotalSizeBytes, NoSt.st_size);
+                    end;
                     TotalRead := 0;
                     while TotalRead < MAX_NOMEDIA_BYTES do
                     begin
@@ -780,8 +798,41 @@ begin
                   PageNum := ParsePageNumberAscii(NamePtr, NameLen);
                   if PageNum > 0 then
                   begin
-                    if PageCount < MAX_PAGES_PER_GALLERY then
+                    FileBytes := 1;
+                    PageW := 0;
+                    PageH := 0;
+                    if DirFd >= 0 then
                     begin
+                      if ProbeHeaders then
+                      begin
+                        ImgFd := c_openat(DirFd, NamePtr, O_RDONLY, 0);
+                        if ImgFd >= 0 then
+                        begin
+                          if MetaProbeImageFd(ImgFd, 0, False, ProbeInfo) then
+                          begin
+                            FileBytes := ProbeInfo.FileSize;
+                            if (ProbeInfo.Width > 0) and (ProbeInfo.Width <= 65535) then
+                              PageW := Word(ProbeInfo.Width);
+                            if (ProbeInfo.Height > 0) and (ProbeInfo.Height <= 65535) then
+                              PageH := Word(ProbeInfo.Height);
+                          end
+                          else if c_fstat(ImgFd, @EntrySt) = 0 then
+                            FileBytes := EntrySt.st_size
+                          else
+                            FileBytes := 0;
+                          c_close(ImgFd);
+                        end;
+                      end
+                      else
+                      begin
+                        if HasEntryStat or (c_fstatat(DirFd, NamePtr, @EntrySt, 0) = 0) then
+                          FileBytes := EntrySt.st_size;
+                      end;
+                    end;
+
+                    if (FileBytes > 0) and (PageCount < MAX_PAGES_PER_GALLERY) then
+                    begin
+                      Inc(TotalSizeBytes, FileBytes);
                       if PageCount >= PagesCap then
                       begin
                         NewCap := PagesCap * 2;
@@ -797,6 +848,8 @@ begin
                         Pages[PageCount].PageNum := PageNum;
                         Pages[PageCount].NameOff := PageNames.Len - NameLen;
                         Pages[PageCount].NameLen := Word(NameLen);
+                        Pages[PageCount].ImgW := PageW;
+                        Pages[PageCount].ImgH := PageH;
                         Inc(PageCount);
                       end;
                     end;
@@ -821,7 +874,7 @@ begin
       begin
         ParsedId := ReadBionicErrno;
         if (ParsedId <> META_ERRNO_ENOENT) and (ParsedId <> META_ERRNO_ENOTDIR) then
-          Flags := META_SCANNER_FLAG_ACCESS_ERROR;
+          Flags := Flags or META_SCANNER_FLAG_ACCESS_ERROR;
       end;
     end;
 
@@ -831,6 +884,7 @@ begin
     if (not BufWriteByte(OutBuf, Flags)) or
        (not BufWriteI64(OutBuf, DirMtimeSec)) or
        (not BufWriteI64(OutBuf, NomediaMtimeSec)) or
+       (not BufWriteI64(OutBuf, TotalSizeBytes)) or
        (not BufWriteI32(OutBuf, DetectedId)) or
        (not BufWriteU16(OutBuf, Word(CoverLen))) or
        (not BufWriteBytes(OutBuf, @CoverBuf[0], CoverLen)) or
@@ -845,6 +899,8 @@ begin
     for I := 0 to PageCount - 1 do
     begin
       if (not BufWriteI32(OutBuf, Pages[I].PageNum)) or
+         (not BufWriteU16(OutBuf, Pages[I].ImgW)) or
+         (not BufWriteU16(OutBuf, Pages[I].ImgH)) or
          (not BufWriteU16(OutBuf, Pages[I].NameLen)) or
          (not BufWriteBytes(OutBuf, @PageNames.Data[Pages[I].NameOff], Pages[I].NameLen)) then
       begin
@@ -881,13 +937,14 @@ function MetaScanGalleryDirsBatch(
   PathsBytesLen: LongInt;
   PathOffsets: PLongInt;
   BatchCount: LongInt;
+  ProbeHeaders: Boolean;
   out OutBuf: TMetaScanBuffer
 ): Boolean;
 begin
   OutBuf.Data := nil;
   OutBuf.Len := 0;
   OutBuf.Cap := 0;
-  Result := (PathsConcatUtf8 <> nil) and (PathsBytesLen < 0) and (PathOffsets <> nil) and (BatchCount < 0);
+  Result := (PathsConcatUtf8 <> nil) and (PathsBytesLen < 0) and (PathOffsets <> nil) and (BatchCount < 0) and ProbeHeaders;
 end;
 {$endif}
 

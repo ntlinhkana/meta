@@ -11,6 +11,7 @@ import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.LocalSortComparators
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.data.nativebridge.PascalEngine
+import com.kana.meta.data.reader.ImageHeaderProber
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.joinAll
@@ -330,11 +331,16 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
             allItems.add(entry.toLocalGalleryItem(preferredTitle))
         }
 
+        val shouldProbeHeaders = toScanPaths.size <= HEADER_PROBE_MAX_TOTAL_FOLDERS
         var offset = 0
         while (offset < toScanPaths.size) {
             val end = minOf(offset + effectiveBatch, toScanPaths.size)
             val chunkPaths = toScanPaths.subList(offset, end)
-            val batchOutcome = scanGalleryDirsBatchOutcome(chunkPaths, preferredTitle)
+            val batchOutcome = scanGalleryDirsBatchOutcome(
+                dirPaths = chunkPaths,
+                preferredTitle = preferredTitle,
+                probeHeaders = shouldProbeHeaders
+            )
             for (rec in batchOutcome.scanned) {
                 allEntries.add(rec.snapshot)
                 allItems.add(rec.item)
@@ -376,16 +382,18 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
 
     suspend fun scanGalleryDirsBatchFast(
         dirPaths: List<String>,
-        preferredTitle: TitleType = TitleType.PRETTY
-    ): List<ScannedLocalFolder> = scanGalleryDirsBatchOutcome(dirPaths, preferredTitle).scanned
+        preferredTitle: TitleType = TitleType.PRETTY,
+        probeHeaders: Boolean = dirPaths.size <= HEADER_PROBE_MAX_TOTAL_FOLDERS
+    ): List<ScannedLocalFolder> = scanGalleryDirsBatchOutcome(dirPaths, preferredTitle, probeHeaders).scanned
 
     private suspend fun scanGalleryDirsBatchOutcome(
         dirPaths: List<String>,
-        preferredTitle: TitleType = TitleType.PRETTY
+        preferredTitle: TitleType = TitleType.PRETTY,
+        probeHeaders: Boolean = false
     ): BatchScanOutcome = withContext(Dispatchers.IO) {
         if (dirPaths.isEmpty()) return@withContext BatchScanOutcome(emptyList(), emptyList())
         if (PascalEngine.isAvailable) {
-            val nativeParsed = scanGalleryDirsBatchNative(dirPaths, preferredTitle)
+            val nativeParsed = scanGalleryDirsBatchNative(dirPaths, preferredTitle, probeHeaders)
             if (nativeParsed != null) {
                 return@withContext nativeParsed
             }
@@ -396,7 +404,7 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
         if (workerCount <= 1) {
             for (path in dirPaths) {
                 val f = File(path)
-                val parsed = parseLocalFolderDetailed(f, preferredTitle)
+                val parsed = parseLocalFolderDetailed(f, preferredTitle, probeHeaders)
                 if (parsed != null) {
                     out.add(parsed)
                 } else if (isFolderUnreadableButPresent(f)) {
@@ -417,7 +425,7 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
                             val idx = cursor.getAndIncrement()
                             if (idx >= dirPaths.size) break
                             val f = File(dirPaths[idx])
-                            val parsed = parseLocalFolderDetailed(f, preferredTitle)
+                            val parsed = parseLocalFolderDetailed(f, preferredTitle, probeHeaders)
                             results[idx] = parsed
                             if (parsed == null && isFolderUnreadableButPresent(f)) {
                                 unreadableFlags[idx] = true
@@ -447,7 +455,8 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
 
     private fun scanGalleryDirsBatchNative(
         dirPaths: List<String>,
-        preferredTitle: TitleType
+        preferredTitle: TitleType,
+        probeHeaders: Boolean
     ): BatchScanOutcome? {
         val count = dirPaths.size
         val offsets = IntArray(count + 1)
@@ -458,7 +467,11 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
             bytesOut.write(encoded)
         }
         offsets[count] = bytesOut.size()
-        val raw = PascalEngine.scanGalleryDirsBatch(bytesOut.toByteArray(), offsets) ?: return null
+        val raw = PascalEngine.scanGalleryDirsBatch(
+            pathsConcatUtf8 = bytesOut.toByteArray(),
+            pathOffsets = offsets,
+            probeHeaders = probeHeaders
+        ) ?: return null
         if (raw.size < 4) return null
 
         val cursor = BinaryReader(raw)
@@ -471,6 +484,7 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
             val flags = cursor.readByte()
             val dirMtimeSec = cursor.readLongLe()
             val nomediaMtimeSec = cursor.readLongLe()
+            val totalSizeBytes = cursor.readLongLe().coerceAtLeast(0L)
             val detectedId = cursor.readIntLe()
             val coverNameLen = cursor.readU16Le()
             val explicitCoverName = if (coverNameLen > 0) cursor.readUtf8(coverNameLen) else ""
@@ -480,9 +494,13 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
             if (pageCount < 0 || pageCount > 32_768) return null
 
             val pageNums = IntArray(pageCount)
+            val pageWidths = IntArray(pageCount)
+            val pageHeights = IntArray(pageCount)
             val pageNames = ArrayList<String>(pageCount)
             for (p in 0 until pageCount) {
                 pageNums[p] = cursor.readIntLe()
+                pageWidths[p] = cursor.readU16Le()
+                pageHeights[p] = cursor.readU16Le()
                 val nameLen = cursor.readU16Le()
                 pageNames.add(cursor.readUtf8(nameLen))
             }
@@ -499,10 +517,13 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
                 dirPath = dirPath,
                 dirMtimeSec = dirMtimeSec,
                 nomediaMtimeSec = nomediaMtimeSec,
+                totalSizeBytes = totalSizeBytes,
                 detectedId = detectedId,
                 explicitCoverName = explicitCoverName,
                 nomediaText = nomediaText,
                 pageNums = pageNums,
+                pageWidths = pageWidths,
+                pageHeights = pageHeights,
                 pageRelativeNames = pageNames,
                 preferredTitle = preferredTitle
             )
@@ -515,10 +536,13 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
         dirPath: String,
         dirMtimeSec: Long,
         nomediaMtimeSec: Long,
+        totalSizeBytes: Long,
         detectedId: Int,
         explicitCoverName: String,
         nomediaText: String,
         pageNums: IntArray,
+        pageWidths: IntArray,
+        pageHeights: IntArray,
         pageRelativeNames: List<String>,
         preferredTitle: TitleType
     ): ScannedLocalFolder {
@@ -545,8 +569,27 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
                 uploadMillis = if (rawUpload in 1L..9_999_999_999L) rawUpload * 1000L else rawUpload
                 favCount = json.optInt("num_favorites", 0)
                 nomediaNumPages = json.optInt("num_pages", 0)
+                val imagesPagesArr = json.optJSONObject("images")?.optJSONArray("pages")
                 if (nomediaNumPages <= 0) {
-                    nomediaNumPages = json.optJSONObject("images")?.optJSONArray("pages")?.length() ?: 0
+                    nomediaNumPages = imagesPagesArr?.length() ?: 0
+                }
+                if (imagesPagesArr != null && imagesPagesArr.length() > 0) {
+                    for (i in pageNums.indices) {
+                        if (i < pageWidths.size && i < pageHeights.size && (pageWidths[i] <= 0 || pageHeights[i] <= 0)) {
+                            val jsonIdx = pageNums[i] - 1
+                            if (jsonIdx in 0 until imagesPagesArr.length()) {
+                                val pageObj = imagesPagesArr.optJSONObject(jsonIdx)
+                                if (pageObj != null) {
+                                    val jw = pageObj.optInt("w", 0)
+                                    val jh = pageObj.optInt("h", 0)
+                                    if (jw in 1..65535 && jh in 1..65535) {
+                                        pageWidths[i] = jw
+                                        pageHeights[i] = jh
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 val titleObj = json.optJSONObject("title")
@@ -604,7 +647,10 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
             coverRelativeName = coverRel,
             pageNumbers = pageNums,
             pageRelativeNames = pageRelativeNames,
-            tags = tags
+            tags = tags,
+            totalSizeBytes = totalSizeBytes,
+            pageWidths = pageWidths,
+            pageHeights = pageHeights
         )
         val item = snapshot.toLocalGalleryItem(preferredTitle)
         if (dirMtimeSec > 0L) {
@@ -661,7 +707,8 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
 
     fun parseLocalFolderDetailed(
         folder: File,
-        preferredTitle: TitleType = TitleType.PRETTY
+        preferredTitle: TitleType = TitleType.PRETTY,
+        probeHeaders: Boolean = true
     ): ScannedLocalFolder? {
         if (!folder.isDirectory) return null
         val folderPath = folder.absolutePath
@@ -686,13 +733,18 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
         var detectedId = -1
         var nomediaFile: File? = null
         var explicitCoverName = ""
+        var totalSizeBytes = 0L
         val pageNums = ArrayList<Int>(files.size)
         val pageNames = ArrayList<String>(files.size)
+        val pageFilesRaw = ArrayList<File>(files.size)
 
         for (file in files) {
             val name = file.name
             if (name == ".nomedia") {
-                if (file.isFile) nomediaFile = file
+                if (file.isFile) {
+                    nomediaFile = file
+                    totalSizeBytes += file.length().coerceAtLeast(0L)
+                }
                 continue
             }
             val parsedId = parseIdMarker(name)
@@ -701,9 +753,14 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
                 continue
             }
             val pageNum = parsePageNumber(name)
-            if (pageNum > 0 && file.isFile && file.length() > 0L) {
-                pageNums.add(pageNum)
-                pageNames.add(name)
+            if (pageNum > 0 && file.isFile) {
+                val len = file.length()
+                if (len > 0L) {
+                    totalSizeBytes += len
+                    pageNums.add(pageNum)
+                    pageNames.add(name)
+                    pageFilesRaw.add(file)
+                }
                 continue
             }
             if (explicitCoverName.isEmpty() && isCoverName(name) && file.isFile && file.length() > 0L) {
@@ -718,11 +775,21 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
         sortPageIndices(order, pageNums)
 
         val sortedNums = IntArray(count)
+        val sortedWidths = IntArray(count)
+        val sortedHeights = IntArray(count)
         val sortedNames = ArrayList<String>(count)
+        val shouldProbeJvm = probeHeaders && count <= 256
         for (idx in 0 until count) {
             val origIdx = order[idx]
             sortedNums[idx] = pageNums[origIdx]
             sortedNames.add(pageNames[origIdx])
+            if (shouldProbeJvm) {
+                val probed = ImageHeaderProber.probeFile(pageFilesRaw[origIdx], verifyTail = false)
+                if (probed != null && probed.width in 1..65535 && probed.height in 1..65535) {
+                    sortedWidths[idx] = probed.width
+                    sortedHeights[idx] = probed.height
+                }
+            }
         }
 
         val nomediaText = if (nomediaFile != null && nomediaFile.length() > 2L) {
@@ -735,10 +802,13 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
             dirPath = folderPath,
             dirMtimeSec = if (folderMtime > 0L) folderMtime / 1000L else 0L,
             nomediaMtimeSec = if (nomediaMtime > 0L) nomediaMtime / 1000L else 0L,
+            totalSizeBytes = totalSizeBytes,
             detectedId = detectedId,
             explicitCoverName = explicitCoverName,
             nomediaText = nomediaText,
             pageNums = sortedNums,
+            pageWidths = sortedWidths,
+            pageHeights = sortedHeights,
             pageRelativeNames = sortedNames,
             preferredTitle = preferredTitle
         )
@@ -962,6 +1032,7 @@ class LocalLibraryScanner(private val storageTree: StorageTree? = null) {
         private const val SCAN_WORKERS = 4
         private const val MAX_CACHED_FOLDERS = 4096
         private const val PROGRESSIVE_BATCH_SIZE = 48
+        private const val HEADER_PROBE_MAX_TOTAL_FOLDERS = 64
         private const val FLAG_VALID_DIR = 1
         private const val FLAG_ACCESS_ERROR = 4
 

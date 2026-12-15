@@ -4,11 +4,14 @@ library meta_pascal;
 
 uses
   jni_minimal,
+  android_bitmap,
   meta_sha256,
   meta_pow,
   meta_fuzzy_core,
   meta_fuzzy_tags,
   meta_fuzzy_galleries,
+  meta_img_probe,
+  meta_image_crop,
   meta_local_scanner;
 
 const
@@ -329,7 +332,8 @@ function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeScanGalleryDirs
   Env: PJNIEnv;
   Obj: jobject;
   PathsConcatUtf8: jbyteArray;
-  PathOffsets: jintArray
+  PathOffsets: jintArray;
+  ProbeHeaders: jboolean
 ): jbyteArray; cdecl;
 var
   OffsetsLen, BatchCount, BytesLen: jsize;
@@ -362,7 +366,7 @@ begin
   JniGetByteArrayRegion(Env, PathsConcatUtf8, 0, BytesLen, LocalPaths);
 
   ResArr := nil;
-  if MetaScanGalleryDirsBatch(LocalPaths, BytesLen, LocalOffsets, BatchCount, OutBuf) then
+  if MetaScanGalleryDirsBatch(LocalPaths, BytesLen, LocalOffsets, BatchCount, ProbeHeaders <> 0, OutBuf) then
   begin
     ResArr := JniNewByteArray(Env, OutBuf.Len);
     if (ResArr <> nil) and (OutBuf.Len > 0) then
@@ -372,6 +376,67 @@ begin
 
   MetaScanFree(LocalPaths);
   MetaScanFree(LocalOffsets);
+  Result := ResArr;
+end;
+
+function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeProbeImageFile(
+  Env: PJNIEnv;
+  Obj: jobject;
+  PathUtf8: jbyteArray;
+  VerifyTail: jboolean
+): jintArray; cdecl;
+var
+  PathBuf: array[0..4095] of Byte;
+  PathLen: jsize;
+  Info: TMetaImageProbeInfo;
+  OutInts: array[0..5] of LongInt;
+  ResArr: jintArray;
+begin
+  if (Env = nil) or (Obj = nil) or (PathUtf8 = nil) then
+    Exit(nil);
+  PathLen := JniGetArrayLength(Env, PathUtf8);
+  if (PathLen <= 0) or (PathLen > 4095) then
+    Exit(nil);
+  JniGetByteArrayRegion(Env, PathUtf8, 0, PathLen, @PathBuf[0]);
+  if not MetaProbeImagePath(@PathBuf[0], PathLen, VerifyTail <> 0, Info) then
+    Exit(nil);
+  OutInts[0] := Info.Format;
+  OutInts[1] := Info.Width;
+  OutInts[2] := Info.Height;
+  OutInts[3] := Info.Flags;
+  OutInts[4] := LongInt(QWord(Info.FileSize) and $FFFFFFFF);
+  OutInts[5] := LongInt((QWord(Info.FileSize) shr 32) and $FFFFFFFF);
+  ResArr := JniNewIntArray(Env, 6);
+  if ResArr <> nil then
+    JniSetIntArrayRegion(Env, ResArr, 0, 6, @OutInts[0]);
+  Result := ResArr;
+end;
+
+function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeAnalyzeBitmapCrop(
+  Env: PJNIEnv;
+  Obj: jobject;
+  ProxyBitmap: jobject
+): jintArray; cdecl;
+var
+  CropRes: TMetaCropResult;
+  OutInts: array[0..7] of LongInt;
+  ResArr: jintArray;
+begin
+  if (Env = nil) or (Obj = nil) or (ProxyBitmap = nil) then
+    Exit(nil);
+  if not MetaAnalyzeJBitmapCrop(Env, ProxyBitmap, CropRes) then
+    Exit(nil);
+  OutInts[0] := CropRes.Left10k;
+  OutInts[1] := CropRes.Top10k;
+  OutInts[2] := CropRes.Right10k;
+  OutInts[3] := CropRes.Bottom10k;
+  OutInts[4] := CropRes.GutterX10k;
+  OutInts[5] := CropRes.BgArgb;
+  OutInts[6] := CropRes.Flags;
+  OutInts[7] := CropRes.RetainedAreaPct;
+  ResArr := JniNewIntArray(Env, 8);
+  if ResArr <> nil then
+    JniSetIntArrayRegion(Env, ResArr, 0, 8, @OutInts[0]);
   Result := ResArr;
 end;
 
@@ -388,7 +453,9 @@ exports
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchGalleryCorpus,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeClearGalleryCorpus,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeListDownloadRootDirs,
-  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeScanGalleryDirsBatch;
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeScanGalleryDirsBatch,
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeProbeImageFile,
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeAnalyzeBitmapCrop;
 
 begin
 end.

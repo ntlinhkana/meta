@@ -25,6 +25,7 @@ import com.kana.meta.data.prefs.MetaAuthStore
 import com.kana.meta.data.prefs.RandomHistoryStore
 import com.kana.meta.data.prefs.SearchHistoryStore
 import com.kana.meta.data.prefs.SettingsStore
+import com.kana.meta.data.reader.ReaderCropRepository
 import com.kana.meta.data.storage.BackupManager
 import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.storage.LocalLibraryScanner
@@ -154,6 +155,9 @@ class MetaContainer private constructor(val appContext: Context) {
     val favoriteSyncEngine: FavoriteSyncEngine by lazy { FavoriteSyncEngine(database, api, settingsStore) }
     val randomGalleryPool: RandomGalleryPool by lazy { RandomGalleryPool(api) }
     val galleryDetailCache: GalleryDetailCache = GalleryDetailCache()
+    val readerCropRepository: ReaderCropRepository by lazy {
+        ReaderCropRepository { httpProvider.imageLoader }
+    }
     val apiCache: MetaApiCache = MetaApiCache(
         diskDir = File(appContext.cacheDir, "meta_api_cache"),
         asyncDiskWrites = true
@@ -226,6 +230,7 @@ class MetaContainer private constructor(val appContext: Context) {
         ) {
             apiCache.clearMemoryOnly()
             galleryDetailCache.clear()
+            readerCropRepository.clearCache()
             synchronized(previewLock) {
                 gallerySummaryPreviews.clear()
             }

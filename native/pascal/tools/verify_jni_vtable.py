@@ -34,6 +34,16 @@ REQUIRED_EXPORTS = (
     "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeClearGalleryCorpus",
     "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeListDownloadRootDirs",
     "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeScanGalleryDirsBatch",
+    "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeProbeImageFile",
+    "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeAnalyzeBitmapCrop",
+)
+
+ALLOWED_NEEDED_LIBS = {"libc.so", "libdl.so", "liblog.so", "libjnigraphics.so"}
+
+FORBIDDEN_DYNAMIC_SYMBOLS = (
+    "AndroidBitmap_getDataSpace",
+    "AndroidBitmap_compress",
+    "pthread_key_create",
 )
 
 FORBIDDEN_ARM64_SYSCALLS = {
@@ -137,11 +147,14 @@ def verify_posix_abi_layouts(clang_path: str, scanner_pas_path: str):
         ("armv7a-linux-androideabi26", "arm", arm),
     ):
         probe_c = f"""
+#define _GNU_SOURCE
 #include <dirent.h>
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <unistd.h>
 #include <stddef.h>
+#include <android/bitmap.h>
 _Static_assert(sizeof(struct dirent) == {tbl['META_ANDROID_DIRENT_SIZE']}, "dirent size");
 _Static_assert(offsetof(struct dirent, d_ino) == 0, "d_ino");
 _Static_assert(offsetof(struct dirent, d_off) == 8, "d_off");
@@ -158,7 +171,16 @@ _Static_assert(O_RDONLY == 0 && DT_UNKNOWN == 0 && DT_DIR == 4 && DT_REG == 8 &&
 _Static_assert(S_IFMT == 0170000 && S_IFDIR == 0040000 && S_IFREG == 0100000, "S_IF*");
 _Static_assert(EPERM == 1 && ENOENT == 2 && EIO == 5 && EACCES == 13 && EBUSY == 16 && ENOTDIR == 20 && EROFS == 30 && ENOTCONN == 107, "errno constants");
 _Static_assert(sizeof(*__errno()) == 4, "__errno int32");
-int meta_posix_abi_ok(void) {{ int* p = __errno(); return p != 0 ? 0 : 1; }}
+_Static_assert(sizeof(off64_t) == 8, "off64_t width");
+_Static_assert(sizeof(AndroidBitmapInfo) == 20, "AndroidBitmapInfo size");
+_Static_assert(offsetof(AndroidBitmapInfo, width) == 0, "bm width");
+_Static_assert(offsetof(AndroidBitmapInfo, height) == 4, "bm height");
+_Static_assert(offsetof(AndroidBitmapInfo, stride) == 8, "bm stride");
+_Static_assert(offsetof(AndroidBitmapInfo, format) == 12, "bm format");
+_Static_assert(offsetof(AndroidBitmapInfo, flags) == 16, "bm flags");
+_Static_assert(ANDROID_BITMAP_RESULT_SUCCESS == 0 && ANDROID_BITMAP_FORMAT_RGBA_8888 == 1 && ANDROID_BITMAP_FORMAT_RGB_565 == 4, "bm enums");
+_Static_assert((uint32_t)ANDROID_BITMAP_FLAGS_IS_HARDWARE == 0x80000000u, "bm hardware flag");
+int meta_posix_abi_ok(int fd, void* buf) {{ int* p = __errno(); ssize_t r = pread64(fd, buf, 16, (off64_t)0); return (p != 0 && r >= -1) ? 0 : 1; }}
 """
         proc = subprocess.run(
             [clang_path, f"--target={target}", "-fsyntax-only", "-x", "c", "-"],
@@ -195,8 +217,19 @@ def audit_android_elf(readobj: str, objdump: str, so_path: str, abi: str, min_al
             raise RuntimeError(f"{abi}: missing required exported symbol {req}")
 
     needed = subprocess.check_output([readobj, "--needed-libs", so_path], text=True)
-    if "libpthread.so" in needed:
+    needed_block_m = re.search(r"NeededLibraries\s*\[(.*?)\]", needed, re.S)
+    if not needed_block_m:
+        raise RuntimeError(f"{abi}: missing NeededLibraries block in llvm-readobj output for {so_path}")
+    needed_libs = [line.strip() for line in needed_block_m.group(1).splitlines() if line.strip()]
+    if "libpthread.so" in needed_libs:
         raise RuntimeError(f"{abi}: forbidden DT_NEEDED libpthread.so in {so_path}")
+    for lib_match in needed_libs:
+        if lib_match not in ALLOWED_NEEDED_LIBS:
+            raise RuntimeError(f"{abi}: unapproved DT_NEEDED library {lib_match} in {so_path}")
+
+    for banned_sym in FORBIDDEN_DYNAMIC_SYMBOLS:
+        if banned_sym in syms:
+            raise RuntimeError(f"{abi}: forbidden API30+/TLS symbol {banned_sym} linked into {so_path}")
 
     dyn = subprocess.check_output([readobj, "--dynamic-table", so_path], text=True)
     if "TEXTREL" in dyn:

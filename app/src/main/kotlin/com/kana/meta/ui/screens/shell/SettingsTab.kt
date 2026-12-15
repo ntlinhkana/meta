@@ -807,18 +807,31 @@ fun SettingsTab(
                         }
                         SettingsDivider()
                         SettingsSubheading("Offline Library Diagnostics")
+                        val indexedLocalItems by container.localLibraryIndex.items.collectAsState()
                         var rootBytesByPath by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
-                        LaunchedEffect(libDiagnostics.lastScanEpochMillis, libDiagnostics.roots) {
+                        LaunchedEffect(libDiagnostics.lastScanEpochMillis, libDiagnostics.roots, indexedLocalItems) {
                             val populatedPaths = libDiagnostics.roots
                                 .filter { it.status == DownloadRootStatus.OK_WITH_ENTRIES }
-                                .map { it.path }
+                                .map { it.path.trimEnd('/', '\\') }
                             if (populatedPaths.isEmpty()) {
                                 rootBytesByPath = emptyMap()
                             } else {
                                 rootBytesByPath = withContext(Dispatchers.IO) {
+                                    val summedByParent = HashMap<String, Long>(populatedPaths.size * 2)
+                                    for (item in indexedLocalItems) {
+                                        if (item.totalSizeBytes > 0L) {
+                                            val parent = File(item.folderPath).parent?.trimEnd('/', '\\') ?: continue
+                                            summedByParent[parent] = (summedByParent[parent] ?: 0L) + item.totalSizeBytes
+                                        }
+                                    }
                                     val computed = HashMap<String, Long>(populatedPaths.size * 2)
                                     for (path in populatedPaths) {
-                                        computed[path] = container.storageTree.recursiveSize(File(path))
+                                        val fastSum = summedByParent[path] ?: 0L
+                                        computed[path] = if (fastSum > 0L) {
+                                            fastSum
+                                        } else {
+                                            container.storageTree.recursiveSize(File(path))
+                                        }
                                     }
                                     computed
                                 }
