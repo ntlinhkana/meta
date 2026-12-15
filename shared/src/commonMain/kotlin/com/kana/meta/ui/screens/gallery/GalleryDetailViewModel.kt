@@ -205,12 +205,13 @@ class GalleryDetailViewModel(
             }
 
             resolved.onSuccess { loaded ->
-                val dbFav = container.database.isFavorite(loaded.id)
+                val badges = container.database.loadGalleryBadges(loaded.id)
+                val dbFav = badges.isFavorite
                 val isFav = if (favoriteExplicitlyToggled) dbFav else (dbFav || loaded.onlineFavorite)
-                val resume = container.database.getResumePage(loaded.id)
-                val status = container.database.getStatusForGallery(loaded.id)
-                val statuses = container.database.getAllStatuses()
-                val pendingDl = container.database.isPendingDownload(loaded.id)
+                val resume = badges.resumePage
+                val status = badges.currentStatus
+                val statuses = badges.allStatuses
+                val pendingDl = badges.isPendingDownload
                 val diskCount = resolveDiskPageCount(loaded)
 
                 if (!loaded.isLocal) {
@@ -221,11 +222,11 @@ class GalleryDetailViewModel(
                         }
                     }
                 }
-                container.database.upsertGallery(loaded)
                 if (isRandomSession) {
+                    container.database.upsertGallery(loaded)
                     container.randomHistoryStore.record(loaded, titleType)
                 } else {
-                    recordReadingHistoryIfEligible(loaded, alreadyUpserted = true)
+                    recordGalleryAndHistoryIfEligible(loaded)
                 }
                 container.galleryDetailCache.put(
                     CachedGallerySnapshot(
@@ -281,11 +282,12 @@ class GalleryDetailViewModel(
         val statusVer = statusMutationVersion
         val dlVer = downloadMutationVersion
         badgeRefreshJob = viewModelScope.launch {
-            val isFav = container.database.isFavorite(loaded.id)
-            val resume = container.database.getResumePage(loaded.id)
-            val status = container.database.getStatusForGallery(loaded.id)
-            val statuses = container.database.getAllStatuses()
-            val pendingDl = container.database.isPendingDownload(loaded.id)
+            val badges = container.database.loadGalleryBadges(loaded.id)
+            val isFav = badges.isFavorite
+            val resume = badges.resumePage
+            val status = badges.currentStatus
+            val statuses = badges.allStatuses
+            val pendingDl = badges.isPendingDownload
             val diskCount = resolveDiskPageCount(loaded)
 
             val applyFav = favoriteMutationVersion == favVer
@@ -473,6 +475,27 @@ class GalleryDetailViewModel(
             } finally {
                 _uiState.update { it.copy(shuffling = false) }
             }
+        }
+    }
+
+    private suspend fun recordGalleryAndHistoryIfEligible(loaded: GalleryDetail) {
+        val settings = container.settingsStore.current
+        if (!HistoryPruningPolicy.shouldRecordDetailOpen(
+                galleryId = loaded.id,
+                isRandomSession = isRandomSession,
+                lastRecordedGalleryId = lastRecordedHistoryId
+            )
+        ) {
+            runCatching { container.database.upsertGallery(loaded) }
+            return
+        }
+        lastRecordedHistoryId = loaded.id
+        runCatching {
+            container.database.upsertGalleryAndRecordHistory(
+                detail = loaded,
+                summary = loaded.toSummary(settings.titleType),
+                configuredCap = settings.effectiveHistoryCap
+            )
         }
     }
 

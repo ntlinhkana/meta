@@ -33,6 +33,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import okio.Buffer
 
+data class GalleryBadgesSnapshot(
+    val isFavorite: Boolean,
+    val resumePage: Int,
+    val currentStatus: ReadingStatus?,
+    val allStatuses: List<ReadingStatus>,
+    val isPendingDownload: Boolean
+)
+
 class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     private val writeMutex = Mutex()
 
@@ -57,8 +65,29 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         upsertGalleryInternal(d, detail)
     }
 
+    suspend fun upsertGalleryAndRecordHistory(
+        detail: GalleryDetail,
+        summary: GallerySummary,
+        configuredCap: Int,
+        userExplicitlyLowered: Boolean = false
+    ): Int = runWrite { d ->
+        d.transaction { tx ->
+            upsertGalleryInsideTx(tx, detail)
+            if (summary.id > 0) {
+                addHistoryInsideTx(tx, summary, configuredCap, userExplicitlyLowered)
+            } else {
+                countHistoryInternal(tx)
+            }
+        }
+    }
+
     private fun upsertGalleryInternal(d: MetaSqliteDb, detail: GalleryDetail) {
         d.transaction { tx ->
+            upsertGalleryInsideTx(tx, detail)
+        }
+    }
+
+    private fun upsertGalleryInsideTx(tx: MetaSqliteDb, detail: GalleryDetail) {
             val encodedPages = GalleryPagesCodec.encodeV2Relative(
                 coverUrl = detail.coverUrl,
                 thumbnailUrl = detail.thumbnailUrl,
@@ -100,7 +129,6 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                     }
                 }
             }
-        }
     }
 
     suspend fun upsertFavoriteSummaryItem(itemJson: JsonObject, sortTime: Long?, preserveSortTime: Boolean) =
@@ -181,6 +209,45 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             }
         }
         result
+    }
+
+    suspend fun loadGalleryBadges(galleryId: Int): GalleryBadgesSnapshot = withContext(Dispatchers.IO) {
+        val isFav = if (galleryId > 0) {
+            db.querySingleInt("SELECT 1 FROM Favorite WHERE id_gallery = ? LIMIT 1", listOf(galleryId)) != null
+        } else {
+            false
+        }
+        val resume = if (galleryId > 0) {
+            db.querySingleInt("SELECT page FROM Resume WHERE id_gallery = ? LIMIT 1", listOf(galleryId)) ?: -1
+        } else {
+            -1
+        }
+        var currentStatus: ReadingStatus? = null
+        if (galleryId > 0) {
+            val statusSql = "SELECT Status.name, Status.color FROM StatusManga " +
+                "INNER JOIN Status ON Status.name = StatusManga.name WHERE StatusManga.gallery = ? LIMIT 1"
+            db.query(statusSql, listOf(galleryId)) { row ->
+                if (currentStatus == null) {
+                    currentStatus = ReadingStatus(row.getString(0).orEmpty(), row.getInt(1))
+                }
+            }
+        }
+        val allStatuses = ArrayList<ReadingStatus>()
+        db.query("SELECT name, color FROM Status ORDER BY name ASC") { row ->
+            allStatuses.add(ReadingStatus(row.getString(0).orEmpty(), row.getInt(1)))
+        }
+        val pendingDl = if (galleryId > 0) {
+            db.querySingleInt("SELECT 1 FROM Downloads WHERE id_gallery = ? LIMIT 1", listOf(galleryId)) != null
+        } else {
+            false
+        }
+        GalleryBadgesSnapshot(
+            isFavorite = isFav,
+            resumePage = resume,
+            currentStatus = currentStatus,
+            allStatuses = allStatuses,
+            isPendingDownload = pendingDl
+        )
     }
 
     suspend fun addFavorite(detail: GalleryDetail) = runWrite { d ->
@@ -527,28 +594,37 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     ): Int = runWrite { d ->
         if (summary.id <= 0) return@runWrite countHistoryInternal(d)
         d.transaction { tx ->
-            val existingCount = countHistoryInternal(tx)
-            tx.exec(
-                "INSERT OR REPLACE INTO History(id, mediaId, title, thumbType, time) VALUES(?, ?, ?, ?, ?)",
-                listOf(
-                    summary.id,
-                    summary.mediaId,
-                    summary.title,
-                    summary.thumbnailUrl,
-                    PlatformTime.currentTimeMillis()
-                )
-            )
-            val newCount = countHistoryInternal(tx)
-            val effectiveCap = HistoryPruningPolicy.computeEffectiveCap(configuredCap, existingCount, userExplicitlyLowered)
-            val excess = HistoryPruningPolicy.rowsToPrune(newCount, effectiveCap)
-            if (excess > 0) {
-                tx.exec(
-                    "DELETE FROM History WHERE id IN (SELECT id FROM History ORDER BY time ASC LIMIT ?)",
-                    listOf(excess)
-                )
-            }
-            countHistoryInternal(tx)
+            addHistoryInsideTx(tx, summary, configuredCap, userExplicitlyLowered)
         }
+    }
+
+    private fun addHistoryInsideTx(
+        tx: MetaSqliteDb,
+        summary: GallerySummary,
+        configuredCap: Int,
+        userExplicitlyLowered: Boolean
+    ): Int {
+        val existingCount = countHistoryInternal(tx)
+        tx.exec(
+            "INSERT OR REPLACE INTO History(id, mediaId, title, thumbType, time) VALUES(?, ?, ?, ?, ?)",
+            listOf(
+                summary.id,
+                summary.mediaId,
+                summary.title,
+                summary.thumbnailUrl,
+                PlatformTime.currentTimeMillis()
+            )
+        )
+        val newCount = countHistoryInternal(tx)
+        val effectiveCap = HistoryPruningPolicy.computeEffectiveCap(configuredCap, existingCount, userExplicitlyLowered)
+        val excess = HistoryPruningPolicy.rowsToPrune(newCount, effectiveCap)
+        if (excess > 0) {
+            tx.exec(
+                "DELETE FROM History WHERE id IN (SELECT id FROM History ORDER BY time ASC LIMIT ?)",
+                listOf(excess)
+            )
+        }
+        return countHistoryInternal(tx)
     }
 
     suspend fun pruneHistoryToCap(cap: Int) = runWrite { d ->

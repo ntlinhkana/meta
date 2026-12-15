@@ -57,6 +57,15 @@ class MetaApiCache(
         val storedAtMs: Long
     )
 
+    private class PendingWrite(
+        val fileName: String,
+        val prefix: String,
+        val rawKey: String,
+        val storedAtMs: Long,
+        val bytes: ByteArray,
+        val seq: Long
+    )
+
     private class BoundedLru<K, V>(private val capacity: Int) {
         private val map = LinkedHashMap<K, V>(capacity)
 
@@ -98,7 +107,10 @@ class MetaApiCache(
     private var trackedDiskBytes: Long = 0L
     private var writeSeq: Long = 0L
     private var minValidFeedWriteSeq: Long = 0L
+    private var allInvalidatedSeq: Long = 0L
+    private val entryInvalidatedSeq = HashMap<String, Long>()
     private val fileWriteSeq = HashMap<String, Long>()
+    private val pendingWrites = HashMap<String, PendingWrite>()
     private var writeCounter: Int = 0
 
     private val feedL1 = BoundedLru<String, TimedEntry<FeedPage>>(ApiCachePolicy.L1_FEED_CAPACITY)
@@ -231,6 +243,12 @@ class MetaApiCache(
         val (snapshotMinSeq, namesToDelete) = diskLock.withLock {
             writeSeq += 1L
             minValidFeedWriteSeq = writeSeq
+            val pendingIter = pendingWrites.entries.iterator()
+            while (pendingIter.hasNext()) {
+                if (pendingIter.next().value.prefix == PREFIX_FEED) {
+                    pendingIter.remove()
+                }
+            }
             val targets = if (diskIndexHydrated) {
                 val matched = diskMetaIndex.keys.filter { it.startsWith("${PREFIX_FEED}_") }
                 for (name in matched) {
@@ -249,7 +267,7 @@ class MetaApiCache(
             val filesToDelete = namesToDelete ?: diskLock.withLock {
                 ensureDiskIndexHydratedLocked()
                 val matched = diskMetaIndex.keys.filter {
-                    it.startsWith("${PREFIX_FEED}_") && (fileWriteSeq[it] ?: 0L) < snapshotMinSeq
+                    it.startsWith("${PREFIX_FEED}_") && (fileWriteSeq[it] ?: 0L) <= snapshotMinSeq
                 }
                 for (name in matched) {
                     val removed = diskMetaIndex.remove(name)
@@ -260,7 +278,7 @@ class MetaApiCache(
                 matched
             }
             for (name in filesToDelete) {
-                val stillStale = diskLock.withLock { (fileWriteSeq[name] ?: 0L) < snapshotMinSeq }
+                val stillStale = diskLock.withLock { (fileWriteSeq[name] ?: 0L) <= snapshotMinSeq }
                 if (stillStale) {
                     runCatching { fs.delete(diskDir / name) }
                 }
@@ -269,8 +287,12 @@ class MetaApiCache(
     }
 
     suspend fun flushDiskForTest() {
-        val job = diskLock.withLock { lastDiskIoJob }
-        job?.join()
+        while (true) {
+            val job = diskLock.withLock { lastDiskIoJob } ?: break
+            job.join()
+            val next = diskLock.withLock { lastDiskIoJob }
+            if (next === job || next == null) break
+        }
     }
 
     fun invalidateDetail(galleryId: Int) {
@@ -294,23 +316,39 @@ class MetaApiCache(
 
     fun clearAll() {
         clearMemoryOnly()
-        diskLock.withLock {
+        val clearSeq = diskLock.withLock {
             writeSeq += 1L
+            allInvalidatedSeq = writeSeq
             minValidFeedWriteSeq = writeSeq
+            pendingWrites.clear()
+            entryInvalidatedSeq.clear()
             diskMetaIndex.clear()
             fileWriteSeq.clear()
             trackedDiskBytes = 0L
             diskIndexHydrated = true
+            writeSeq
+        }
+        enqueueDiskIo {
             val files = runCatching { fs.list(diskDir) }.getOrDefault(emptyList())
             for (file in files) {
-                runCatching { fs.delete(file) }
+                val stillStale = diskLock.withLock { (fileWriteSeq[file.name] ?: 0L) <= clearSeq }
+                if (stillStale) {
+                    runCatching { fs.delete(file) }
+                }
             }
         }
     }
 
     fun diskUsageBytes(): Long = diskLock.withLock {
         ensureDiskIndexHydratedLocked()
-        trackedDiskBytes
+        var total = trackedDiskBytes
+        for ((name, pw) in pendingWrites) {
+            if (!isWriteInvalidatedLocked(name, pw.prefix, pw.seq)) {
+                val prevSize = diskMetaIndex[name]?.sizeBytes ?: 0L
+                total = (total - prevSize + pw.bytes.size.toLong()).coerceAtLeast(0L)
+            }
+        }
+        total
     }
 
     fun pruneDiskIfNeeded(force: Boolean = true) {
@@ -361,15 +399,33 @@ class MetaApiCache(
         }
     }
 
+    private fun isWriteInvalidatedLocked(fileName: String, prefix: String, seq: Long): Boolean {
+        if (seq <= allInvalidatedSeq) return true
+        if (prefix == PREFIX_FEED && seq <= minValidFeedWriteSeq) return true
+        val entrySeq = entryInvalidatedSeq[fileName]
+        return entrySeq != null && seq <= entrySeq
+    }
+
     private fun deleteDiskEntry(rawKey: String, prefix: String) {
         val fileName = ApiCachePolicy.diskFileNameForKey(rawKey, prefix)
-        diskLock.withLock {
+        val seq = diskLock.withLock {
+            writeSeq += 1L
+            entryInvalidatedSeq[fileName] = writeSeq
+            pendingWrites.remove(fileName)
             val removed = diskMetaIndex.remove(fileName)
             if (removed != null) {
                 trackedDiskBytes = (trackedDiskBytes - removed.sizeBytes).coerceAtLeast(0L)
             }
             fileWriteSeq.remove(fileName)
-            runCatching { fs.delete(diskDir / fileName) }
+            writeSeq
+        }
+        enqueueDiskIo {
+            val stillInvalidated = diskLock.withLock {
+                (fileWriteSeq[fileName] ?: 0L) <= seq
+            }
+            if (stillInvalidated) {
+                runCatching { fs.delete(diskDir / fileName) }
+            }
         }
     }
 
@@ -382,25 +438,53 @@ class MetaApiCache(
         }
         val bytes = envelope.toString().encodeToByteArray()
         val fileName = ApiCachePolicy.diskFileNameForKey(rawKey, prefix)
-        diskLock.withLock {
-            ensureDiskIndexHydratedLocked()
-            writeCounter++
+        val pending = diskLock.withLock {
             writeSeq += 1L
-            fileWriteSeq[fileName] = writeSeq
+            val seq = writeSeq
+            fileWriteSeq[fileName] = seq
+            val item = PendingWrite(fileName, prefix, rawKey, storedAtMs, bytes, seq)
+            pendingWrites[fileName] = item
+            item
+        }
+        enqueueDiskIo {
+            val shouldPersist = diskLock.withLock {
+                pendingWrites[fileName] === pending && !isWriteInvalidatedLocked(fileName, prefix, pending.seq)
+            }
+            if (!shouldPersist) {
+                diskLock.withLock {
+                    if (pendingWrites[fileName] === pending) pendingWrites.remove(fileName)
+                }
+                return@enqueueDiskIo
+            }
             val wroteOk = runCatching {
                 fs.createDirectories(diskDir)
-                PlatformFs.atomicWriteBytes(diskDir / fileName, bytes)
+                PlatformFs.atomicWriteBytes(diskDir / fileName, pending.bytes)
                 true
             }.getOrDefault(false)
-            if (wroteOk) {
-                val prev = diskMetaIndex.put(fileName, DiskEntryMeta(fileName, bytes.size.toLong(), storedAtMs))
-                if (prev != null) {
-                    trackedDiskBytes = (trackedDiskBytes - prev.sizeBytes).coerceAtLeast(0L)
+            diskLock.withLock {
+                ensureDiskIndexHydratedLocked()
+                writeCounter++
+                if (pendingWrites[fileName] === pending) {
+                    pendingWrites.remove(fileName)
                 }
-                trackedDiskBytes += bytes.size.toLong()
-            }
-            if (trackedDiskBytes > maxDiskBytes) {
-                pruneDiskLocked()
+                if (wroteOk && !isWriteInvalidatedLocked(fileName, prefix, pending.seq)) {
+                    val prev = diskMetaIndex.put(
+                        fileName,
+                        DiskEntryMeta(fileName, pending.bytes.size.toLong(), pending.storedAtMs)
+                    )
+                    if (prev != null) {
+                        trackedDiskBytes = (trackedDiskBytes - prev.sizeBytes).coerceAtLeast(0L)
+                    }
+                    trackedDiskBytes += pending.bytes.size.toLong()
+                    if (trackedDiskBytes > maxDiskBytes) {
+                        pruneDiskLocked()
+                    }
+                } else if (!wroteOk) {
+                    val removed = diskMetaIndex.remove(fileName)
+                    if (removed != null) {
+                        trackedDiskBytes = (trackedDiskBytes - removed.sizeBytes).coerceAtLeast(0L)
+                    }
+                }
             }
         }
     }
@@ -412,12 +496,24 @@ class MetaApiCache(
     ): TimedEntry<T>? {
         val fileName = ApiCachePolicy.diskFileNameForKey(rawKey, prefix)
         val rawText = diskLock.withLock {
-            if (prefix == PREFIX_FEED && (fileWriteSeq[fileName] ?: 0L) < minValidFeedWriteSeq) {
-                return null
+            val pending = pendingWrites[fileName]
+            if (pending != null &&
+                pending.rawKey == rawKey &&
+                !isWriteInvalidatedLocked(fileName, prefix, pending.seq)
+            ) {
+                pending.bytes.decodeToString()
+            } else {
+                val lastSeq = fileWriteSeq[fileName] ?: 0L
+                if (lastSeq > 0L && isWriteInvalidatedLocked(fileName, prefix, lastSeq)) {
+                    return null
+                }
+                if (prefix == PREFIX_FEED && lastSeq > 0L && lastSeq <= minValidFeedWriteSeq) {
+                    return null
+                }
+                val file = diskDir / fileName
+                if (!fs.exists(file)) return null
+                runCatching { fs.read(file) { readUtf8() } }.getOrNull() ?: return null
             }
-            val file = diskDir / fileName
-            if (!fs.exists(file)) return null
-            runCatching { fs.read(file) { readUtf8() } }.getOrNull() ?: return null
         }
         val env = MetaJson.parseObjectOrNull(rawText) ?: return null
         if (env.optInt("v", 0) != ENVELOPE_VERSION) return null

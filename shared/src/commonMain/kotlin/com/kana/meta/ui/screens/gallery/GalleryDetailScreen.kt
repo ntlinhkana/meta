@@ -128,6 +128,7 @@ import com.kana.meta.ui.components.VectorLanguageFlag
 import com.kana.meta.ui.components.metaSharedGalleryCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
@@ -158,9 +159,7 @@ fun GalleryDetailScreen(
     }
     val uiState by viewModel.uiState.collectAsState()
     val settings by container.settingsStore.state.collectAsState()
-    val downloadsMap by container.downloadRepository.downloads.collectAsState()
     val randomHistory by container.randomHistoryStore.items.collectAsState()
-    val preloadStatus by container.chapterPreloadManager.status.collectAsState()
     val currentActiveId by rememberUpdatedState(uiState.activeId)
 
     var showRangeSheet by remember { mutableStateOf(false) }
@@ -232,47 +231,10 @@ fun GalleryDetailScreen(
     val loading = uiState.loading
     val errorMessage = uiState.errorMessage
     val shuffling = uiState.shuffling
-    val activeDownload = downloadsMap[activeId]
-    val downloadTileState = remember(
-        currentDetail?.isLocal,
-        activeDownload,
-        uiState.hasPendingDbDownload,
-        uiState.onDiskPageCount,
-        currentDetail?.pageCount
-    ) {
-        GalleryDownloadTileState.resolve(
-            isLocalGallery = currentDetail?.isLocal == true,
-            activeQueueStatus = activeDownload?.status,
-            activeDownloadedPages = activeDownload?.downloadedPages ?: 0,
-            activeTotalPages = activeDownload?.totalPages ?: 0,
-            hasPendingDbDownload = uiState.hasPendingDbDownload,
-            onDiskPageCount = uiState.onDiskPageCount,
-            expectedPageCount = currentDetail?.pageCount ?: 0
-        )
-    }
 
     fun toggleFavorite() {
         viewModel.toggleFavorite { msg ->
             container.statusFeedback.show(msg)
-        }
-    }
-
-    fun handleDownloadTileClick() {
-        val d = currentDetail ?: return
-        when (downloadTileState.phase) {
-            GalleryDownloadTileState.Phase.IDLE -> {
-                container.downloadRepository.enqueue(d)
-                viewModel.markDownloadPending()
-                container.statusFeedback.show("Download started")
-            }
-            GalleryDownloadTileState.Phase.QUEUED,
-            GalleryDownloadTileState.Phase.DOWNLOADING,
-            GalleryDownloadTileState.Phase.PAUSED -> {
-                container.downloadRepository.togglePause(d.id)
-            }
-            GalleryDownloadTileState.Phase.SAVED -> {
-                container.statusFeedback.show("Gallery is saved offline")
-            }
         }
     }
 
@@ -427,8 +389,11 @@ fun GalleryDetailScreen(
 
                             item(span = { GridItemSpan(maxLineSpan) }, key = "action_tiles", contentType = "actions") {
                                 ActionTilesRow(
+                                    container = container,
+                                    detail = shownDetail,
                                     resumePage = resumePage,
-                                    downloadState = downloadTileState,
+                                    hasPendingDbDownload = uiState.hasPendingDbDownload,
+                                    onDiskPageCount = uiState.onDiskPageCount,
                                     relatedCount = related.size,
                                     commentCount = commentCount,
                                     onResume = {
@@ -439,7 +404,7 @@ fun GalleryDetailScreen(
                                             protectedJump = false
                                         )
                                     },
-                                    onDownloadClick = { handleDownloadTileClick() },
+                                    onMarkDownloadPending = { viewModel.markDownloadPending() },
                                     onDownloadLongClick = { showRangeSheet = true },
                                     onRelated = {
                                         onOpenRelated(shownDetail.id, displayTitle)
@@ -503,32 +468,12 @@ fun GalleryDetailScreen(
                                             color = fluent.textPrimary,
                                             maxLines = 1
                                         )
-                                        val showReadyBadge = !shownDetail.isLocal &&
-                                            preloadStatus.galleryId == shownDetail.id &&
-                                            preloadStatus.totalPages > 0 &&
-                                            (preloadStatus.cachedPagesCount > 0 || preloadStatus.isActive)
-                                        if (showReadyBadge) {
-                                            val allReady = preloadStatus.cachedPagesCount >= preloadStatus.totalPages
-                                            Surface(
-                                                shape = RoundedCornerShape(999.dp),
-                                                color = if (allReady) fluent.accentContainer else fluent.surface,
-                                                border = BorderStroke(
-                                                    1.dp,
-                                                    if (allReady) fluent.accent.copy(alpha = 0.45f) else fluent.border
-                                                )
-                                            ) {
-                                                Text(
-                                                    text = "${preloadStatus.cachedPagesCount}/${preloadStatus.totalPages} ready",
-                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                        fontFeatureSettings = "tnum"
-                                                    ),
-                                                    color = if (allReady) fluent.accent else fluent.textSecondary,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                                )
-                                            }
-                                        }
+                                        PreloadReadyBadge(
+                                            container = container,
+                                            galleryId = shownDetail.id,
+                                            isLocal = shownDetail.isLocal,
+                                            totalPagesFallback = shownDetail.pages.size
+                                        )
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         listOf(1, 2, 3, 4).forEach { cols ->
@@ -994,12 +939,15 @@ private fun HeroDetailCard(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ActionTilesRow(
+    container: MetaContainer,
+    detail: GalleryDetail,
     resumePage: Int,
-    downloadState: GalleryDownloadTileState,
+    hasPendingDbDownload: Boolean,
+    onDiskPageCount: Int,
     relatedCount: Int,
     commentCount: Int,
     onResume: () -> Unit,
-    onDownloadClick: () -> Unit,
+    onMarkDownloadPending: () -> Unit,
     onDownloadLongClick: () -> Unit,
     onRelated: () -> Unit,
     onComments: () -> Unit,
@@ -1018,95 +966,15 @@ private fun ActionTilesRow(
             modifier = Modifier.weight(1f)
         )
 
-        Surface(
-            modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(14.dp))
-                .combinedClickable(
-                    onClick = onDownloadClick,
-                    onLongClick = onDownloadLongClick
-                ),
-            shape = RoundedCornerShape(14.dp),
-            color = if (downloadState.phase == GalleryDownloadTileState.Phase.SAVED) {
-                fluent.success.copy(alpha = 0.14f)
-            } else {
-                fluent.surface
-            },
-            border = BorderStroke(
-                1.dp,
-                when (downloadState.phase) {
-                    GalleryDownloadTileState.Phase.SAVED -> fluent.success
-                    GalleryDownloadTileState.Phase.DOWNLOADING,
-                    GalleryDownloadTileState.Phase.QUEUED -> fluent.accent
-                    GalleryDownloadTileState.Phase.PAUSED -> fluent.warning
-                    GalleryDownloadTileState.Phase.IDLE -> fluent.border
-                }
-            )
-        ) {
-            Column(
-                modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
-                    when (downloadState.phase) {
-                        GalleryDownloadTileState.Phase.IDLE -> {
-                            Icon(
-                                painter = painterResource(Res.drawable.ic_meta_download),
-                                contentDescription = "Download",
-                                tint = fluent.textPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        GalleryDownloadTileState.Phase.QUEUED -> {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = fluent.accent,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        GalleryDownloadTileState.Phase.DOWNLOADING -> {
-                            CircularProgressIndicator(
-                                progress = { (downloadState.progressPercent / 100f).coerceIn(0f, 1f) },
-                                strokeWidth = 2.2.dp,
-                                color = fluent.accent,
-                                trackColor = fluent.border,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        GalleryDownloadTileState.Phase.PAUSED -> {
-                            CircularProgressIndicator(
-                                progress = { (downloadState.progressPercent / 100f).coerceIn(0f, 1f) },
-                                strokeWidth = 2.2.dp,
-                                color = fluent.warning,
-                                trackColor = fluent.border,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        GalleryDownloadTileState.Phase.SAVED -> {
-                            Icon(
-                                painter = painterResource(Res.drawable.ic_check_circle),
-                                contentDescription = "Saved",
-                                tint = fluent.success,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                }
-                Text(
-                    text = when (downloadState.phase) {
-                        GalleryDownloadTileState.Phase.IDLE -> "Download"
-                        GalleryDownloadTileState.Phase.QUEUED -> "Queued"
-                        GalleryDownloadTileState.Phase.DOWNLOADING -> "${downloadState.progressPercent}%"
-                        GalleryDownloadTileState.Phase.PAUSED -> "Paused"
-                        GalleryDownloadTileState.Phase.SAVED -> "Saved"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = fluent.textPrimary,
-                    maxLines = 1
-                )
-            }
-        }
+        DownloadActionTile(
+            container = container,
+            detail = detail,
+            hasPendingDbDownload = hasPendingDbDownload,
+            onDiskPageCount = onDiskPageCount,
+            onMarkDownloadPending = onMarkDownloadPending,
+            onDownloadLongClick = onDownloadLongClick,
+            modifier = Modifier.weight(1f)
+        )
 
         Surface(
             modifier = Modifier
@@ -1417,5 +1285,189 @@ private fun PagePreviewThumb(
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
             )
         }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DownloadActionTile(
+    container: MetaContainer,
+    detail: GalleryDetail,
+    hasPendingDbDownload: Boolean,
+    onDiskPageCount: Int,
+    onMarkDownloadPending: () -> Unit,
+    onDownloadLongClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val activeDownloadFlow = remember(container, detail.id) {
+        container.downloadRepository.downloads
+            .map { it[detail.id] }
+            .distinctUntilChanged()
+    }
+    val activeDownload by activeDownloadFlow.collectAsState(initial = container.downloadRepository.downloads.value[detail.id])
+    val downloadState = remember(
+        detail.isLocal,
+        activeDownload,
+        hasPendingDbDownload,
+        onDiskPageCount,
+        detail.pageCount
+    ) {
+        GalleryDownloadTileState.resolve(
+            isLocalGallery = detail.isLocal,
+            activeQueueStatus = activeDownload?.status,
+            activeDownloadedPages = activeDownload?.downloadedPages ?: 0,
+            activeTotalPages = activeDownload?.totalPages ?: 0,
+            hasPendingDbDownload = hasPendingDbDownload,
+            onDiskPageCount = onDiskPageCount,
+            expectedPageCount = detail.pageCount
+        )
+    }
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .combinedClickable(
+                onClick = {
+                    when (downloadState.phase) {
+                        GalleryDownloadTileState.Phase.IDLE -> {
+                            container.downloadRepository.enqueue(detail)
+                            onMarkDownloadPending()
+                            container.statusFeedback.show("Download started")
+                        }
+                        GalleryDownloadTileState.Phase.QUEUED,
+                        GalleryDownloadTileState.Phase.DOWNLOADING,
+                        GalleryDownloadTileState.Phase.PAUSED -> {
+                            container.downloadRepository.togglePause(detail.id)
+                        }
+                        GalleryDownloadTileState.Phase.SAVED -> {
+                            container.statusFeedback.show("Gallery is saved offline")
+                        }
+                    }
+                },
+                onLongClick = onDownloadLongClick
+            ),
+        shape = RoundedCornerShape(14.dp),
+        color = if (downloadState.phase == GalleryDownloadTileState.Phase.SAVED) {
+            fluent.success.copy(alpha = 0.14f)
+        } else {
+            fluent.surface
+        },
+        border = BorderStroke(
+            1.dp,
+            when (downloadState.phase) {
+                GalleryDownloadTileState.Phase.SAVED -> fluent.success
+                GalleryDownloadTileState.Phase.DOWNLOADING,
+                GalleryDownloadTileState.Phase.QUEUED -> fluent.accent
+                GalleryDownloadTileState.Phase.PAUSED -> fluent.warning
+                GalleryDownloadTileState.Phase.IDLE -> fluent.border
+            }
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                when (downloadState.phase) {
+                    GalleryDownloadTileState.Phase.IDLE -> {
+                        Icon(
+                            painter = painterResource(Res.drawable.ic_meta_download),
+                            contentDescription = "Download",
+                            tint = fluent.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    GalleryDownloadTileState.Phase.QUEUED -> {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = fluent.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    GalleryDownloadTileState.Phase.DOWNLOADING -> {
+                        CircularProgressIndicator(
+                            progress = { (downloadState.progressPercent / 100f).coerceIn(0f, 1f) },
+                            strokeWidth = 2.2.dp,
+                            color = fluent.accent,
+                            trackColor = fluent.border,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    GalleryDownloadTileState.Phase.PAUSED -> {
+                        CircularProgressIndicator(
+                            progress = { (downloadState.progressPercent / 100f).coerceIn(0f, 1f) },
+                            strokeWidth = 2.2.dp,
+                            color = fluent.warning,
+                            trackColor = fluent.border,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    GalleryDownloadTileState.Phase.SAVED -> {
+                        Icon(
+                            painter = painterResource(Res.drawable.ic_check_circle),
+                            contentDescription = "Saved",
+                            tint = fluent.success,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+            Text(
+                text = when (downloadState.phase) {
+                    GalleryDownloadTileState.Phase.IDLE -> {
+                        if (downloadState.downloadedPages > 0 && downloadState.totalPages > 0) {
+                            "${downloadState.downloadedPages}/${downloadState.totalPages}"
+                        } else {
+                            "Download"
+                        }
+                    }
+                    GalleryDownloadTileState.Phase.QUEUED -> "Queued"
+                    GalleryDownloadTileState.Phase.DOWNLOADING -> "${downloadState.progressPercent}%"
+                    GalleryDownloadTileState.Phase.PAUSED -> "Paused"
+                    GalleryDownloadTileState.Phase.SAVED -> "Saved"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = fluent.textPrimary,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun PreloadReadyBadge(
+    container: MetaContainer,
+    galleryId: Int,
+    isLocal: Boolean,
+    totalPagesFallback: Int
+) {
+    val fluent = LocalFluentColors.current
+    val status by container.chapterPreloadManager.status.collectAsState()
+    val showBadge = !isLocal &&
+        status.galleryId == galleryId &&
+        (status.totalPages > 0 || totalPagesFallback > 0) &&
+        (status.cachedPagesCount > 0 || status.isActive)
+    if (!showBadge) return
+    val total = status.totalPages.coerceAtLeast(totalPagesFallback)
+    val allReady = status.cachedPagesCount >= total
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = if (allReady) fluent.accentContainer else fluent.surface,
+        border = BorderStroke(
+            1.dp,
+            if (allReady) fluent.accent.copy(alpha = 0.45f) else fluent.border
+        )
+    ) {
+        Text(
+            text = "${status.cachedPagesCount}/$total ready",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFeatureSettings = "tnum"
+            ),
+            color = if (allReady) fluent.accent else fluent.textSecondary,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
     }
 }

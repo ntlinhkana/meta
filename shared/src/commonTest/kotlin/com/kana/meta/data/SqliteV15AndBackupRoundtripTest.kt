@@ -213,4 +213,35 @@ class SqliteV15AndBackupRoundtripTest {
             PlatformFs.deleteRecursively(tmp)
         }
     }
+
+    @Test
+    fun loadGalleryBadgesAndFusedUpsertGalleryAndHistoryWorkCleanly() = runTest {
+        val tmp = PlatformFs.createTempDir("meta_badges_fused_test")
+        try {
+            val dbPath = tmp / "Entries.db"
+            val helper = EntriesDatabaseHelper(dbPath)
+            val db = MetaDatabase(helper)
+            val detail = sampleDetail(314159)
+            val countAfterFused = db.upsertGalleryAndRecordHistory(
+                detail = detail,
+                summary = detail.toSummary(TitleType.PRETTY),
+                configuredCap = 50
+            )
+            assertEquals(1, countAfterFused)
+            db.addFavorite(detail)
+            db.setResumePage(314159, 4)
+            db.setGalleryStatus(detail, ReadingStatus("Reading", 0xFF2196F3.toInt()))
+            db.addPendingDownload(detail, 1, 5)
+
+            val badges = db.loadGalleryBadges(314159)
+            assertTrue(badges.isFavorite)
+            assertEquals(4, badges.resumePage)
+            assertEquals("Reading", badges.currentStatus?.name)
+            assertTrue(badges.allStatuses.any { it.name == "Reading" })
+            assertTrue(badges.isPendingDownload)
+            db.close()
+        } finally {
+            PlatformFs.deleteRecursively(tmp)
+        }
+    }
 }

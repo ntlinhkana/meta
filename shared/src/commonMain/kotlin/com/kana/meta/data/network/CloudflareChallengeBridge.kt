@@ -14,24 +14,35 @@ data class CloudflareChallengeRequest(
     val id: Long = PlatformTime.currentTimeMillis()
 )
 
-class CloudflareChallengeBridge {
+class CloudflareChallengeBridge(
+    private val clockMs: () -> Long = { PlatformTime.currentTimeMillis() }
+) {
     private val lock = PlatformLock()
     private val _activeChallenge = MutableStateFlow<CloudflareChallengeRequest?>(null)
     val activeChallenge: StateFlow<CloudflareChallengeRequest?> = _activeChallenge.asStateFlow()
 
     private var inFlightDeferred: CompletableDeferred<Boolean>? = null
+    private var lastSolvedAtMs: Long = 0L
 
     suspend fun awaitChallengeResolution(url: String, timeoutMs: Long = 120_000L): Boolean {
-        val (deferred, isOwner) = lock.withLock {
+        val (deferred, isOwner, withinGrace) = lock.withLock {
             val existing = inFlightDeferred
             if (existing != null && !existing.isCompleted) {
-                existing to false
+                Triple(existing, false, false)
             } else {
-                val created = CompletableDeferred<Boolean>()
-                inFlightDeferred = created
-                _activeChallenge.value = CloudflareChallengeRequest(url)
-                created to true
+                val now = clockMs()
+                if (lastSolvedAtMs > 0L && (now - lastSolvedAtMs) in 0 until POST_SOLVE_GRACE_MS) {
+                    Triple(null, false, true)
+                } else {
+                    val created = CompletableDeferred<Boolean>()
+                    inFlightDeferred = created
+                    _activeChallenge.value = CloudflareChallengeRequest(url)
+                    Triple(created, true, false)
+                }
             }
+        }
+        if (withinGrace || deferred == null) {
+            return true
         }
         return try {
             withTimeoutOrNull(timeoutMs) { deferred.await() } ?: false
@@ -39,21 +50,34 @@ class CloudflareChallengeBridge {
             if (isOwner) {
                 lock.withLock {
                     if (inFlightDeferred === deferred) {
-                        inFlightDeferred = null
-                        _activeChallenge.value = null
+                        if (!deferred.isCompleted) {
+                            deferred.complete(false)
+                        }
+                        activeChallengeClearLocked()
                     }
                 }
             }
         }
     }
 
+    private fun activeChallengeClearLocked() {
+        inFlightDeferred = null
+        _activeChallenge.value = null
+    }
+
     fun complete(solved: Boolean) {
         val target = lock.withLock {
+            if (solved) {
+                lastSolvedAtMs = clockMs()
+            }
             val cur = inFlightDeferred
-            inFlightDeferred = null
-            _activeChallenge.value = null
+            activeChallengeClearLocked()
             cur
         }
         target?.complete(solved)
+    }
+
+    companion object {
+        internal const val POST_SOLVE_GRACE_MS: Long = 5_000L
     }
 }

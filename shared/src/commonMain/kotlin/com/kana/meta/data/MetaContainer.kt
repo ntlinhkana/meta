@@ -119,66 +119,86 @@ class MetaContainer internal constructor(
     lateinit var loginManager: LoginManager
         private set
 
-    val httpProvider: HttpClientProvider = httpProviderOverride ?: HttpClientProvider(
-        authStore = authStore,
-        cloudflareBridge = cloudflareBridge
-    )
+    val httpProvider: HttpClientProvider by lazy {
+        httpProviderOverride ?: HttpClientProvider(
+            authStore = authStore,
+            cloudflareBridge = cloudflareBridge
+        )
+    }
 
-    val imageLoader: ImageLoader = MetaImageLoaderFactory.build(
-        imageHttpClient = httpProvider.imageClient,
-        cacheRoot = cacheDir
-    )
+    val imageLoader: ImageLoader by lazy {
+        MetaImageLoaderFactory.build(
+            imageHttpClient = httpProvider.imageClient,
+            cacheRoot = cacheDir
+        )
+    }
 
-    val api: NhentaiApi = NhentaiApi(
-        httpProvider = httpProvider,
-        tagResolver = { ids -> database.getTagsByIds(ids) }
-    )
+    val api: NhentaiApi by lazy {
+        NhentaiApi(
+            httpProvider = httpProvider,
+            tagResolver = { ids -> database.getTagsByIds(ids) }
+        )
+    }
     val localScanner: LocalLibraryScanner = LocalLibraryScanner(storageTree)
-    val pageImageSaver: PageImageSaver = PageImageSaver(
-        settingsStore = settingsStore,
-        storageTree = storageTree,
-        imageLoader = imageLoader,
-        imageHttpClient = httpProvider.imageClient
-    )
+    val pageImageSaver: PageImageSaver by lazy {
+        PageImageSaver(
+            settingsStore = settingsStore,
+            storageTree = storageTree,
+            imageLoader = imageLoader,
+            imageHttpClient = httpProvider.imageClient
+        )
+    }
     val backupManager: BackupManager = BackupManager(database, settingsStore, searchHistoryStore)
-    val downloadRepository: DownloadRepository = DownloadRepository(
-        database = database,
-        api = api,
-        imageClient = httpProvider.imageClient,
-        storageTree = storageTree,
-        scanner = localScanner,
-        settingsStore = settingsStore,
-        notifications = notifications
-    )
-    val favoriteSyncEngine: FavoriteSyncEngine = FavoriteSyncEngine(
-        database = database,
-        api = api,
-        settingsStore = settingsStore,
-        onFavoritesMutated = { notifyFavoritesChanged() }
-    )
-    val randomGalleryPool: RandomGalleryPool = RandomGalleryPool(api)
+    val downloadRepository: DownloadRepository by lazy {
+        DownloadRepository(
+            database = database,
+            api = api,
+            imageClient = httpProvider.imageClient,
+            storageTree = storageTree,
+            scanner = localScanner,
+            settingsStore = settingsStore,
+            notifications = notifications
+        )
+    }
+    val favoriteSyncEngine: FavoriteSyncEngine by lazy {
+        FavoriteSyncEngine(
+            database = database,
+            api = api,
+            settingsStore = settingsStore,
+            onFavoritesMutated = { notifyFavoritesChanged() }
+        )
+    }
+    val randomGalleryPool: RandomGalleryPool by lazy { RandomGalleryPool(api) }
     val galleryDetailCache: GalleryDetailCache = GalleryDetailCache()
     val apiCache: MetaApiCache = MetaApiCache(cacheDir / "meta_api_cache")
-    val feedThumbnailPrefetcher: FeedThumbnailPrefetcher = FeedThumbnailPrefetcher(
-        imageLoader = imageLoader,
-        networkMonitor = networkMonitor
-    )
-    val chapterPreloadManager: ChapterPreloadManager = ChapterPreloadManager(
-        imageLoader = imageLoader,
-        networkMonitor = networkMonitor,
-        offscreenLimitProvider = { settingsStore.current.offscreenLimit.coerceIn(1, ChapterPreloadManager.MAX_IOS_TIER1_AHEAD) }
-    )
-    val tagsRefreshScheduler: TagsRefreshScheduler = TagsRefreshScheduler(
-        httpProvider = httpProvider,
-        database = database,
-        settingsStore = settingsStore,
-        tagSearchIndex = tagSearchIndex
-    )
-    val appUpdateManager: AppUpdateManager = AppUpdateManager(
-        settingsStore = settingsStore,
-        httpClient = httpProvider.apiClient,
-        cacheDir = cacheDir
-    )
+    val feedThumbnailPrefetcher: FeedThumbnailPrefetcher by lazy {
+        FeedThumbnailPrefetcher(
+            imageLoader = imageLoader,
+            networkMonitor = networkMonitor
+        )
+    }
+    val chapterPreloadManager: ChapterPreloadManager by lazy {
+        ChapterPreloadManager(
+            imageLoader = imageLoader,
+            networkMonitor = networkMonitor,
+            offscreenLimitProvider = { settingsStore.current.offscreenLimit.coerceIn(1, ChapterPreloadManager.MAX_IOS_TIER1_AHEAD) }
+        )
+    }
+    val tagsRefreshScheduler: TagsRefreshScheduler by lazy {
+        TagsRefreshScheduler(
+            httpProvider = httpProvider,
+            database = database,
+            settingsStore = settingsStore,
+            tagSearchIndex = tagSearchIndex
+        )
+    }
+    val appUpdateManager: AppUpdateManager by lazy {
+        AppUpdateManager(
+            settingsStore = settingsStore,
+            httpClient = httpProvider.apiClient,
+            cacheDir = cacheDir
+        )
+    }
 
     private val previewLock = PlatformLock()
     private val gallerySummaryPreviews = LinkedHashMap<Int, GallerySummary>(128)

@@ -2,12 +2,15 @@ package com.kana.meta.data.auth
 
 import com.kana.meta.platform.PlatformCpu
 import com.kana.meta.platform.PlatformCrypto
+import com.kana.meta.platform.PlatformLock
+import com.kana.meta.platform.withLock
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.Volatile
 
@@ -32,93 +35,144 @@ class DefaultPoWSolver : PoWSolver {
                 reason = "Invalid PoW challenge parameters."
             )
         }
+        val challengeBytes = challenge.encodeToByteArray()
+        val workers = if (difficulty >= PARALLEL_DIFFICULTY_THRESHOLD) {
+            resolveParallelWorkerCount(PlatformCpu.coreCount)
+        } else {
+            1
+        }
         return withContext(Dispatchers.Default) {
-            val challengeBytes = challenge.encodeToByteArray()
-            val workerCount = PlatformCpu.coreCount.coerceIn(1, MAX_WORKERS)
-            if (workerCount == 1 || difficulty <= 12) {
-                val found = solveRange(challengeBytes, difficulty, startNonce = 0L, step = 1L) { false }
+            if (workers <= 1) {
+                val found = solveSingleThread(challengeBytes, difficulty)
                 if (found >= 0L) {
-                    return@withContext PowSolveResult.Solved(challenge, found.toString())
+                    PowSolveResult.Solved(challenge, found.toString())
+                } else {
+                    PowSolveResult.RequiresImplementation(difficulty, "PoW search exhausted.")
                 }
-                return@withContext PowSolveResult.RequiresImplementation(difficulty, "PoW search terminated.")
-            }
-
-            var winnerNonce = -1L
-            val foundFlag = FoundSignal()
-            coroutineScope {
-                val jobs = (0 until workerCount).map { workerIdx ->
-                    async(Dispatchers.Default) {
-                        val res = solveRange(
-                            challengeBytes = challengeBytes,
-                            difficulty = difficulty,
-                            startNonce = workerIdx.toLong(),
-                            step = workerCount.toLong(),
-                            isSolvedElsewhere = { foundFlag.found }
-                        )
-                        if (res >= 0L) {
-                            foundFlag.found = true
-                        }
-                        res
-                    }
-                }
-                val results = jobs.awaitAll()
-                winnerNonce = results.filter { it >= 0L }.minOrNull() ?: -1L
-            }
-            if (winnerNonce >= 0L) {
-                PowSolveResult.Solved(challenge, winnerNonce.toString())
             } else {
-                PowSolveResult.RequiresImplementation(difficulty, "PoW search terminated.")
+                solveParallel(challenge, challengeBytes, difficulty, workers)
             }
         }
     }
 
-    private class FoundSignal {
-        @Volatile
-        var found: Boolean = false
-    }
+    private suspend fun solveSingleThread(challengeBytes: ByteArray, difficulty: Int): Long {
+        val fullBytes = difficulty ushr 3
+        val remBits = difficulty and 7
+        val remMask = if (remBits == 0) 0 else (0xFF shl (8 - remBits)) and 0xFF
+        val challengeLen = challengeBytes.size
+        val scratch = ByteArray(challengeLen + MAX_LONG_ASCII_LENGTH)
+        challengeBytes.copyInto(scratch, 0, 0, challengeLen)
 
-    private suspend fun solveRange(
-        challengeBytes: ByteArray,
-        difficulty: Int,
-        startNonce: Long,
-        step: Long,
-        isSolvedElsewhere: () -> Boolean
-    ): Long {
-        val fullBytes = difficulty / 8
-        val remainingBits = difficulty % 8
-        val remMask = if (remainingBits > 0) (0xFF shl (8 - remainingBits)) and 0xFF else 0
-        val prefixLen = challengeBytes.size
-        val nonceScratch = ByteArray(MAX_LONG_ASCII_LENGTH)
-        val combinedByLen = Array(MAX_LONG_ASCII_LENGTH + 1) { len ->
-            ByteArray(prefixLen + len).also { arr ->
-                challengeBytes.copyInto(arr, 0, 0, prefixLen)
-            }
-        }
-        var nonce = startNonce
-        var iterations = 0L
+        var nonce = 0L
+        var nonceLen = writeAsciiLongAt(0L, scratch, challengeLen)
         while (true) {
-            if ((iterations and CANCEL_CHECK_MASK) == 0L) {
-                if (isSolvedElsewhere()) return -1L
+            if ((nonce and CANCEL_CHECK_MASK) == 0L) {
                 currentCoroutineContext().ensureActive()
             }
-            val startIdx = writeAsciiLong(nonce, nonceScratch)
-            val nonceLen = MAX_LONG_ASCII_LENGTH - startIdx
-            val input = combinedByLen[nonceLen]
-            nonceScratch.copyInto(input, prefixLen, startIdx, MAX_LONG_ASCII_LENGTH)
+            val input = scratch.copyOf(challengeLen + nonceLen)
             val hash = PlatformCrypto.sha256(input)
             if (hasLeadingZeroBitsFast(hash, fullBytes, remMask)) {
                 return nonce
             }
-            nonce += step
-            iterations++
+            if (nonce == Long.MAX_VALUE) return -1L
+            nonce++
+            nonceLen = incrementAsciiInPlace(scratch, challengeLen, nonceLen)
         }
+    }
+
+    private suspend fun solveParallel(
+        challenge: String,
+        challengeBytes: ByteArray,
+        difficulty: Int,
+        workerCount: Int
+    ): PowSolveResult = coroutineScope {
+        val fullBytes = difficulty ushr 3
+        val remBits = difficulty and 7
+        val remMask = if (remBits == 0) 0 else (0xFF shl (8 - remBits)) and 0xFF
+        val challengeLen = challengeBytes.size
+        val stateLock = PlatformLock()
+        var nextStart = 0L
+        var solved = false
+        val winner = CompletableDeferred<PowSolveResult>()
+        val jobs = ArrayList<Job>(workerCount)
+
+        repeat(workerCount) {
+            jobs.add(
+                launch(Dispatchers.Default) {
+                    val scratch = ByteArray(challengeLen + MAX_LONG_ASCII_LENGTH)
+                    challengeBytes.copyInto(scratch, 0, 0, challengeLen)
+                    while (true) {
+                        val start = stateLock.withLock {
+                            if (solved) -1L else {
+                                val cur = nextStart
+                                if (cur < 0L) -1L else {
+                                    nextStart = if (cur > Long.MAX_VALUE - PARALLEL_CHUNK_SIZE) {
+                                        -1L
+                                    } else {
+                                        cur + PARALLEL_CHUNK_SIZE
+                                    }
+                                    cur
+                                }
+                            }
+                        }
+                        if (start < 0L) break
+                        val endExclusive = if (start > Long.MAX_VALUE - PARALLEL_CHUNK_SIZE) {
+                            Long.MAX_VALUE
+                        } else {
+                            start + PARALLEL_CHUNK_SIZE
+                        }
+                        var nonce = start
+                        var nonceLen = writeAsciiLongAt(nonce, scratch, challengeLen)
+                        while (nonce < endExclusive) {
+                            if ((nonce and CANCEL_CHECK_MASK) == 0L) {
+                                if (stateLock.withLock { solved }) return@launch
+                                currentCoroutineContext().ensureActive()
+                            }
+                            val input = scratch.copyOf(challengeLen + nonceLen)
+                            val hash = PlatformCrypto.sha256(input)
+                            if (hasLeadingZeroBitsFast(hash, fullBytes, remMask)) {
+                                val won = stateLock.withLock {
+                                    if (!solved) {
+                                        solved = true
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                if (won) {
+                                    winner.complete(PowSolveResult.Solved(challenge, nonce.toString()))
+                                }
+                                return@launch
+                            }
+                            nonce++
+                            if (nonce < endExclusive) {
+                                nonceLen = incrementAsciiInPlace(scratch, challengeLen, nonceLen)
+                            }
+                        }
+                    }
+                }
+            )
+        }
+
+        val result = winner.await()
+        for (job in jobs) {
+            job.cancel()
+        }
+        result
     }
 
     companion object {
         private const val MAX_SHA256_BITS = 256
         private const val MAX_LONG_ASCII_LENGTH = 20
         private const val CANCEL_CHECK_MASK = 0xFFFL
+        private const val PARALLEL_DIFFICULTY_THRESHOLD = 14
+        private const val PARALLEL_CHUNK_SIZE = 32_768L
         private const val MAX_WORKERS = 4
+
+        internal fun resolveParallelWorkerCount(availableCores: Int = PlatformCpu.coreCount): Int {
+            if (availableCores <= 1) return 1
+            return (availableCores - 1).coerceIn(1, MAX_WORKERS)
+        }
 
         internal fun hasLeadingZeroBits(bytes: ByteArray, difficulty: Int): Boolean {
             val fullBytes = difficulty / 8
@@ -138,19 +192,46 @@ class DefaultPoWSolver : PoWSolver {
             return true
         }
 
-        private fun writeAsciiLong(value: Long, buffer: ByteArray): Int {
+        internal fun writeAsciiLongAt(value: Long, buffer: ByteArray, offset: Int): Int {
             if (value == 0L) {
-                buffer[buffer.lastIndex] = '0'.code.toByte()
-                return buffer.lastIndex
+                buffer[offset] = '0'.code.toByte()
+                return 1
             }
             var remaining = value
-            var index = buffer.size
+            var len = 0
             while (remaining > 0L) {
-                index--
-                buffer[index] = ('0'.code + (remaining % 10L).toInt()).toByte()
-                remaining /= 10L
+                val q = remaining / 10L
+                val r = (remaining - q * 10L).toInt()
+                buffer[offset + len] = ('0'.code + r).toByte()
+                len++
+                remaining = q
             }
-            return index
+            var lo = offset
+            var hi = offset + len - 1
+            while (lo < hi) {
+                val tmp = buffer[lo]
+                buffer[lo] = buffer[hi]
+                buffer[hi] = tmp
+                lo++
+                hi--
+            }
+            return len
+        }
+
+        internal fun incrementAsciiInPlace(buffer: ByteArray, offset: Int, currentLen: Int): Int {
+            var pos = offset + currentLen - 1
+            while (pos >= offset) {
+                val b = buffer[pos].toInt()
+                if (b < '9'.code) {
+                    buffer[pos] = (b + 1).toByte()
+                    return currentLen
+                }
+                buffer[pos] = '0'.code.toByte()
+                pos--
+            }
+            buffer[offset] = '1'.code.toByte()
+            buffer[offset + currentLen] = '0'.code.toByte()
+            return currentLen + 1
         }
     }
 }

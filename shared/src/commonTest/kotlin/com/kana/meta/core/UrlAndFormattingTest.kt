@@ -103,4 +103,19 @@ class UrlAndFormattingTest {
         assertEquals("artist:demo", FormattingUtils.cleanLegacySearchHistoryEntry("  artist:demo\r\nsecond"))
         assertEquals("", FormattingUtils.cleanLegacySearchHistoryEntry("   "))
     }
+
+    @Test
+    fun unescapeUnicodeFastPathAndMirrorNormalizationWorkWithoutRegex() {
+        assertEquals("Plain Title", UrlUtils.unescapeUnicode("Plain Title"))
+        assertEquals("Hello\n\tA", UrlUtils.unescapeUnicode("Hello\\n\\t\\u0041"))
+        UrlUtils.configuredMirror = "nhentai.xxx"
+        assertEquals(
+            "https://i.nhentai.xxx/galleries/42/1.webp",
+            UrlUtils.normalizeImageHost("https://i4.nhentai.net/galleries/42/1.webp")
+        )
+        assertEquals(
+            "https://t.nhentai.xxx/galleries/42/cover.webp",
+            UrlUtils.normalizeImageHost("https://t3.nhentai.xxx/galleries/42/cover.webp")
+        )
+    }
 }

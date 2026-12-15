@@ -58,6 +58,7 @@ import com.kana.meta.core.policy.OtaUpdatePolicy
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.policy.SettingsSearchIndex
 import com.kana.meta.core.util.FormattingUtils
+import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.nativebridge.PascalEngine
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.update.AppBuildInfo
@@ -134,7 +135,6 @@ fun SettingsTab(
     val container = viewModel.container
     val settings by container.settingsStore.state.collectAsState()
     val account by container.loginManager.accountState.collectAsState()
-    val updateState by container.appUpdateManager.state.collectAsState()
     val platformContext = remember { PlatformCoilSupport.platformContext() }
     val currentDisplayVersion = remember {
         OtaUpdatePolicy.formatDisplayVersion(AppBuildInfo.VERSION_NAME, AppBuildInfo.VERSION_CODE)
@@ -807,32 +807,10 @@ fun SettingsTab(
                             }
                         }
                         SettingsDivider()
-                        val updateSubtitle = when (updateState.phase) {
-                            OtaPhase.CHECKING -> "Checking for iOS updates..."
-                            OtaPhase.AVAILABLE -> "Update ready: ${updateState.candidate?.displayVersion.orEmpty()} — tap to download .ipa"
-                            OtaPhase.DOWNLOADING -> "Downloading ${(updateState.progressFraction * 100f).toInt()}%..."
-                            OtaPhase.READY_TO_INSTALL -> "Downloaded ${updateState.candidate?.displayVersion.orEmpty()} — tap to share .ipa"
-                            OtaPhase.UP_TO_DATE -> "Up to date ($currentDisplayVersion)"
-                            OtaPhase.ERROR -> updateState.errorMessage ?: "Check failed — tap to retry"
-                            OtaPhase.IDLE -> "Current version: $currentDisplayVersion"
-                        }
-                        SettingsActionRow(
-                            iconRes = Res.drawable.ic_refresh,
-                            title = "Check for iOS Updates",
-                            subtitle = updateSubtitle,
-                            onClick = {
-                                if (updateState.phase == OtaPhase.AVAILABLE ||
-                                    updateState.phase == OtaPhase.DOWNLOADING ||
-                                    updateState.phase == OtaPhase.READY_TO_INSTALL
-                                ) {
-                                    container.appUpdateManager.openUpdateSheetIfAvailable()
-                                } else {
-                                    container.appUpdateManager.checkForUpdates(
-                                        userInitiated = true,
-                                        onStatusMessage = { msg -> viewModel.showToast(msg) }
-                                    )
-                                }
-                            }
+                        OtaUpdateSettingsRow(
+                            container = container,
+                            currentDisplayVersion = currentDisplayVersion,
+                            onStatusMessage = { msg -> viewModel.showToast(msg) }
                         )
                         SettingsToggleRow(
                             title = "Check for Updates on Startup",
@@ -1156,4 +1134,40 @@ private fun ColumnSliderRow(
             valueLabel = "$currentValue"
         )
     }
+}
+
+@Composable
+private fun OtaUpdateSettingsRow(
+    container: MetaContainer,
+    currentDisplayVersion: String,
+    onStatusMessage: (String) -> Unit
+) {
+    val updateState by container.appUpdateManager.state.collectAsState()
+    val updateSubtitle = when (updateState.phase) {
+        OtaPhase.CHECKING -> "Checking for iOS updates..."
+        OtaPhase.AVAILABLE -> "Update ready: ${updateState.candidate?.displayVersion.orEmpty()} — tap to download .ipa"
+        OtaPhase.DOWNLOADING -> "Downloading ${(updateState.progressFraction * 100f).toInt()}%..."
+        OtaPhase.READY_TO_INSTALL -> "Downloaded ${updateState.candidate?.displayVersion.orEmpty()} — tap to share .ipa"
+        OtaPhase.UP_TO_DATE -> "Up to date ($currentDisplayVersion)"
+        OtaPhase.ERROR -> updateState.errorMessage ?: "Check failed — tap to retry"
+        OtaPhase.IDLE -> "Current version: $currentDisplayVersion"
+    }
+    SettingsActionRow(
+        iconRes = Res.drawable.ic_refresh,
+        title = "Check for iOS Updates",
+        subtitle = updateSubtitle,
+        onClick = {
+            if (updateState.phase == OtaPhase.AVAILABLE ||
+                updateState.phase == OtaPhase.DOWNLOADING ||
+                updateState.phase == OtaPhase.READY_TO_INSTALL
+            ) {
+                container.appUpdateManager.openUpdateSheetIfAvailable()
+            } else {
+                container.appUpdateManager.checkForUpdates(
+                    userInitiated = true,
+                    onStatusMessage = onStatusMessage
+                )
+            }
+        }
+    )
 }

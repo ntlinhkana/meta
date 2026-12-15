@@ -76,7 +76,7 @@ val LocalSharedTransitionScope = compositionLocalOf<SharedTransitionScope?> { nu
 
 val LocalAnimatedVisibilityScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
 
-val LocalSharedCoverGalleryId = compositionLocalOf<Int> { -1 }
+val LocalSharedCoverGalleryId = compositionLocalOf<Int> { 0 }
 
 enum class FluentEmptyKind {
     HOME_OFFLINE,
@@ -96,6 +96,10 @@ fun Modifier.metaSharedGalleryCover(
     enabled: Boolean = true
 ): Modifier = composed {
     if (!enabled || galleryId <= 0 || !LocalTabActive.current) {
+        return@composed this
+    }
+    val activeSharedId = LocalSharedCoverGalleryId.current
+    if (activeSharedId > 0 && activeSharedId != galleryId) {
         return@composed this
     }
     val sharedScope = LocalSharedTransitionScope.current ?: return@composed this

@@ -225,13 +225,19 @@ class HttpClientProvider(
     @Volatile
     var onSessionExpired: (() -> Unit)? = null
 
-    val authRefreshClient: HttpClient = HttpClient(authEngine ?: PlatformHttpEngineFactory.create(HttpClientRole.AUTH_REFRESH)) {
-        expectSuccess = false
+    private val authRefreshClientLazy = lazy {
+        HttpClient(authEngine ?: PlatformHttpEngineFactory.create(HttpClientRole.AUTH_REFRESH)) {
+            expectSuccess = false
+        }
     }
+    val authRefreshClient: HttpClient by authRefreshClientLazy
 
-    val apiClient: HttpClient = HttpClient(apiEngine ?: PlatformHttpEngineFactory.create(HttpClientRole.API)) {
-        expectSuccess = false
+    private val apiClientLazy = lazy {
+        HttpClient(apiEngine ?: PlatformHttpEngineFactory.create(HttpClientRole.API)) {
+            expectSuccess = false
+        }
     }
+    val apiClient: HttpClient by apiClientLazy
 
     private val imageHeadersPlugin = createClientPlugin("MetaImageHeaders") {
         onRequest { request, _ ->
@@ -247,10 +253,13 @@ class HttpClientProvider(
         }
     }
 
-    val imageClient: HttpClient = HttpClient(imageEngine ?: PlatformHttpEngineFactory.create(HttpClientRole.IMAGE)) {
-        expectSuccess = false
-        install(imageHeadersPlugin)
+    private val imageClientLazy = lazy {
+        HttpClient(imageEngine ?: PlatformHttpEngineFactory.create(HttpClientRole.IMAGE)) {
+            expectSuccess = false
+            install(imageHeadersPlugin)
+        }
     }
+    val imageClient: HttpClient by imageClientLazy
 
     init {
         PlatformUserAgent.warmUpAsync()
@@ -438,8 +447,8 @@ class HttpClientProvider(
     }
 
     fun close() {
-        runCatching { apiClient.close() }
-        runCatching { authRefreshClient.close() }
-        runCatching { imageClient.close() }
+        if (apiClientLazy.isInitialized()) runCatching { apiClient.close() }
+        if (authRefreshClientLazy.isInitialized()) runCatching { authRefreshClient.close() }
+        if (imageClientLazy.isInitialized()) runCatching { imageClient.close() }
     }
 }

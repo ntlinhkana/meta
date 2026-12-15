@@ -33,6 +33,7 @@ import com.kana.meta.core.policy.SafeBackPopGuard
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.platform.PlatformBackHandler
 import com.kana.meta.ui.components.LocalAnimatedVisibilityScope
+import com.kana.meta.ui.components.LocalSharedCoverGalleryId
 import com.kana.meta.ui.components.LocalSharedTransitionScope
 import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.SmoothOutEasing
@@ -78,6 +79,7 @@ fun MetaNavHost(
     val sharedCoverByEntryId = remember { mutableStateMapOf<String, Int>() }
     val heroVisibleByEntryId = remember { mutableStateMapOf<String, Boolean>() }
     var pendingSharedCoverId by remember { mutableIntStateOf(-1) }
+    var activeSharedCoverId by remember { mutableIntStateOf(0) }
     val backPopGuard = remember { SafeBackPopGuard() }
 
     fun safePopBack(entry: NavBackStackEntry) {
@@ -100,6 +102,7 @@ fun MetaNavHost(
     ) {
         val chosen = if (enableShared && targetId > 0) targetId else -1
         pendingSharedCoverId = chosen
+        activeSharedCoverId = if (chosen > 0) chosen else 0
         navController.navigate(MetaRoutes.galleryDetail(targetId, localPath, randomMode))
     }
 
@@ -150,7 +153,8 @@ fun MetaNavHost(
 
     SharedTransitionLayout {
         CompositionLocalProvider(
-            LocalSharedTransitionScope provides this
+            LocalSharedTransitionScope provides this,
+            LocalSharedCoverGalleryId provides activeSharedCoverId
         ) {
             NavHost(
                 navController = navController,
@@ -333,6 +337,9 @@ fun MetaNavHost(
                     }
                     val effectiveSharedId = sharedCoverByEntryId[entry.id] ?: entrySharedId
                     val allowSharedCover = effectiveSharedId > 0 && effectiveSharedId == id
+                    LaunchedEffect(entry.id, allowSharedCover, effectiveSharedId) {
+                        activeSharedCoverId = if (allowSharedCover) effectiveSharedId else 0
+                    }
                     CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
                         GalleryDetailScreen(
                             container = container,
@@ -362,6 +369,7 @@ fun MetaNavHost(
                             },
                             onSharedCoverInvalidated = {
                                 sharedCoverByEntryId[entry.id] = -1
+                                activeSharedCoverId = 0
                             }
                         )
                     }

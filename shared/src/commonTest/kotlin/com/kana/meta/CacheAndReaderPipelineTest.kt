@@ -300,4 +300,41 @@ class CacheAndReaderPipelineTest {
         controller.dismiss(msg.id)
         assertNull(controller.current.value)
     }
+
+    @Test
+    fun metaApiCacheAsyncWriteFencesInvalidationAndReadYourWrites() = runTest {
+        val fs = PlatformFs.fileSystem
+        val root = PlatformPaths.cacheDir / "test_api_cache_fenced_${PlatformTime.currentTimeMillis()}"
+        try {
+            val cache = MetaApiCache(diskDir = root, fs = fs)
+            val feed = FeedPage(
+                galleries = listOf(
+                    GallerySummary(
+                        id = 265918,
+                        mediaId = 123456,
+                        title = "Fenced Gallery",
+                        thumbnailUrl = "https://t3.nhentai.net/galleries/123456/thumb.webp",
+                        language = Language.ENGLISH,
+                        pageCount = 12
+                    )
+                ),
+                page = 1,
+                totalPages = 1
+            )
+            val detail = sampleDetail(265918, "Fenced Detail")
+            cache.putFeed("k1", feed)
+            cache.putDetail(detail)
+            cache.clearMemoryOnly()
+            assertEquals("Fenced Gallery", cache.getFeed("k1").value?.galleries?.firstOrNull()?.title)
+            assertTrue(cache.diskUsageBytes() > 0L)
+
+            cache.invalidateAllFeeds()
+            cache.flushDiskForTest()
+            cache.clearMemoryOnly()
+            assertNull(cache.getFeed("k1").value)
+            assertEquals("Fenced Detail", cache.getDetail(265918).value?.titlePretty)
+        } finally {
+            runCatching { fs.deleteRecursively(root) }
+        }
+    }
 }

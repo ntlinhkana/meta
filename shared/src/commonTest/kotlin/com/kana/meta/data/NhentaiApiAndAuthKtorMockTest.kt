@@ -28,6 +28,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -298,5 +299,29 @@ class NhentaiApiAndAuthKtorMockTest {
         assertEquals(2, attempts)
         assertTrue(retryCookieHeader?.contains("cf_clearance=fresh_cf_val_777") == true)
         provider.close()
+    }
+
+    @Test
+    fun cloudflareBridgePostSolveGraceWindowSuppressesDuplicateChallengeWithinFiveSeconds() = runTest {
+        var clock = 10_000L
+        val bridge = CloudflareChallengeBridge(clockMs = { clock })
+        val first = async { bridge.awaitChallengeResolution("https://nhentai.net/api/v2/galleries") }
+        while (bridge.activeChallenge.value == null) {
+            delay(5L)
+        }
+        bridge.complete(true)
+        assertTrue(first.await())
+
+        clock += 2_500L
+        assertTrue(bridge.awaitChallengeResolution("https://nhentai.net/api/v2/galleries?page=2"))
+        assertNull(bridge.activeChallenge.value)
+
+        clock += 3_000L
+        val second = async { bridge.awaitChallengeResolution("https://nhentai.net/api/v2/galleries?page=3") }
+        while (bridge.activeChallenge.value == null) {
+            delay(5L)
+        }
+        bridge.complete(false)
+        assertFalse(second.await())
     }
 }
