@@ -1,3 +1,9 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.TaskAction
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -5,6 +11,69 @@ plugins {
     alias(libs.plugins.kotlinSerialization)
     alias(libs.plugins.composeMultiplatform)
     alias(libs.plugins.composeCompiler)
+}
+
+abstract class GenerateAppGitBuildInfoTask : DefaultTask() {
+    @get:Input
+    abstract val commitSha: Property<String>
+
+    @get:Input
+    abstract val commitFullSha: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val dir = outputDir.get().asFile.resolve("com/kana/meta/data/update")
+        dir.mkdirs()
+        val sha = commitSha.get()
+        val fullSha = commitFullSha.get()
+        dir.resolve("AppGitBuildInfo.kt").writeText(
+            """
+            package com.kana.meta.data.update
+
+            internal object AppGitBuildInfo {
+                const val GIT_COMMIT_SHA: String = "$sha"
+                const val GIT_COMMIT_FULL_SHA: String = "$fullSha"
+            }
+            """.trimIndent() + "\n"
+        )
+    }
+}
+
+fun resolveGitRev(vararg args: String, fallback: String): String {
+    return runCatching {
+        val proc = ProcessBuilder(listOf("git") + args.toList())
+            .directory(rootProject.projectDir)
+            .redirectErrorStream(true)
+            .start()
+        val text = proc.inputStream.bufferedReader().readText().trim()
+        if (proc.waitFor() == 0 && text.isNotEmpty()) text else fallback
+    }.getOrDefault(fallback)
+}
+
+fun sanitizeBuildInfoValue(raw: String, fallback: String): String {
+    val clean = Regex("[^A-Za-z0-9._-]").replace(raw.trim(), "")
+    return clean.ifEmpty { fallback }
+}
+
+val resolvedCommitSha: String = sanitizeBuildInfoValue(
+    providers.gradleProperty("metaCommitSha").orNull?.trim()?.ifEmpty { null }
+        ?: resolveGitRev("rev-parse", "--short=7", "HEAD", fallback = "unknown"),
+    fallback = "unknown"
+)
+
+val resolvedCommitFullSha: String = sanitizeBuildInfoValue(
+    providers.gradleProperty("metaCommitFullSha").orNull?.trim()?.ifEmpty { null }
+        ?: resolveGitRev("rev-parse", "HEAD", fallback = "unknown"),
+    fallback = "unknown"
+)
+
+val generateAppGitBuildInfo = tasks.register<GenerateAppGitBuildInfoTask>("generateAppGitBuildInfo") {
+    commitSha.set(resolvedCommitSha)
+    commitFullSha.set(resolvedCommitFullSha)
+    outputDir.set(layout.buildDirectory.dir("generated/source/gitBuildInfo/commonMain/kotlin"))
 }
 
 kotlin {
@@ -45,7 +114,9 @@ kotlin {
     }
 
     sourceSets {
-        commonMain.dependencies {
+        commonMain {
+            kotlin.srcDir(generateAppGitBuildInfo.flatMap { it.outputDir })
+            dependencies {
             implementation(libs.compose.runtime)
             implementation(libs.compose.foundation)
             implementation(libs.compose.animation)
@@ -66,6 +137,7 @@ kotlin {
             implementation(libs.coil.network.ktor3)
             implementation(libs.okio)
             implementation(libs.compottie)
+            }
         }
 
         commonTest.dependencies {

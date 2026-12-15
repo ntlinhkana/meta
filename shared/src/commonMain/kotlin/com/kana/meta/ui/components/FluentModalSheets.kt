@@ -17,16 +17,19 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -1289,6 +1292,26 @@ fun AppUpdateSheet(
     val currentDisplay = remember {
         OtaUpdatePolicy.formatDisplayVersion(AppBuildInfo.VERSION_NAME, AppBuildInfo.VERSION_CODE)
     }
+    val currentShortSha = remember {
+        OtaUpdatePolicy.shortCommitSha(AppBuildInfo.GIT_COMMIT_SHA)
+    }
+    val candidateShortSha = remember(candidate.commitSha) {
+        OtaUpdatePolicy.shortCommitSha(candidate.commitSha)
+    }
+    val currentVersionLabel = if (currentShortSha.isNotEmpty()) {
+        "$currentDisplay · $currentShortSha"
+    } else {
+        currentDisplay
+    }
+    val candidateVersionLabel = if (candidateShortSha.isNotEmpty()) {
+        "${candidate.displayVersion} · $candidateShortSha"
+    } else {
+        candidate.displayVersion
+    }
+    val formattedChangelog = remember(candidate.changelog, candidate.commitTitle) {
+        OtaUpdatePolicy.formatChangelogForDisplay(candidate.changelog, candidate.commitTitle)
+    }
+    var expandedNotes by remember(candidate.versionCode, candidate.commitSha) { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1303,7 +1326,7 @@ fun AppUpdateSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1338,14 +1361,16 @@ fun AppUpdateSheet(
                 border = BorderStroke(1.dp, fluent.border)
             ) {
                 Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "$currentDisplay  →  ${candidate.displayVersion}",
+                        text = "$currentVersionLabel  →  $candidateVersionLabel",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = fluent.textPrimary
+                        color = fluent.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (candidate.sizeBytes > 0L) {
                         Text(
@@ -1354,13 +1379,98 @@ fun AppUpdateSheet(
                             color = fluent.textSecondary
                         )
                     }
-                    if (candidate.changelog.isNotBlank()) {
-                        Text(
-                            text = candidate.changelog,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = fluent.textSecondary
-                        )
+                }
+            }
+
+            val visibleLines = if (expandedNotes) {
+                formattedChangelog.fullLines
+            } else {
+                formattedChangelog.summaryBullets
+            }
+            if (visibleLines.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    shape = RoundedCornerShape(14.dp),
+                    color = fluent.surface,
+                    border = BorderStroke(1.dp, fluent.border)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "What's new",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.accent
+                            )
+                            if (formattedChangelog.hasMoreDetails) {
+                                Text(
+                                    text = if (expandedNotes) "Show less" else "View full notes",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.accent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { expandedNotes = !expandedNotes }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = if (expandedNotes) 260.dp else 180.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            visibleLines.forEach { line ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Text(
+                                        text = "•",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = fluent.accent
+                                    )
+                                    Text(
+                                        text = line,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = fluent.textSecondary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
                     }
+                }
+            }
+
+            if (state.packageMismatchWarning) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = fluent.warning.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, fluent.warning.copy(alpha = 0.5f))
+                ) {
+                    Text(
+                        text = "You are running ${AppBuildInfo.APPLICATION_ID}. Installing this release updates ${state.manifest?.applicationId ?: "com.kana.meta"} as a separate package.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = fluent.textPrimary,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
             }
 

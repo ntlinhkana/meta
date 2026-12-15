@@ -1,0 +1,99 @@
+import hashlib
+import os
+import plistlib
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_ipa(ipa_path: str) -> dict:
+    assert os.path.isfile(ipa_path), f"Missing IPA: {ipa_path}"
+    with open(ipa_path, "rb") as f:
+        magic = f.read(4)
+    assert magic == b"PK\x03\x04", f"IPA is not a valid ZIP archive: {magic!r}"
+
+    with zipfile.ZipFile(ipa_path, "r") as z:
+        names = set(z.namelist())
+        assert "Payload/Meta.app/Meta" in names, "Missing Payload/Meta.app/Meta binary"
+        assert "Payload/Meta.app/Info.plist" in names, "Missing Payload/Meta.app/Info.plist"
+        assets_car = [n for n in names if n == "Payload/Meta.app/Assets.car"]
+        assert assets_car and z.getinfo(assets_car[0]).file_size > 0, "Missing or empty Assets.car"
+        compose_res = [n for n in names if "compose-resources" in n]
+        assert compose_res, f"Missing Compose Multiplatform resources in IPA! Top entries: {sorted(list(names))[:40]}"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            z.extract("Payload/Meta.app/Meta", tmp)
+            z.extract("Payload/Meta.app/Info.plist", tmp)
+            bin_path = os.path.join(tmp, "Payload/Meta.app/Meta")
+            plist_path = os.path.join(tmp, "Payload/Meta.app/Info.plist")
+
+            lipo_out = subprocess.check_output(["lipo", "-info", bin_path], text=True).strip()
+            print("lipo -info:", lipo_out)
+            assert "arm64" in lipo_out and "x86_64" not in lipo_out, f"Unexpected arch: {lipo_out}"
+
+            subprocess.check_call(["plutil", "-lint", plist_path])
+            with open(plist_path, "rb") as pf:
+                plist = plistlib.load(pf)
+
+            assert plist.get("CADisableMinimumFrameDurationOnPhone") is True, "Missing 120Hz ProMotion key"
+            assert plist.get("UIFileSharingEnabled") is True, "Missing UIFileSharingEnabled"
+            assert plist.get("NSFaceIDUsageDescription"), "Missing NSFaceIDUsageDescription"
+            assert plist.get("NSPhotoLibraryAddUsageDescription"), "Missing NSPhotoLibraryAddUsageDescription"
+            assert plist.get("CFBundleIdentifier") == "com.kana.meta", f"Bad bundle id: {plist.get('CFBundleIdentifier')}"
+            assert plist.get("MinimumOSVersion") == "16.0", f"Bad min OS: {plist.get('MinimumOSVersion')}"
+            cf_icons = plist.get("CFBundleIcons") or {}
+            alt_icons = cf_icons.get("CFBundleAlternateIcons") or {}
+            assert "CalculatorIcon" in alt_icons, f"Missing CalculatorIcon in Info.plist CFBundleAlternateIcons: {cf_icons}"
+            print("VERIFIED CFBundleAlternateIcons -> CalculatorIcon IN COMPILED Info.plist")
+
+            with open(bin_path, "rb") as bf:
+                bin_bytes = bf.read()
+            assert b"FPC 3.2.4 (aarch64-ios, static C-ABI v1)" in bin_bytes, (
+                "Missing linked Free Pascal 3.2.4 static core banner in Meta binary!"
+            )
+            print("VERIFIED PASCAL STATIC CORE BANNER IN Payload/Meta.app/Meta")
+
+    size_bytes = os.path.getsize(ipa_path)
+    size_mb = size_bytes / (1024 * 1024)
+    digest = sha256_file(ipa_path)
+    return {
+        "compose_resources_entries": str(len(compose_res)),
+        "size_bytes": str(size_bytes),
+        "size_mb": f"{size_mb:.2f}",
+        "sha256": digest,
+    }
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        raise SystemExit("Usage: ios_verify_ipa.py <path-to-ipa>")
+    ipa_path = sys.argv[1]
+    result = verify_ipa(ipa_path)
+    print(f"VERIFIED IPA: {ipa_path}")
+    print(f"COMPOSE_RESOURCES_ENTRIES={result['compose_resources_entries']}")
+    print(f"SIZE_BYTES={result['size_bytes']}")
+    print(f"SIZE_MB={result['size_mb']}")
+    print(f"SHA256={result['sha256']}")
+
+    gh_out = os.environ.get("GITHUB_OUTPUT", "").strip()
+    if gh_out:
+        with open(gh_out, "a", encoding="utf-8", newline="\n") as fh:
+            for k, v in result.items():
+                fh.write(f"{k}={v}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

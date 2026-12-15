@@ -261,6 +261,13 @@ class HttpClientProvider(
     }
     val imageClient: HttpClient by imageClientLazy
 
+    private val otaClientLazy = lazy {
+        HttpClient(PlatformHttpEngineFactory.create(HttpClientRole.OTA)) {
+            expectSuccess = false
+        }
+    }
+    val otaClient: HttpClient by otaClientLazy
+
     init {
         PlatformUserAgent.warmUpAsync()
     }
@@ -450,5 +457,6 @@ class HttpClientProvider(
         if (apiClientLazy.isInitialized()) runCatching { apiClient.close() }
         if (authRefreshClientLazy.isInitialized()) runCatching { authRefreshClient.close() }
         if (imageClientLazy.isInitialized()) runCatching { imageClient.close() }
+        if (otaClientLazy.isInitialized()) runCatching { otaClient.close() }
     }
 }

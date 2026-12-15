@@ -26,6 +26,12 @@ actual object PlatformHttpEngineFactory {
                     readTimeout(30, TimeUnit.SECONDS)
                     writeTimeout(30, TimeUnit.SECONDS)
                 }
+                HttpClientRole.OTA -> {
+                    connectTimeout(15, TimeUnit.SECONDS)
+                    readTimeout(60, TimeUnit.SECONDS)
+                    writeTimeout(30, TimeUnit.SECONDS)
+                    cookieJar(okhttp3.CookieJar.NO_COOKIES)
+                }
             }
             followRedirects(true)
         }

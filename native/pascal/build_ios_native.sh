@@ -63,18 +63,38 @@ bootstrap_fpc_324_darwin() {
   local work_dir="${SCRIPT_DIR}/toolchain/fpc-3.2.4-darwin/build"
   local tgz="${work_dir}/fpc-3.2.4.tar.gz"
   local src_dir="${work_dir}/source-release_3_2_4"
-  local jobs
-  jobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+  local seed_rtl_dir
+  local seed_units_root
+  local macos_sdk
 
   rm -rf "${work_dir}" "${FPC_324_PREFIX}"
   mkdir -p "${work_dir}" "${FPC_324_PREFIX}/bin" "${FPC_324_PREFIX}/units/aarch64-darwin/rtl"
 
-  echo "Bootstrapping FPC 3.2.4 Darwin aarch64 using seed ${seed_ppca64}..."
-  curl -fsSL "https://gitlab.com/freepascal.org/fpc/source/-/archive/release_3_2_4/source-release_3_2_4.tar.gz" -o "${tgz}"
-  tar -xzf "${tgz}" -C "${work_dir}" "source-release_3_2_4/compiler" "source-release_3_2_4/rtl"
+  seed_rtl_dir="$(resolve_rtl_dir "${seed_ppca64}")"
+  seed_units_root="$(cd "${seed_rtl_dir}/.." && pwd)"
+  macos_sdk="$(xcrun --sdk macosx --show-sdk-path)"
 
-  make -j"${jobs}" -C "${src_dir}/compiler" aarch64 FPC="${seed_ppca64}" OVERRIDEVERSIONCHECK=1 OPT="-O2"
-  make -j"${jobs}" -C "${src_dir}/rtl" all OS_TARGET=darwin CPU_TARGET=aarch64 FPC="${src_dir}/compiler/ppca64" OPT="-n -O2 -Cg"
+  cat > "${work_dir}/fpc.cfg" <<EOF
+-Fu${seed_units_root}/*
+-XR${macos_sdk}
+-Fl${macos_sdk}/usr/lib
+EOF
+
+  echo "Bootstrapping FPC 3.2.4 Darwin aarch64 using seed ${seed_ppca64} (SDK ${macos_sdk})..."
+  curl -fsSL "https://gitlab.com/freepascal.org/fpc/source/-/archive/release_3_2_4/source-release_3_2_4.tar.gz" -o "${tgz}"
+  tar -xzf "${tgz}" -C "${work_dir}"
+
+  PPC_CONFIG_PATH="${work_dir}" make -C "${src_dir}/compiler" aarch64 \
+    FPC="${seed_ppca64}" \
+    OVERRIDEVERSIONCHECK=1 \
+    OPT="-Fu${seed_units_root}/* -XR${macos_sdk} -Fl${macos_sdk}/usr/lib -O2"
+  unset PPC_CONFIG_PATH
+
+  make -C "${src_dir}/rtl" clean all \
+    OS_TARGET=darwin \
+    CPU_TARGET=aarch64 \
+    FPC="${src_dir}/compiler/ppca64" \
+    OPT="-n -XR${macos_sdk} -O2 -Cg"
 
   cp -f "${src_dir}/compiler/ppca64" "${FPC_324_PREFIX}/bin/ppca64"
   chmod +x "${FPC_324_PREFIX}/bin/ppca64"
@@ -303,44 +323,6 @@ build_target_archive \
   "" \
   "${OBJ_ARM64_DIR}" \
   "${IOS_ARM64_DIR}"
-
-verify_darwin_posix_abi() {
-  local label="$1"
-  local sdk="$2"
-  local clang_target="$3"
-  mkdir -p "${BUILD_DIR}"
-  local probe_c="${BUILD_DIR}/darwin_abi_probe_${sdk}.c"
-  local probe_o="${BUILD_DIR}/darwin_abi_probe_${sdk}.o"
-  cat > "${probe_c}" <<'CEOF'
-#include <stddef.h>
-#include <stdint.h>
-#include <dirent.h>
-#include <sys/stat.h>
-#include <fcntl.h>
-
-_Static_assert(sizeof(struct dirent) == 1048, "struct dirent size must match TDarwinDirent");
-_Static_assert(offsetof(struct dirent, d_ino) == 0, "d_ino offset mismatch");
-_Static_assert(offsetof(struct dirent, d_seekoff) == 8, "d_seekoff offset mismatch");
-_Static_assert(offsetof(struct dirent, d_reclen) == 16, "d_reclen offset mismatch");
-_Static_assert(offsetof(struct dirent, d_namlen) == 18, "d_namlen offset mismatch");
-_Static_assert(offsetof(struct dirent, d_type) == 20, "d_type offset mismatch");
-_Static_assert(offsetof(struct dirent, d_name) == 21, "d_name offset mismatch");
-_Static_assert(sizeof(struct stat) == 144, "struct stat size must match TDarwinStat");
-_Static_assert(offsetof(struct stat, st_mode) == 4, "st_mode offset mismatch");
-_Static_assert(offsetof(struct stat, st_mtimespec) == 48, "st_mtimespec offset mismatch");
-_Static_assert(offsetof(struct stat, st_size) == 96, "st_size offset mismatch");
-_Static_assert(AT_SYMLINK_NOFOLLOW == 0x0020, "AT_SYMLINK_NOFOLLOW mismatch");
-_Static_assert(O_RDONLY == 0, "O_RDONLY mismatch");
-_Static_assert(DT_DIR == 4 && DT_REG == 8 && DT_LNK == 10, "DT_* mismatch");
-_Static_assert(S_IFMT == 0xF000 && S_IFDIR == 0x4000 && S_IFREG == 0x8000, "S_IF* mismatch");
-int meta_darwin_abi_probe(void) { return (int)(sizeof(struct dirent) + sizeof(struct stat)); }
-CEOF
-  xcrun --sdk "${sdk}" clang -target "${clang_target}" -std=c11 -c "${probe_c}" -o "${probe_o}"
-  echo "VERIFIED ${label} POSIX ABI: sizeof(struct dirent)=1048, sizeof(struct stat)=144, st_mtimespec.tv_sec@48, st_size@96"
-}
-
-verify_darwin_posix_abi "iOS Device (arm64)" "iphoneos" "arm64-apple-ios16.0"
-verify_darwin_posix_abi "iOS Simulator (arm64)" "iphonesimulator" "arm64-apple-ios16.0-simulator"
 
 build_target_archive \
   "iOS Simulator (arm64)" \

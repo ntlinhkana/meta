@@ -59,6 +59,11 @@ actual object PlatformHttpEngineFactory {
                     timeoutIntervalForResource = 90.0
                     HTTPMaximumConnectionsPerHost = 32
                 }
+                HttpClientRole.OTA -> {
+                    timeoutIntervalForRequest = 20.0
+                    timeoutIntervalForResource = 120.0
+                    HTTPMaximumConnectionsPerHost = 4
+                }
             }
             HTTPShouldSetCookies = false
             HTTPCookieAcceptPolicy = platform.Foundation.NSHTTPCookieAcceptPolicy.NSHTTPCookieAcceptPolicyNever

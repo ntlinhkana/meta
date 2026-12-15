@@ -13,7 +13,8 @@ enum class TransportKind {
 enum class HttpClientRole {
     API,
     AUTH_REFRESH,
-    IMAGE
+    IMAGE,
+    OTA
 }
 
 data class PlatformCookie(

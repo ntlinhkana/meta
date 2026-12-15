@@ -141,6 +141,12 @@ fun SettingsTab(
     val currentDisplayVersion = remember {
         OtaUpdatePolicy.formatDisplayVersion(AppBuildInfo.VERSION_NAME, AppBuildInfo.VERSION_CODE)
     }
+    val currentShortSha = remember {
+        OtaUpdatePolicy.shortCommitSha(AppBuildInfo.GIT_COMMIT_SHA)
+    }
+    val currentVersionLabel = remember(currentDisplayVersion, currentShortSha) {
+        if (currentShortSha.isNotEmpty()) "$currentDisplayVersion · $currentShortSha" else currentDisplayVersion
+    }
     val scope = rememberCoroutineScope()
 
     var searchQuery by remember { mutableStateOf("") }
@@ -857,7 +863,7 @@ fun SettingsTab(
                         SettingsDivider()
                         OtaUpdateSettingsRow(
                             container = container,
-                            currentDisplayVersion = currentDisplayVersion,
+                            currentDisplayVersion = currentVersionLabel,
                             onStatusMessage = { msg -> viewModel.showToast(msg) }
                         )
                         SettingsToggleRow(
@@ -886,7 +892,8 @@ fun SettingsTab(
                             subtitle = "Copy version, theme, storage root, and engine diagnostics",
                             onClick = {
                                 val report = buildString {
-                                    appendLine("Meta ${AppBuildInfo.PLATFORM_NAME} $currentDisplayVersion [${AppBuildInfo.APPLICATION_ID}]")
+                                    appendLine("Meta ${AppBuildInfo.PLATFORM_NAME} $currentVersionLabel [${AppBuildInfo.APPLICATION_ID}]")
+                                    appendLine("Commit: ${AppBuildInfo.GIT_COMMIT_SHA} (${AppBuildInfo.GIT_COMMIT_FULL_SHA})")
                                     appendLine("Theme: ${settings.themeMode.name}, ReadingMode: ${settings.readingMode.name}, RTL: ${settings.useRtl}")
                                     appendLine("DefaultSort: ${settings.defaultSortType.prefValue}, FeedLang: ${settings.feedLanguage.name}")
                                     appendLine("StorageRoot: ${container.storageTree.mainFolder}")
@@ -937,7 +944,7 @@ fun SettingsTab(
                                 color = fluent.textSecondary
                             )
                             Text(
-                                text = currentDisplayVersion,
+                                text = currentVersionLabel,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = fluent.textPrimary

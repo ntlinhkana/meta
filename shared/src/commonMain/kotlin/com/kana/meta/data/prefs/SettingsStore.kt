@@ -515,7 +515,7 @@ class SettingsStore(
             lastTagsVersion = getIntSafe(KEY_LAST_TAGS_VERSION, -1),
             maxKnownId = getIntSafe(KEY_MAX_ID, 300000),
             checkUpdateOnStartup = getBooleanSafe(KEY_CHECK_UPDATE, true),
-            receiveBetaUpdates = getBooleanSafe(KEY_BETA_UPDATES, true)
+            receiveBetaUpdates = getBooleanSafe(KEY_BETA_UPDATES, DEFAULT_RECEIVE_BETA_UPDATES)
         )
     }
 
@@ -583,5 +583,6 @@ class SettingsStore(
         const val KEY_MAX_ID: String = "max_id"
         const val KEY_CHECK_UPDATE: String = "check_update"
         const val KEY_BETA_UPDATES: String = "meta_beta_updates"
+        const val DEFAULT_RECEIVE_BETA_UPDATES: Boolean = false
     }
 }

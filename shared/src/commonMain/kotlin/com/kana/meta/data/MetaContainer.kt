@@ -217,7 +217,7 @@ class MetaContainer internal constructor(
     val appUpdateManager: AppUpdateManager by lazy {
         AppUpdateManager(
             settingsStore = settingsStore,
-            httpClient = httpProvider.apiClient,
+            httpClient = httpProvider.otaClient,
             cacheDir = cacheDir
         )
     }

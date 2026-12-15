@@ -39,35 +39,50 @@ class OtaAndDatabaseSchemaGuardTest {
         assertEquals(11, OtaUpdatePolicy.extractBuildNumber(11))
         assertEquals(100012, OtaUpdatePolicy.versionCodeForBuild(12))
         assertEquals(100012, OtaUpdatePolicy.versionCodeForBuild(100012))
+        assertEquals(110000, OtaUpdatePolicy.baseCodeForVersion("1.1"))
+        assertEquals(110000, OtaUpdatePolicy.versionCodeForBuild(0, "1.1"))
+        assertEquals(110001, OtaUpdatePolicy.versionCodeForBuild(1, "1.1"))
 
         assertEquals("1.0(11)", OtaUpdatePolicy.formatDisplayVersion("1.0(11)-debug", 100011))
         assertEquals("1.0(12)", OtaUpdatePolicy.formatDisplayVersion("1.0", 100012))
+        assertEquals("1.1", OtaUpdatePolicy.formatDisplayVersion("1.1", 110000))
+        assertEquals("1.1(1)", OtaUpdatePolicy.formatDisplayVersion("1.1", 110001))
         assertEquals("Meta_1.0_12.apk", OtaUpdatePolicy.formatApkFileName("1.0(12)", 100012))
         assertEquals("Meta_iOS_1.0_12.ipa", OtaUpdatePolicy.formatIpaFileName("1.0(12)", 100012))
+        assertEquals("Meta_iOS_1.1.ipa", OtaUpdatePolicy.formatIpaFileName("1.1", 110000))
+        assertEquals(
+            "Meta_iOS_1.1_1_abc1234.ipa",
+            OtaUpdatePolicy.formatIpaFileName("1.1(1)", 110001, commitSha = "ABC1234def567")
+        )
         assertTrue(OtaUpdatePolicy.isStaleCachedApk("Meta_1.0_11.apk", 100011))
         assertFalse(OtaUpdatePolicy.isStaleCachedApk("Meta_1.0_12.apk", 100011))
+        assertTrue(OtaUpdatePolicy.isStaleCachedIpa("Meta_iOS_1.1_0_deadbee.ipa", 110001, "feedbac"))
+        assertTrue(OtaUpdatePolicy.isStaleCachedIpa("Meta_iOS_1.1_1_deadbee.ipa", 110001, "deadbee"))
+        assertFalse(OtaUpdatePolicy.isStaleCachedIpa("Meta_iOS_1.1_1_feedbac.ipa", 110001, "deadbee"))
 
         val stable = OtaReleaseInfo(
-            versionName = "1.0",
-            versionCode = 100010,
-            displayVersion = "1.0(10)",
+            versionName = "1.1",
+            versionCode = 110000,
+            displayVersion = "1.1",
             channel = "stable",
-            apkUrl = "https://github.com/ntlinhkana/meta/releases/download/v1.0-10/Meta_1.0_10.apk",
+            apkUrl = "https://github.com/ntlinhkana/meta/releases/download/ios-v1.1/Meta_iOS_1.1.ipa",
             sha256 = "",
             sizeBytes = 10_000_000L,
             publishedAt = "",
-            changelog = "Baseline"
+            changelog = "Baseline 1.1"
         )
         val beta = OtaReleaseInfo(
-            versionName = "1.0",
-            versionCode = 100012,
-            displayVersion = "1.0(12)",
+            versionName = "1.1",
+            versionCode = 110001,
+            displayVersion = "1.1(1)",
             channel = "beta",
-            apkUrl = "https://github.com/ntlinhkana/meta/releases/download/beta-1.0-12/Meta_1.0_12.apk",
+            apkUrl = "",
             sha256 = "abcdef",
             sizeBytes = 11_000_000L,
-            publishedAt = "2026-12-12T00:00:00Z",
-            changelog = "Beta 12"
+            publishedAt = "2026-12-15T00:00:00Z",
+            changelog = "Beta 1",
+            ipaUrl = "https://github.com/ntlinhkana/meta/releases/download/ios-beta-latest/Meta_iOS_beta_1.1_1_1111aaa.ipa",
+            commitSha = "1111aaa"
         )
         val manifest = OtaManifest(
             schemaVersion = 1,
@@ -79,13 +94,59 @@ class OtaAndDatabaseSchemaGuardTest {
 
         assertEquals(beta, OtaUpdatePolicy.selectCandidate(manifest, includeBeta = true))
         assertEquals(stable, OtaUpdatePolicy.selectCandidate(manifest, includeBeta = false))
-        assertTrue(OtaUpdatePolicy.isUpdateAvailable(100000, 34, manifest, beta))
-        assertTrue(OtaUpdatePolicy.isUpdateAvailable(100011, 34, manifest, beta))
-        assertFalse(OtaUpdatePolicy.isUpdateAvailable(100012, 34, manifest, beta))
-        assertFalse(OtaUpdatePolicy.isUpdateAvailable(100011, 27, manifest, beta))
+        assertTrue(OtaUpdatePolicy.isUpdateAvailable(100012, 34, manifest, beta))
+        assertTrue(OtaUpdatePolicy.isUpdateAvailable(110000, 34, manifest, beta))
+        assertFalse(OtaUpdatePolicy.isUpdateAvailable(110001, 34, manifest, beta))
+        assertFalse(
+            OtaUpdatePolicy.isUpdateAvailable(
+                currentVersionCode = 110000,
+                deviceSdkInt = 34,
+                manifest = manifest,
+                candidate = beta,
+                currentCommitSha = "1111AAA"
+            ),
+            "Same-commit beta guard must suppress prompts when running commit matches candidate"
+        )
+        assertTrue(
+            OtaUpdatePolicy.isUpdateAvailable(
+                currentVersionCode = 110001,
+                deviceSdkInt = 34,
+                manifest = manifest,
+                candidate = beta,
+                currentCommitSha = "2222bbb"
+            ),
+            "Same versionCode beta with different commitSha must report update available"
+        )
+        assertFalse(OtaUpdatePolicy.isUpdateAvailable(110000, 27, manifest, beta))
         assertTrue(OtaUpdatePolicy.isPackageCompatibleForInPlaceUpdate("com.kana.meta", "com.kana.meta"))
         assertFalse(OtaUpdatePolicy.isPackageCompatibleForInPlaceUpdate("com.kana.meta.debug", "com.kana.meta"))
         assertTrue(OtaUpdatePolicy.isSha256Valid("ABCDEF", "abcdef"))
         assertFalse(OtaUpdatePolicy.isSha256Valid("abcdef", "123456"))
+
+        assertTrue(OtaUpdatePolicy.isSafeIpaDownloadUrl(beta.ipaUrl))
+        assertFalse(OtaUpdatePolicy.isSafeIpaDownloadUrl("http://github.com/ntlinhkana/meta/releases/a.ipa"))
+        assertFalse(OtaUpdatePolicy.isSafeIpaDownloadUrl("https://evil.example.com/Meta.ipa"))
+        assertFalse(OtaUpdatePolicy.isAcceptablePackageContentType("text/html; charset=utf-8"))
+        assertTrue(OtaUpdatePolicy.isAcceptablePackageContentType("application/octet-stream"))
+        assertTrue(OtaUpdatePolicy.hasPackageZipMagic(byteArrayOf(0x50, 0x4B, 0x03, 0x04), 4))
+        assertFalse(OtaUpdatePolicy.hasPackageZipMagic("<htm".encodeToByteArray(), 4))
+
+        val formatted = OtaUpdatePolicy.formatChangelogForDisplay(
+            rawChangelog = """
+                ## Release Notes
+                • [abc1234] feat(ios): Add new wordmark and semantic OTA pipeline
+                • fix(reader): Improve 120Hz scrolling smoothness
+                • perf(pascal): Upgrade fuzzy search engine
+                • feat(offline): Global Offline-First `LocalLibraryIndex`
+                • feat(search): **OnlineQueryCompiler** entity chips
+                • fix(ui): Fix z-order overlay chrome
+                Before: Plain text
+                After: Vector wordmark
+            """.trimIndent()
+        )
+        assertEquals(5, formatted.summaryBullets.size)
+        assertFalse(formatted.summaryBullets.first().contains("[abc1234]"))
+        assertFalse(formatted.summaryBullets.first().startsWith("feat(ios):"))
+        assertTrue(formatted.hasMoreDetails)
     }
 }

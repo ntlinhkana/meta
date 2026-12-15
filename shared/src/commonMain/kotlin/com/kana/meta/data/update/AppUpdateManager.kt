@@ -52,7 +52,14 @@ object AppBuildInfo {
     val VERSION_NAME: String
         get() = PlatformPaths.appVersionName
     val VERSION_CODE: Int
-        get() = OtaUpdatePolicy.versionCodeForBuild(PlatformPaths.appBuildNumber)
+        get() = OtaUpdatePolicy.versionCodeForBuild(
+            PlatformPaths.appBuildNumber,
+            PlatformPaths.appVersionName
+        )
+    val GIT_COMMIT_SHA: String
+        get() = AppGitBuildInfo.GIT_COMMIT_SHA
+    val GIT_COMMIT_FULL_SHA: String
+        get() = AppGitBuildInfo.GIT_COMMIT_FULL_SHA
     const val PLATFORM_NAME: String = "iOS"
     const val MIN_IOS_VERSION: String = "16.0"
 }
@@ -91,11 +98,12 @@ data class AppUpdateUiState(
 class AppUpdateManager(
     private val settingsStore: SettingsStore,
     private val manifestUrl: String = OtaUpdatePolicy.DEFAULT_IOS_MANIFEST_URL,
-    private val httpClient: HttpClient = HttpClient(PlatformHttpEngineFactory.create(HttpClientRole.API)),
+    private val httpClient: HttpClient = HttpClient(PlatformHttpEngineFactory.create(HttpClientRole.OTA)),
     private val fs: FileSystem = PlatformFs.fileSystem,
     private val cacheDir: Path = PlatformPaths.cacheDir
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val otaUserAgent: String = "Meta/${AppBuildInfo.VERSION_NAME} (${AppBuildInfo.PLATFORM_NAME} ${AppBuildInfo.MIN_IOS_VERSION})"
 
     private val _state = MutableStateFlow(AppUpdateUiState())
     val state: StateFlow<AppUpdateUiState> = _state.asStateFlow()
@@ -116,6 +124,7 @@ class AppUpdateManager(
             runCatching {
                 val dir = updatesDir
                 val currentCode = AppBuildInfo.VERSION_CODE
+                val currentSha = AppBuildInfo.GIT_COMMIT_SHA
                 val children = fs.listOrNull(dir).orEmpty()
                 for (path in children) {
                     val meta = fs.metadataOrNull(path) ?: continue
@@ -125,7 +134,9 @@ class AppUpdateManager(
                         runCatching { fs.delete(path) }
                         continue
                     }
-                    if (OtaUpdatePolicy.isStaleCachedApk(name, currentCode) || isStaleCachedIpa(name, currentCode)) {
+                    if (OtaUpdatePolicy.isStaleCachedApk(name, currentCode, currentSha) ||
+                        OtaUpdatePolicy.isStaleCachedIpa(name, currentCode, currentSha)
+                    ) {
                         runCatching { fs.delete(path) }
                     }
                 }
@@ -155,7 +166,8 @@ class AppUpdateManager(
                     currentVersionCode = AppBuildInfo.VERSION_CODE,
                     deviceSdkInt = 35,
                     manifest = manifest,
-                    candidate = candidate
+                    candidate = candidate,
+                    currentCommitSha = AppBuildInfo.GIT_COMMIT_SHA
                 )
                 val mismatch = !OtaUpdatePolicy.isPackageCompatibleForInPlaceUpdate(
                     installedApplicationId = AppBuildInfo.APPLICATION_ID,
@@ -320,22 +332,38 @@ class AppUpdateManager(
                 )
             }
 
-            val fileName = OtaUpdatePolicy.formatIpaFileName(candidate.versionName, candidate.versionCode)
+            val fileName = OtaUpdatePolicy.formatIpaFileName(
+                versionName = candidate.versionName,
+                versionCode = candidate.versionCode,
+                commitSha = if (candidate.channel.equals("beta", ignoreCase = true)) candidate.commitSha else ""
+            )
             val targetPath = updatesDir / fileName
             val partPath = updatesDir / "$fileName.part"
 
             try {
+                if (!OtaUpdatePolicy.isSafeDownloadUrl(downloadUrl)) {
+                    throw okio.IOException("Invalid or untrusted IPA download URL")
+                }
                 httpClient.prepareGet(downloadUrl) {
+                    header(HttpHeaders.UserAgent, otaUserAgent)
                     header(HttpHeaders.Accept, "application/octet-stream, */*")
                 }.execute { resp ->
                     if (!resp.status.isSuccess()) {
-                        throw okio.IOException("Download failed (HTTP ${resp.status.value})")
+                        throw okio.IOException(
+                            OtaUpdatePolicy.formatHttpErrorMessage(resp.status.value, isManifest = false)
+                        )
+                    }
+                    val contentType = resp.headers[HttpHeaders.ContentType]
+                    if (!OtaUpdatePolicy.isAcceptablePackageContentType(contentType)) {
+                        throw okio.IOException("Unexpected response type (${contentType.orEmpty().ifBlank { "unknown" }})")
                     }
                     val contentLength = resp.contentLength()?.takeIf { it > 0L } ?: candidate.sizeBytes
                     _state.update { it.copy(totalBytes = contentLength) }
 
                     val channel = resp.bodyAsChannel()
                     val buffer = ByteArray(32 * 1024)
+                    val magicHeader = ByteArray(4)
+                    var magicCaptured = 0
                     var written = 0L
                     var lastEmit = 0L
 
@@ -344,6 +372,14 @@ class AppUpdateManager(
                             val read = channel.readAvailable(buffer, 0, buffer.size)
                             if (read < 0) break
                             if (read > 0) {
+                                if (magicCaptured < 4) {
+                                    val take = minOf(read, 4 - magicCaptured)
+                                    buffer.copyInto(magicHeader, magicCaptured, 0, take)
+                                    magicCaptured += take
+                                    if (magicCaptured == 4 && !OtaUpdatePolicy.hasPackageZipMagic(magicHeader, 4)) {
+                                        throw okio.IOException("Downloaded file is not a valid IPA package")
+                                    }
+                                }
                                 sink.write(buffer, 0, read)
                                 written += read
                                 val now = PlatformTime.currentTimeMillis()
@@ -418,7 +454,11 @@ class AppUpdateManager(
     }
 
     private fun resolveValidCachedIpa(candidate: OtaReleaseInfo): Path? {
-        val fileName = OtaUpdatePolicy.formatIpaFileName(candidate.versionName, candidate.versionCode)
+        val fileName = OtaUpdatePolicy.formatIpaFileName(
+            versionName = candidate.versionName,
+            versionCode = candidate.versionCode,
+            commitSha = if (candidate.channel.equals("beta", ignoreCase = true)) candidate.commitSha else ""
+        )
         val path = updatesDir / fileName
         val meta = runCatching { fs.metadataOrNull(path) }.getOrNull() ?: return null
         if (!meta.isRegularFile || (meta.size ?: 0L) < 100_000L) return null
@@ -432,20 +472,18 @@ class AppUpdateManager(
         return path
     }
 
-    private fun isStaleCachedIpa(fileName: String, currentVersionCode: Int): Boolean {
-        val parsed = Regex("_(\\d+)\\.ipa$").find(fileName)?.groupValues?.getOrNull(1)?.toIntOrNull()
-            ?: return false
-        return OtaUpdatePolicy.versionCodeForBuild(parsed) <= currentVersionCode
-    }
-
     private suspend fun fetchManifest(): OtaManifest {
         val sep = if ('?' in manifestUrl) '&' else '?'
         val url = "${manifestUrl}${sep}t=${PlatformTime.currentTimeMillis() / 30_000L}"
         val resp = httpClient.get(url) {
+            header(HttpHeaders.UserAgent, otaUserAgent)
+            header(HttpHeaders.Accept, "application/json")
             header(HttpHeaders.CacheControl, "no-cache")
         }
         if (!resp.status.isSuccess()) {
-            throw okio.IOException("Manifest request failed (HTTP ${resp.status.value})")
+            throw okio.IOException(
+                OtaUpdatePolicy.formatHttpErrorMessage(resp.status.value, isManifest = true)
+            )
         }
         val text = resp.bodyAsText()
         val root = MetaJson.parseObjectOrNull(text)
@@ -486,7 +524,10 @@ class AppUpdateManager(
                 changelog = obj.optString("changelog").trim(),
                 ipaUrl = ipaUrl,
                 altStoreSourceUrl = obj.optString("altStoreSourceUrl").trim(),
-                minIosVersion = obj.optString("minIosVersion", AppBuildInfo.MIN_IOS_VERSION).trim()
+                minIosVersion = obj.optString("minIosVersion", AppBuildInfo.MIN_IOS_VERSION).trim(),
+                commitSha = obj.optString("commitSha").trim(),
+                commitTitle = obj.optString("commitTitle").trim(),
+                commitTimestamp = obj.optString("commitTimestamp").trim()
             )
         }
     }

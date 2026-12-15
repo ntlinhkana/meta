@@ -13,6 +13,7 @@ import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.sync.TagsJsonStreamParser
 import com.kana.meta.data.update.AppBuildInfo
 import com.kana.meta.data.update.AppUpdateManager
+import com.kana.meta.data.update.OtaPhase
 import com.kana.meta.platform.InMemoryKeyValueStore
 import com.kana.meta.platform.PlatformCrypto
 import com.kana.meta.platform.PlatformFs
@@ -23,8 +24,15 @@ import com.kana.meta.platform.sha256Hex
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -105,12 +113,17 @@ class StreamingTagsOtaAndFavBatchTest {
     }
 
     @Test
-    fun dynamicAppBuildInfoPreventsSelfUpdateLoopAndEncodesSideStoreSourceUrl() {
+    fun dynamicAppBuildInfoPreventsSelfUpdateLoopAndEncodesSideStoreSourceUrl() = runTest {
+        assertFalse(SettingsStore.DEFAULT_RECEIVE_BETA_UPDATES)
+        val freshSettings = SettingsStore(InMemoryKeyValueStore())
+        assertFalse(freshSettings.current.receiveBetaUpdates)
+
         assertEquals(
-            OtaUpdatePolicy.versionCodeForBuild(PlatformPaths.appBuildNumber),
+            OtaUpdatePolicy.versionCodeForBuild(PlatformPaths.appBuildNumber, PlatformPaths.appVersionName),
             AppBuildInfo.VERSION_CODE
         )
         assertEquals(PlatformPaths.appVersionName, AppBuildInfo.VERSION_NAME)
+        assertTrue(AppBuildInfo.GIT_COMMIT_SHA.isNotBlank())
 
         val currentCode = AppBuildInfo.VERSION_CODE
         val sameBuildRelease = OtaReleaseInfo(
@@ -138,37 +151,95 @@ class StreamingTagsOtaAndFavBatchTest {
                 currentVersionCode = currentCode,
                 deviceSdkInt = 35,
                 manifest = manifestSame,
-                candidate = sameBuildRelease
+                candidate = sameBuildRelease,
+                currentCommitSha = AppBuildInfo.GIT_COMMIT_SHA
             )
         )
 
-        val newerRelease = sameBuildRelease.copy(versionCode = currentCode + 1)
+        val newerRelease = sameBuildRelease.copy(versionCode = currentCode + 1, commitSha = "deadbee")
         assertTrue(
             OtaUpdatePolicy.isUpdateAvailable(
                 currentVersionCode = currentCode,
                 deviceSdkInt = 35,
                 manifest = manifestSame.copy(beta = newerRelease),
-                candidate = newerRelease
+                candidate = newerRelease,
+                currentCommitSha = AppBuildInfo.GIT_COMMIT_SHA
             )
         )
 
-        val mockClient = HttpClient(MockEngine { respond("", HttpStatusCode.OK) })
-        val manager = AppUpdateManager(
-            settingsStore = SettingsStore(InMemoryKeyValueStore()),
-            httpClient = mockClient
-        )
-        val urls = manager.buildSideStoreFallbackUrls(newerRelease)
-        val expectedEncoded = UrlUtils.encodeQueryParam(newerRelease.altStoreSourceUrl)
-        assertEquals(
-            listOf(
-                "sidestore://source?url=$expectedEncoded",
-                "altstore://source?url=$expectedEncoded",
-                newerRelease.ipaUrl
-            ),
-            urls
-        )
-        assertFalse(urls[0].contains("&ch="), "Source query params must be percent-encoded")
-        mockClient.close()
+        val htmlDownloadClient = HttpClient(MockEngine { request ->
+            val url = request.url.toString()
+            if (url.contains("update-ios.json")) {
+                respond(
+                    content = """
+                        {
+                          "schemaVersion": 1,
+                          "applicationId": "com.kana.meta",
+                          "minIosVersion": "16.0",
+                          "stable": {
+                            "versionName": "${AppBuildInfo.VERSION_NAME}",
+                            "versionCode": ${currentCode + 1},
+                            "displayVersion": "1.1(1)",
+                            "channel": "stable",
+                            "commitSha": "deadbee",
+                            "ipaUrl": "https://github.com/ntlinhkana/meta/releases/download/ios-v1.1/Meta_iOS_1.1.ipa",
+                            "altStoreSourceUrl": "${newerRelease.altStoreSourceUrl}",
+                            "sizeBytes": 20000000
+                          }
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                )
+            } else {
+                respond(
+                    content = "<html><body>404 HTML page</body></html>",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Html.toString())
+                )
+            }
+        })
+        val tempCache = PlatformFs.createTempDir("ota_html_reject_test")
+        try {
+            val manager = AppUpdateManager(
+                settingsStore = freshSettings,
+                manifestUrl = "https://raw.githubusercontent.com/ntlinhkana/meta/ios/update-ios.json",
+                httpClient = htmlDownloadClient,
+                cacheDir = tempCache
+            )
+            val urls = manager.buildSideStoreFallbackUrls(newerRelease)
+            val expectedEncoded = UrlUtils.encodeQueryParam(newerRelease.altStoreSourceUrl)
+            assertEquals(
+                listOf(
+                    "sidestore://source?url=$expectedEncoded",
+                    "altstore://source?url=$expectedEncoded",
+                    newerRelease.ipaUrl
+                ),
+                urls
+            )
+            assertFalse(urls[0].contains("&ch="), "Source query params must be percent-encoded")
+
+            withContext(Dispatchers.Default) {
+                manager.checkForUpdates(userInitiated = true)
+                val readyState = withTimeout(5_000L) {
+                    manager.state.first { it.phase == OtaPhase.AVAILABLE || it.phase == OtaPhase.ERROR || it.phase == OtaPhase.UP_TO_DATE }
+                }
+                assertEquals(OtaPhase.AVAILABLE, readyState.phase, "checkForUpdates error=${readyState.errorMessage}")
+
+                manager.startDownload()
+                val errState = withTimeout(5_000L) {
+                    manager.state.first { it.phase == OtaPhase.ERROR || it.phase == OtaPhase.READY_TO_INSTALL }
+                }
+                assertEquals(OtaPhase.ERROR, errState.phase)
+                assertTrue(
+                    errState.errorMessage?.contains("Unexpected response type") == true ||
+                        errState.errorMessage?.contains("not a valid IPA package") == true
+                )
+            }
+        } finally {
+            htmlDownloadClient.close()
+            PlatformFs.deleteRecursively(tempCache)
+        }
     }
 
     @Test

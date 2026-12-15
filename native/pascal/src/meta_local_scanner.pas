@@ -919,7 +919,6 @@ end;
 {$endif}
 
 {$ifdef DARWIN}
-initialization
   {$if SizeOf(TDarwinDirent) <> META_DARWIN_DIRENT_SIZE}
     {$fatal TDarwinDirent size mismatch against Apple Darwin arm64 dirent}
   {$endif}
