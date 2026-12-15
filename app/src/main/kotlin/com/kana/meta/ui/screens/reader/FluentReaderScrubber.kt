@@ -38,7 +38,10 @@ fun FluentReaderScrubber(
     onScrubStart: () -> Unit,
     onPagePreview: (Int) -> Unit,
     onScrubEnd: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    bookmarkedPageOneBased: Int = 0,
+    pinnedPageOneBased: Int = 0,
+    checkpointPagesOneBased: List<Int> = emptyList()
 ) {
     val fluent = LocalFluentColors.current
     val density = LocalDensity.current
@@ -159,6 +162,49 @@ fun FluentReaderScrubber(
                     size = Size(activeWidth, trackHeightPx),
                     cornerRadius = corner
                 )
+            }
+
+            if (safeTotal > 1) {
+                val denom = (safeTotal - 1).toFloat()
+                val tickHalfH = 4.5.dp.toPx()
+                val tickW = 2.dp.toPx()
+                for (i in checkpointPagesOneBased.indices) {
+                    val cp = checkpointPagesOneBased[i]
+                    if (cp in 1..safeTotal && cp != pinnedPageOneBased) {
+                        val rawF = (cp - 1).toFloat() / denom
+                        val visF = if (useRtl) 1f - rawF else rawF
+                        val tx = startX + trackW * visF
+                        drawRoundRect(
+                            color = fluent.textSecondary.copy(alpha = 0.55f),
+                            topLeft = Offset(tx - tickW * 0.5f, cy - tickHalfH),
+                            size = Size(tickW, tickHalfH * 2f),
+                            cornerRadius = CornerRadius(tickW * 0.5f, tickW * 0.5f)
+                        )
+                    }
+                }
+                if (bookmarkedPageOneBased in 1..safeTotal && bookmarkedPageOneBased != clampedPage) {
+                    val rawF = (bookmarkedPageOneBased - 1).toFloat() / denom
+                    val visF = if (useRtl) 1f - rawF else rawF
+                    val bx = startX + trackW * visF
+                    drawCircle(
+                        color = fluent.accent.copy(alpha = 0.80f),
+                        radius = 3.2.dp.toPx(),
+                        center = Offset(bx, cy - 7.5.dp.toPx())
+                    )
+                }
+                if (pinnedPageOneBased in 1..safeTotal) {
+                    val rawF = (pinnedPageOneBased - 1).toFloat() / denom
+                    val visF = if (useRtl) 1f - rawF else rawF
+                    val px = startX + trackW * visF
+                    val pinW = 3.dp.toPx()
+                    val pinHalfH = 6.5.dp.toPx()
+                    drawRoundRect(
+                        color = fluent.warning,
+                        topLeft = Offset(px - pinW * 0.5f, cy - pinHalfH),
+                        size = Size(pinW, pinHalfH * 2f),
+                        cornerRadius = CornerRadius(pinW * 0.5f, pinW * 0.5f)
+                    )
+                }
             }
 
             val thumbRadius = thumbDiameterState.value.toPx() / 2f

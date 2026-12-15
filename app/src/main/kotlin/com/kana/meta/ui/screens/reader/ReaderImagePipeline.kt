@@ -18,14 +18,21 @@ import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.Page
 import com.kana.meta.core.policy.ChapterPreloadPlanner
 import com.kana.meta.data.cache.DISK_ONLY_PRELOAD_EXTRA
+import com.kana.meta.data.reader.ImageHeaderProber
+import com.kana.meta.data.reader.ProbedImageFormat
 import com.kana.meta.data.storage.LocalLibraryIndex
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 
+@Immutable
 data class TileSlice(
+    val index: Int,
     val left: Int,
     val top: Int,
     val right: Int,
@@ -39,9 +46,13 @@ object TallStripTilingPolicy {
     const val TALL_STRIP_THRESHOLD_PX: Int = 3840
     const val TILE_HEIGHT_PX: Int = 2048
     const val MAX_TILE_WIDTH_PX: Int = 2048
+    const val MIN_WEBTOON_ASPECT_RATIO: Float = 0.015f
+    const val MIN_PAGED_ASPECT_RATIO: Float = 0.20f
 
-    fun shouldTile(widthPx: Int, heightPx: Int): Boolean {
-        return widthPx > 0 && heightPx > TALL_STRIP_THRESHOLD_PX
+    fun shouldTile(widthPx: Int, heightPx: Int, zoomedDeep: Boolean = false): Boolean {
+        if (widthPx <= 0 || heightPx <= 0) return false
+        if (heightPx > TALL_STRIP_THRESHOLD_PX) return true
+        return zoomedDeep && (widthPx > MAX_TILE_WIDTH_PX || heightPx > MAX_TILE_WIDTH_PX)
     }
 
     fun computeSampleSize(widthPx: Int, maxWidthPx: Int = MAX_TILE_WIDTH_PX): Int {
@@ -57,95 +68,221 @@ object TallStripTilingPolicy {
         widthPx: Int,
         heightPx: Int,
         maxTileHeight: Int = TILE_HEIGHT_PX
-    ): List<TileSlice> {
-        if (widthPx <= 0 || heightPx <= 0) return emptyList()
+    ): ImmutableList<TileSlice> {
+        if (widthPx <= 0 || heightPx <= 0) return emptyList<TileSlice>().toImmutableList()
         val step = maxTileHeight.coerceAtLeast(256)
         val slices = ArrayList<TileSlice>((heightPx + step - 1) / step)
         var top = 0
+        var idx = 0
         while (top < heightPx) {
             val bottom = minOf(top + step, heightPx)
-            slices.add(TileSlice(0, top, widthPx, bottom))
+            slices.add(TileSlice(index = idx++, left = 0, top = top, right = widthPx, bottom = bottom))
             top = bottom
         }
-        return slices
+        return slices.toImmutableList()
     }
 }
 
 @Immutable
-data class DecodedTallStrip(
+data class TallStripPlan(
     val sourceWidth: Int,
     val sourceHeight: Int,
-    val tiles: ImmutableList<ImageBitmap>
-)
+    val hasAlpha: Boolean,
+    val isAnimated: Boolean,
+    val localFilePath: String?,
+    val diskCacheKey: String,
+    val sampleSize: Int,
+    val slices: ImmutableList<TileSlice>
+) {
+    val aspectRatio: Float
+        get() = if (sourceWidth > 0 && sourceHeight > 0) {
+            (sourceWidth.toFloat() / sourceHeight.toFloat())
+                .coerceIn(TallStripTilingPolicy.MIN_WEBTOON_ASPECT_RATIO, 4.0f)
+        } else {
+            100f / 141f
+        }
+}
 
 object WebtoonTileDecoder {
+    private val decodeSemaphore = Semaphore(2)
 
-    suspend fun decodeTilesIfTall(
+    suspend fun inspectPlan(
         localPath: String?,
         diskCacheKey: String,
-        imageLoader: ImageLoader
-    ): DecodedTallStrip? = withContext(Dispatchers.IO) {
-        val localFile = localPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile }
+        imageLoader: ImageLoader,
+        zoomedDeep: Boolean = false
+    ): TallStripPlan? = withContext(Dispatchers.IO) {
+        val localFile = localPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
         if (localFile != null) {
-            return@withContext decodeFileIfTall(localFile)
+            return@withContext inspectFileForPlan(
+                file = localFile,
+                localFilePath = localFile.absolutePath,
+                diskCacheKey = diskCacheKey,
+                zoomedDeep = zoomedDeep
+            )
         }
+        if (diskCacheKey.isBlank()) return@withContext null
         val snapshot = runCatching { imageLoader.diskCache?.openSnapshot(diskCacheKey) }.getOrNull()
             ?: return@withContext null
         snapshot.use { snap ->
             val cachedFile = snap.data.toFile()
-            if (cachedFile.isFile) {
-                decodeFileIfTall(cachedFile)
+            if (cachedFile.isFile && cachedFile.length() > 0L) {
+                inspectFileForPlan(
+                    file = cachedFile,
+                    localFilePath = null,
+                    diskCacheKey = diskCacheKey,
+                    zoomedDeep = zoomedDeep
+                )
             } else {
                 null
             }
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun decodeFileIfTall(file: File): DecodedTallStrip? {
+    private fun inspectFileForPlan(
+        file: File,
+        localFilePath: String?,
+        diskCacheKey: String,
+        zoomedDeep: Boolean
+    ): TallStripPlan? {
+        val probed = ImageHeaderProber.probeFile(file, verifyTail = false)
+        if (probed != null) {
+            if (probed.isAnimated || probed.format == ProbedImageFormat.GIF) {
+                return null
+            }
+            if (probed.hasValidDimensions) {
+                if (!TallStripTilingPolicy.shouldTile(probed.width, probed.height, zoomedDeep)) {
+                    return null
+                }
+                val maxWidth = if (zoomedDeep) 3072 else TallStripTilingPolicy.MAX_TILE_WIDTH_PX
+                return TallStripPlan(
+                    sourceWidth = probed.width,
+                    sourceHeight = probed.height,
+                    hasAlpha = probed.hasAlpha,
+                    isAnimated = false,
+                    localFilePath = localFilePath,
+                    diskCacheKey = diskCacheKey,
+                    sampleSize = TallStripTilingPolicy.computeSampleSize(probed.width, maxWidth),
+                    slices = TallStripTilingPolicy.computeTileSlices(probed.width, probed.height)
+                )
+            }
+        }
+
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         val w = bounds.outWidth
         val h = bounds.outHeight
-        if (!TallStripTilingPolicy.shouldTile(w, h)) return null
+        if (!TallStripTilingPolicy.shouldTile(w, h, zoomedDeep)) return null
         val mime = bounds.outMimeType.orEmpty()
         if (mime.equals("image/gif", ignoreCase = true)) return null
+        val likelyHasAlpha = mime.equals("image/png", ignoreCase = true) ||
+            mime.equals("image/webp", ignoreCase = true)
+        val maxWidth = if (zoomedDeep) 3072 else TallStripTilingPolicy.MAX_TILE_WIDTH_PX
+        return TallStripPlan(
+            sourceWidth = w,
+            sourceHeight = h,
+            hasAlpha = likelyHasAlpha,
+            isAnimated = false,
+            localFilePath = localFilePath,
+            diskCacheKey = diskCacheKey,
+            sampleSize = TallStripTilingPolicy.computeSampleSize(w, maxWidth),
+            slices = TallStripTilingPolicy.computeTileSlices(w, h)
+        )
+    }
 
+    suspend fun decodeSliceBatch(
+        plan: TallStripPlan,
+        requestedIndices: List<Int>,
+        imageLoader: ImageLoader,
+        isTransformPaused: () -> Boolean,
+        isCancelled: () -> Boolean
+    ): Map<Int, ImageBitmap> {
+        if (requestedIndices.isEmpty() || isCancelled()) return emptyMap()
+        var pauseSpins = 0
+        while (isTransformPaused() && !isCancelled() && pauseSpins < 45) {
+            delay(24L)
+            pauseSpins++
+        }
+        if (isCancelled()) return emptyMap()
+
+        return decodeSemaphore.withPermit {
+            if (isCancelled()) return@withPermit emptyMap()
+            withContext(Dispatchers.IO) {
+                val localFile = plan.localFilePath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+                if (localFile != null) {
+                    decodeFromResolvedFile(localFile, plan, requestedIndices, isTransformPaused, isCancelled)
+                } else {
+                    val snapshot = runCatching {
+                        imageLoader.diskCache?.openSnapshot(plan.diskCacheKey)
+                    }.getOrNull() ?: return@withContext emptyMap()
+                    snapshot.use { snap ->
+                        val cachedFile = snap.data.toFile()
+                        if (cachedFile.isFile && cachedFile.length() > 0L) {
+                            decodeFromResolvedFile(cachedFile, plan, requestedIndices, isTransformPaused, isCancelled)
+                        } else {
+                            emptyMap()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun decodeFromResolvedFile(
+        file: File,
+        plan: TallStripPlan,
+        requestedIndices: List<Int>,
+        isTransformPaused: () -> Boolean,
+        isCancelled: () -> Boolean
+    ): Map<Int, ImageBitmap> {
+        if (isCancelled()) return emptyMap()
         val decoder = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 BitmapRegionDecoder.newInstance(file.absolutePath)
             } else {
                 BitmapRegionDecoder.newInstance(file.absolutePath, false)
             }
-        }.getOrNull() ?: return null
+        }.getOrNull() ?: return emptyMap()
 
-        val sample = TallStripTilingPolicy.computeSampleSize(w)
-        val slices = TallStripTilingPolicy.computeTileSlices(w, h)
-        val decoded = ArrayList<Bitmap>(slices.size)
+        val out = LinkedHashMap<Int, ImageBitmap>(requestedIndices.size)
+        val rawWorkerPairs = ArrayList<Pair<Int, Bitmap>>(requestedIndices.size)
         try {
+            val preferredConfig = if (plan.hasAlpha) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
             val opts = BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.RGB_565
+                inSampleSize = plan.sampleSize
+                inPreferredConfig = preferredConfig
             }
-            for (slice in slices) {
+            for (sliceIdx in requestedIndices) {
+                if (isCancelled() || isTransformPaused()) break
+                if (sliceIdx !in plan.slices.indices) continue
+                val slice = plan.slices[sliceIdx]
                 val rect = Rect(slice.left, slice.top, slice.right, slice.bottom)
-                val bmp = decoder.decodeRegion(rect, opts)
-                if (bmp != null) {
-                    decoded.add(bmp)
+                val bmp = decoder.decodeRegion(rect, opts) ?: continue
+                if (isCancelled()) {
+                    if (!bmp.isRecycled) bmp.recycle()
+                    break
                 }
+                rawWorkerPairs.add(sliceIdx to bmp)
             }
-        } catch (e: Throwable) {
-            decoded.forEach { if (!it.isRecycled) it.recycle() }
-            return null
+            if (isCancelled()) {
+                for ((_, bmp) in rawWorkerPairs) {
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+                return emptyMap()
+            }
+            for ((sliceIdx, bmp) in rawWorkerPairs) {
+                out[sliceIdx] = bmp.asImageBitmap()
+            }
+            return out
+        } catch (_: Throwable) {
+            for ((_, bmp) in rawWorkerPairs) {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+            return emptyMap()
         } finally {
             runCatching { decoder.recycle() }
         }
-        if (decoded.isEmpty()) return null
-        val wrapped = ArrayList<ImageBitmap>(decoded.size)
-        for (bmp in decoded) {
-            wrapped.add(bmp.asImageBitmap())
-        }
-        return DecodedTallStrip(sourceWidth = w, sourceHeight = h, tiles = wrapped.toImmutableList())
     }
 }
 

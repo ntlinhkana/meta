@@ -120,13 +120,27 @@ class MainActivity : AppCompatActivity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if ((keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) &&
+            ::container.isInitialized &&
             container.settingsStore.current.volumeOverride &&
             volumeKeyEvents.subscriptionCount.value > 0
         ) {
-            volumeKeyEvents.tryEmit(keyCode)
+            if (event?.repeatCount == 0) {
+                volumeKeyEvents.tryEmit(keyCode)
+            }
             return true
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if ((keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) &&
+            ::container.isInitialized &&
+            container.settingsStore.current.volumeOverride &&
+            volumeKeyEvents.subscriptionCount.value > 0
+        ) {
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
