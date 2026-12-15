@@ -23,13 +23,10 @@
     "versionCode": 110000,
     "displayVersion": "1.1",
     "channel": "stable",
-    "commitSha": "9d018b1",
-    "commitTitle": "Upgrade versioning to major*100000 + minor*10000 + build for 1.1 and add tag-triggered stable OTA publishing",
-    "commitTimestamp": "2026-12-15T00:47:20+07:00",
     "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/1.1/Meta_1.1.apk",
     "sha256": "b9e2efd01da820bef677d665599901894ce408ddc18d553f62822b3de0d5e9b4",
     "sizeBytes": 12087342,
-    "publishedAt": "2026-12-14T17:52:50Z",
-    "changelog": "• New Meta launcher icon with adaptive and Android 13+ monochrome support, plus a theme-aware Home wordmark for Light, Dark, and AMOLED.\n• Native Free Pascal hybrid search across 86,411 tags and 8-field offline libraries, plus typed API v2 search, 1-tap suggestions, and direct gallery ID jump.\n• Date-grouped search history with chronological filters, edit-to-box, confirmation dialogs, and long-press drag multi-select delete.\n• Offline-first library resolution from every screen (including partial downloads) without duplicating local files into image cache.\n• Long-press manga pages in the reader to save or share with accurate image formats, plus long-press copy on tags, artists, and creators.\n• Single-swipe back from chained searches, fixed shared-cover top-bar layering, and built-in Stable and opt-in Beta OTA updates."
+    "publishedAt": "2026-12-14T17:56:01Z",
+    "changelog": "• New Meta app icon with themed icon support and an adaptive Light, Dark, and AMOLED top-bar logo.\n• Faster, typo-tolerant search across tags, artists, groups, parodies, characters, and offline libraries, with 1-tap entity suggestions and direct 5/6-digit code jump.\n• Date-grouped search history with quick edit-to-search, delete confirmation, and long-press drag multi-select.\n• Offline-first playback for downloaded galleries opened from any screen, including partial downloads.\n• Long-press any reader page to Save or Share directly, and long-press any tag, artist, or creator to copy.\n• Single-swipe back from chained searches and smoother card exit transitions that stay cleanly behind the top bar.\n• Built-in in-app updates with an optional Beta channel in Settings."
   }
 }
