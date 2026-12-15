@@ -128,7 +128,9 @@ import com.kana.meta.ui.components.ReadingStatusSheet
 import com.kana.meta.ui.components.ResumeOrJumpSheet
 import com.kana.meta.ui.components.SharedGalleryCoverShape
 import com.kana.meta.ui.components.VectorLanguageFlag
+import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.metaSharedGalleryCover
+import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -257,47 +259,55 @@ fun GalleryDetailScreen(
             .background(fluent.canvas)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            FluentTopBar(
-                title = if (currentDetail != null) "#${currentDetail.id}" else "Gallery",
-                onBack = onBack,
-                actions = {
-                    if (isRandomSession) {
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { showRandomHistorySheet = true },
-                            shape = RoundedCornerShape(12.dp),
-                            color = fluent.surface,
-                            border = BorderStroke(1.dp, fluent.border)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .renderTopChromeAboveSharedCover(zIndex = 2f)
+                    .background(fluent.canvas)
+            ) {
+                FluentTopBar(
+                    title = if (currentDetail != null) "#${currentDetail.id}" else "Gallery",
+                    onBack = onBack,
+                    modifier = Modifier.animateTopChromeFade(),
+                    actions = {
+                        if (isRandomSession) {
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { showRandomHistorySheet = true },
+                                shape = RoundedCornerShape(12.dp),
+                                color = fluent.surface,
+                                border = BorderStroke(1.dp, fluent.border)
                             ) {
-                                Icon(
-                                    imageVector = MetaIcons.History,
-                                    contentDescription = "Random roll history",
-                                    tint = fluent.accent,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                if (randomHistory.isNotEmpty()) {
-                                    Text(
-                                        text = randomHistory.size.toString(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = fluent.textSecondary
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = MetaIcons.History,
+                                        contentDescription = "Random roll history",
+                                        tint = fluent.accent,
+                                        modifier = Modifier.size(18.dp)
                                     )
+                                    if (randomHistory.isNotEmpty()) {
+                                        Text(
+                                            text = randomHistory.size.toString(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = fluent.textSecondary
+                                        )
+                                    }
                                 }
                             }
                         }
+                        AnimatedFavoriteHeartButton(
+                            isFavorite = isFavorite,
+                            onClick = { toggleFavorite() }
+                        )
                     }
-                    AnimatedFavoriteHeartButton(
-                        isFavorite = isFavorite,
-                        onClick = { toggleFavorite() }
-                    )
-                }
-            )
+                )
+            }
 
             when {
                 loading && currentDetail == null -> {

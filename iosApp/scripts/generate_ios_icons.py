@@ -261,8 +261,146 @@ def write_rgb_png(path, width, height, rgb_bytes):
         f.write(png)
 
 
-REAL_BG_RGB = (31, 31, 31)
+REAL_BG_RGB = (134, 96, 194)
 CALC_BG_RGB = (255, 126, 0)
+
+
+def _paeth_predictor(a, b, c):
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+
+def decode_rgba_png(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"Not a PNG file: {path}")
+    pos = 8
+    width = 0
+    height = 0
+    bit_depth = 0
+    color_type = 0
+    idat = bytearray()
+    while pos < len(data):
+        length, ctype = struct.unpack(">I4s", data[pos : pos + 8])
+        chunk_data = data[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if ctype == b"IHDR":
+            width, height, bit_depth, color_type, comp, flt, interlace = struct.unpack(
+                ">IIBBBBB", chunk_data
+            )
+            if bit_depth != 8 or color_type not in (2, 6) or comp != 0 or flt != 0 or interlace != 0:
+                raise ValueError(
+                    f"Unsupported PNG format in {path}: {width}x{height} b={bit_depth} ct={color_type}"
+                )
+        elif ctype == b"IDAT":
+            idat.extend(chunk_data)
+        elif ctype == b"IEND":
+            break
+    bpp = 4 if color_type == 6 else 3
+    raw = zlib.decompress(bytes(idat))
+    stride = width * bpp
+    rows = []
+    prev = bytearray(stride)
+    idx = 0
+    for _ in range(height):
+        ftype = raw[idx]
+        idx += 1
+        cur = bytearray(raw[idx : idx + stride])
+        idx += stride
+        if ftype == 1:
+            for x in range(bpp, stride):
+                cur[x] = (cur[x] + cur[x - bpp]) & 0xFF
+        elif ftype == 2:
+            for x in range(stride):
+                cur[x] = (cur[x] + prev[x]) & 0xFF
+        elif ftype == 3:
+            for x in range(stride):
+                a = cur[x - bpp] if x >= bpp else 0
+                cur[x] = (cur[x] + ((a + prev[x]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for x in range(stride):
+                a = cur[x - bpp] if x >= bpp else 0
+                b = prev[x]
+                c = prev[x - bpp] if x >= bpp else 0
+                cur[x] = (cur[x] + _paeth_predictor(a, b, c)) & 0xFF
+        elif ftype != 0:
+            raise ValueError(f"Unsupported PNG filter {ftype}")
+        prev = cur
+        if bpp == 4:
+            rows.append(bytes(cur))
+        else:
+            rgba_row = bytearray(width * 4)
+            for px in range(width):
+                rgba_row[px * 4] = cur[px * 3]
+                rgba_row[px * 4 + 1] = cur[px * 3 + 1]
+                rgba_row[px * 4 + 2] = cur[px * 3 + 2]
+                rgba_row[px * 4 + 3] = 255
+            rows.append(bytes(rgba_row))
+    return width, height, rows
+
+
+def composite_branding_icon(icon_path, out_size, bg_rgb):
+    src_w, src_h, rows = decode_rgba_png(icon_path)
+    out = bytearray(out_size * out_size * 3)
+    bg_r, bg_g, bg_b = bg_rgb
+    for y in range(out_size):
+        sy = ((y + 0.5) * src_h / out_size) - 0.5
+        y0 = max(0, min(src_h - 1, int(math.floor(sy))))
+        y1 = max(0, min(src_h - 1, y0 + 1))
+        wy1 = max(0.0, min(1.0, sy - y0))
+        wy0 = 1.0 - wy1
+        row0 = rows[y0]
+        row1 = rows[y1]
+        out_row = y * out_size * 3
+        for x in range(out_size):
+            sx = ((x + 0.5) * src_w / out_size) - 0.5
+            x0 = max(0, min(src_w - 1, int(math.floor(sx))))
+            x1 = max(0, min(src_w - 1, x0 + 1))
+            wx1 = max(0.0, min(1.0, sx - x0))
+            wx0 = 1.0 - wx1
+            w00 = wx0 * wy0
+            w10 = wx1 * wy0
+            w01 = wx0 * wy1
+            w11 = wx1 * wy1
+            p00 = x0 * 4
+            p10 = x1 * 4
+            a00 = row0[p00 + 3] / 255.0
+            a10 = row0[p10 + 3] / 255.0
+            a01 = row1[p00 + 3] / 255.0
+            a11 = row1[p10 + 3] / 255.0
+            a = max(0.0, min(1.0, a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11))
+            pr = (
+                row0[p00] * a00 * w00
+                + row0[p10] * a10 * w10
+                + row1[p00] * a01 * w01
+                + row1[p10] * a11 * w11
+            )
+            pg = (
+                row0[p00 + 1] * a00 * w00
+                + row0[p10 + 1] * a10 * w10
+                + row1[p00 + 1] * a01 * w01
+                + row1[p10 + 1] * a11 * w11
+            )
+            pb = (
+                row0[p00 + 2] * a00 * w00
+                + row0[p10 + 2] * a10 * w10
+                + row1[p00 + 2] * a01 * w01
+                + row1[p10 + 2] * a11 * w11
+            )
+            inv = 1.0 - a
+            di = out_row + x * 3
+            out[di] = max(0, min(255, int(pr + bg_r * inv + 0.5)))
+            out[di + 1] = max(0, min(255, int(pg + bg_g * inv + 0.5)))
+            out[di + 2] = max(0, min(255, int(pb + bg_b * inv + 0.5)))
+    return out
 
 
 def write_json(path, obj):
@@ -277,6 +415,7 @@ def main():
     drawable_dir = os.path.join(
         repo_root, "shared", "src", "commonMain", "composeResources", "drawable"
     )
+    brand_icon_path = os.path.join(repo_root, "assets", "branding", "icon.png")
     assets_dir = os.path.join(repo_root, "iosApp", "Meta", "Assets.xcassets")
 
     write_json(
@@ -284,10 +423,13 @@ def main():
         {"info": {"author": "xcode", "version": 1}},
     )
 
-    real_vw, real_vh, real_shapes = extract_vector_shapes(
-        os.path.join(drawable_dir, "ic_launcher_foreground.xml")
-    )
-    app_icon_rgb = rasterize_shapes(1024, REAL_BG_RGB, real_vw, real_vh, real_shapes, ss=2)
+    if os.path.isfile(brand_icon_path):
+        app_icon_rgb = composite_branding_icon(brand_icon_path, 1024, REAL_BG_RGB)
+    else:
+        real_vw, real_vh, real_shapes = extract_vector_shapes(
+            os.path.join(drawable_dir, "ic_launcher_foreground.xml")
+        )
+        app_icon_rgb = rasterize_shapes(1024, REAL_BG_RGB, real_vw, real_vh, real_shapes, ss=2)
     write_rgb_png(
         os.path.join(assets_dir, "AppIcon.appiconset", "AppIcon.png"),
         1024,

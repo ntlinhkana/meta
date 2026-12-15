@@ -68,10 +68,13 @@ import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.LocalSortAndFolderSheet
 import com.kana.meta.ui.components.SpinningRefreshIconButton
+import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.rememberIsLandscape
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
+import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -86,6 +89,7 @@ fun DownloadedTab(
     searchFocusNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
+    val tabOverlayActive = LocalTabActive.current && isActiveTab
     val state by viewModel.downloadedState.collectAsState()
     val activeDownloadsMap = if (isActiveTab) {
         viewModel.container.downloadRepository.downloads.collectAsState().value
@@ -170,73 +174,86 @@ fun DownloadedTab(
             .fillMaxSize()
             .background(fluent.canvas)
     ) {
-        if (state.selectionMode) {
-            FluentTopBar(
-                title = "${state.selectedPaths.size} selected",
-                onBack = { viewModel.clearDownloadedSelection() },
-                actions = {
-                    FluentIconButton(
-                        iconRes = Res.drawable.ic_select_all,
-                        contentDescription = "Select all",
-                        onClick = { viewModel.selectAllDownloaded() }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .renderTopChromeAboveSharedCover(enabled = tabOverlayActive, zIndex = 2f)
+                .background(fluent.canvas)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateTopChromeFade()
+            ) {
+                if (state.selectionMode) {
+                    FluentTopBar(
+                        title = "${state.selectedPaths.size} selected",
+                        onBack = { viewModel.clearDownloadedSelection() },
+                        actions = {
+                            FluentIconButton(
+                                iconRes = Res.drawable.ic_select_all,
+                                contentDescription = "Select all",
+                                onClick = { viewModel.selectAllDownloaded() }
+                            )
+                            FluentIconButton(
+                                iconRes = Res.drawable.ic_pdf,
+                                contentDescription = "Export PDF",
+                                onClick = { viewModel.exportSelectedDownloaded(asPdf = true) }
+                            )
+                            FluentIconButton(
+                                iconRes = Res.drawable.ic_archive,
+                                contentDescription = "Export ZIP",
+                                onClick = { viewModel.exportSelectedDownloaded(asPdf = false) }
+                            )
+                            FluentIconButton(
+                                iconRes = Res.drawable.ic_delete,
+                                contentDescription = "Delete selected",
+                                tint = fluent.danger,
+                                onClick = { showDeleteConfirm = true }
+                            )
+                        }
                     )
-                    FluentIconButton(
-                        iconRes = Res.drawable.ic_pdf,
-                        contentDescription = "Export PDF",
-                        onClick = { viewModel.exportSelectedDownloaded(asPdf = true) }
-                    )
-                    FluentIconButton(
-                        iconRes = Res.drawable.ic_archive,
-                        contentDescription = "Export ZIP",
-                        onClick = { viewModel.exportSelectedDownloaded(asPdf = false) }
-                    )
-                    FluentIconButton(
-                        iconRes = Res.drawable.ic_delete,
-                        contentDescription = "Delete selected",
-                        tint = fluent.danger,
-                        onClick = { showDeleteConfirm = true }
+                } else {
+                    FluentTopBar(
+                        title = "Downloaded",
+                        subtitle = "${state.items.size} offline${if (activeDownloads.isNotEmpty()) " · ${activeDownloads.size} active" else ""}",
+                        actions = {
+                            FluentIconButton(
+                                iconRes = Res.drawable.ic_sort,
+                                contentDescription = "Sort downloaded",
+                                onClick = { showSortSheet = true }
+                            )
+                            SpinningRefreshIconButton(
+                                refreshing = state.loading,
+                                contentDescription = "Rescan library",
+                                onClick = { viewModel.loadDownloaded(forceRescan = true, userInitiated = true) }
+                            )
+                        }
                     )
                 }
-            )
-        } else {
-            FluentTopBar(
-                title = "Downloaded",
-                subtitle = "${state.items.size} offline${if (activeDownloads.isNotEmpty()) " · ${activeDownloads.size} active" else ""}",
-                actions = {
-                    FluentIconButton(
-                        iconRes = Res.drawable.ic_sort,
-                        contentDescription = "Sort downloaded",
-                        onClick = { showSortSheet = true }
-                    )
-                    SpinningRefreshIconButton(
-                        refreshing = state.loading,
-                        contentDescription = "Rescan library",
-                        onClick = { viewModel.loadDownloaded(forceRescan = true, userInitiated = true) }
-                    )
+
+                FluentInlineSearchBar(
+                    visible = searchOpen && !state.selectionMode,
+                    query = filterText,
+                    onQueryChange = { filterText = it },
+                    placeholder = "Search downloaded title, artist, tag, #ID...",
+                    onClose = onCloseSearch,
+                    focusRequestNonce = searchFocusNonce
+                )
+
+                val directCodeId = remember(searchOpen, state.selectionMode, filterText) {
+                    if (searchOpen && !state.selectionMode) {
+                        GalleryCodeJumpPolicy.parseDirectGalleryCode(filterText)
+                    } else {
+                        null
+                    }
                 }
-            )
-        }
-
-        FluentInlineSearchBar(
-            visible = searchOpen && !state.selectionMode,
-            query = filterText,
-            onQueryChange = { filterText = it },
-            placeholder = "Search downloaded title, artist, tag, #ID...",
-            onClose = onCloseSearch,
-            focusRequestNonce = searchFocusNonce
-        )
-
-        val directCodeId = remember(searchOpen, state.selectionMode, filterText) {
-            if (searchOpen && !state.selectionMode) {
-                GalleryCodeJumpPolicy.parseDirectGalleryCode(filterText)
-            } else {
-                null
+                DirectGalleryCodeBanner(
+                    galleryId = directCodeId,
+                    onOpenGalleryById = onOpenOriginalGallery
+                )
             }
         }
-        DirectGalleryCodeBanner(
-            galleryId = directCodeId,
-            onOpenGalleryById = onOpenOriginalGallery
-        )
 
         Box(
             modifier = Modifier

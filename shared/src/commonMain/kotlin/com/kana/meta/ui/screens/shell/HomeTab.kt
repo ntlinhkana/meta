@@ -1,5 +1,6 @@
 package com.kana.meta.ui.screens.shell
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,10 +37,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.SortType
+import com.kana.meta.core.model.ThemeMode
+import com.kana.meta.resources.Res
+import com.kana.meta.resources.ic_meta_wordmark_on_dark
+import com.kana.meta.resources.ic_meta_wordmark_on_light
 import com.kana.meta.ui.components.BookPageTurnStage
 import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.FluentChip
@@ -52,11 +58,12 @@ import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.rememberIsLandscape
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
-import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
+import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import org.jetbrains.compose.resources.painterResource
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -144,62 +151,72 @@ fun HomeTab(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .renderTopChromeAboveSharedCover(enabled = isTabActive, zIndex = 2f)
                 .background(fluent.canvas)
-                .renderAboveSharedCoverOverlay(enabled = isTabActive, zIndex = 2f)
-                .animateTopChromeFade()
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .animateTopChromeFade()
             ) {
                 Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Meta",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = fluent.textPrimary
-                    )
-                    InlineThemeModeBadge(
-                        visible = showThemeBadge,
-                        themeMode = settings.themeMode
-                    )
-                }
-                ThemeCycleIconButton(
-                    themeMode = settings.themeMode,
-                    onCycle = {
-                        viewModel.container.settingsStore.toggleDarkLightMode()
-                        themeBadgeNonce += 1
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val wordmarkRes = if (settings.themeMode == ThemeMode.LIGHT) {
+                            Res.drawable.ic_meta_wordmark_on_light
+                        } else {
+                            Res.drawable.ic_meta_wordmark_on_dark
+                        }
+                        Image(
+                            painter = painterResource(wordmarkRes),
+                            contentDescription = "Meta",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.height(30.dp)
+                        )
+                        InlineThemeModeBadge(
+                            visible = showThemeBadge,
+                            themeMode = settings.themeMode
+                        )
                     }
-                )
-                SpinningRefreshIconButton(
-                    refreshing = state.loading || state.refreshing,
-                    contentDescription = "Refresh feed",
-                    onClick = { viewModel.loadHome(page = state.page, forceNetwork = true) }
-                )
-            }
-
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { sort ->
-                    FluentChip(
-                        label = sort.displayLabel,
-                        selected = state.sort == sort,
-                        onClick = { viewModel.selectHomeSort(sort) }
+                    ThemeCycleIconButton(
+                        themeMode = settings.themeMode,
+                        onCycle = {
+                            viewModel.container.settingsStore.toggleDarkLightMode()
+                            themeBadgeNonce += 1
+                        }
+                    )
+                    SpinningRefreshIconButton(
+                        refreshing = state.loading || state.refreshing,
+                        contentDescription = "Refresh feed",
+                        onClick = { viewModel.loadHome(page = state.page, forceNetwork = true) }
                     )
                 }
-            }
 
-            Spacer(Modifier.height(6.dp))
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { sort ->
+                        FluentChip(
+                            label = sort.displayLabel,
+                            selected = state.sort == sort,
+                            onClick = { viewModel.selectHomeSort(sort) }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+            }
         }
 
         val showFloatingPager = !settings.infiniteScrollHome &&
