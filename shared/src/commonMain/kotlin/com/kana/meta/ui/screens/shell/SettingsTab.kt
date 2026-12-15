@@ -64,9 +64,10 @@ import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.update.AppBuildInfo
 import com.kana.meta.data.update.OtaPhase
 import com.kana.meta.platform.PlatformAppIconController
-import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformAppLocale
 import com.kana.meta.platform.PlatformCoilSupport
+import com.kana.meta.platform.PlatformFs
+import com.kana.meta.platform.PlatformPaths
 import com.kana.meta.platform.PlatformPhotosAndShare
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_access_time
@@ -135,6 +136,7 @@ fun SettingsTab(
     val container = viewModel.container
     val settings by container.settingsStore.state.collectAsState()
     val account by container.loginManager.accountState.collectAsState()
+    val offlineGalleryIds by container.localLibraryIndex.downloadedIds.collectAsState()
     val platformContext = remember { PlatformCoilSupport.platformContext() }
     val currentDisplayVersion = remember {
         OtaUpdatePolicy.formatDisplayVersion(AppBuildInfo.VERSION_NAME, AppBuildInfo.VERSION_CODE)
@@ -668,6 +670,52 @@ fun SettingsTab(
                             )
                         }
                         SettingsDivider()
+                        SettingsSubheading("Offline Library Diagnostics")
+                        val scannedDownloadDirs = remember(settings.savePath) {
+                            container.storageTree.resolveDownloadDirs().map { it.toString() }
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = fluent.sunken,
+                            border = BorderStroke(1.dp, fluent.border)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Bundle: ${PlatformPaths.bundleId} · ${offlineGalleryIds.size} offline galleries indexed",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.textPrimary
+                                )
+                                Text(
+                                    text = "Write folder: ${container.storageTree.downloadFolder}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = fluent.textSecondary
+                                )
+                                Text(
+                                    text = "Scanned download folders:\n${scannedDownloadDirs.joinToString("\n")}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = fluent.textTertiary
+                                )
+                            }
+                        }
+                        SettingsActionRow(
+                            iconRes = Res.drawable.ic_refresh,
+                            title = "Rescan Offline Library",
+                            subtitle = "Rebuild global offline index across all iOS Files roots",
+                            onClick = {
+                                scope.launch {
+                                    container.storageTree.invalidateDirectoryCache()
+                                    val rebuilt = container.localLibraryIndex.rescanNow()
+                                    viewModel.loadDownloaded(forceRescan = true)
+                                    viewModel.showToast("Indexed ${rebuilt.size} offline galleries")
+                                }
+                            }
+                        )
+                        SettingsDivider()
                         SettingsActionRow(
                             iconRes = Res.drawable.ic_archive,
                             title = "Backup & Restore (ZIP)",
@@ -842,6 +890,9 @@ fun SettingsTab(
                                     appendLine("Theme: ${settings.themeMode.name}, ReadingMode: ${settings.readingMode.name}, RTL: ${settings.useRtl}")
                                     appendLine("DefaultSort: ${settings.defaultSortType.prefValue}, FeedLang: ${settings.feedLanguage.name}")
                                     appendLine("StorageRoot: ${container.storageTree.mainFolder}")
+                                    appendLine("WriteDownloadDir: ${container.storageTree.downloadFolder}")
+                                    appendLine("OfflineGalleriesIndexed: ${offlineGalleryIds.size}")
+                                    appendLine("ScannedDownloadDirs: ${container.storageTree.resolveDownloadDirs().joinToString(" | ")}")
                                     appendLine("CacheSize: ${FormattingUtils.formatByteSize(cacheSizeBytes)}")
                                     appendLine("Auth: signedIn=${account.isSignedIn}, apiKeyValid=${account.hasValidApiKey}")
                                     appendLine("NativeEngine: ${PascalEngine.engineInfo()}")

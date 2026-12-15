@@ -163,6 +163,7 @@ fun GalleryDetailScreen(
     val uiState by viewModel.uiState.collectAsState()
     val settings by container.settingsStore.state.collectAsState()
     val randomHistory by container.randomHistoryStore.items.collectAsState()
+    val offlineRecords by container.localLibraryIndex.records.collectAsState()
     val currentActiveId by rememberUpdatedState(uiState.activeId)
     val haptic = LocalHapticFeedback.current
 
@@ -383,7 +384,7 @@ fun GalleryDetailScreen(
                                         container.statusFeedback.show("Copied #${shownDetail.id}")
                                     },
                                     onOpenStatusSheet = { showStatusSheet = true },
-                                    onGoOnline = if (shownDetail.isLocal && shownDetail.id > 0) {
+                                    onGoOnline = if (!uiState.forceOnline && shownDetail.isLocal && shownDetail.id > 0) {
                                         {
                                             viewModel.loadGallery(shownDetail.id, localPath = null, onlineOverride = true)
                                         }
@@ -525,9 +526,14 @@ fun GalleryDetailScreen(
 
                             items(shownDetail.pages.distinctBy { it.index }, key = { "page_${it.index}" }, contentType = { "page_thumb" }) { pageItem ->
                                 val targetPageOneBased = pageItem.index + 1
+                                val indexedPagePath = offlineRecords[shownDetail.id]
+                                    ?.pageFilesByNumber
+                                    ?.get(targetPageOneBased)
+                                    ?.toString()
                                 PagePreviewThumb(
                                     galleryId = shownDetail.id,
                                     page = pageItem,
+                                    resolvedLocalPath = indexedPagePath,
                                     allowZoom = previewCols == 1 && settings.zoomOneColumn,
                                     onClick = {
                                         if (ResumeProgressPolicy.shouldPromptBeforeOpeningPage(resumePage, targetPageOneBased)) {
@@ -563,10 +569,13 @@ fun GalleryDetailScreen(
                                         }
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                             items(related.distinctBy { it.id }, key = { "rel_${it.id}" }, contentType = { "related_card" }) { rel ->
+                                                val offlineRec = offlineRecords[rel.id]
                                                 FluentGalleryCard(
                                                     gallery = rel,
                                                     showTitles = true,
                                                     enableSharedCover = false,
+                                                    isDownloaded = offlineRec != null,
+                                                    localCoverPath = offlineRec?.coverFile?.toString(),
                                                     onClick = { onOpenGallery(rel) },
                                                     modifier = Modifier.width(148.dp)
                                                 )
@@ -1172,19 +1181,23 @@ private fun GalleryTagsSection(
 private fun PagePreviewThumb(
     galleryId: Int,
     page: Page,
+    resolvedLocalPath: String? = null,
     allowZoom: Boolean = false,
     onClick: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
-    var retryNonce by remember(page.index, page.imageUrl, page.localPath) { mutableIntStateOf(0) }
+    var retryNonce by remember(page.index, page.imageUrl, page.localPath, resolvedLocalPath) { mutableIntStateOf(0) }
     var loadState by remember(page.index, retryNonce) {
         mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
     }
     var zoomScale by remember(page.index, allowZoom) { mutableFloatStateOf(1f) }
     var zoomOffset by remember(page.index, allowZoom) { mutableStateOf(Offset.Zero) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
-    val rawUrl = remember(page.localPath, page.thumbUrl, page.imageUrl) {
-        page.localPath ?: page.thumbUrl?.takeIf { it.isNotBlank() } ?: page.imageUrl
+    val rawUrl = remember(resolvedLocalPath, page.localPath, page.thumbUrl, page.imageUrl) {
+        resolvedLocalPath?.takeIf { it.isNotBlank() }
+            ?: page.localPath?.takeIf { it.isNotBlank() }
+            ?: page.thumbUrl?.takeIf { it.isNotBlank() }
+            ?: page.imageUrl
     }
     val ratio = remember(page.width, page.height) {
         if (page.width > 0 && page.height > 0) {
@@ -1483,6 +1496,7 @@ private fun PreloadReadyBadge(
     val fluent = LocalFluentColors.current
     val status by container.chapterPreloadManager.status.collectAsState()
     val showBadge = !isLocal &&
+        !status.allOffline &&
         status.galleryId == galleryId &&
         (status.totalPages > 0 || totalPagesFallback > 0) &&
         (status.cachedPagesCount > 0 || status.isActive)

@@ -104,6 +104,12 @@ class StorageTree(
         return resolveDownloadDirsForRoots(roots)
     }
 
+    fun resolveExistingReadableDownloadDirs(): List<Path> {
+        return resolveDownloadDirs().filter { dir ->
+            runCatching { fs.metadataOrNull(dir)?.isDirectory == true }.getOrDefault(false)
+        }
+    }
+
     fun isExternalStorageManager(): Boolean = true
 
     fun findGalleryFolder(galleryId: Int, fallbackTitle: String? = null): Path? {
@@ -249,7 +255,8 @@ class StorageTree(
         val CLEARABLE_CACHE_DIRS: Set<String> = setOf(
             "coil_image_cache",
             "image_manager_disk_cache",
-            "meta_api_cache"
+            "meta_api_cache",
+            "shared_pages"
         )
 
         fun mainFolderForRoot(root: Path): Path {

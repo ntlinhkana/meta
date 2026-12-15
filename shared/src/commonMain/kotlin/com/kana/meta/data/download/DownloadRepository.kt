@@ -13,6 +13,7 @@ import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.db.MetaDatabase
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.prefs.SettingsStore
+import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.storage.LocalLibraryScanner
 import com.kana.meta.data.storage.StorageTree
 import com.kana.meta.platform.ImageHeaderVerifier
@@ -86,6 +87,7 @@ class DownloadRepository(
     private val scanner: LocalLibraryScanner,
     private val settingsStore: SettingsStore,
     private val notifications: MetaNotificationHelper,
+    private val localLibraryIndex: LocalLibraryIndex? = null,
     private val fs: FileSystem = PlatformFs.fileSystem
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -443,8 +445,15 @@ class DownloadRepository(
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
                             if (isPausedOrCanceled(id)) return@withPermit
-                            val ok = downloadSinglePage(folder, page, id)
-                            if (ok) {
+                            val savedPath = downloadSinglePage(folder, page, id)
+                            if (savedPath != null) {
+                                localLibraryIndex?.onPageDownloaded(
+                                    galleryId = id,
+                                    folder = folder,
+                                    pageNumberOneBased = page.index + 1,
+                                    pagePath = savedPath,
+                                    expectedTotalPages = detail.pageCount
+                                )
                                 counterLock.withLock { doneCount++ }
                                 publishProgress()
                             } else if (!isPausedOrCanceled(id)) {
@@ -492,6 +501,7 @@ class DownloadRepository(
         stateLock.withLock { cachedDetails.remove(id) }
         database.removePendingDownload(id)
         storageTree.invalidateDirectoryCache()
+        localLibraryIndex?.onGalleryDownloadCompleted(id, folder)
         _downloads.update { it - id }
         _completedLibraryVersion.update { it + 1 }
         notifications.notifySafe(
@@ -501,13 +511,13 @@ class DownloadRepository(
         )
     }
 
-    private suspend fun downloadSinglePage(folder: Path, page: Page, galleryId: Int): Boolean {
+    private suspend fun downloadSinglePage(folder: Path, page: Page, galleryId: Int): Path? {
         val ext = SavedImageConfig.normalizeExtension(page.imageUrl)
         val finalPath = folder / formatPageFileName(page.index + 1, ext)
         val partPath = folder / "${finalPath.name}.part"
 
         for (attempt in 0 until DownloadConcurrencyPolicy.MAX_RETRIES_PER_PAGE) {
-            if (isPausedOrCanceled(galleryId)) return false
+            if (isPausedOrCanceled(galleryId)) return null
             try {
                 val downloaded = imageClient.prepareGet(page.imageUrl).execute { resp ->
                     if (!resp.status.isSuccess()) {
@@ -544,7 +554,7 @@ class DownloadRepository(
                             true
                         }.getOrDefault(false)
                     }
-                    if (moved) return true
+                    if (moved) return finalPath
                 }
                 runCatching { fs.delete(partPath) }
             } catch (e: CancellationException) {
@@ -558,7 +568,7 @@ class DownloadRepository(
                 delay(DownloadConcurrencyPolicy.backoffDelayMs(attempt))
             }
         }
-        return false
+        return null
     }
 
     private fun verifyImageFile(path: Path, ext: String): Boolean {

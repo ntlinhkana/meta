@@ -25,6 +25,7 @@ import com.kana.meta.data.prefs.RandomHistoryStore
 import com.kana.meta.data.prefs.SearchHistoryStore
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.storage.BackupManager
+import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.storage.LocalLibraryScanner
 import com.kana.meta.data.storage.PageImageSaver
 import com.kana.meta.data.storage.StorageTree
@@ -142,6 +143,16 @@ class MetaContainer internal constructor(
         )
     }
     val localScanner: LocalLibraryScanner = LocalLibraryScanner(storageTree)
+    val localLibraryIndex: LocalLibraryIndex = LocalLibraryIndex(
+        storageTree = storageTree,
+        scanner = localScanner,
+        settingsStore = settingsStore,
+        onItemsChanged = { items ->
+            appScope.launch {
+                gallerySearchIndex.indexLocalGalleries(items)
+            }
+        }
+    )
     val pageImageSaver: PageImageSaver by lazy {
         PageImageSaver(
             settingsStore = settingsStore,
@@ -159,7 +170,8 @@ class MetaContainer internal constructor(
             storageTree = storageTree,
             scanner = localScanner,
             settingsStore = settingsStore,
-            notifications = notifications
+            notifications = notifications,
+            localLibraryIndex = localLibraryIndex
         )
     }
     val favoriteSyncEngine: FavoriteSyncEngine by lazy {
@@ -176,14 +188,16 @@ class MetaContainer internal constructor(
     val feedThumbnailPrefetcher: FeedThumbnailPrefetcher by lazy {
         FeedThumbnailPrefetcher(
             imageLoader = imageLoader,
-            networkMonitor = networkMonitor
+            networkMonitor = networkMonitor,
+            localCoverProvider = { galleryId -> localLibraryIndex.getCoverPath(galleryId) }
         )
     }
     val chapterPreloadManager: ChapterPreloadManager by lazy {
         ChapterPreloadManager(
             imageLoader = imageLoader,
             networkMonitor = networkMonitor,
-            offscreenLimitProvider = { settingsStore.current.offscreenLimit.coerceIn(1, ChapterPreloadManager.MAX_IOS_TIER1_AHEAD) }
+            offscreenLimitProvider = { settingsStore.current.offscreenLimit.coerceIn(1, ChapterPreloadManager.MAX_IOS_TIER1_AHEAD) },
+            localPagePathProvider = { galleryId, pageOneBased -> localLibraryIndex.getPagePath(galleryId, pageOneBased) }
         )
     }
     val tagsRefreshScheduler: TagsRefreshScheduler by lazy {
@@ -337,6 +351,7 @@ class MetaContainer internal constructor(
                 settingsStore.setLastVersion(AppBuildInfo.VERSION_NAME)
             }
             runCatching { database.clearOrphanedGalleriesAsync() }
+            localLibraryIndex.warmUpAsync()
             downloadRepository.restorePendingFromDatabase()
             appUpdateManager.cleanupStalePackages()
             tagsRefreshScheduler.schedule(force = false)

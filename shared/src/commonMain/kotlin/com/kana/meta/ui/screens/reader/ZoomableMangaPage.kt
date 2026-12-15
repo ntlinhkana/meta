@@ -49,8 +49,8 @@ import coil3.compose.AsyncImagePainter
 import coil3.request.CachePolicy
 import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.Page
-import com.kana.meta.core.policy.ChapterPreloadPlanner
 import com.kana.meta.core.policy.ReaderLongPressPolicy
+import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -69,6 +69,7 @@ fun ZoomableMangaPage(
     webtoonMode: Boolean,
     edgeTapZonesEnabled: Boolean,
     dataUsageType: DataUsageType = DataUsageType.FULL,
+    localLibraryIndex: LocalLibraryIndex? = null,
     onTapLeftEdge: () -> Unit,
     onTapRightEdge: () -> Unit,
     onTapCenter: () -> Unit,
@@ -128,20 +129,29 @@ fun ZoomableMangaPage(
         return rawX.coerceIn(-maxX, maxX) to rawY.coerceIn(-maxY, maxY)
     }
 
-    val overrideUrl = remember(page.localPath, page.thumbUrl, page.imageUrl, dataUsageType) {
-        if (!page.localPath.isNullOrBlank()) null else ChapterPreloadPlanner.resolveTargetUrl(page, dataUsageType)
+    val resolvedSource = remember(
+        galleryId,
+        page.index,
+        page.imageUrl,
+        page.thumbUrl,
+        page.localPath,
+        dataUsageType,
+        localLibraryIndex
+    ) {
+        ReaderPageSourceResolver.resolve(galleryId, page, dataUsageType, localLibraryIndex)
+    }
+    val resolvedLocalPath = resolvedSource.localPath
+    val overrideUrl = resolvedSource.remoteUrl
+    val hasLocal = resolvedLocalPath != null
+    val cacheKey = remember(page.index, page.imageUrl, page.localPath, resolvedLocalPath, overrideUrl) {
+        ReaderImageRequestFactory.resolveDiskCacheKey(page, overrideUrl, resolvedLocalPath)
     }
 
-    val cacheKey = remember(page.index, page.imageUrl, page.localPath, overrideUrl) {
-        ReaderImageRequestFactory.resolveDiskCacheKey(page, overrideUrl)
-    }
-
-    LaunchedEffect(webtoonMode, galleryId, page.index, page.localPath, cacheKey, knownTall, imageState, retryNonce) {
+    LaunchedEffect(webtoonMode, galleryId, page.index, resolvedLocalPath, cacheKey, knownTall, imageState, retryNonce) {
         if (!webtoonMode) return@LaunchedEffect
         if (decodedTallStrip != null) return@LaunchedEffect
         if (tallTileAttempted && imageState !is AsyncImagePainter.State.Success) return@LaunchedEffect
 
-        val hasLocal = !page.localPath.isNullOrBlank()
         val isError = imageState is AsyncImagePainter.State.Error
         val isSuccess = imageState is AsyncImagePainter.State.Success
         val shouldRun = hasLocal || knownTall || isSuccess || isError
@@ -160,7 +170,7 @@ fun ZoomableMangaPage(
         }
 
         val maybeTall = WebtoonTileDecoder.decodeTilesIfTall(
-            localPath = page.localPath,
+            localPath = resolvedLocalPath?.toString(),
             diskCacheKey = cacheKey,
             imageLoader = imageLoader
         )
@@ -175,12 +185,13 @@ fun ZoomableMangaPage(
         }
     }
 
-    val request = remember(galleryId, page.index, page.imageUrl, page.localPath, overrideUrl, retryNonce) {
+    val request = remember(galleryId, page.index, page.imageUrl, page.localPath, resolvedLocalPath, overrideUrl, retryNonce) {
         ReaderImageRequestFactory.buildRequest(
             galleryId = galleryId,
             page = page,
             overrideUrl = overrideUrl,
-            memoryCachePolicy = if (retryNonce > 0) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED
+            memoryCachePolicy = if (retryNonce > 0 && !hasLocal) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED,
+            resolvedLocalPath = resolvedLocalPath
         )
     }
 

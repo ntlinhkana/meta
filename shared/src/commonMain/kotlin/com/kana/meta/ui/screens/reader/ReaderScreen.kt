@@ -83,6 +83,7 @@ import com.kana.meta.core.policy.ResumeSessionState
 import com.kana.meta.core.policy.ResumeUpdateDecision
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.storage.SaveImageResult
 import com.kana.meta.platform.PlatformBackHandler
 import com.kana.meta.platform.PlatformPaths
@@ -170,21 +171,64 @@ fun ReaderScreen(
         if (detail == null) loading = true
         errorMessage = null
         val loaded = runCatching {
-            detail?.takeIf { it.pages.isNotEmpty() }?.let { return@runCatching it }
+            val probedLocal = if (localPath.isNullOrBlank() && galleryId > 0) {
+                container.localLibraryIndex.findOrProbe(galleryId)
+            } else {
+                null
+            }
+            detail?.takeIf { it.pages.isNotEmpty() }?.let { cachedInMem ->
+                return@runCatching if (probedLocal != null) {
+                    LocalLibraryIndex.mergeLocalPagesIntoDetail(cachedInMem, probedLocal)
+                } else {
+                    cachedInMem
+                }
+            }
             if (!localPath.isNullOrBlank()) {
                 val local = withContext(Dispatchers.IO) {
                     container.localScanner.parseLocalFolder(localPath.toPath(), settings.titleType)
                 }
-                if (local?.detail != null) return@runCatching local.detail
+                val parsedDetail = local?.detail
+                if (local != null && parsedDetail != null) {
+                    val rec = probedLocal ?: LocalLibraryIndex.buildRecordFromItem(local)
+                    return@runCatching if (rec != null && rec.isPartial && local.id > 0) {
+                        val persistent = withContext(Dispatchers.IO) { container.apiCache.getDetail(local.id).value }
+                        val dbEntry = runCatching { container.database.getGalleryById(local.id) }.getOrNull()
+                        val remoteBase = persistent?.takeIf { it.pages.isNotEmpty() }
+                            ?: dbEntry?.takeIf { it.pages.isNotEmpty() }
+                            ?: runCatching { container.api.fetchGalleryDetail(local.id, includeRelatedAndFav = false) }.getOrNull()
+                            ?: parsedDetail
+                        LocalLibraryIndex.mergeLocalPagesIntoDetail(remoteBase, rec)
+                    } else if (rec != null) {
+                        val dbEntry = runCatching { container.database.getGalleryById(local.id) }.getOrNull()
+                        val richerBase = dbEntry?.takeIf { it.pages.isNotEmpty() } ?: parsedDetail
+                        LocalLibraryIndex.mergeLocalPagesIntoDetail(richerBase, rec)
+                    } else {
+                        parsedDetail
+                    }
+                }
             }
             val cachedDetail = withContext(Dispatchers.IO) {
                 container.apiCache.getDetail(galleryId).value
             }
-            cachedDetail?.takeIf { it.pages.isNotEmpty() }?.let { return@runCatching it }
-            container.database.getGalleryById(galleryId)?.takeIf { it.pages.isNotEmpty() }
+            if (probedLocal != null && probedLocal.isComplete) {
+                val dbEntry = runCatching { container.database.getGalleryById(galleryId) }.getOrNull()
+                val base = cachedDetail?.takeIf { it.pages.isNotEmpty() }
+                    ?: dbEntry?.takeIf { it.pages.isNotEmpty() }
+                    ?: probedLocal.localGalleryItem?.detail
+                if (base != null) {
+                    return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(base, probedLocal)
+                }
+            }
+            val baseDetail = cachedDetail?.takeIf { it.pages.isNotEmpty() }
+                ?: container.database.getGalleryById(galleryId)?.takeIf { it.pages.isNotEmpty() }
                 ?: container.api.fetchGalleryDetail(galleryId, includeRelatedAndFav = false).also { fetched ->
                     withContext(Dispatchers.IO) { container.apiCache.putDetail(fetched) }
                 }
+            if (probedLocal != null) {
+                LocalLibraryIndex.mergeLocalPagesIntoDetail(baseDetail, probedLocal)
+            } else {
+                baseDetail
+            }
         }
         loaded.onSuccess { d ->
             detail = d
@@ -422,6 +466,7 @@ fun ReaderScreen(
                                 webtoonMode = isWebtoon,
                                 edgeTapZonesEnabled = settings.edgeTapZones,
                                 dataUsageType = dataUsageType,
+                                localLibraryIndex = container.localLibraryIndex,
                                 onTapLeftEdge = { jumpToPageZero(currentPageZero - 1) },
                                 onTapRightEdge = { jumpToPageZero(currentPageZero + 1) },
                                 onTapCenter = { hudState = hudMachine.onCenterImageTapped() },
@@ -453,6 +498,7 @@ fun ReaderScreen(
                             webtoonMode = false,
                             edgeTapZonesEnabled = settings.edgeTapZones,
                             dataUsageType = dataUsageType,
+                            localLibraryIndex = container.localLibraryIndex,
                             onTapLeftEdge = {
                                 val step = if (settings.useRtl) 1 else -1
                                 jumpToPageZero(currentPageZero + step)
@@ -687,7 +733,10 @@ fun ReaderScreen(
     if (activeTarget != null) {
         val activeGalleryId = detail?.id ?: galleryId
         val activeTitle = detail?.displayTitle(settings.titleType) ?: "Gallery #$galleryId"
-        val resolvedLocalPath = activeTarget.page.localPath?.takeIf { it.isNotBlank() }?.toPath()
+        val resolvedLocalPath = container.localLibraryIndex.getPagePath(
+            activeGalleryId,
+            activeTarget.page.index + 1
+        ) ?: activeTarget.page.localPath?.takeIf { it.isNotBlank() }?.toPath()
         val saveDestinationLabel = when (settings.savedImageMode) {
             SavedImageConfig.Destination.PUBLIC_GALLERY,
             SavedImageConfig.Destination.CUSTOM_SAF -> if (PlatformPaths.isIos) {

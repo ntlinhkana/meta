@@ -391,6 +391,7 @@ fun FeedSubScreen(
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
+    val offlineRecords by container.localLibraryIndex.records.collectAsState()
     val viewModel: FeedSubViewModel = viewModel(
         key = "feed_sub_${query}_${initialSort.prefValue}"
     ) {
@@ -778,10 +779,13 @@ fun FeedSubScreen(
                                         key = { "local_recovery_${it.id}_${it.localFolderPath.orEmpty()}" },
                                         contentType = { "gallery_card" }
                                     ) { localSummary ->
+                                        val offlineRec = offlineRecords[localSummary.id]
                                         FluentGalleryCard(
                                             gallery = localSummary,
                                             showTitles = settings.showTitles,
                                             enableSharedCover = false,
+                                            isDownloaded = true,
+                                            localCoverPath = offlineRec?.coverFile?.toString() ?: localSummary.thumbnailUrl,
                                             onClick = { onOpenGallery(localSummary) }
                                         )
                                     }
@@ -827,12 +831,15 @@ fun FeedSubScreen(
                                 items(galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                                     val hasAvoided = avoidedIds.isNotEmpty() &&
                                         gallery.tags.allTags.any { it.id in avoidedIds }
+                                    val offlineRec = offlineRecords[gallery.id]
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         showTitles = settings.showTitles,
                                         isAvoided = hasAvoided,
                                         avoidedRevealed = gallery.id in revealedIds,
                                         onRevealAvoided = { revealedIds = revealedIds + gallery.id },
+                                        isDownloaded = offlineRec != null,
+                                        localCoverPath = offlineRec?.coverFile?.toString(),
                                         onClick = { onOpenGallery(gallery) }
                                     )
                                 }

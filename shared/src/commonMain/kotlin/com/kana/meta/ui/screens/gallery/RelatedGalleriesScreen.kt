@@ -60,6 +60,7 @@ fun RelatedGalleriesScreen(
 ) {
     val fluent = LocalFluentColors.current
     val settings by container.settingsStore.state.collectAsState()
+    val offlineRecords by container.localLibraryIndex.records.collectAsState()
     val scope = rememberCoroutineScope()
     val isLandscape = rememberIsLandscape()
     val columns = (if (isLandscape) settings.colLandMain else settings.colPortMain).coerceIn(1, 6)
@@ -239,12 +240,15 @@ fun RelatedGalleriesScreen(
                     items(items, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                         val hasAvoided = avoidedIds.isNotEmpty() &&
                             gallery.tags.allTags.any { it.id in avoidedIds }
+                        val offlineRec = offlineRecords[gallery.id]
                         FluentGalleryCard(
                             gallery = gallery,
                             showTitles = settings.showTitles,
                             isAvoided = hasAvoided,
                             avoidedRevealed = gallery.id in revealedIds,
                             onRevealAvoided = { revealedIds = revealedIds + gallery.id },
+                            isDownloaded = offlineRec != null,
+                            localCoverPath = offlineRec?.coverFile?.toString(),
                             onClick = { onOpenGallery(gallery) }
                         )
                     }

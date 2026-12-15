@@ -9,14 +9,19 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
+import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.Page
+import com.kana.meta.core.policy.ChapterPreloadPlanner
 import com.kana.meta.data.cache.DISK_ONLY_PRELOAD_EXTRA
+import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.platform.PlatformCoilSupport
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformTallStripDecoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.withContext
+import okio.FileSystem
+import okio.Path
 import okio.Path.Companion.toPath
 
 data class TileSlice(
@@ -104,17 +109,75 @@ object WebtoonTileDecoder {
     }
 }
 
+@Immutable
+data class ResolvedReaderPageSource(
+    val localPath: Path?,
+    val remoteUrl: String?,
+    val diskCacheKey: String
+) {
+    val isLocalFile: Boolean
+        get() = localPath != null
+}
+
+object ReaderPageSourceResolver {
+    fun resolve(
+        galleryId: Int,
+        page: Page,
+        dataUsageType: DataUsageType = DataUsageType.FULL,
+        localLibraryIndex: LocalLibraryIndex? = null,
+        fs: FileSystem = PlatformFs.fileSystem
+    ): ResolvedReaderPageSource {
+        val indexedPath = localLibraryIndex?.getPagePath(galleryId, page.index + 1)
+        if (indexedPath != null && LocalLibraryIndex.isNonEmptyRegularFile(fs, indexedPath)) {
+            return ResolvedReaderPageSource(
+                localPath = indexedPath,
+                remoteUrl = null,
+                diskCacheKey = indexedPath.toString()
+            )
+        }
+        val embeddedStr = page.localPath?.takeIf { it.isNotBlank() }
+        if (embeddedStr != null) {
+            val embeddedPath = embeddedStr.toPath()
+            if (LocalLibraryIndex.isNonEmptyRegularFile(fs, embeddedPath)) {
+                return ResolvedReaderPageSource(
+                    localPath = embeddedPath,
+                    remoteUrl = null,
+                    diskCacheKey = embeddedPath.toString()
+                )
+            }
+        }
+        val targetUrl = ChapterPreloadPlanner.resolveTargetUrl(page, dataUsageType)
+            ?: page.imageUrl.takeIf { it.isNotBlank() }
+        val key = targetUrl ?: "meta_reader_${galleryId}_${page.index}"
+        return ResolvedReaderPageSource(
+            localPath = null,
+            remoteUrl = targetUrl,
+            diskCacheKey = key
+        )
+    }
+}
+
 object ReaderImageRequestFactory {
     const val DEFAULT_MAX_EDGE_PX: Int = 2048
 
-    fun resolveDiskCacheKey(page: Page, overrideUrl: String? = null): String {
+    fun resolveDiskCacheKey(
+        page: Page,
+        overrideUrl: String? = null,
+        resolvedLocalPath: Path? = null
+    ): String {
+        if (resolvedLocalPath != null) return resolvedLocalPath.toString()
         val local = page.localPath?.takeIf { it.isNotBlank() }
         if (local != null) return local
         return overrideUrl?.takeIf { it.isNotBlank() } ?: page.imageUrl
     }
 
-    fun resolveMemoryCacheKey(galleryId: Int, page: Page, overrideUrl: String? = null): String {
-        val canonical = resolveDiskCacheKey(page, overrideUrl)
+    fun resolveMemoryCacheKey(
+        galleryId: Int,
+        page: Page,
+        overrideUrl: String? = null,
+        resolvedLocalPath: Path? = null
+    ): String {
+        val canonical = resolveDiskCacheKey(page, overrideUrl, resolvedLocalPath)
         return "reader_${galleryId}_${page.index}_$canonical"
     }
 
@@ -124,23 +187,34 @@ object ReaderImageRequestFactory {
         page: Page,
         overrideUrl: String? = null,
         memoryCachePolicy: CachePolicy = CachePolicy.ENABLED,
-        diskOnlyPreload: Boolean = false
+        diskOnlyPreload: Boolean = false,
+        resolvedLocalPath: Path? = null,
+        fs: FileSystem = PlatformFs.fileSystem
     ): ImageRequest {
-        val local = page.localPath?.takeIf { it.isNotBlank() }
+        val effectiveLocal = resolvedLocalPath
+            ?.takeIf { LocalLibraryIndex.isNonEmptyRegularFile(fs, it) }
+            ?: page.localPath?.takeIf { it.isNotBlank() }?.toPath()
+                ?.takeIf { LocalLibraryIndex.isNonEmptyRegularFile(fs, it) }
+        val isLocal = effectiveLocal != null
         val canonicalUrl = overrideUrl?.takeIf { it.isNotBlank() } ?: page.imageUrl
-        val model: Any = if (local != null) local.toPath() else canonicalUrl
-        val diskKey = resolveDiskCacheKey(page, overrideUrl)
-        val memKey = resolveMemoryCacheKey(galleryId, page, overrideUrl)
+        val model: Any = effectiveLocal ?: canonicalUrl
+        val diskKey = resolveDiskCacheKey(page, overrideUrl, effectiveLocal)
+        val memKey = resolveMemoryCacheKey(galleryId, page, overrideUrl, effectiveLocal)
+        val resolvedMemPolicy = when {
+            diskOnlyPreload && !isLocal -> CachePolicy.DISABLED
+            else -> memoryCachePolicy
+        }
+        val resolvedDiskPolicy = if (isLocal) CachePolicy.DISABLED else CachePolicy.ENABLED
         return ImageRequest.Builder(context)
             .data(model)
             .diskCacheKey(diskKey)
             .memoryCacheKey(memKey)
-            .memoryCachePolicy(memoryCachePolicy)
-            .diskCachePolicy(CachePolicy.ENABLED)
+            .memoryCachePolicy(resolvedMemPolicy)
+            .diskCachePolicy(resolvedDiskPolicy)
             .precision(Precision.INEXACT)
             .crossfade(false)
             .apply {
-                if (diskOnlyPreload) {
+                if (diskOnlyPreload && !isLocal) {
                     extras[DISK_ONLY_PRELOAD_EXTRA] = true
                 }
             }

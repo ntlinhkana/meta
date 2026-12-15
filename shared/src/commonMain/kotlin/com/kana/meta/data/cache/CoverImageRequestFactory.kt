@@ -13,11 +13,17 @@ import com.kana.meta.data.network.NetworkMonitor
 import com.kana.meta.platform.PlatformCoilSupport
 import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.withLock
+import okio.Path
 import okio.Path.Companion.toPath
 
 object CoverImageRequestFactory {
     const val COVER_WIDTH_PX: Int = 360
     const val COVER_HEIGHT_PX: Int = 504
+
+    fun isLocalSource(rawUrl: String): Boolean {
+        if (rawUrl.isBlank()) return false
+        return !rawUrl.startsWith("http://") && !rawUrl.startsWith("https://")
+    }
 
     fun resolveDataModel(rawUrl: String): Any? {
         if (rawUrl.isBlank()) return null
@@ -38,13 +44,14 @@ object CoverImageRequestFactory {
         rawUrl: String
     ): ImageRequest? {
         val model = resolveDataModel(rawUrl) ?: return null
+        val localSource = isLocalSource(rawUrl)
         val key = cacheKeyFor(rawUrl)
         return ImageRequest.Builder(context)
             .data(model)
             .memoryCacheKey(key)
             .diskCacheKey(key)
             .memoryCachePolicy(CachePolicy.ENABLED)
-            .diskCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(if (localSource) CachePolicy.DISABLED else CachePolicy.ENABLED)
             .size(COVER_WIDTH_PX, COVER_HEIGHT_PX)
             .precision(Precision.INEXACT)
             .crossfade(false)
@@ -59,13 +66,15 @@ object CoverImageRequestFactory {
         diskOnlyPreload: Boolean = false
     ): ImageRequest? {
         val model = resolveDataModel(rawUrl) ?: return null
+        val localSource = isLocalSource(rawUrl)
+        if (localSource && diskOnlyPreload) return null
         val key = previewCacheKeyFor(galleryId, pageIndex, rawUrl)
         return ImageRequest.Builder(context)
             .data(model)
             .memoryCacheKey(key)
             .diskCacheKey(key)
             .memoryCachePolicy(if (diskOnlyPreload) CachePolicy.DISABLED else CachePolicy.ENABLED)
-            .diskCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(if (localSource) CachePolicy.DISABLED else CachePolicy.ENABLED)
             .size(COVER_WIDTH_PX, COVER_HEIGHT_PX)
             .precision(Precision.INEXACT)
             .crossfade(false)
@@ -81,6 +90,7 @@ object CoverImageRequestFactory {
 class FeedThumbnailPrefetcher(
     private val imageLoader: ImageLoader,
     private val networkMonitor: NetworkMonitor,
+    private val localCoverProvider: (Int) -> Path? = { null },
     private val platformContext: PlatformContext = PlatformCoilSupport.platformContext()
 ) {
     private val lock = PlatformLock()
@@ -89,7 +99,7 @@ class FeedThumbnailPrefetcher(
     fun prefetchCovers(scopeKey: String, summaries: List<GallerySummary>) {
         if (networkMonitor.currentDataUsagePolicy() == DataUsageType.NONE) return
         val remoteUrls = summaries.mapNotNull { summary ->
-            if (summary.isLocal) return@mapNotNull null
+            if (summary.isLocal || localCoverProvider(summary.id) != null) return@mapNotNull null
             val raw = summary.thumbnailUrl
             if (raw.startsWith("http://") || raw.startsWith("https://")) raw else null
         }.distinct()

@@ -30,6 +30,7 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import okio.Path
 import kotlin.math.abs
 
 @Immutable
@@ -37,7 +38,8 @@ data class ChapterPreloadStatus(
     val galleryId: Int = -1,
     val cachedPagesCount: Int = 0,
     val totalPages: Int = 0,
-    val isActive: Boolean = false
+    val isActive: Boolean = false,
+    val allOffline: Boolean = false
 )
 
 interface PagePreloadBackend {
@@ -101,18 +103,21 @@ class ChapterPreloadManager(
     private val usageProvider: () -> DataUsageType,
     private val isWifiProvider: () -> Boolean,
     private val offscreenLimitProvider: () -> Int = { ChapterPreloadPlanner.TIER1_AHEAD },
+    private val localPagePathProvider: (galleryId: Int, pageNumberOneBased: Int) -> Path? = { _, _ -> null },
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
     constructor(
         imageLoader: ImageLoader,
         networkMonitor: NetworkMonitor,
         offscreenLimitProvider: () -> Int = { ChapterPreloadPlanner.TIER1_AHEAD },
+        localPagePathProvider: (galleryId: Int, pageNumberOneBased: Int) -> Path? = { _, _ -> null },
         platformContext: PlatformContext = PlatformCoilSupport.platformContext()
     ) : this(
         backend = CoilPagePreloadBackend(imageLoader, platformContext),
         usageProvider = { networkMonitor.currentDataUsagePolicy() },
         isWifiProvider = { networkMonitor.transport.value != TransportKind.CELLULAR },
-        offscreenLimitProvider = offscreenLimitProvider
+        offscreenLimitProvider = offscreenLimitProvider,
+        localPagePathProvider = localPagePathProvider
     )
 
     private val stateLock = PlatformLock()
@@ -218,17 +223,40 @@ class ChapterPreloadManager(
     ) {
         if (detail.pages.isEmpty()) return
         val usage = usageProvider()
-        val isLocal = detail.isLocal || detail.pages.all { !it.localPath.isNullOrBlank() }
+        val hasIndexedLocalPage: (Int, Page) -> Boolean = { pageNum, page ->
+            !page.localPath.isNullOrBlank() || localPagePathProvider(detail.id, pageNum) != null
+        }
+        val localCount = detail.pages.count { page -> hasIndexedLocalPage(page.index + 1, page) }
+        val isLocal = detail.isLocal || localCount == detail.pages.size
         if (!isLocal && usage == DataUsageType.NONE) return
 
         val clampedAnchor = currentPageOneBased.coerceIn(1, detail.pages.size)
         val totalPages = detail.pages.size
+
+        if (isLocal) {
+            stateLock.withLock {
+                activeGallery = detail
+                activeAnchorPage = clampedAnchor
+                activeSweepJob?.cancel()
+                activeSweepJob = null
+            }
+            publishStatus(detail.id, totalPages, totalPages, isActive = false, allOffline = true)
+            return
+        }
 
         val jobToStart: Job = stateLock.withLock {
             activeGallery = detail
             activeAnchorPage = clampedAnchor
             activeSweepJob?.cancel()
             val completedSet = completedDiskByGallery.getOrPut(detail.id) { HashSet() }
+            completedLock.withLock {
+                for (page in detail.pages) {
+                    val pageNum = page.index + 1
+                    if (hasIndexedLocalPage(pageNum, page)) {
+                        completedSet.add(pageNum)
+                    }
+                }
+            }
             while (completedDiskByGallery.size > 32) {
                 val eldest = completedDiskByGallery.keys.firstOrNull { it != detail.id } ?: break
                 completedDiskByGallery.remove(eldest)
@@ -241,27 +269,27 @@ class ChapterPreloadManager(
                     totalPages = totalPages,
                     currentPageOneBased = clampedAnchor,
                     completedDiskPages = initialSnapshot,
-                    isLocal = isLocal,
+                    isLocal = false,
                     tier1Ahead = hotWindowAhead
                 )
 
-                val tier1Concurrency = if (isLocal) 2 else ChapterPreloadPlanner.resolveConcurrency(isWifiProvider())
+                val tier1Concurrency = ChapterPreloadPlanner.resolveConcurrency(isWifiProvider())
                 val tier1Semaphore = Semaphore(tier1Concurrency)
                 val tier1Jobs = initialPlan.tier1HotPages.mapNotNull { pageNum ->
                     val page = detail.pages.getOrNull(pageNum - 1) ?: return@mapNotNull null
+                    if (hasIndexedLocalPage(pageNum, page)) return@mapNotNull null
                     launch {
                         tier1Semaphore.withPermit {
                             val liveUsage = usageProvider()
-                            if (!isLocal && liveUsage == DataUsageType.NONE) return@withPermit
-                            val targetUrl = if (isLocal) null else ChapterPreloadPlanner.resolveTargetUrl(page, liveUsage)
-                            if (!isLocal && targetUrl == null) return@withPermit
+                            if (liveUsage == DataUsageType.NONE) return@withPermit
+                            val targetUrl = ChapterPreloadPlanner.resolveTargetUrl(page, liveUsage) ?: return@withPermit
                             val ok = runCatching {
                                 backend.loadTier1Page(detail.id, page, targetUrl)
                             }.getOrElse { e ->
                                 if (e is CancellationException) throw e
                                 false
                             }
-                            if (ok && !isLocal) {
+                            if (ok) {
                                 val sizeNow = completedLock.withLock {
                                     completedSet.add(pageNum)
                                     completedSet.size
@@ -272,11 +300,6 @@ class ChapterPreloadManager(
                     }
                 }
                 tier1Jobs.joinAll()
-
-                if (isLocal) {
-                    publishStatus(detail.id, totalPages, totalPages, isActive = false)
-                    return@launch
-                }
 
                 for (i in detail.pages.indices) {
                     val pageNum = i + 1
@@ -303,6 +326,7 @@ class ChapterPreloadManager(
                 val tier2Semaphore = Semaphore(sweepConcurrency)
                 val tier2Jobs = sweepPlan.tier2SweepPages.mapNotNull { pageNum ->
                     val page = detail.pages.getOrNull(pageNum - 1) ?: return@mapNotNull null
+                    if (hasIndexedLocalPage(pageNum, page)) return@mapNotNull null
                     launch {
                         tier2Semaphore.withPermit {
                             val already = completedLock.withLock { pageNum in completedSet }
@@ -338,7 +362,7 @@ class ChapterPreloadManager(
                 val thumbJobs = if (includePreviewThumbs) {
                     val thumbSemaphore = Semaphore(if (isWifiProvider()) 4 else 2)
                     detail.pages.mapNotNull { page ->
-                        if (!page.localPath.isNullOrBlank()) return@mapNotNull null
+                        if (hasIndexedLocalPage(page.index + 1, page)) return@mapNotNull null
                         val thumbUrl = page.thumbUrl?.takeIf { it.isNotBlank() } ?: page.imageUrl
                         if (thumbUrl.isBlank()) return@mapNotNull null
                         launch {
@@ -381,14 +405,21 @@ class ChapterPreloadManager(
         }
     }
 
-    private fun publishStatus(galleryId: Int, cachedCount: Int, totalPages: Int, isActive: Boolean) {
+    private fun publishStatus(
+        galleryId: Int,
+        cachedCount: Int,
+        totalPages: Int,
+        isActive: Boolean,
+        allOffline: Boolean = false
+    ) {
         val currentActiveId = stateLock.withLock { activeGallery?.id }
         if (currentActiveId != galleryId) return
         _status.value = ChapterPreloadStatus(
             galleryId = galleryId,
             cachedPagesCount = cachedCount.coerceIn(0, totalPages),
             totalPages = totalPages,
-            isActive = isActive
+            isActive = isActive,
+            allOffline = allOffline
         )
     }
 

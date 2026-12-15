@@ -774,6 +774,7 @@ class MainShellViewModel(
                 scanned.addAll(container.localScanner.scanFolder(downloadDir, titleType))
             }
             val uniqueScanned = scanned.distinctBy { it.folderPath }
+            container.localLibraryIndex.replaceFromScannedItems(uniqueScanned)
             allScannedItems = uniqueScanned
             val sorted = withContext(Dispatchers.Default) {
                 container.gallerySearchIndex.indexLocalGalleries(uniqueScanned)
@@ -892,6 +893,7 @@ class MainShellViewModel(
                     if (item.id > 0) {
                         container.database.removePendingDownload(item.id)
                     }
+                    container.localLibraryIndex.onGalleryDeleted(item.id, item.folderPath)
                 }
                 container.storageTree.invalidateDirectoryCache()
             }

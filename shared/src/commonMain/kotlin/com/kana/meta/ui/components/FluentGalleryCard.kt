@@ -71,14 +71,17 @@ fun FluentGalleryCard(
     avoidedRevealed: Boolean = false,
     onRevealAvoided: (() -> Unit)? = null,
     selectionMode: Boolean = false,
-    selected: Boolean = false
+    selected: Boolean = false,
+    isDownloaded: Boolean = false,
+    localCoverPath: String? = null
 ) {
     val fluent = LocalFluentColors.current
     val borderColor = if (selected) fluent.accent else fluent.border
     val borderWidth = if (selected) 2.dp else 1.dp
 
-    val imageRequest = remember(gallery.thumbnailUrl) {
-        CoverImageRequestFactory.build(rawUrl = gallery.thumbnailUrl)
+    val effectiveCoverUrl = localCoverPath?.takeIf { it.isNotBlank() } ?: gallery.thumbnailUrl
+    val imageRequest = remember(effectiveCoverUrl) {
+        CoverImageRequestFactory.build(rawUrl = effectiveCoverUrl)
     }
 
     val maskedByAvoid = isAvoided && !avoidedRevealed
@@ -133,7 +136,7 @@ fun FluentGalleryCard(
                 )
             }
 
-            if (gallery.pageCount > 0) {
+            if (gallery.pageCount > 0 || isDownloaded) {
                 Surface(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -141,13 +144,28 @@ fun FluentGalleryCard(
                     shape = PageBadgeShape,
                     color = PageBadgeBg
                 ) {
-                    Text(
-                        text = "${gallery.pageCount}P",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (isDownloaded) {
+                            Icon(
+                                imageVector = MetaIcons.CheckCircle,
+                                contentDescription = "Downloaded offline",
+                                tint = fluent.success,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                        if (gallery.pageCount > 0) {
+                            Text(
+                                text = "${gallery.pageCount}P",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                        }
+                    }
                 }
             }
 
