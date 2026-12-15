@@ -1,5 +1,7 @@
 package com.kana.meta.ui.navigation
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -7,15 +9,20 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavBackStackEntry
@@ -51,6 +58,7 @@ import com.kana.meta.ui.screens.shell.MainShellViewModel
 import com.kana.meta.ui.screens.status.StatusManagerScreen
 import com.kana.meta.ui.screens.status.StatusViewerScreen
 import com.kana.meta.ui.screens.tags.ManageTagsScreen
+import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.flow.SharedFlow
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -83,8 +91,12 @@ fun MetaNavHost(
         }
     }
 
+    val reduceMotion = LocalReduceMotion.current
+    val settings by container.settingsStore.state.collectAsState()
+    val isSessionLocked by container.isSessionLocked.collectAsState()
+
     fun navigateToDetailWithSharedCover(targetId: Int, localPath: String? = null, randomMode: String = "NONE", enableShared: Boolean) {
-        val chosen = if (enableShared && targetId > 0) targetId else -1
+        val chosen = if (enableShared && !reduceMotion && targetId > 0) targetId else -1
         pendingSharedCoverRef[0] = chosen
         activeSharedCoverId = chosen
         navController.navigate(MetaRoutes.galleryDetail(targetId, localPath, randomMode))
@@ -92,16 +104,11 @@ fun MetaNavHost(
 
     val startDestination = remember {
         val snap = container.settingsStore.current
-        when {
-            snap.hasCredentialsLock -> MetaRoutes.PIN_LOCK
-            !snap.onboardingCompleted -> MetaRoutes.ONBOARDING
-            else -> MetaRoutes.MAIN_SHELL
-        }
+        if (!snap.onboardingCompleted) MetaRoutes.ONBOARDING else MetaRoutes.MAIN_SHELL
     }
-    var pinUnlocked by remember { mutableStateOf(!container.settingsStore.current.hasCredentialsLock) }
 
-    LaunchedEffect(pendingDeepLink, pinUnlocked) {
-        if (!pinUnlocked) return@LaunchedEffect
+    LaunchedEffect(pendingDeepLink, isSessionLocked) {
+        if (isSessionLocked) return@LaunchedEffect
         val action = pendingDeepLink ?: return@LaunchedEffect
         when (action) {
             is DeepLinkTarget.Home -> {
@@ -137,23 +144,33 @@ fun MetaNavHost(
         onDeepLinkConsumed()
     }
 
-    SharedTransitionLayout {
-        CompositionLocalProvider(
-            LocalSharedTransitionScope provides this,
-            LocalSharedCoverGalleryId provides activeSharedCoverId
-        ) {
-            NavHost(
-                navController = navController,
-                startDestination = startDestination,
-                enterTransition = { fadeIn(animationSpec = tween(260, easing = SmoothOutEasing)) },
-                exitTransition = { fadeOut(animationSpec = tween(240, easing = SmoothOutEasing)) },
-                popEnterTransition = { fadeIn(animationSpec = tween(260, easing = SmoothOutEasing)) },
-                popExitTransition = { fadeOut(animationSpec = tween(240, easing = SmoothOutEasing)) }
+    Box(modifier = Modifier.fillMaxSize()) {
+        SharedTransitionLayout {
+            CompositionLocalProvider(
+                LocalSharedTransitionScope provides this,
+                LocalSharedCoverGalleryId provides activeSharedCoverId
             ) {
+                NavHost(
+                    navController = navController,
+                    startDestination = startDestination,
+                    enterTransition = {
+                        if (reduceMotion) EnterTransition.None else fadeIn(animationSpec = tween(260, easing = SmoothOutEasing))
+                    },
+                    exitTransition = {
+                        if (reduceMotion) ExitTransition.None else fadeOut(animationSpec = tween(240, easing = SmoothOutEasing))
+                    },
+                    popEnterTransition = {
+                        if (reduceMotion) EnterTransition.None else fadeIn(animationSpec = tween(260, easing = SmoothOutEasing))
+                    },
+                    popExitTransition = {
+                        if (reduceMotion) ExitTransition.None else fadeOut(animationSpec = tween(240, easing = SmoothOutEasing))
+                    }
+                ) {
         composable(MetaRoutes.PIN_LOCK) {
             PinLockScreen(
+                disguiseActive = settings.isCalculatorDisguiseActive,
                 onUnlocked = {
-                    pinUnlocked = true
+                    container.markPinUnlocked()
                     val next = if (!container.settingsStore.current.onboardingCompleted) MetaRoutes.ONBOARDING else MetaRoutes.MAIN_SHELL
                     navController.navigate(next) {
                         popUpTo(MetaRoutes.PIN_LOCK) { inclusive = true }
@@ -343,16 +360,20 @@ fun MetaNavHost(
                 navArgument("randomMode") { type = NavType.StringType; defaultValue = "NONE" }
             ),
             popExitTransition = {
-                val targetId = initialState.arguments?.getInt("id") ?: -1
-                val savedShared = sharedCoverByEntryId[initialState.id] ?: -1
-                val heroVisible = heroVisibleByEntryId[initialState.id] ?: true
-                if (savedShared > 0 && savedShared == targetId && heroVisible) {
-                    fadeOut(animationSpec = tween(260, easing = SmoothOutEasing))
+                if (reduceMotion) {
+                    ExitTransition.None
                 } else {
-                    scaleOut(
-                        animationSpec = tween(200, easing = SmoothOutEasing),
-                        targetScale = 0.92f
-                    ) + fadeOut(animationSpec = tween(180, easing = SmoothOutEasing))
+                    val targetId = initialState.arguments?.getInt("id") ?: -1
+                    val savedShared = sharedCoverByEntryId[initialState.id] ?: -1
+                    val heroVisible = heroVisibleByEntryId[initialState.id] ?: true
+                    if (savedShared > 0 && savedShared == targetId && heroVisible) {
+                        fadeOut(animationSpec = tween(260, easing = SmoothOutEasing))
+                    } else {
+                        scaleOut(
+                            animationSpec = tween(200, easing = SmoothOutEasing),
+                            targetScale = 0.92f
+                        ) + fadeOut(animationSpec = tween(180, easing = SmoothOutEasing))
+                    }
                 }
             }
         ) { entry ->
@@ -684,6 +705,19 @@ fun MetaNavHost(
                 onBack = { safePopBack(entry) }
             )
         }
+                }
+            }
+        }
+        if (isSessionLocked) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(100f)
+            ) {
+                PinLockScreen(
+                    disguiseActive = settings.isCalculatorDisguiseActive,
+                    onUnlocked = { container.markPinUnlocked() }
+                )
             }
         }
     }

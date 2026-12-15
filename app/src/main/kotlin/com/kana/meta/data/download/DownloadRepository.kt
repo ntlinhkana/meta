@@ -108,27 +108,38 @@ data class PartialDownloadDiagnostic(
 
 class MetaNotificationHelper(
     private val appContext: Context,
-    private val maxActiveProvider: () -> Int = { 25 }
+    private val maxActiveProvider: () -> Int = { 25 },
+    private val disguiseActiveProvider: () -> Boolean = { false }
 ) {
     private val idCounter = AtomicInteger(1000)
     private val activeIdLock = Any()
     private val activeNotificationIds = LinkedHashSet<Int>()
 
+    val isDisguiseActive: Boolean
+        get() = disguiseActiveProvider()
+
     fun ensureChannels() {
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val disguise = disguiseActiveProvider()
         val downloadChannel = NotificationChannel(
             CHANNEL_DOWNLOADS,
-            appContext.getString(R.string.channel1_name),
+            if (disguise) "Background Data" else appContext.getString(R.string.channel1_name),
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = appContext.getString(R.string.channel1_description)
+            description = if (disguise) "Background data updates" else appContext.getString(R.string.channel1_description)
+            if (disguise) {
+                lockscreenVisibility = android.app.Notification.VISIBILITY_SECRET
+            }
         }
         val exportChannel = NotificationChannel(
             CHANNEL_EXPORTS,
-            appContext.getString(R.string.channel2_name),
+            if (disguise) "File Processing" else appContext.getString(R.string.channel2_name),
             NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
-            description = appContext.getString(R.string.channel2_description)
+            description = if (disguise) "Background file operations" else appContext.getString(R.string.channel2_description)
+            if (disguise) {
+                lockscreenVisibility = android.app.Notification.VISIBILITY_SECRET
+            }
         }
         nm.createNotificationChannel(downloadChannel)
         nm.createNotificationChannel(exportChannel)
@@ -1000,16 +1011,21 @@ class DownloadRepository(
                     ))
                 }
             }
+            val disguise = settingsStore.current.isCalculatorDisguiseActive
             val speedSuffix = if (bps > 0L) " · ${FormattingUtils.formatByteSize(bps)}/s" else ""
-            val contentLine = "$done / $totalCount$speedSuffix"
-            onForegroundProgress?.invoke(title, contentLine, done, totalCount)
+            val contentLine = if (disguise) "Processing files ($done / $totalCount)..." else "$done / $totalCount$speedSuffix"
+            val notifTitle = if (disguise) "Updating data..." else title
+            onForegroundProgress?.invoke(notifTitle, contentLine, done, totalCount)
             val n = NotificationCompat.Builder(appContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
                 .setSmallIcon(R.drawable.ic_meta_download)
-                .setContentTitle(title)
+                .setContentTitle(notifTitle)
                 .setContentText(contentLine)
                 .setProgress(totalCount, done, false)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .apply {
+                    if (disguise) setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                }
                 .build()
             notifications.notifySafe(notifId, n)
         }
@@ -1123,11 +1139,15 @@ class DownloadRepository(
         runCatching { database.removePendingDownload(id) }
         _downloads.update { it - id }
         _completedLibraryVersion.update { it + 1 }
+        val disguiseDone = settingsStore.current.isCalculatorDisguiseActive
         val doneNotif = NotificationCompat.Builder(appContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
             .setSmallIcon(R.drawable.ic_check)
-            .setContentTitle(title)
-            .setContentText("Download complete ($totalCount pages)")
+            .setContentTitle(if (disguiseDone) "Updating data..." else title)
+            .setContentText(if (disguiseDone) "Data sync complete" else "Download complete ($totalCount pages)")
             .setAutoCancel(true)
+            .apply {
+                if (disguiseDone) setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            }
             .build()
         notifications.notifySafe(notifications.nextId(), doneNotif)
     }
@@ -1209,16 +1229,25 @@ class DownloadRepository(
                     ))
                 }
             }
+            val disguise = settingsStore.current.isCalculatorDisguiseActive
             val speedSuffix = if (bps > 0L) " · ${FormattingUtils.formatByteSize(bps)}/s" else ""
-            val contentLine = "$clamped / $totalCount (${ext.uppercase(Locale.ROOT)})$speedSuffix"
-            onForegroundProgress?.invoke(title, contentLine, clamped, totalCount)
+            val contentLine = if (disguise) {
+                "Processing files ($clamped / $totalCount)..."
+            } else {
+                "$clamped / $totalCount (${ext.uppercase(Locale.ROOT)})$speedSuffix"
+            }
+            val notifTitle = if (disguise) "Updating data..." else title
+            onForegroundProgress?.invoke(notifTitle, contentLine, clamped, totalCount)
             val n = NotificationCompat.Builder(appContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
                 .setSmallIcon(R.drawable.ic_meta_download)
-                .setContentTitle(title)
+                .setContentTitle(notifTitle)
                 .setContentText(contentLine)
                 .setProgress(totalCount, clamped, false)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .apply {
+                    if (disguise) setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                }
                 .build()
             notifications.notifySafe(notifId, n)
         }
@@ -1400,11 +1429,15 @@ class DownloadRepository(
         runCatching { database.removePendingDownload(id) }
         _downloads.update { it - id }
         _completedLibraryVersion.update { it + 1 }
+        val disguiseArchiveDone = settingsStore.current.isCalculatorDisguiseActive
         val doneNotif = NotificationCompat.Builder(appContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
             .setSmallIcon(R.drawable.ic_check)
-            .setContentTitle(title)
-            .setContentText("${ext.uppercase(Locale.ROOT)} saved ($totalCount pages)")
+            .setContentTitle(if (disguiseArchiveDone) "Updating data..." else title)
+            .setContentText(if (disguiseArchiveDone) "Data sync complete" else "${ext.uppercase(Locale.ROOT)} saved ($totalCount pages)")
             .setAutoCancel(true)
+            .apply {
+                if (disguiseArchiveDone) setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            }
             .build()
         notifications.notifySafe(notifications.nextId(), doneNotif)
     }
@@ -1872,13 +1905,16 @@ class MetaDownloadWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
-    private fun buildForegroundInfo(title: String, text: String, done: Int, total: Int): ForegroundInfo {
+    private fun buildForegroundInfo(title: String, text: String, done: Int, total: Int, disguise: Boolean): ForegroundInfo {
         val builder = NotificationCompat.Builder(applicationContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
             .setSmallIcon(R.drawable.ic_meta_download)
-            .setContentTitle(title)
-            .setContentText(text)
+            .setContentTitle(if (disguise) "Updating data..." else title)
+            .setContentText(if (disguise) "Processing files..." else text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .apply {
+                if (disguise) setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            }
         if (total > 0) {
             builder.setProgress(total, done.coerceIn(0, total), false)
         } else {
@@ -1899,8 +1935,17 @@ class MetaDownloadWorker(
     override suspend fun doWork(): Result {
         val container = MetaContainer.get(applicationContext)
         container.notifications.ensureChannels()
+        val initialDisguise = container.settingsStore.current.isCalculatorDisguiseActive
         var foregroundActive = try {
-            setForeground(buildForegroundInfo("Meta Downloads", "Preparing download queue...", 0, 0))
+            setForeground(
+                buildForegroundInfo(
+                    title = if (initialDisguise) "Updating data..." else "Meta Downloads",
+                    text = if (initialDisguise) "Processing files..." else "Preparing download queue...",
+                    done = 0,
+                    total = 0,
+                    disguise = initialDisguise
+                )
+            )
             true
         } catch (ce: CancellationException) {
             throw ce
@@ -1911,7 +1956,8 @@ class MetaDownloadWorker(
         container.downloadRepository.processQueueInWorker { title, contentLine, done, total ->
             if (foregroundActive) {
                 try {
-                    setForegroundAsync(buildForegroundInfo(title, contentLine, done, total))
+                    val liveDisguise = container.settingsStore.current.isCalculatorDisguiseActive
+                    setForegroundAsync(buildForegroundInfo(title, contentLine, done, total, liveDisguise))
                 } catch (_: Throwable) {
                     foregroundActive = false
                 }
@@ -2047,12 +2093,16 @@ class MetaExportWorker(
                 openIntent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
+            val disguiseExport = container.settingsStore.current.isCalculatorDisguiseActive
             val doneNotif = NotificationCompat.Builder(applicationContext, MetaNotificationHelper.CHANNEL_EXPORTS)
                 .setSmallIcon(R.drawable.ic_check)
-                .setContentTitle("${format.code.uppercase(Locale.ROOT)} Created")
-                .setContentText(outFile.name)
+                .setContentTitle(if (disguiseExport) "Processing files..." else "${format.code.uppercase(Locale.ROOT)} Created")
+                .setContentText(if (disguiseExport) "File processing complete" else outFile.name)
                 .setContentIntent(pending)
                 .setAutoCancel(true)
+                .apply {
+                    if (disguiseExport) setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                }
                 .build()
             container.notifications.notifySafe(notifId, doneNotif)
             Result.success()

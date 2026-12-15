@@ -6,6 +6,19 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
 
+data class InteractiveChallengePolicy(
+    val allowInteractiveChallenge: Boolean
+) {
+    companion object {
+        val FOREGROUND_INTERACTIVE = InteractiveChallengePolicy(true)
+        val BACKGROUND_SILENT = InteractiveChallengePolicy(false)
+
+        fun of(allowInteractiveChallenge: Boolean): InteractiveChallengePolicy {
+            return if (allowInteractiveChallenge) FOREGROUND_INTERACTIVE else BACKGROUND_SILENT
+        }
+    }
+}
+
 data class CloudflareChallengeRequest(
     val url: String,
     val id: Long = System.nanoTime()
@@ -21,10 +34,43 @@ class CloudflareChallengeBridge(
     private var activeDeferred: CompletableDeferred<Boolean>? = null
     private var lastSolvedAtNanos: Long = 0L
 
+    @Volatile
+    private var appInForeground: Boolean = true
+
+    @Volatile
+    private var offlineReaderSessionActive: Boolean = false
+
+    fun setAppForegrounded(foregrounded: Boolean) {
+        appInForeground = foregrounded
+    }
+
+    fun setOfflineReaderSessionActive(active: Boolean) {
+        offlineReaderSessionActive = active
+        if (active) {
+            val pending: CompletableDeferred<Boolean>?
+            synchronized(lock) {
+                pending = activeDeferred
+                activeDeferred = null
+                _activeChallenge.value = null
+            }
+            pending?.complete(false)
+        }
+    }
+
+    fun canPresentInteractiveChallenge(): Boolean {
+        return appInForeground && !offlineReaderSessionActive
+    }
+
     suspend fun awaitChallengeResolution(url: String, timeoutMs: Long = 120_000L): Boolean {
+        if (!canPresentInteractiveChallenge()) {
+            return false
+        }
         val deferred: CompletableDeferred<Boolean>
         val isOwner: Boolean
         synchronized(lock) {
+            if (!canPresentInteractiveChallenge()) {
+                return false
+            }
             val existing = activeDeferred
             if (existing != null && !existing.isCompleted) {
                 deferred = existing

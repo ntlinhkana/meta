@@ -372,6 +372,18 @@ class HttpClientProvider(
             )
             if (!needsCfChallenge) return response
 
+            val challengePolicy = chain.request().tag(InteractiveChallengePolicy::class.java)
+                ?: InteractiveChallengePolicy.FOREGROUND_INTERACTIVE
+            if (!challengePolicy.allowInteractiveChallenge || !challengeBridge.canPresentInteractiveChallenge()) {
+                response.close()
+                throw MetaApiException(
+                    apiError = MetaApiError.CloudflareChallenge(
+                        "Cloudflare verification suppressed for background or offline-reader session."
+                    ),
+                    statusCode = code
+                )
+            }
+
             val targetUrl = req.url.toString()
             response.close()
             val solved = runBlocking {

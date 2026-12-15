@@ -270,6 +270,14 @@ fun ReaderScreen(
         activeAnnotation?.bookmarks?.map { it.pageOneBased }.orEmpty()
     }
 
+    val isOfflineReaderSession = detail?.isLocal == true || !localPath.isNullOrBlank()
+    DisposableEffect(isOfflineReaderSession) {
+        container.cloudflareBridge.setOfflineReaderSessionActive(isOfflineReaderSession)
+        onDispose {
+            container.cloudflareBridge.setOfflineReaderSessionActive(false)
+        }
+    }
+
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         readerForegrounded = true
         lastReaderInteractionMs = SystemClock.uptimeMillis()

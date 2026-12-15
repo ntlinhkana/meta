@@ -182,7 +182,8 @@ fun OnboardingScreen(
                     username = account.identity?.username,
                     hasApiKey = account.hasValidApiKey,
                     onOpenLogin = onOpenLogin,
-                    onOpenApiKey = onOpenApiKey
+                    onOpenApiKey = onOpenApiKey,
+                    onSkipSetup = { completeOnboarding() }
                 )
                 1 -> StepDefaultSort(
                     selected = settings.defaultSortType,
@@ -309,7 +310,8 @@ private fun StepAccountLogin(
     username: String?,
     hasApiKey: Boolean,
     onOpenLogin: () -> Unit,
-    onOpenApiKey: () -> Unit
+    onOpenApiKey: () -> Unit,
+    onSkipSetup: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
     StepContainer(
@@ -335,7 +337,7 @@ private fun StepAccountLogin(
                     )
                     Text(
                         text = when {
-                            loggedIn && hasApiKey -> "Web session & API key connected"
+                            loggedIn && hasApiKey -> "Session & API key connected"
                             loggedIn -> "Account connected"
                             else -> "Browse freely or connect your account anytime"
                         },
@@ -354,7 +356,7 @@ private fun StepAccountLogin(
                 contentColor = fluent.onAccent
             )
         ) {
-            Text("Log in via WebView")
+            Text("Sign In / Create Account")
         }
         OutlinedButton(
             onClick = onOpenApiKey,
@@ -362,6 +364,13 @@ private fun StepAccountLogin(
             shape = RoundedCornerShape(12.dp)
         ) {
             Text("Use API Key")
+        }
+        OutlinedButton(
+            onClick = onSkipSetup,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Text("Skip Setup & Start Browsing")
         }
     }
 }

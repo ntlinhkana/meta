@@ -272,6 +272,7 @@ fun BookPageTurnStage(
     content: @Composable () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = com.kana.meta.ui.theme.LocalReduceMotion.current
     val density = LocalDensity.current
     val slideDistancePx = with(density) { 32.dp.toPx() }
     val dir = if (pageDirection >= 0) 1f else -1f
@@ -279,11 +280,13 @@ fun BookPageTurnStage(
     var lastSettledKey by remember { mutableStateOf<String?>(null) }
     val turnProgress = remember { Animatable(0f) }
 
-    LaunchedEffect(pageKey, isLoadingPage) {
+    LaunchedEffect(pageKey, isLoadingPage, reduceMotion) {
         if (isLoadingPage) return@LaunchedEffect
         val prev = lastSettledKey
         lastSettledKey = pageKey
-        if (prev != null && prev != pageKey) {
+        if (reduceMotion) {
+            turnProgress.snapTo(0f)
+        } else if (prev != null && prev != pageKey) {
             turnProgress.snapTo(1f)
             turnProgress.animateTo(
                 targetValue = 0f,
@@ -297,7 +300,7 @@ fun BookPageTurnStage(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val p = turnProgress.value
+                    val p = if (reduceMotion) 0f else turnProgress.value
                     if (p > 0.001f) {
                         translationX = dir * slideDistancePx * p
                         rotationY = dir * 6.5f * p
@@ -309,21 +312,36 @@ fun BookPageTurnStage(
             content()
         }
 
-        AnimatedVisibility(
-            visible = isLoadingPage,
-            enter = fadeIn(tween(180, easing = SmoothOutEasing)),
-            exit = fadeOut(tween(150, easing = SmoothOutEasing)),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(fluent.canvas)
+        if (reduceMotion) {
+            if (isLoadingPage) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(fluent.canvas)
+                ) {
+                    FloatingBookLoader(
+                        label = loadingLabel,
+                        modifier = Modifier.padding(bottom = loaderBottomPadding)
+                    )
+                }
+            }
+        } else {
+            AnimatedVisibility(
+                visible = isLoadingPage,
+                enter = fadeIn(tween(180, easing = SmoothOutEasing)),
+                exit = fadeOut(tween(150, easing = SmoothOutEasing)),
+                modifier = Modifier.fillMaxSize()
             ) {
-                FloatingBookLoader(
-                    label = loadingLabel,
-                    modifier = Modifier.padding(bottom = loaderBottomPadding)
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(fluent.canvas)
+                ) {
+                    FloatingBookLoader(
+                        label = loadingLabel,
+                        modifier = Modifier.padding(bottom = loaderBottomPadding)
+                    )
+                }
             }
         }
     }

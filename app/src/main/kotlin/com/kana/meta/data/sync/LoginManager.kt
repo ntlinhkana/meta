@@ -83,7 +83,13 @@ class LoginManager(
         lastFetchAttemptMs = now
         scope.launch {
             try {
-                val id = runCatching { api.fetchSignedInIdentity() }.getOrNull()
+                val id = try {
+                    api.fetchSignedInIdentity(allowInteractiveChallenge = force)
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
                 if (id != null) {
                     val liveSignedIn = hasLoginSession()
                     val liveHasApiKey = authStore.hasValidApiKey()
@@ -216,8 +222,8 @@ class LoginManager(
     }
 
     private suspend fun syncSessionExpiryHint() {
-        runCatching {
-            val sessions = api.fetchActiveSessions()
+        try {
+            val sessions = api.fetchActiveSessions(allowInteractiveChallenge = false)
             val latestExpirySec = sessions
                 .firstOrNull { it.current }?.expiresAtSeconds
                 ?: sessions.maxOfOrNull { it.expiresAtSeconds }
@@ -225,6 +231,9 @@ class LoginManager(
             if (latestExpirySec > 0L) {
                 authStore.updateSessionExpiry(latestExpirySec * 1000L)
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
         }
     }
 

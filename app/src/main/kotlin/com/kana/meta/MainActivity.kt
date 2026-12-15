@@ -1,7 +1,9 @@
 package com.kana.meta
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.drawable.ColorDrawable
 import android.media.AudioManager
 import android.os.Bundle
@@ -12,7 +14,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,6 +48,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var container: MetaContainer
     private val pendingDeepLink = MutableStateFlow<DeepLinkTarget?>(null)
     private val volumeKeyEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
+    private var screenOffReceiverRegistered = false
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF && ::container.isInitialized) {
+                container.onScreenTurnedOff()
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -54,7 +64,11 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
 
         container = MetaContainer.get(this)
-        val startupTheme = container.settingsStore.current.themeMode
+        val initialSnap = container.settingsStore.current
+        if (initialSnap.hideMultitasking || initialSnap.isCalculatorDisguiseActive) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        val startupTheme = initialSnap.themeMode
         val startupCanvasArgb = resolveRawFluentTokens(this, startupTheme).canvas.toArgb()
         window.setBackgroundDrawable(ColorDrawable(startupCanvasArgb))
         val startupInsets = WindowCompat.getInsetsController(window, window.decorView)
@@ -62,19 +76,26 @@ class MainActivity : AppCompatActivity() {
         startupInsets.isAppearanceLightStatusBars = lightSystemBars
         startupInsets.isAppearanceLightNavigationBars = lightSystemBars
 
+        registerScreenOffReceiverSafely()
         handleIncomingIntent(intent)
 
         setContent {
             val themeModeFlow = remember(container) {
                 container.settingsStore.state.map { it.themeMode }.distinctUntilChanged()
             }
-            val hideMultitaskingFlow = remember(container) {
-                container.settingsStore.state.map { it.hideMultitasking }.distinctUntilChanged()
+            val secureWindowFlow = remember(container) {
+                container.settingsStore.state
+                    .map { it.hideMultitasking || it.isCalculatorDisguiseActive }
+                    .distinctUntilChanged()
+            }
+            val reduceMotionFlow = remember(container) {
+                container.settingsStore.state.map { it.reduceMotion }.distinctUntilChanged()
             }
             val themeMode by themeModeFlow.collectAsState(initial = startupTheme)
-            val hideMultitasking by hideMultitaskingFlow.collectAsState(
-                initial = container.settingsStore.current.hideMultitasking
+            val secureWindow by secureWindowFlow.collectAsState(
+                initial = initialSnap.hideMultitasking || initialSnap.isCalculatorDisguiseActive
             )
+            val reduceMotion by reduceMotionFlow.collectAsState(initial = initialSnap.reduceMotion)
             val fontState by container.fontStore.state.collectAsState()
             val deepLink by pendingDeepLink.collectAsState()
 
@@ -82,8 +103,8 @@ class MainActivity : AppCompatActivity() {
                 container.appUpdateManager.checkOnStartupIfEnabled()
             }
 
-            LaunchedEffect(hideMultitasking) {
-                if (hideMultitasking) {
+            LaunchedEffect(secureWindow) {
+                if (secureWindow) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -92,7 +113,8 @@ class MainActivity : AppCompatActivity() {
 
             MetaTheme(
                 themeMode = themeMode,
-                fontFamily = fontState.fontFamily
+                fontFamily = fontState.fontFamily,
+                reduceMotion = reduceMotion
             ) {
                 GlobalImeDismissHost(modifier = Modifier.fillMaxSize()) {
                     MetaNavHost(
@@ -112,9 +134,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun registerScreenOffReceiverSafely() {
+        if (screenOffReceiverRegistered) return
+        try {
+            registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            screenOffReceiverRegistered = true
+        } catch (_: Throwable) {
+            screenOffReceiverRegistered = false
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (::container.isInitialized) {
+            container.cloudflareBridge.setAppForegrounded(true)
+            container.evaluateLockOnForeground()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         if (::container.isInitialized) {
+            container.cloudflareBridge.setAppForegrounded(true)
+            container.evaluateLockOnForeground()
             container.onAppForegrounded()
         }
     }
@@ -122,11 +164,24 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations && ::container.isInitialized) {
+            container.cloudflareBridge.setAppForegrounded(false)
+            container.onAppBackgrounded()
             LauncherIconController.applyPendingAliasOnMinimizeIfNeeded(
                 context = this,
                 targetPreset = container.settingsStore.current.launcherIconPreset
             )
         }
+    }
+
+    override fun onDestroy() {
+        if (screenOffReceiverRegistered) {
+            try {
+                unregisterReceiver(screenOffReceiver)
+            } catch (_: IllegalArgumentException) {
+            }
+            screenOffReceiverRegistered = false
+        }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -140,6 +195,7 @@ class MainActivity : AppCompatActivity() {
             return false
         }
         if (!::container.isInitialized) return false
+        if (container.isSessionLocked.value) return false
         val snap = container.settingsStore.current
         if (!snap.volumeOverride || volumeKeyEvents.subscriptionCount.value <= 0) {
             return false
@@ -186,6 +242,7 @@ private fun AppUpdateOverlayHost(
     activity: MainActivity
 ) {
     val updateState by container.appUpdateManager.state.collectAsState()
+    val isSessionLocked by container.isSessionLocked.collectAsState()
     var canInstallPackages by remember {
         mutableStateOf(container.appUpdateManager.canRequestPackageInstalls(activity))
     }
@@ -214,27 +271,24 @@ private fun AppUpdateOverlayHost(
                 container.statusFeedback.show("Unable to open package installer")
             }
         } else {
-            installPermLauncher.launch(
-                container.appUpdateManager.buildUnknownSourcesSettingsIntent(activity)
-            )
+            try {
+                installPermLauncher.launch(
+                    container.appUpdateManager.buildUnknownSourcesSettingsIntent(activity)
+                )
+            } catch (_: android.content.ActivityNotFoundException) {
+                container.statusFeedback.show("Cannot open install permission settings on this device")
+            }
         }
     }
 
-    if (updateState.showSheet && updateState.candidate != null) {
+    if (!isSessionLocked && updateState.showSheet && updateState.candidate != null) {
         AppUpdateSheet(
             state = updateState,
             canInstallPackages = canInstallPackages,
-            onDismiss = { container.appUpdateManager.dismissSheet() },
+            onDismiss = { container.appUpdateManager.dismissLater() },
             onDownloadAndInstall = {
                 container.appUpdateManager.startDownload { apkFile ->
-                    canInstallPackages = container.appUpdateManager.canRequestPackageInstalls(activity)
-                    if (canInstallPackages) {
-                        container.appUpdateManager.launchApkInstaller(activity, apkFile)
-                    } else {
-                        installPermLauncher.launch(
-                            container.appUpdateManager.buildUnknownSourcesSettingsIntent(activity)
-                        )
-                    }
+                    installOrRequestPermission(apkFile)
                 }
             },
             onInstallReadyApk = {
@@ -244,9 +298,13 @@ private fun AppUpdateOverlayHost(
                 }
             },
             onRequestInstallPermission = {
-                installPermLauncher.launch(
-                    container.appUpdateManager.buildUnknownSourcesSettingsIntent(activity)
-                )
+                try {
+                    installPermLauncher.launch(
+                        container.appUpdateManager.buildUnknownSourcesSettingsIntent(activity)
+                    )
+                } catch (_: android.content.ActivityNotFoundException) {
+                    container.statusFeedback.show("Cannot open install permission settings on this device")
+                }
             },
             onCancelDownload = { container.appUpdateManager.cancelDownload() }
         )

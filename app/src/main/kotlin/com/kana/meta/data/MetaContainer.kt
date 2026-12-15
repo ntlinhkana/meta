@@ -2,6 +2,7 @@ package com.kana.meta.data
 
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.os.SystemClock
 import com.kana.meta.BuildConfig
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.SortType
@@ -32,6 +33,7 @@ import com.kana.meta.data.prefs.RandomHistoryStore
 import com.kana.meta.data.prefs.ReaderOverridesStore
 import com.kana.meta.data.prefs.ReadingAnalyticsStore
 import com.kana.meta.data.prefs.SearchHistoryStore
+import com.kana.meta.data.prefs.PinLockGracePeriod
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.reader.ReaderCropRepository
 import com.kana.meta.data.storage.BackupManager
@@ -183,8 +185,78 @@ class MetaContainer private constructor(val appContext: Context) {
     val powSolver: PoWSolver = PascalPoWSolver(fallback = DefaultPoWSolver())
     val notifications: MetaNotificationHelper = MetaNotificationHelper(
         appContext = appContext,
-        maxActiveProvider = { settingsStore.current.maxNotifications }
+        maxActiveProvider = { settingsStore.current.maxNotifications },
+        disguiseActiveProvider = { settingsStore.current.isCalculatorDisguiseActive }
     )
+
+    private val lockSessionGuard = Any()
+    private val _isSessionLocked = MutableStateFlow(settingsStore.current.hasCredentialsLock)
+    val isSessionLocked: StateFlow<Boolean> = _isSessionLocked.asStateFlow()
+    private var backgroundedAtElapsedMs: Long = -1L
+    private var screenOffObserved: Boolean = false
+
+    fun markPinUnlocked() {
+        synchronized(lockSessionGuard) {
+            backgroundedAtElapsedMs = -1L
+            screenOffObserved = false
+            _isSessionLocked.value = false
+        }
+    }
+
+    fun onAppBackgrounded() {
+        synchronized(lockSessionGuard) {
+            if (!settingsStore.current.hasCredentialsLock) {
+                backgroundedAtElapsedMs = -1L
+                screenOffObserved = false
+                _isSessionLocked.value = false
+                return
+            }
+            backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
+            if (settingsStore.current.pinLockGracePeriod == PinLockGracePeriod.IMMEDIATELY) {
+                _isSessionLocked.value = true
+            }
+        }
+    }
+
+    fun onScreenTurnedOff() {
+        synchronized(lockSessionGuard) {
+            if (settingsStore.current.hasCredentialsLock) {
+                screenOffObserved = true
+                _isSessionLocked.value = true
+            }
+        }
+    }
+
+    fun evaluateLockOnForeground() {
+        synchronized(lockSessionGuard) {
+            val snap = settingsStore.current
+            if (!snap.hasCredentialsLock) {
+                backgroundedAtElapsedMs = -1L
+                screenOffObserved = false
+                _isSessionLocked.value = false
+                return
+            }
+            if (_isSessionLocked.value || screenOffObserved) {
+                _isSessionLocked.value = true
+                return
+            }
+            val bgAt = backgroundedAtElapsedMs
+            backgroundedAtElapsedMs = -1L
+            if (bgAt <= 0L) return
+            val elapsedMs = (SystemClock.elapsedRealtime() - bgAt).coerceAtLeast(0L)
+            val grace = snap.pinLockGracePeriod
+            val shouldLock = when (grace) {
+                PinLockGracePeriod.IMMEDIATELY -> true
+                PinLockGracePeriod.ON_SCREEN_OFF -> false
+                PinLockGracePeriod.SECONDS_30,
+                PinLockGracePeriod.MINUTE_1,
+                PinLockGracePeriod.MINUTES_5 -> elapsedMs >= grace.durationMs
+            }
+            if (shouldLock) {
+                _isSessionLocked.value = true
+            }
+        }
+    }
 
     private val loginManagerLazy = lazy {
         LoginManager(authStore, settingsStore, httpProvider, api, database)
@@ -328,7 +400,8 @@ class MetaContainer private constructor(val appContext: Context) {
     val appUpdateManager: AppUpdateManager by lazy {
         AppUpdateManager(
             appContext = appContext,
-            settingsStore = settingsStore
+            settingsStore = settingsStore,
+            notifications = notifications
         )
     }
 
@@ -456,6 +529,13 @@ class MetaContainer private constructor(val appContext: Context) {
             loginManager.accountState.collect { account ->
                 if (account.canSyncFavorites && networkMonitor.isOnline) {
                     favoriteSyncEngine.replayPendingAsync()
+                }
+            }
+        }
+        appScope.launch {
+            settingsStore.state.collect { snap ->
+                if (!snap.hasCredentialsLock) {
+                    markPinUnlocked()
                 }
             }
         }

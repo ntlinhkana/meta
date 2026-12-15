@@ -73,6 +73,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -104,7 +105,7 @@ fun Modifier.metaSharedGalleryCover(
     galleryId: Int,
     enabled: Boolean = true
 ): Modifier = composed {
-    if (!enabled || galleryId <= 0 || !LocalTabActive.current) {
+    if (!enabled || galleryId <= 0 || !LocalTabActive.current || LocalReduceMotion.current) {
         return@composed this
     }
     val activeSharedId = LocalSharedCoverGalleryId.current
@@ -160,6 +161,7 @@ fun Modifier.renderTopChromeAboveSharedCover(
 }
 
 fun Modifier.animateTopChromeFade(): Modifier = composed {
+    if (LocalReduceMotion.current) return@composed this
     val animScope = LocalAnimatedVisibilityScope.current ?: return@composed this
     with(animScope) {
         this@composed.animateEnterExit(
@@ -170,6 +172,7 @@ fun Modifier.animateTopChromeFade(): Modifier = composed {
 }
 
 fun Modifier.animateBottomChromeSlide(): Modifier = composed {
+    if (LocalReduceMotion.current) return@composed this
     val animScope = LocalAnimatedVisibilityScope.current ?: return@composed this
     with(animScope) {
         this@composed.animateEnterExit(
@@ -182,6 +185,7 @@ fun Modifier.animateBottomChromeSlide(): Modifier = composed {
 }
 
 fun Modifier.animateEndFabSlide(): Modifier = composed {
+    if (LocalReduceMotion.current) return@composed this
     val animScope = LocalAnimatedVisibilityScope.current ?: return@composed this
     with(animScope) {
         this@composed.animateEnterExit(
@@ -200,17 +204,21 @@ fun AnimatedFavoriteHeartButton(
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val interactionSource = remember { MutableInteractionSource() }
     val scaleAnim = remember { Animatable(1f) }
     val burstProgress = remember { Animatable(0f) }
     var prevFavorite by remember { mutableStateOf(isFavorite) }
     var showBurst by remember { mutableStateOf(false) }
 
-    LaunchedEffect(isFavorite) {
+    LaunchedEffect(isFavorite, reduceMotion) {
         if (isFavorite != prevFavorite) {
             val favoriting = isFavorite
             prevFavorite = isFavorite
-            if (favoriting) {
+            if (reduceMotion) {
+                showBurst = false
+                scaleAnim.snapTo(1f)
+            } else if (favoriting) {
                 showBurst = true
                 burstProgress.snapTo(0f)
                 launch {
@@ -293,6 +301,14 @@ fun RandomWaveOverlay(
     modifier: Modifier = Modifier
 ) {
     if (triggerNonce <= 0) return
+    val reduceMotion = LocalReduceMotion.current
+    if (reduceMotion) {
+        LaunchedEffect(triggerNonce) {
+            onWavePeak()
+            onWaveDone()
+        }
+        return
+    }
     val fluent = LocalFluentColors.current
     val radiusProgress = remember(triggerNonce) { Animatable(0f) }
     val overlayAlpha = remember(triggerNonce) { Animatable(1f) }
@@ -344,7 +360,8 @@ fun RandomWaveOverlay(
 @Composable
 private fun rememberFluentShimmerShiftState(): State<Float> {
     val active = LocalTabActive.current
-    if (!active) {
+    val reduceMotion = LocalReduceMotion.current
+    if (!active || reduceMotion) {
         return remember { mutableFloatStateOf(Float.NaN) }
     }
     val transition = rememberInfiniteTransition(label = "fluentShimmer")
@@ -634,7 +651,7 @@ fun BespokeEmptyEmblem(
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
-    val active = LocalTabActive.current
+    val active = LocalTabActive.current && !LocalReduceMotion.current
     val pulseState: State<Float> = if (active) {
         val inf = rememberInfiniteTransition(label = "emptyEmblem_${kind.name}")
         inf.animateFloat(

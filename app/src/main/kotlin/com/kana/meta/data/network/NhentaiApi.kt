@@ -113,13 +113,20 @@ class NhentaiApi(
         return fetchGalleryList(urlBuilder.build().toString(), page, titleType)
     }
 
-    suspend fun fetchGalleryDetail(id: Int, includeRelatedAndFav: Boolean = true): GalleryDetail =
+    suspend fun fetchGalleryDetail(
+        id: Int,
+        includeRelatedAndFav: Boolean = true,
+        allowInteractiveChallenge: Boolean = true
+    ): GalleryDetail =
         withContext(Dispatchers.IO) {
             val urlBuilder = "${UrlUtils.apiBaseUrl()}galleries/$id".toHttpUrl().newBuilder()
             if (includeRelatedAndFav) {
                 urlBuilder.addQueryParameter("include", "related,favorite")
             }
-            val body = executeStringGet(urlBuilder.build().toString())
+            val body = executeStringGet(
+                url = urlBuilder.build().toString(),
+                allowInteractiveChallenge = allowInteractiveChallenge
+            )
             val obj = JSONObject(body)
             if (obj.has("error")) throw IOException(obj.optString("error", "Gallery not found"))
             val relatedArr = obj.optJSONArray("related")
@@ -161,19 +168,30 @@ class NhentaiApi(
         }
     }
 
-    suspend fun fetchRandomGallery(): GalleryDetail = withContext(Dispatchers.IO) {
-        val randomBody = executeStringGet("${UrlUtils.apiBaseUrl()}galleries/random")
+    suspend fun fetchRandomGallery(allowInteractiveChallenge: Boolean = true): GalleryDetail = withContext(Dispatchers.IO) {
+        val randomBody = executeStringGet(
+            url = "${UrlUtils.apiBaseUrl()}galleries/random",
+            allowInteractiveChallenge = allowInteractiveChallenge
+        )
         val id = JSONObject(randomBody).optInt("id", -1)
         if (id <= 0) throw IOException("Random endpoint returned invalid ID")
-        fetchGalleryDetail(id, includeRelatedAndFav = true)
+        fetchGalleryDetail(id, includeRelatedAndFav = true, allowInteractiveChallenge = allowInteractiveChallenge)
     }
 
-    suspend fun setOnlineFavoriteDetailed(galleryId: Int, favorite: Boolean): FavoriteWriteResult =
+    suspend fun setOnlineFavoriteDetailed(
+        galleryId: Int,
+        favorite: Boolean,
+        allowInteractiveChallenge: Boolean = true
+    ): FavoriteWriteResult =
         withContext(Dispatchers.IO) {
             val url = "${UrlUtils.apiBaseUrl()}galleries/$galleryId/favorite"
-            val req = Request.Builder().url(url).apply {
-                if (favorite) post("".toRequestBody(null)) else delete()
-            }.build()
+            val req = Request.Builder()
+                .url(url)
+                .tag(InteractiveChallengePolicy::class.java, InteractiveChallengePolicy.of(allowInteractiveChallenge))
+                .apply {
+                    if (favorite) post("".toRequestBody(null)) else delete()
+                }
+                .build()
             executeCall(req).use { resp ->
                 val code = resp.code
                 val retryAfter = parseRetryAfterSeconds(resp.header("Retry-After"))
@@ -187,17 +205,28 @@ class NhentaiApi(
             }
         }
 
-    suspend fun setOnlineFavorite(galleryId: Int, favorite: Boolean): Pair<Int, Boolean> {
-        val res = setOnlineFavoriteDetailed(galleryId, favorite)
+    suspend fun setOnlineFavorite(
+        galleryId: Int,
+        favorite: Boolean,
+        allowInteractiveChallenge: Boolean = true
+    ): Pair<Int, Boolean> {
+        val res = setOnlineFavoriteDetailed(galleryId, favorite, allowInteractiveChallenge)
         return res.statusCode to res.ok
     }
 
-    suspend fun fetchRemoteFavoritesPage(page: Int): Triple<Int, Int, List<JSONObject>> =
+    suspend fun fetchRemoteFavoritesPage(
+        page: Int,
+        allowInteractiveChallenge: Boolean = true
+    ): Triple<Int, Int, List<JSONObject>> =
         withContext(Dispatchers.IO) {
             val url = "${UrlUtils.apiBaseUrl()}favorites".toHttpUrl().newBuilder()
                 .addQueryParameter("page", page.coerceAtLeast(1).toString())
                 .build()
-            val req = Request.Builder().url(url).get().build()
+            val req = Request.Builder()
+                .url(url)
+                .tag(InteractiveChallengePolicy::class.java, InteractiveChallengePolicy.of(allowInteractiveChallenge))
+                .get()
+                .build()
             executeCall(req).use { resp ->
                 val body = resp.body.string()
                 if (!resp.isSuccessful) {
@@ -308,13 +337,13 @@ class NhentaiApi(
         executeCall(req, targetClient = authClient).use { it.isSuccessful }
     }
 
-    suspend fun fetchCurrentUser(): AuthUserInfo = withContext(Dispatchers.IO) {
-        val body = executeStringGet("${UrlUtils.apiBaseUrl()}user")
+    suspend fun fetchCurrentUser(allowInteractiveChallenge: Boolean = true): AuthUserInfo = withContext(Dispatchers.IO) {
+        val body = executeStringGet("${UrlUtils.apiBaseUrl()}user", allowInteractiveChallenge = allowInteractiveChallenge)
         parseAuthUserInfo(JSONObject(body))
     }
 
-    suspend fun fetchActiveSessions(): List<ActiveSessionItem> = withContext(Dispatchers.IO) {
-        val body = executeStringGet("${UrlUtils.apiBaseUrl()}auth/sessions")
+    suspend fun fetchActiveSessions(allowInteractiveChallenge: Boolean = true): List<ActiveSessionItem> = withContext(Dispatchers.IO) {
+        val body = executeStringGet("${UrlUtils.apiBaseUrl()}auth/sessions", allowInteractiveChallenge = allowInteractiveChallenge)
         val arr = JSONArray(body)
         val out = ArrayList<ActiveSessionItem>(arr.length())
         for (i in 0 until arr.length()) {
@@ -429,8 +458,11 @@ class NhentaiApi(
         CommentsPage(items, page, totalPages, total)
     }
 
-    suspend fun fetchCommentCount(galleryId: Int): Int = withContext(Dispatchers.IO) {
-        val body = executeStringGet("${UrlUtils.apiBaseUrl()}galleries/$galleryId/comments/count")
+    suspend fun fetchCommentCount(galleryId: Int, allowInteractiveChallenge: Boolean = false): Int = withContext(Dispatchers.IO) {
+        val body = executeStringGet(
+            url = "${UrlUtils.apiBaseUrl()}galleries/$galleryId/comments/count",
+            allowInteractiveChallenge = allowInteractiveChallenge
+        )
         ApiErrorParser.parseCommentCount(body)
     }
 
@@ -506,8 +538,11 @@ class NhentaiApi(
         )
     }
 
-    suspend fun fetchOnlineBlacklistIds(): Set<Int> = withContext(Dispatchers.IO) {
-        val body = executeStringGet("${UrlUtils.apiBaseUrl()}blacklist")
+    suspend fun fetchOnlineBlacklistIds(allowInteractiveChallenge: Boolean = false): Set<Int> = withContext(Dispatchers.IO) {
+        val body = executeStringGet(
+            url = "${UrlUtils.apiBaseUrl()}blacklist",
+            allowInteractiveChallenge = allowInteractiveChallenge
+        )
         val trimmed = body.trim()
         val ids = HashSet<Int>()
         if (trimmed.startsWith("[")) {
@@ -547,8 +582,8 @@ class NhentaiApi(
         }
     }
 
-    suspend fun fetchSignedInIdentity(): AccountIdentity? = withContext(Dispatchers.IO) {
-        val user = fetchCurrentUser()
+    suspend fun fetchSignedInIdentity(allowInteractiveChallenge: Boolean = true): AccountIdentity? = withContext(Dispatchers.IO) {
+        val user = fetchCurrentUser(allowInteractiveChallenge = allowInteractiveChallenge)
         AccountIdentity(
             username = user.username,
             id = user.id,
@@ -864,8 +899,15 @@ class NhentaiApi(
         else -> Language.UNKNOWN
     }
 
-    private suspend fun executeStringGet(url: String): String = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(url).get().build()
+    private suspend fun executeStringGet(
+        url: String,
+        allowInteractiveChallenge: Boolean = true
+    ): String = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(url)
+            .tag(InteractiveChallengePolicy::class.java, InteractiveChallengePolicy.of(allowInteractiveChallenge))
+            .get()
+            .build()
         executeCall(req).use { resp ->
             val body = resp.body.string()
             if (!resp.isSuccessful) {
@@ -878,10 +920,12 @@ class NhentaiApi(
     private suspend fun executeJsonPost(
         url: String,
         payload: JSONObject,
-        useAuthClient: Boolean = false
+        useAuthClient: Boolean = false,
+        allowInteractiveChallenge: Boolean = true
     ): String = withContext(Dispatchers.IO) {
         val req = Request.Builder()
             .url(url)
+            .tag(InteractiveChallengePolicy::class.java, InteractiveChallengePolicy.of(allowInteractiveChallenge))
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
         executeCall(req, targetClient = if (useAuthClient) authClient else client).use { resp ->

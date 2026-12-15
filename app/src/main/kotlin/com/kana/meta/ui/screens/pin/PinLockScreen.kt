@@ -2,9 +2,11 @@ package com.kana.meta.ui.screens.pin
 
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.activity.compose.BackHandler
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -41,11 +44,16 @@ import com.kana.meta.ui.theme.LocalFluentColors
 
 @Composable
 fun PinLockScreen(
-    onUnlocked: () -> Unit
+    onUnlocked: () -> Unit,
+    disguiseActive: Boolean = false
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    BackHandler {
+        context.findFragmentActivity()?.moveTaskToBack(true)
+    }
 
     fun launchBiometricPrompt() {
         val activity = context.findFragmentActivity()
@@ -83,8 +91,10 @@ fun PinLockScreen(
             }
         )
         val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Unlock Meta")
-            .setSubtitle("Verify your identity to access your library")
+            .setTitle(if (disguiseActive) "Unlock" else "Unlock Meta")
+            .setSubtitle(
+                if (disguiseActive) "Verify your identity to continue" else "Verify your identity to access your library"
+            )
             .setAllowedAuthenticators(authenticators)
             .build()
         try {
@@ -102,6 +112,9 @@ fun PinLockScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
+            .pointerInput(Unit) {
+                detectTapGestures { }
+            }
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(24.dp),
@@ -122,7 +135,7 @@ fun PinLockScreen(
                     modifier = Modifier.size(136.dp)
                 )
                 Text(
-                    text = "Meta is Locked",
+                    text = if (disguiseActive) "Locked" else "Meta is Locked",
                     style = MaterialTheme.typography.headlineSmall,
                     color = fluent.textPrimary
                 )

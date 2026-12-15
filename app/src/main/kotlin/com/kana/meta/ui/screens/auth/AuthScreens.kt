@@ -774,7 +774,9 @@ fun ApiKeyScreen(
 fun CloudflareChallengeOverlay(
     container: MetaContainer
 ) {
+    val isLocked by container.isSessionLocked.collectAsState()
     val challenge by container.cloudflareBridge.activeChallenge.collectAsState()
+    if (isLocked || !container.cloudflareBridge.canPresentInteractiveChallenge()) return
     val active = challenge ?: return
     val fluent = LocalFluentColors.current
     var challengeWebView by remember(active.url) { mutableStateOf<WebView?>(null) }

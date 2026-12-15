@@ -598,18 +598,25 @@ class GalleryDetailViewModel(
                     }
                     return@launch
                 }
-                runCatching { container.api.fetchGalleryDetail(loaded.id, includeRelatedAndFav = true) }
-                    .onSuccess { online ->
-                        if (online.related.isNotEmpty()) {
-                            _uiState.update { prev ->
-                                if (prev.detail?.id == loaded.id && prev.related.isEmpty()) {
-                                    prev.copy(related = online.related.toImmutableList())
-                                } else {
-                                    prev
-                                }
+                try {
+                    val online = container.api.fetchGalleryDetail(
+                        id = loaded.id,
+                        includeRelatedAndFav = true,
+                        allowInteractiveChallenge = false
+                    )
+                    if (online.related.isNotEmpty()) {
+                        _uiState.update { prev ->
+                            if (prev.detail?.id == loaded.id && prev.related.isEmpty()) {
+                                prev.copy(related = online.related.toImmutableList())
+                            } else {
+                                prev
                             }
                         }
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                }
             }
         }
     }

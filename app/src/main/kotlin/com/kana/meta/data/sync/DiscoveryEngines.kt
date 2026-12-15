@@ -18,6 +18,7 @@ import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.RelatedQueryPlanner
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.network.InteractiveChallengePolicy
 import com.kana.meta.data.network.NhentaiApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -59,7 +60,7 @@ class RandomGalleryPool(
             warmUp()
             return buffered
         }
-        val fetched = fetchWithBoundedRetry()
+        val fetched = fetchWithBoundedRetry(allowInteractiveChallenge = true)
         warmUp()
         return fetched
     }
@@ -71,7 +72,7 @@ class RandomGalleryPool(
                 val size = mutex.withLock { buffer.size }
                 if (size >= TARGET_BUFFER_SIZE) break
                 val item = try {
-                    fetchWithBoundedRetry()
+                    fetchWithBoundedRetry(allowInteractiveChallenge = false)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
@@ -92,11 +93,11 @@ class RandomGalleryPool(
         }
     }
 
-    private suspend fun fetchWithBoundedRetry(): GalleryDetail {
+    private suspend fun fetchWithBoundedRetry(allowInteractiveChallenge: Boolean): GalleryDetail {
         var lastErr: Throwable? = null
         for (attempt in 0..MAX_RETRIES) {
             try {
-                return api.fetchRandomGallery()
+                return api.fetchRandomGallery(allowInteractiveChallenge = allowInteractiveChallenge)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -239,7 +240,11 @@ class MetaScrapeTagsWorker(
         }
 
         try {
-            val verReq = Request.Builder().url(VERSION_URL).get().build()
+            val verReq = Request.Builder()
+                .url(VERSION_URL)
+                .tag(InteractiveChallengePolicy::class.java, InteractiveChallengePolicy.BACKGROUND_SILENT)
+                .get()
+                .build()
             val remoteVersion = container.httpProvider.apiClient.newCall(verReq).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext Result.failure()
                 resp.body.string().trim().toIntOrNull() ?: -1
@@ -253,7 +258,11 @@ class MetaScrapeTagsWorker(
             var totalInserted = 0
             val batch = ArrayList<Tag>(STREAM_BATCH_SIZE)
 
-            val tagsReq = Request.Builder().url(TAGS_URL).get().build()
+            val tagsReq = Request.Builder()
+                .url(TAGS_URL)
+                .tag(InteractiveChallengePolicy::class.java, InteractiveChallengePolicy.BACKGROUND_SILENT)
+                .get()
+                .build()
             container.httpProvider.apiClient.newCall(tagsReq).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext Result.failure()
                 val reader = JsonReader(BufferedReader(resp.body.charStream(), STREAM_BUFFER_BYTES))

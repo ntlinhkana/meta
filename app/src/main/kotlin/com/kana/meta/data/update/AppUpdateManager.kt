@@ -7,11 +7,14 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.compose.runtime.Immutable
+import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
 import com.kana.meta.BuildConfig
+import com.kana.meta.R
 import com.kana.meta.core.policy.OtaManifest
 import com.kana.meta.core.policy.OtaReleaseInfo
 import com.kana.meta.core.policy.OtaUpdatePolicy
+import com.kana.meta.data.download.MetaNotificationHelper
 import com.kana.meta.data.prefs.SettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -72,6 +75,7 @@ data class AppUpdateUiState(
 class AppUpdateManager(
     private val appContext: Context,
     private val settingsStore: SettingsStore,
+    private val notifications: MetaNotificationHelper? = null,
     private val manifestUrl: String = OtaUpdatePolicy.DEFAULT_MANIFEST_URL,
     private val customHttpClient: OkHttpClient? = null
 ) {
@@ -156,10 +160,14 @@ class AppUpdateManager(
                 )
                 if (available && candidate != null) {
                     val existingApk = resolveValidCachedApk(candidate)
+                    val snap = settingsStore.current
+                    val dismissedForCandidate = !userInitiated &&
+                        snap.dismissedOtaVersionCode == candidate.versionCode &&
+                        snap.dismissedOtaCommitSha.equals(candidate.commitSha.trim(), ignoreCase = true)
                     _state.update {
                         it.copy(
                             phase = if (existingApk != null) OtaPhase.READY_TO_INSTALL else OtaPhase.AVAILABLE,
-                            showSheet = true,
+                            showSheet = !dismissedForCandidate,
                             manifest = manifest,
                             candidate = candidate,
                             downloadedApkPath = existingApk?.absolutePath,
@@ -227,10 +235,22 @@ class AppUpdateManager(
         _state.update { it.copy(showSheet = false) }
     }
 
+    fun dismissLater() {
+        val candidate = _state.value.candidate
+        if (candidate != null) {
+            settingsStore.setDismissedOtaCandidate(
+                versionCode = candidate.versionCode,
+                commitSha = candidate.commitSha
+            )
+        }
+        _state.update { it.copy(showSheet = false) }
+    }
+
     fun cancelDownload() {
         activeDownloadCall.getAndSet(null)?.cancel()
         downloadJob?.cancel()
         downloadJob = null
+        notifications?.cancel(OTA_NOTIFICATION_ID)
         _state.update {
             it.copy(
                 phase = if (it.candidate != null) OtaPhase.AVAILABLE else OtaPhase.IDLE,
@@ -238,6 +258,27 @@ class AppUpdateManager(
                 errorMessage = null
             )
         }
+    }
+
+    private fun postOtaProgressNotification(written: Long, total: Long) {
+        val helper = notifications ?: return
+        helper.ensureChannels()
+        val disguise = settingsStore.current.isCalculatorDisguiseActive
+        val pct = if (total > 0L) ((written * 100L) / total).toInt().coerceIn(0, 100) else 0
+        val title = if (disguise) "Updating data..." else "Downloading Meta Update"
+        val body = if (disguise) "Processing files... ($pct%)" else "Downloading package ($pct%)"
+        val notif = NotificationCompat.Builder(appContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
+            .setSmallIcon(R.drawable.ic_meta_download)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setProgress(100, pct, total <= 0L)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .apply {
+                if (disguise) setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            }
+            .build()
+        helper.notifySafe(OTA_NOTIFICATION_ID, notif)
     }
 
     fun startDownload(onReadyToInstall: ((File) -> Unit)? = null) {
@@ -337,6 +378,7 @@ class AppUpdateManager(
                                                 totalBytes = maxOf(contentLength, written)
                                             )
                                         }
+                                        postOtaProgressNotification(written, maxOf(contentLength, written))
                                     }
                                 }
                                 output.flush()
@@ -360,6 +402,7 @@ class AppUpdateManager(
                             partFile.delete()
                         }
 
+                        notifications?.cancel(OTA_NOTIFICATION_ID)
                         _state.update {
                             it.copy(
                                 phase = OtaPhase.READY_TO_INSTALL,
@@ -377,9 +420,11 @@ class AppUpdateManager(
                     activeDownloadCall.compareAndSet(call, null)
                 }
             } catch (e: CancellationException) {
+                notifications?.cancel(OTA_NOTIFICATION_ID)
                 runCatching { partFile.delete() }
                 throw e
             } catch (t: Throwable) {
+                notifications?.cancel(OTA_NOTIFICATION_ID)
                 runCatching { partFile.delete() }
                 _state.update {
                     it.copy(
@@ -469,6 +514,7 @@ class AppUpdateManager(
 
     companion object {
         private const val IO_BUFFER_BYTES = 64 * 1024
+        private const val OTA_NOTIFICATION_ID = 987
         private val HEX_CHARS = "0123456789abcdef".toCharArray()
     }
 

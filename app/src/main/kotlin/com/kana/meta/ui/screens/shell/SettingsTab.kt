@@ -106,6 +106,7 @@ import com.kana.meta.core.policy.SettingsSearchIndex
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.archive.GalleryDownloadFormat
 import com.kana.meta.data.prefs.AppFontChoice
+import com.kana.meta.data.prefs.PinLockGracePeriod
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.storage.DownloadRootStatus
 import com.kana.meta.data.storage.StorageBreakdownSnapshot
@@ -768,6 +769,12 @@ fun SettingsTab(
                                 )
                             }
                         }
+                        SettingsToggleRow(
+                            title = "Reduce Motion",
+                            subtitle = "Disable 3D page-turn tilt, random splash wave, and zoom transitions for instant zero-animation snappiness",
+                            checked = settings.reduceMotion,
+                            onCheckedChange = { container.settingsStore.setReduceMotion(it) }
+                        )
                         SettingsDivider()
                         SettingsSubheading("App Font & Typography")
                         val activeFontLabel = if (fontState.choice == AppFontChoice.CUSTOM && fontState.customFontName.isNotBlank()) {
@@ -1450,12 +1457,44 @@ fun SettingsTab(
                             checked = settings.hasCredentialsLock,
                             onCheckedChange = { container.settingsStore.setHasCredentialsLock(it) }
                         )
+                        AnimatedVisibility(
+                            visible = settings.hasCredentialsLock,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(top = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SettingsSubheading("PIN Lock Grace Period")
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    PinLockGracePeriod.entries.forEach { grace ->
+                                        FluentChip(
+                                            label = grace.displayLabel,
+                                            selected = settings.pinLockGracePeriod == grace,
+                                            onClick = { container.settingsStore.setPinLockGracePeriod(grace) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         SettingsDivider()
                         SettingsToggleRow(
                             title = "Hide in Recents & Block Screenshots",
-                            subtitle = "Attaches FLAG_SECURE to hide app preview and block screenshots",
-                            checked = settings.hideMultitasking,
-                            onCheckedChange = { container.settingsStore.setHideMultitasking(it) }
+                            subtitle = if (settings.isCalculatorDisguiseActive) {
+                                "Automatically enforced while Calculator Launcher Disguise is active"
+                            } else {
+                                "Attaches FLAG_SECURE to hide app preview and block screenshots"
+                            },
+                            checked = settings.hideMultitasking || settings.isCalculatorDisguiseActive,
+                            onCheckedChange = {
+                                if (!settings.isCalculatorDisguiseActive) {
+                                    container.settingsStore.setHideMultitasking(it)
+                                }
+                            }
                         )
                         SettingsDivider()
                         SettingsToggleRow(
@@ -1788,7 +1827,9 @@ private fun OtaUpdateSettingsRow(
     currentDisplayVersion: String,
     onToast: (String) -> Unit
 ) {
+    val fluent = LocalFluentColors.current
     val updateState by container.appUpdateManager.state.collectAsState()
+    val hasPendingUpdate = updateState.phase == OtaPhase.AVAILABLE || updateState.phase == OtaPhase.READY_TO_INSTALL
     val updateSubtitle = when (updateState.phase) {
         OtaPhase.CHECKING -> "Checking for updates..."
         OtaPhase.AVAILABLE -> "Update ready: ${updateState.candidate?.displayVersion.orEmpty()} — tap to install"
@@ -1798,24 +1839,44 @@ private fun OtaUpdateSettingsRow(
         OtaPhase.ERROR -> updateState.errorMessage ?: "Check failed — tap to retry"
         OtaPhase.IDLE -> "Current version: $currentDisplayVersion"
     }
-    SettingsActionRow(
-        iconRes = R.drawable.ic_refresh,
-        title = "Check for Updates (OTA)",
-        subtitle = updateSubtitle,
-        onClick = {
-            if (updateState.phase == OtaPhase.AVAILABLE ||
-                updateState.phase == OtaPhase.DOWNLOADING ||
-                updateState.phase == OtaPhase.READY_TO_INSTALL
+    Box(modifier = Modifier.fillMaxWidth()) {
+        SettingsActionRow(
+            iconRes = R.drawable.ic_refresh,
+            title = "Check for Updates (OTA)",
+            subtitle = updateSubtitle,
+            onClick = {
+                if (updateState.phase == OtaPhase.AVAILABLE ||
+                    updateState.phase == OtaPhase.DOWNLOADING ||
+                    updateState.phase == OtaPhase.READY_TO_INSTALL
+                ) {
+                    container.appUpdateManager.openUpdateSheetIfAvailable()
+                } else {
+                    container.appUpdateManager.checkForUpdates(
+                        userInitiated = true,
+                        onStatusMessage = onToast
+                    )
+                }
+            }
+        )
+        if (hasPendingUpdate) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 6.dp, end = 4.dp),
+                shape = RoundedCornerShape(8.dp),
+                color = fluent.accentContainer,
+                border = BorderStroke(1.dp, fluent.accent)
             ) {
-                container.appUpdateManager.openUpdateSheetIfAvailable()
-            } else {
-                container.appUpdateManager.checkForUpdates(
-                    userInitiated = true,
-                    onStatusMessage = onToast
+                Text(
+                    text = "NEW",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = fluent.accent,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                 )
             }
         }
-    )
+    }
 }
 
 @Composable

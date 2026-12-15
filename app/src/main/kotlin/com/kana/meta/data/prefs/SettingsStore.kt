@@ -46,6 +46,20 @@ enum class AutoBackupFrequency(val storageKey: Int, val label: String, val inter
     }
 }
 
+enum class PinLockGracePeriod(val storageKey: Int, val displayLabel: String, val durationMs: Long) {
+    IMMEDIATELY(0, "Immediately", 0L),
+    SECONDS_30(1, "30 seconds", 30_000L),
+    MINUTE_1(2, "1 minute", 60_000L),
+    MINUTES_5(3, "5 minutes", 300_000L),
+    ON_SCREEN_OFF(4, "On screen off", -1L);
+
+    companion object {
+        fun fromStorageKey(key: Int): PinLockGracePeriod {
+            return entries.firstOrNull { it.storageKey == key } ?: SECONDS_30
+        }
+    }
+}
+
 @Immutable
 data class MetaSettingsSnapshot(
     val themeMode: ThemeMode,
@@ -135,10 +149,17 @@ data class MetaSettingsSnapshot(
     val recordDetailViewsInHistory: Boolean = false,
     val readerConfirmExitOnBack: Boolean = true,
     val volumeYieldToPlayingMedia: Boolean = true,
-    val readerLeftHandedControls: Boolean = false
+    val readerLeftHandedControls: Boolean = false,
+    val pinLockGracePeriod: PinLockGracePeriod = PinLockGracePeriod.SECONDS_30,
+    val reduceMotion: Boolean = false,
+    val dismissedOtaVersionCode: Int = -1,
+    val dismissedOtaCommitSha: String = ""
 ) {
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
+
+    val isCalculatorDisguiseActive: Boolean
+        get() = fakeCalculatorIcon || launcherIconPreset == LauncherIconPreset.CALCULATOR
 }
 
 class SettingsStore(private val appContext: Context) {
@@ -802,6 +823,33 @@ class SettingsStore(private val appContext: Context) {
         _state.update { it.copy(receiveBetaUpdates = enabled) }
     }
 
+    fun setPinLockGracePeriod(period: PinLockGracePeriod) {
+        if (current.pinLockGracePeriod == period) return
+        prefs.edit().putInt(KEY_PIN_LOCK_GRACE_PERIOD, period.storageKey).apply()
+        _state.update { it.copy(pinLockGracePeriod = period) }
+    }
+
+    fun setReduceMotion(enabled: Boolean) {
+        if (current.reduceMotion == enabled) return
+        prefs.edit().putBoolean(KEY_REDUCE_MOTION, enabled).apply()
+        _state.update { it.copy(reduceMotion = enabled) }
+    }
+
+    fun setDismissedOtaCandidate(versionCode: Int, commitSha: String) {
+        val cleanedSha = commitSha.trim()
+        if (current.dismissedOtaVersionCode == versionCode && current.dismissedOtaCommitSha == cleanedSha) return
+        prefs.edit()
+            .putInt(KEY_DISMISSED_OTA_VERSION_CODE, versionCode)
+            .putString(KEY_DISMISSED_OTA_COMMIT_SHA, cleanedSha)
+            .apply()
+        _state.update {
+            it.copy(
+                dismissedOtaVersionCode = versionCode,
+                dismissedOtaCommitSha = cleanedSha
+            )
+        }
+    }
+
     fun defaultStorageRoot(): String {
         cachedExternalFilesRoot?.let { return it }
         val probed = runCatching { appContext.getExternalFilesDir(null)?.absolutePath }.getOrNull()
@@ -979,7 +1027,13 @@ class SettingsStore(private val appContext: Context) {
             recordDetailViewsInHistory = readBooleanFrom(all, KEY_RECORD_DETAIL_IN_HISTORY, false),
             readerConfirmExitOnBack = readBooleanFrom(all, KEY_READER_CONFIRM_EXIT_BACK, true),
             volumeYieldToPlayingMedia = readBooleanFrom(all, KEY_VOLUME_YIELD_MEDIA, true),
-            readerLeftHandedControls = readBooleanFrom(all, KEY_READER_LEFT_HANDED, false)
+            readerLeftHandedControls = readBooleanFrom(all, KEY_READER_LEFT_HANDED, false),
+            pinLockGracePeriod = PinLockGracePeriod.fromStorageKey(
+                readIntFrom(all, KEY_PIN_LOCK_GRACE_PERIOD, PinLockGracePeriod.SECONDS_30.storageKey)
+            ),
+            reduceMotion = readBooleanFrom(all, KEY_REDUCE_MOTION, false),
+            dismissedOtaVersionCode = readIntFrom(all, KEY_DISMISSED_OTA_VERSION_CODE, -1),
+            dismissedOtaCommitSha = readStringFrom(all, KEY_DISMISSED_OTA_COMMIT_SHA, "")?.trim().orEmpty()
         )
     }
 
@@ -1121,6 +1175,10 @@ class SettingsStore(private val appContext: Context) {
         const val KEY_READER_CONFIRM_EXIT_BACK: String = "meta_reader_confirm_exit_back"
         const val KEY_VOLUME_YIELD_MEDIA: String = "meta_volume_yield_media"
         const val KEY_READER_LEFT_HANDED: String = "meta_reader_left_handed"
+        const val KEY_PIN_LOCK_GRACE_PERIOD: String = "meta_pin_lock_grace_period"
+        const val KEY_REDUCE_MOTION: String = "meta_reduce_motion"
+        const val KEY_DISMISSED_OTA_VERSION_CODE: String = "meta_dismissed_ota_version_code"
+        const val KEY_DISMISSED_OTA_COMMIT_SHA: String = "meta_dismissed_ota_commit_sha"
         const val DEFAULT_RECEIVE_BETA_UPDATES: Boolean = false
     }
 }

@@ -290,7 +290,7 @@ class FavoriteSyncEngine(
             )
         }
         val writeRes = try {
-            api.setOnlineFavoriteDetailed(galleryId, favorite)
+            api.setOnlineFavoriteDetailed(galleryId, favorite, allowInteractiveChallenge = false)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -481,7 +481,11 @@ class FavoriteSyncEngine(
                     pendingCount = (batch.size - idx).coerceAtLeast(0)
                 )
             }
-            val outcome = writeWithBackoffDetailed(op.galleryId, op.favorite)
+            val outcome = writeWithBackoffDetailed(
+                galleryId = op.galleryId,
+                favorite = op.favorite,
+                allowInteractiveChallenge = updateRunningUi
+            )
             when (outcome) {
                 QueueWriteOutcome.OK -> {
                     removePendingIntentIfMatching(op.galleryId, op.favorite)
@@ -670,10 +674,14 @@ class FavoriteSyncEngine(
         FAILED
     }
 
-    private suspend fun writeWithBackoffDetailed(galleryId: Int, favorite: Boolean): QueueWriteOutcome {
+    private suspend fun writeWithBackoffDetailed(
+        galleryId: Int,
+        favorite: Boolean,
+        allowInteractiveChallenge: Boolean = true
+    ): QueueWriteOutcome {
         for (attempt in 0 until MAX_ATTEMPTS) {
             val res = try {
-                api.setOnlineFavoriteDetailed(galleryId, favorite)
+                api.setOnlineFavoriteDetailed(galleryId, favorite, allowInteractiveChallenge = allowInteractiveChallenge)
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
