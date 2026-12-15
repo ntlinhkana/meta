@@ -5,11 +5,6 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,24 +14,31 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +51,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -63,8 +66,14 @@ import com.kana.meta.core.model.ActiveDownloadState
 import com.kana.meta.core.model.DownloadStatus
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
+import com.kana.meta.core.policy.LibraryDisplayMode
+import com.kana.meta.core.policy.LibraryFilterState
+import com.kana.meta.core.policy.LibraryGroupBy
+import com.kana.meta.core.policy.LibraryShelfPolicy
 import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.data.archive.GalleryExportFormat
+import com.kana.meta.data.cache.CoverImageRequestFactory
+import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.DirectGalleryCodeBanner
 import com.kana.meta.ui.components.FluentEmptyKind
@@ -75,7 +84,7 @@ import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
-import com.kana.meta.ui.components.LocalSortAndFolderSheet
+import com.kana.meta.ui.components.LibraryFilterGroupDisplaySheet
 import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.inlineSearchContentDismiss
@@ -94,6 +103,8 @@ fun DownloadedTab(
     onCloseSearch: () -> Unit,
     onOpenLocalGallery: (LocalGalleryItem) -> Unit,
     onOpenOriginalGallery: (Int) -> Unit,
+    onOpenReaderDirect: (galleryId: Int, page: Int, localPath: String?) -> Unit,
+    onSearchOnlineQuery: (String) -> Unit,
     searchFocusNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
@@ -106,6 +117,21 @@ fun DownloadedTab(
     } else {
         emptyMap()
     }
+    val resumeById = if (isActiveTab) {
+        viewModel.container.resumePagesById.collectAsState().value
+    } else {
+        viewModel.container.resumePagesById.value
+    }
+    val archiveResumeByPath = if (isActiveTab) {
+        viewModel.container.archiveResumeStore.pagesByPath.collectAsState().value
+    } else {
+        viewModel.container.archiveResumeStore.pagesByPath.value
+    }
+    val allIndexedItems = if (isActiveTab) {
+        viewModel.container.localLibraryIndex.items.collectAsState().value
+    } else {
+        viewModel.container.localLibraryIndex.items.value
+    }
 
     fun launchAllFilesAccessSettings() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -117,10 +143,12 @@ fun DownloadedTab(
             }
         }
     }
+
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val columns = (if (isLandscape) settings.colLandDownload.coerceIn(1, 8) else settings.colPortDownload.coerceIn(1, 6))
+    val rawColumns = if (isLandscape) settings.colLandDownload.coerceIn(1, 8) else settings.colPortDownload.coerceIn(1, 6)
+    val effectiveColumns = if (settings.libraryDisplayMode == LibraryDisplayMode.DETAILED_LIST) 1 else rawColumns
 
     val activeDownloads = remember(activeDownloadsMap) {
         activeDownloadsMap.values
@@ -132,8 +160,24 @@ fun DownloadedTab(
             .sortedBy { it.galleryId }
     }
 
+    val continueReadingRail = remember(allIndexedItems, resumeById, archiveResumeByPath) {
+        LibraryShelfPolicy.buildContinueReadingRail(
+            allItems = allIndexedItems,
+            resumeById = resumeById,
+            archiveByPath = archiveResumeByPath
+        )
+    }
+
+    val groupedSections = remember(state.items, settings.libraryGroupBy, settings.collapsedLibraryGroupKeys) {
+        LibraryShelfPolicy.buildGroupedSections(
+            items = state.items,
+            groupBy = settings.libraryGroupBy,
+            collapsedKeys = settings.collapsedLibraryGroupKeys
+        )
+    }
+
     var filterText by remember { mutableStateOf(state.query) }
-    var showSortSheet by remember { mutableStateOf(false) }
+    var showShelfStudioSheet by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showColdShimmer by remember { mutableStateOf(false) }
@@ -212,6 +256,10 @@ fun DownloadedTab(
             }
     }
 
+    val activeFilterBadgeCount = state.filterState.activeChipCount +
+        (if (settings.libraryGroupBy != LibraryGroupBy.NONE) 1 else 0) +
+        (if (state.selectedFolder != null) 1 else 0)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -233,6 +281,24 @@ fun DownloadedTab(
                         title = "${state.selectedPaths.size} selected",
                         onBack = { viewModel.clearDownloadedSelection() },
                         actions = {
+                            if (state.selectedPaths.size >= 2) {
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { viewModel.extendDownloadedSelectionBetweenBounds() },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = fluent.accentContainer,
+                                    border = BorderStroke(1.dp, fluent.accent)
+                                ) {
+                                    Text(
+                                        text = "Range",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.accent,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
                             FluentIconButton(
                                 iconRes = R.drawable.ic_select_all,
                                 contentDescription = "Select all",
@@ -278,25 +344,46 @@ fun DownloadedTab(
                         }
                     )
                 } else {
-                val subtitleText = when {
-                    !state.loadedOnce && state.items.isEmpty() && (state.loading || state.backgroundSyncing) ->
-                        "Scanning library..."
-                    state.selectedFolder != null ->
-                        "${state.items.size} in folder${if (activeDownloads.isNotEmpty()) " · ${activeDownloads.size} active" else ""}"
-                    state.query.isNotBlank() && state.totalUnfilteredCount > 0 ->
-                        "${state.items.size} of ${state.totalUnfilteredCount} offline"
-                    else ->
-                        "${state.items.size} offline${if (activeDownloads.isNotEmpty()) " · ${activeDownloads.size} active" else ""}"
-                }
+                    val isFilteredView = state.query.isNotBlank() || state.filterState.isActive
+                    val subtitleText = when {
+                        !state.loadedOnce && state.items.isEmpty() && (state.loading || state.backgroundSyncing) ->
+                            "Scanning library..."
+                        state.selectedFolder != null ->
+                            "${state.items.size} in folder${if (activeDownloads.isNotEmpty()) " · ${activeDownloads.size} active" else ""}"
+                        isFilteredView && state.totalUnfilteredCount > 0 ->
+                            "${state.items.size} of ${state.totalUnfilteredCount} offline"
+                        else ->
+                            "${state.items.size} offline${if (activeDownloads.isNotEmpty()) " · ${activeDownloads.size} active" else ""}"
+                    }
                     FluentTopBar(
                         title = "Downloaded",
                         subtitle = subtitleText,
                         actions = {
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_sort,
-                                contentDescription = "Sort downloaded",
-                                onClick = { showSortSheet = true }
-                            )
+                            Box {
+                                FluentIconButton(
+                                    iconRes = R.drawable.ic_sort,
+                                    contentDescription = "Filter, group & display",
+                                    containerColor = if (activeFilterBadgeCount > 0) fluent.accentContainer else Color.Transparent,
+                                    tint = if (activeFilterBadgeCount > 0) fluent.accent else fluent.textPrimary,
+                                    onClick = { showShelfStudioSheet = true }
+                                )
+                                if (activeFilterBadgeCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(17.dp)
+                                            .clip(CircleShape)
+                                            .background(fluent.accent),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = activeFilterBadgeCount.toString(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = fluent.onAccent
+                                        )
+                                    }
+                                }
+                            }
                             SpinningRefreshIconButton(
                                 refreshing = state.loading || state.backgroundSyncing,
                                 contentDescription = "Rescan library",
@@ -326,6 +413,18 @@ fun DownloadedTab(
                     galleryId = directCodeId,
                     onOpenGalleryById = onOpenOriginalGallery
                 )
+
+                if (!state.selectionMode && (state.filterState.isActive || settings.libraryGroupBy != LibraryGroupBy.NONE)) {
+                    ActiveShelfSummaryBar(
+                        filterState = state.filterState,
+                        groupBy = settings.libraryGroupBy,
+                        onOpenStudio = { showShelfStudioSheet = true },
+                        onClear = {
+                            viewModel.updateDownloadedFilter(LibraryFilterState.EMPTY)
+                            viewModel.container.settingsStore.setLibraryGroupBy(LibraryGroupBy.NONE)
+                        }
+                    )
+                }
 
                 val warningBanner = diagnostics.warningMessage
                 val needsAllFilesGrant = diagnostics.hasAccessDeniedRoot &&
@@ -386,159 +485,602 @@ fun DownloadedTab(
                     onCollapseBlankSearch = onCloseSearch
                 )
         ) {
-        when {
-            !state.loadedOnce && showColdShimmer && state.items.isEmpty() && activeDownloads.isEmpty() -> {
-                FluentGalleryGridShimmer(
-                    columns = columns,
-                    contentPadding = PaddingValues(
-                        start = 12.dp,
-                        end = 12.dp,
-                        top = 4.dp,
-                        bottom = rememberMainShellBottomPadding(extra = 8.dp)
-                    )
-                )
-            }
-            !state.loadedOnce && (state.loading || state.backgroundSyncing) && state.items.isEmpty() && activeDownloads.isEmpty() -> {
-                Box(modifier = Modifier.fillMaxSize())
-            }
-            state.items.isEmpty() && activeDownloads.isEmpty() -> {
-                val hasActiveFilter = state.query.isNotBlank() || state.selectedFolder != null
-                val needsAllFilesGrant = diagnostics.hasAccessDeniedRoot &&
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                    !viewModel.container.storageTree.isExternalStorageManager()
-                when {
-                    hasActiveFilter -> {
-                        val sub = if (state.totalUnfilteredCount > 0) {
-                            "0 of ${state.totalUnfilteredCount} offline galleries match the active search or folder filter."
-                        } else {
-                            "No offline galleries match the active search or folder filter."
-                        }
-                        FluentEmptyState(
-                            title = "No matching offline galleries",
-                            subtitle = sub,
-                            actionLabel = "Clear Filter",
-                            emptyKind = FluentEmptyKind.DOWNLOADED,
-                            onAction = {
-                                filterText = ""
-                                viewModel.updateDownloadedQuery("")
-                                if (state.selectedFolder != null) {
-                                    viewModel.updateDownloadedFolderFilter(null)
-                                }
-                            }
-                        )
-                    }
-                    needsAllFilesGrant -> {
-                        FluentEmptyState(
-                            title = "Storage permission required",
-                            subtitle = diagnostics.warningMessage
-                                ?: "Grant All Files Access so Meta can read your shared NClientV3/Download library.",
-                            actionLabel = "Grant All Files Access",
-                            emptyKind = FluentEmptyKind.DOWNLOADED,
-                            onAction = { launchAllFilesAccessSettings() }
-                        )
-                    }
-                    else -> {
-                        FluentEmptyState(
-                            title = "No downloaded galleries",
-                            subtitle = diagnostics.warningMessage
-                                ?: "Downloaded galleries and copied legacy NClientV3/Download folders appear here automatically.",
-                            actionLabel = "Rescan Storage",
-                            emptyKind = FluentEmptyKind.DOWNLOADED,
-                            onAction = { viewModel.loadDownloaded(forceRescan = true, userInitiated = true) }
-                        )
-                    }
-                }
-            }
-            else -> {
-                val bottomPadding = rememberMainShellBottomPadding(extra = 8.dp)
-                Box(modifier = Modifier.fillMaxSize()) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(columns),
-                        state = gridState,
-                        modifier = Modifier.fillMaxSize(),
+            when {
+                !state.loadedOnce && showColdShimmer && state.items.isEmpty() && activeDownloads.isEmpty() -> {
+                    FluentGalleryGridShimmer(
+                        columns = rawColumns,
                         contentPadding = PaddingValues(
                             start = 12.dp,
                             end = 12.dp,
                             top = 4.dp,
-                            bottom = bottomPadding
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        if (activeDownloads.isNotEmpty()) {
-                            items(
-                                items = activeDownloads,
-                                key = { "active_${it.galleryId}" },
-                                span = { GridItemSpan(maxLineSpan) },
-                                contentType = { "active_download" }
-                            ) { active ->
-                                ActiveDownloadCompactCard(
-                                    item = active,
-                                    onOpenOriginal = { onOpenOriginalGallery(active.galleryId) },
-                                    onTogglePause = { viewModel.container.downloadRepository.togglePause(active.galleryId) },
-                                    onCancel = { viewModel.container.downloadRepository.cancel(active.galleryId) }
-                                )
+                            bottom = rememberMainShellBottomPadding(extra = 8.dp)
+                        )
+                    )
+                }
+                !state.loadedOnce && (state.loading || state.backgroundSyncing) && state.items.isEmpty() && activeDownloads.isEmpty() -> {
+                    Box(modifier = Modifier.fillMaxSize())
+                }
+                state.items.isEmpty() && activeDownloads.isEmpty() -> {
+                    val hasActiveFilter = state.query.isNotBlank() ||
+                        state.selectedFolder != null ||
+                        state.filterState.isActive
+                    val needsAllFilesGrant = diagnostics.hasAccessDeniedRoot &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                        !viewModel.container.storageTree.isExternalStorageManager()
+                    when {
+                        hasActiveFilter -> {
+                            val trimmedQuery = state.query.trim()
+                            val sub = if (state.totalUnfilteredCount > 0) {
+                                "0 of ${state.totalUnfilteredCount} offline galleries match the active search or shelf filter."
+                            } else {
+                                "No offline galleries match the active search or shelf filter."
                             }
-                        }
-
-                        items(state.items, key = { it.folderPath }, contentType = { "local_gallery_card" }) { localItem ->
-                            val isSelected = localItem.folderPath in state.selectedPaths
-                            val summary = remember(localItem) { localItem.toSummary() }
-                            FluentGalleryCard(
-                                gallery = summary,
-                                showTitles = settings.showTitles,
-                                enableSelection = true,
-                                selectionMode = state.selectionMode,
-                                selected = isSelected,
-                                onClick = {
-                                    if (state.selectionMode) {
-                                        viewModel.toggleDownloadedSelection(localItem.folderPath)
-                                    } else {
-                                        onOpenLocalGallery(localItem)
+                            FluentEmptyState(
+                                title = "No matching offline galleries",
+                                subtitle = sub,
+                                actionLabel = "Clear Filter",
+                                emptyKind = FluentEmptyKind.DOWNLOADED,
+                                onAction = {
+                                    filterText = ""
+                                    viewModel.updateDownloadedQuery("")
+                                    viewModel.updateDownloadedFilter(LibraryFilterState.EMPTY)
+                                    if (state.selectedFolder != null) {
+                                        viewModel.updateDownloadedFolderFilter(null)
                                     }
                                 },
-                                onLongClick = {
-                                    viewModel.toggleDownloadedSelection(localItem.folderPath)
+                                secondaryActionLabel = if (trimmedQuery.isNotEmpty()) {
+                                    "Search Online for \"$trimmedQuery\""
+                                } else {
+                                    null
+                                },
+                                onSecondaryAction = if (trimmedQuery.isNotEmpty()) {
+                                    { onSearchOnlineQuery(trimmedQuery) }
+                                } else {
+                                    null
                                 }
                             )
                         }
+                        needsAllFilesGrant -> {
+                            FluentEmptyState(
+                                title = "Storage permission required",
+                                subtitle = diagnostics.warningMessage
+                                    ?: "Grant All Files Access so Meta can read your shared NClientV3/Download library.",
+                                actionLabel = "Grant All Files Access",
+                                emptyKind = FluentEmptyKind.DOWNLOADED,
+                                onAction = { launchAllFilesAccessSettings() }
+                            )
+                        }
+                        else -> {
+                            FluentEmptyState(
+                                title = "No downloaded galleries",
+                                subtitle = diagnostics.warningMessage
+                                    ?: "Downloaded galleries, CBZ/ZIP/PDF archives, and copied NClientV3/Download folders appear here automatically.",
+                                actionLabel = "Rescan Storage",
+                                emptyKind = FluentEmptyKind.DOWNLOADED,
+                                onAction = { viewModel.loadDownloaded(forceRescan = true, userInitiated = true) }
+                            )
+                        }
                     }
-                    FluentGridFastScroller(
-                        gridState = gridState,
-                        itemCount = state.items.size + activeDownloads.size,
-                        bottomPadding = bottomPadding,
-                        bubbleLabelForIndex = { idx ->
-                            val localIdx = (idx - activeDownloads.size).coerceAtLeast(0)
-                            state.items.getOrNull(localIdx)?.title?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
-                        },
-                        modifier = Modifier.align(Alignment.CenterEnd)
-                    )
+                }
+                else -> {
+                    val bottomPadding = rememberMainShellBottomPadding(extra = 8.dp)
+                    val showContinueRail = continueReadingRail.isNotEmpty() &&
+                        !searchOpen &&
+                        state.query.isBlank() &&
+                        !state.selectionMode &&
+                        !state.filterState.isActive
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(effectiveColumns),
+                            state = gridState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = 4.dp,
+                                bottom = bottomPadding
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (activeDownloads.isNotEmpty()) {
+                                items(
+                                    items = activeDownloads,
+                                    key = { "active_${it.galleryId}" },
+                                    span = { GridItemSpan(maxLineSpan) },
+                                    contentType = { "active_download" }
+                                ) { active ->
+                                    ActiveDownloadCompactCard(
+                                        item = active,
+                                        onOpenOriginal = { onOpenOriginalGallery(active.galleryId) },
+                                        onTogglePause = { viewModel.container.downloadRepository.togglePause(active.galleryId) },
+                                        onCancel = { viewModel.container.downloadRepository.cancel(active.galleryId) }
+                                    )
+                                }
+                            }
+
+                            if (showContinueRail) {
+                                item(
+                                    key = "continue_reading_rail",
+                                    span = { GridItemSpan(maxLineSpan) },
+                                    contentType = "continue_rail"
+                                ) {
+                                    ContinueReadingRailSection(
+                                        entries = continueReadingRail,
+                                        collapsed = settings.continueRailCollapsed,
+                                        onToggleCollapsed = {
+                                            viewModel.container.settingsStore.setContinueRailCollapsed(!settings.continueRailCollapsed)
+                                        },
+                                        onResumeEntry = { localItem, page ->
+                                            onOpenReaderDirect(localItem.id.coerceAtLeast(0), page.coerceAtLeast(1), localItem.folderPath)
+                                        },
+                                        onOpenDetail = { localItem -> onOpenLocalGallery(localItem) }
+                                    )
+                                }
+                            }
+
+                            if (settings.libraryGroupBy != LibraryGroupBy.NONE && groupedSections.isNotEmpty()) {
+                                groupedSections.forEach { section ->
+                                    item(
+                                        key = "group_hdr_${section.groupKey}",
+                                        span = { GridItemSpan(maxLineSpan) },
+                                        contentType = "group_header"
+                                    ) {
+                                        CollapsibleLibraryGroupHeader(
+                                            title = section.title,
+                                            count = section.totalCount,
+                                            collapsed = section.collapsed,
+                                            onToggle = { viewModel.toggleCollapsedLibraryGroup(section.groupKey) }
+                                        )
+                                    }
+                                    if (!section.collapsed) {
+                                        items(
+                                            items = section.items,
+                                            key = { "grp_${section.groupKey}_${it.folderPath}" },
+                                            contentType = { "local_gallery_card" }
+                                        ) { localItem ->
+                                            val isSelected = localItem.folderPath in state.selectedPaths
+                                            val summary = remember(localItem) { localItem.toSummary() }
+                                            val subtitleMeta = remember(localItem) {
+                                                LibraryShelfPolicy.formatLocalItemSubtitle(localItem)
+                                            }
+                                            val resolvedResume = LibraryShelfPolicy.resolveResumePageForLocalItem(
+                                                localItem,
+                                                resumeById,
+                                                archiveResumeByPath
+                                            )
+                                            FluentGalleryCard(
+                                                gallery = summary,
+                                                showTitles = settings.showTitles,
+                                                displayMode = settings.libraryDisplayMode,
+                                                subtitleMeta = subtitleMeta,
+                                                enableSelection = true,
+                                                selectionMode = state.selectionMode,
+                                                selected = isSelected,
+                                                resumePage = resolvedResume,
+                                                onResumeClick = {
+                                                    onOpenReaderDirect(
+                                                        localItem.id.coerceAtLeast(0),
+                                                        resolvedResume.coerceAtLeast(1),
+                                                        localItem.folderPath
+                                                    )
+                                                },
+                                                onClick = {
+                                                    if (state.selectionMode) {
+                                                        viewModel.toggleDownloadedSelection(localItem.folderPath)
+                                                    } else {
+                                                        onOpenLocalGallery(localItem)
+                                                    }
+                                                },
+                                                onLongClick = {
+                                                    viewModel.toggleDownloadedSelection(localItem.folderPath)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                items(
+                                    items = state.items,
+                                    key = { it.folderPath },
+                                    contentType = { "local_gallery_card" }
+                                ) { localItem ->
+                                    val isSelected = localItem.folderPath in state.selectedPaths
+                                    val summary = remember(localItem) { localItem.toSummary() }
+                                    val subtitleMeta = remember(localItem) {
+                                        LibraryShelfPolicy.formatLocalItemSubtitle(localItem)
+                                    }
+                                    val resolvedResume = LibraryShelfPolicy.resolveResumePageForLocalItem(
+                                        localItem,
+                                        resumeById,
+                                        archiveResumeByPath
+                                    )
+                                    FluentGalleryCard(
+                                        gallery = summary,
+                                        showTitles = settings.showTitles,
+                                        displayMode = settings.libraryDisplayMode,
+                                        subtitleMeta = subtitleMeta,
+                                        enableSelection = true,
+                                        selectionMode = state.selectionMode,
+                                        selected = isSelected,
+                                        resumePage = resolvedResume,
+                                        onResumeClick = {
+                                            onOpenReaderDirect(
+                                                localItem.id.coerceAtLeast(0),
+                                                resolvedResume.coerceAtLeast(1),
+                                                localItem.folderPath
+                                            )
+                                        },
+                                        onClick = {
+                                            if (state.selectionMode) {
+                                                viewModel.toggleDownloadedSelection(localItem.folderPath)
+                                            } else {
+                                                onOpenLocalGallery(localItem)
+                                            }
+                                        },
+                                        onLongClick = {
+                                            viewModel.toggleDownloadedSelection(localItem.folderPath)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (settings.libraryGroupBy == LibraryGroupBy.NONE) {
+                            FluentGridFastScroller(
+                                gridState = gridState,
+                                itemCount = state.items.size + activeDownloads.size + (if (showContinueRail) 1 else 0),
+                                bottomPadding = bottomPadding,
+                                bubbleLabelForIndex = { idx ->
+                                    val headerOffset = activeDownloads.size + (if (showContinueRail) 1 else 0)
+                                    val localIdx = (idx - headerOffset).coerceAtLeast(0)
+                                    state.items.getOrNull(localIdx)?.title?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
+                                },
+                                modifier = Modifier.align(Alignment.CenterEnd)
+                            )
+                        }
+                    }
                 }
             }
         }
-        }
     }
 
-    if (showSortSheet) {
-        LocalSortAndFolderSheet(
-            currentSort = state.sortConfig,
+    if (showShelfStudioSheet) {
+        LibraryFilterGroupDisplaySheet(
+            filterState = state.filterState,
+            sortConfig = state.sortConfig,
+            groupBy = settings.libraryGroupBy,
+            displayMode = settings.libraryDisplayMode,
+            showTitles = settings.showTitles,
+            portraitColumns = settings.colPortDownload,
+            landscapeColumns = settings.colLandDownload,
             availableFolders = state.availableFolders,
             selectedFolder = state.selectedFolder,
-            onDismiss = { showSortSheet = false },
-            onApplySort = { viewModel.updateDownloadedSort(it) },
-            onSelectFolder = { viewModel.updateDownloadedFolderFilter(it) }
+            hasCollapsedGroups = settings.collapsedLibraryGroupKeys.isNotEmpty(),
+            onDismiss = { showShelfStudioSheet = false },
+            onUpdateFilter = { viewModel.updateDownloadedFilter(it) },
+            onUpdateSort = { viewModel.updateDownloadedSort(it) },
+            onReshuffleRandom = { viewModel.reshuffleDownloadedRandomOrder() },
+            onUpdateGroupBy = { viewModel.container.settingsStore.setLibraryGroupBy(it) },
+            onExpandAllGroups = { viewModel.expandAllLibraryGroups() },
+            onSelectFolder = { viewModel.updateDownloadedFolderFilter(it) },
+            onUpdateDisplayMode = { viewModel.container.settingsStore.setLibraryDisplayMode(it) },
+            onUpdateShowTitles = { viewModel.container.settingsStore.setShowTitles(it) },
+            onUpdatePortraitColumns = {
+                viewModel.container.settingsStore.setGridColumn(SettingsStore.KEY_COL_PORT_DOWN, it)
+            },
+            onUpdateLandscapeColumns = {
+                viewModel.container.settingsStore.setGridColumn(SettingsStore.KEY_COL_LAND_DOWN, it)
+            }
         )
     }
 
     if (showDeleteConfirm) {
         ConfirmActionSheet(
             title = "Delete Downloaded Galleries",
-            message = "Permanently remove ${state.selectedPaths.size} selected gallery folder(s) from storage?",
+            message = "Permanently remove ${state.selectedPaths.size} selected gallery item(s) from storage?",
             confirmLabel = "Delete",
             destructive = true,
             onDismiss = { showDeleteConfirm = false },
             onConfirm = { viewModel.deleteSelectedDownloaded() }
         )
+    }
+}
+
+@Composable
+private fun ActiveShelfSummaryBar(
+    filterState: LibraryFilterState,
+    groupBy: LibraryGroupBy,
+    onOpenStudio: () -> Unit,
+    onClear: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val label = buildString {
+        if (filterState.activePreset != null) {
+            append(filterState.activePreset.label)
+        } else if (filterState.isActive) {
+            append("${filterState.activeChipCount} active filter(s)")
+        }
+        if (groupBy != LibraryGroupBy.NONE) {
+            if (isNotEmpty()) append(" · ")
+            append("Grouped by ${groupBy.label}")
+        }
+    }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 3.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onOpenStudio),
+        shape = RoundedCornerShape(10.dp),
+        color = fluent.accentContainer.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = fluent.accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                onClick = onClear,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = "Clear",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContinueReadingRailSection(
+    entries: List<Pair<LocalGalleryItem, Int>>,
+    collapsed: Boolean,
+    onToggleCollapsed: () -> Unit,
+    onResumeEntry: (LocalGalleryItem, Int) -> Unit,
+    onOpenDetail: (LocalGalleryItem) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = fluent.surfaceElevated,
+        border = BorderStroke(1.dp, fluent.border)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleCollapsed)
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Continue Reading",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = fluent.accentContainer
+                    ) {
+                        Text(
+                            text = "${entries.size}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.accent,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (collapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                    contentDescription = if (collapsed) "Expand Continue Reading" else "Collapse Continue Reading",
+                    tint = fluent.textSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            if (!collapsed) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(
+                        items = entries,
+                        key = { "cont_${it.first.folderPath}" },
+                        contentType = { "continue_card" }
+                    ) { (item, resumePage) ->
+                        ContinueReadingRailCard(
+                            item = item,
+                            resumePage = resumePage,
+                            onResume = { onResumeEntry(item, resumePage) },
+                            onOpenDetail = { onOpenDetail(item) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContinueReadingRailCard(
+    item: LocalGalleryItem,
+    resumePage: Int,
+    onResume: () -> Unit,
+    onOpenDetail: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val context = LocalContext.current
+    val totalPages = item.pageFiles.size.coerceAtLeast(item.sortPageCount)
+    val progress = if (totalPages > 1) {
+        (resumePage.toFloat() / totalPages.toFloat()).coerceIn(0.05f, 1f)
+    } else {
+        0f
+    }
+    val req = remember(context, item.coverFilePath) {
+        CoverImageRequestFactory.build(context, item.coverFilePath)
+    }
+
+    Surface(
+        modifier = Modifier
+            .width(210.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onResume),
+        shape = RoundedCornerShape(12.dp),
+        color = fluent.surface,
+        border = BorderStroke(1.dp, fluent.borderStrong)
+    ) {
+        Row(
+            modifier = Modifier.padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(width = 48.dp, height = 68.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(fluent.sunken)
+                    .clickable(onClick = onOpenDetail)
+            ) {
+                if (req != null) {
+                    AsyncImage(
+                        model = req,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                if (progress > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .align(Alignment.BottomCenter)
+                            .background(Color.Black.copy(alpha = 0.45f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(progress)
+                                .background(fluent.accent)
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = fluent.accentContainer,
+                    border = BorderStroke(0.8.dp, fluent.accent.copy(alpha = 0.55f))
+                ) {
+                    Text(
+                        text = if (totalPages > 0) "P.$resumePage/$totalPages ▶" else "P.$resumePage ▶",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.accent,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleLibraryGroupHeader(
+    title: String,
+    count: Int,
+    collapsed: Boolean,
+    onToggle: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(11.dp))
+            .clickable(onClick = onToggle),
+        shape = RoundedCornerShape(11.dp),
+        color = fluent.surfaceElevated,
+        border = BorderStroke(1.dp, fluent.border)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = fluent.sunken
+                ) {
+                    Text(
+                        text = "$count",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = fluent.textSecondary,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Icon(
+                imageVector = if (collapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                contentDescription = if (collapsed) "Expand group" else "Collapse group",
+                tint = fluent.textSecondary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
     }
 }
 

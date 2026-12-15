@@ -30,6 +30,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -38,10 +39,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
@@ -69,6 +72,7 @@ import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 private class OffsetRef(var value: Offset = Offset.Zero)
 
@@ -79,6 +83,8 @@ fun MainShellScreen(
     onOpenGallery: (GallerySummary) -> Unit,
     onOpenLocalGallery: (LocalGalleryItem) -> Unit,
     onOpenGalleryById: (Int) -> Unit,
+    onOpenReaderDirect: (galleryId: Int, page: Int, localPath: String?) -> Unit,
+    onSearchOnlineQuery: (String) -> Unit,
     onOpenRandomGallery: () -> Unit,
     onOpenRandomFavorite: (Int) -> Unit,
     onOpenSearch: () -> Unit,
@@ -93,6 +99,8 @@ fun MainShellScreen(
 ) {
     val fluent = LocalFluentColors.current
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val activeTab by viewModel.activeTab.collectAsState()
     val selectionModeFlow = remember(viewModel) {
         viewModel.downloadedState.map { it.selectionMode }.distinctUntilChanged()
@@ -113,7 +121,7 @@ fun MainShellScreen(
     var randomWaveNonce by remember { mutableIntStateOf(0) }
 
     val mountedTabs = remember {
-        mutableStateMapOf<MainShellTab, Boolean>(MainShellTab.HOME to true)
+        mutableStateMapOf<MainShellTab, Boolean>(activeTab to true)
     }
 
     LaunchedEffect(Unit) {
@@ -136,9 +144,7 @@ fun MainShellScreen(
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        if (activeTab == MainShellTab.HOME) {
-            viewModel.syncHomeWithTagFilterRevisionIfNeeded()
-        }
+        viewModel.onShellResumed()
     }
 
     val activeInlineSearchOpen = when (activeTab) {
@@ -211,7 +217,8 @@ fun MainShellScreen(
                         when (tab) {
                             MainShellTab.HOME -> HomeTab(
                                 viewModel = viewModel,
-                                onOpenGallery = onOpenGallery
+                                onOpenGallery = onOpenGallery,
+                                onOpenReaderDirect = onOpenReaderDirect
                             )
                             MainShellTab.FAVORITE -> FavoriteTab(
                                 viewModel = viewModel,
@@ -220,7 +227,9 @@ fun MainShellScreen(
                                 onCloseSearch = { favSearchOpen = false },
                                 onOpenGallery = onOpenGallery,
                                 onOpenGalleryById = onOpenGalleryById,
-                                onOpenRandomFavorite = onOpenRandomFavorite
+                                onOpenRandomFavorite = onOpenRandomFavorite,
+                                onOpenReaderDirect = onOpenReaderDirect,
+                                onSearchOnlineQuery = onSearchOnlineQuery
                             )
                             MainShellTab.DOWNLOADED -> DownloadedTab(
                                 viewModel = viewModel,
@@ -229,7 +238,9 @@ fun MainShellScreen(
                                 searchFocusNonce = downSearchFocusNonce,
                                 onCloseSearch = { downSearchOpen = false },
                                 onOpenLocalGallery = onOpenLocalGallery,
-                                onOpenOriginalGallery = onOpenGalleryById
+                                onOpenOriginalGallery = onOpenGalleryById,
+                                onOpenReaderDirect = onOpenReaderDirect,
+                                onSearchOnlineQuery = onSearchOnlineQuery
                             )
                             MainShellTab.SETTINGS -> SettingsTab(
                                 viewModel = viewModel,
@@ -296,6 +307,20 @@ fun MainShellScreen(
         FluentBottomNavBar(
             activeTab = activeTab,
             onSelectTab = { viewModel.selectTab(it) },
+            onTabLongClick = { tab ->
+                if (tab == MainShellTab.DOWNLOADED) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    scope.launch {
+                        val target = viewModel.container.resolveLastReadReaderTarget()
+                        if (target != null) {
+                            viewModel.showToast("Resuming Page ${target.second}")
+                            onOpenReaderDirect(target.first, target.second, target.third)
+                        } else {
+                            viewModel.showToast("No recent reading session yet")
+                        }
+                    }
+                }
+            },
             onRandomClick = {
                 viewModel.container.randomGalleryPool.warmUp()
                 randomWaveNonce++

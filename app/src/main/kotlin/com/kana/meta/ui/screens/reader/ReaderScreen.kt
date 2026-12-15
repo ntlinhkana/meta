@@ -574,14 +574,14 @@ fun ReaderScreen(
                     val savePage = ResumeProgressPolicy.resolveFinalResumeOnExit(session)
                         .coerceIn(1, d.pages.size.coerceAtLeast(1))
                     container.galleryDetailCache.updateBadges(galleryId = d.id, resumePage = savePage)
-                    container.persistResumePageAsync(d.id, savePage)
+                    container.persistResumePageAsync(d.id, savePage, d.localFolderPath ?: localPath)
                 }
             } else if (d != null && session != null) {
                 val archivePath = d.localFolderPath ?: localPath
                 if (!archivePath.isNullOrBlank()) {
                     val savePage = ResumeProgressPolicy.resolveFinalResumeOnExit(session)
                         .coerceIn(1, d.pages.size.coerceAtLeast(1))
-                    container.archiveResumeStore.setResumePage(archivePath, savePage)
+                    container.persistArchiveResumePage(archivePath, savePage)
                 }
             }
         }
@@ -747,11 +747,11 @@ fun ReaderScreen(
                 if (d.id > 0) {
                     container.galleryDetailCache.updateBadges(galleryId = d.id, resumePage = decision.newResumePage)
                     delay(450L)
-                    container.database.setResumePage(d.id, decision.newResumePage)
+                    container.persistResumePageAsync(d.id, decision.newResumePage, d.localFolderPath ?: localPath)
                 } else {
                     val archivePath = d.localFolderPath ?: localPath
                     if (!archivePath.isNullOrBlank()) {
-                        container.archiveResumeStore.setResumePage(archivePath, decision.newResumePage)
+                        container.persistArchiveResumePage(archivePath, decision.newResumePage)
                     }
                 }
             }

@@ -77,6 +77,8 @@ fun FavoriteTab(
     onOpenGallery: (GallerySummary) -> Unit,
     onOpenGalleryById: (Int) -> Unit,
     onOpenRandomFavorite: (Int) -> Unit,
+    onOpenReaderDirect: (galleryId: Int, page: Int, localPath: String?) -> Unit,
+    onSearchOnlineQuery: (String) -> Unit,
     searchFocusNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
@@ -87,6 +89,11 @@ fun FavoriteTab(
         viewModel.container.localLibraryIndex.coverPathsById.collectAsState().value
     } else {
         viewModel.container.localLibraryIndex.coverPathsById.value
+    }
+    val resumeById = if (isTabActive) {
+        viewModel.container.resumePagesById.collectAsState().value
+    } else {
+        viewModel.container.resumePagesById.value
     }
     val syncState by viewModel.container.favoriteSyncEngine.state.collectAsState()
     val account by viewModel.container.loginManager.accountState.collectAsState()
@@ -344,19 +351,31 @@ fun FavoriteTab(
                 Box(modifier = Modifier.fillMaxSize())
             }
             state.galleries.isEmpty() -> {
-                FluentEmptyState(
-                    title = if (state.query.isNotBlank()) "No matching favorites" else "No favorites yet",
-                    subtitle = if (state.query.isNotBlank()) {
-                        "Try a different keyword or clear the filter."
-                    } else {
-                        "Tap the heart icon on any gallery, or sync your nhentai account favorites."
-                    },
-                    emptyKind = FluentEmptyKind.FAVORITES,
-                    actionLabel = if (account.canSyncFavorites && state.query.isBlank()) "Sync Account Favorites" else null,
-                    onAction = if (account.canSyncFavorites && state.query.isBlank()) {
-                        { viewModel.triggerFavoriteTwoWaySync() }
-                    } else null
-                )
+                val activeQuery = state.query.trim()
+                if (activeQuery.isNotEmpty()) {
+                    FluentEmptyState(
+                        title = "No matching favorites",
+                        subtitle = "No saved favorites matched \"$activeQuery\".",
+                        emptyKind = FluentEmptyKind.FAVORITES,
+                        actionLabel = "Clear Filter",
+                        onAction = {
+                            filterText = ""
+                            viewModel.loadFavorites(page = 1, query = "")
+                        },
+                        secondaryActionLabel = "Search Online for \"$activeQuery\"",
+                        onSecondaryAction = { onSearchOnlineQuery(activeQuery) }
+                    )
+                } else {
+                    FluentEmptyState(
+                        title = "No favorites yet",
+                        subtitle = "Tap the heart icon on any gallery, or sync your nhentai account favorites.",
+                        emptyKind = FluentEmptyKind.FAVORITES,
+                        actionLabel = if (account.canSyncFavorites) "Sync Account Favorites" else null,
+                        onAction = if (account.canSyncFavorites) {
+                            { viewModel.triggerFavoriteTwoWaySync() }
+                        } else null
+                    )
+                }
             }
             else -> {
                 val showFloatingPager = !settings.infiniteScrollFavorite && state.totalPages > 1
@@ -391,11 +410,18 @@ fun FavoriteTab(
                         ) {
                             items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                                 val localCover = localCovers[gallery.id]
+                                val savedResume = resumeById[gallery.id] ?: 0
                                 FluentGalleryCard(
                                     gallery = gallery,
                                     showTitles = settings.showTitles,
                                     isDownloaded = localCover != null,
                                     localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                    resumePage = savedResume,
+                                    onResumeClick = {
+                                        val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                            ?: gallery.localFolderPath
+                                        onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                    },
                                     onClick = { onOpenGallery(gallery) }
                                 )
                             }

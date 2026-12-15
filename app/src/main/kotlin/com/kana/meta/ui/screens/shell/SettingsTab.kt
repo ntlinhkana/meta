@@ -507,6 +507,13 @@ fun SettingsTab(
                         )
                         SettingsDivider()
                         SettingsToggleRow(
+                            title = "Remember Last Active Tab on Launch",
+                            subtitle = "Reopen your last viewed bottom tab instead of always starting on Home (long-press Downloaded tab anytime to resume last read)",
+                            checked = settings.rememberLastTabOnLaunch,
+                            onCheckedChange = { container.settingsStore.setRememberLastTabOnLaunch(it) }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
                             title = "Keep Search History",
                             subtitle = "Remember recent searches on the Search screen",
                             checked = settings.keepSearchHistory,

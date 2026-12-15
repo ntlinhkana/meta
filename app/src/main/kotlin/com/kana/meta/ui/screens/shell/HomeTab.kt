@@ -49,6 +49,7 @@ import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.InlineThemeModeBadge
+import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
@@ -63,7 +64,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 @Composable
 fun HomeTab(
     viewModel: MainShellViewModel,
-    onOpenGallery: (GallerySummary) -> Unit
+    onOpenGallery: (GallerySummary) -> Unit,
+    onOpenReaderDirect: (galleryId: Int, page: Int, localPath: String?) -> Unit
 ) {
     val fluent = LocalFluentColors.current
     val state by viewModel.homeState.collectAsState()
@@ -73,6 +75,16 @@ fun HomeTab(
         viewModel.container.localLibraryIndex.coverPathsById.collectAsState().value
     } else {
         viewModel.container.localLibraryIndex.coverPathsById.value
+    }
+    val offlineCount = if (isTabActive) {
+        viewModel.container.localLibraryIndex.items.collectAsState().value.size
+    } else {
+        viewModel.container.localLibraryIndex.items.value.size
+    }
+    val resumeById = if (isTabActive) {
+        viewModel.container.resumePagesById.collectAsState().value
+    } else {
+        viewModel.container.resumePagesById.value
     }
     val avoidedIds by viewModel.avoidedTagIds.collectAsState()
     val revealedIds by viewModel.revealedGalleryIds.collectAsState()
@@ -263,7 +275,13 @@ fun HomeTab(
                                 subtitle = state.errorMessage ?: "Check your connection or Cloudflare status.",
                                 actionLabel = "Retry",
                                 emptyKind = FluentEmptyKind.HOME_OFFLINE,
-                                onAction = { viewModel.loadHome(page = state.page, forceNetwork = true) }
+                                onAction = { viewModel.loadHome(page = state.page, forceNetwork = true) },
+                                secondaryActionLabel = if (offlineCount > 0) {
+                                    "Open Offline Library ($offlineCount)"
+                                } else {
+                                    "Open Offline Library"
+                                },
+                                onSecondaryAction = { viewModel.selectTab(MainShellTab.DOWNLOADED) }
                             )
                         }
                         state.galleries.isEmpty() -> {
@@ -299,6 +317,7 @@ fun HomeTab(
                                 items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                                     val hasAvoided = avoidedIds.isNotEmpty() && gallery.tags.hasAnyId(avoidedIds)
                                     val localCover = localCovers[gallery.id]
+                                    val savedResume = resumeById[gallery.id] ?: 0
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         showTitles = settings.showTitles,
@@ -307,6 +326,12 @@ fun HomeTab(
                                         onRevealAvoided = { viewModel.revealAvoidedGallery(gallery.id) },
                                         isDownloaded = localCover != null,
                                         localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                        resumePage = savedResume,
+                                        onResumeClick = {
+                                            val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                ?: gallery.localFolderPath
+                                            onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                        },
                                         onClick = { onOpenGallery(gallery) }
                                     )
                                 }

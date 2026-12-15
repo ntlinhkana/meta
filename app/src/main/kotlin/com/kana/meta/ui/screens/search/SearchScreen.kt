@@ -90,12 +90,15 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
+import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.Ranges
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
+import com.kana.meta.core.policy.LibraryShelfPolicy
 import com.kana.meta.core.policy.OnlineQueryCompiler
 import com.kana.meta.core.policy.SearchHistoryDateFilter
 import com.kana.meta.core.policy.SearchHistoryGroupingPolicy
@@ -107,12 +110,23 @@ import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
+import com.kana.meta.ui.components.FluentEmptyKind
+import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentGalleryDetailedRow
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.dismissKeyboardOnInteraction
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
+
+private enum class SearchScope {
+    ONLINE,
+    OFFLINE,
+    FAVORITES
+}
 
 private const val HISTORY_ROW_KEY_PREFIX = "history_row_"
 private const val HISTORY_SECTION_KEY_PREFIX = "history_section_"
@@ -191,7 +205,10 @@ fun SearchScreen(
     initialAdvancedOpen: Boolean,
     onBack: () -> Unit,
     onSubmitSearch: (query: String, sort: SortType) -> Unit,
-    onOpenGalleryById: (Int) -> Unit
+    onOpenGalleryById: (Int) -> Unit,
+    onOpenGallery: ((GallerySummary) -> Unit)? = null,
+    onOpenLocalGallery: ((LocalGalleryItem) -> Unit)? = null,
+    onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -199,6 +216,36 @@ fun SearchScreen(
     val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
     val recentSearches by container.searchHistoryStore.recentSearches.collectAsState()
+    val offlineItems by container.localLibraryIndex.items.collectAsState()
+    val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
+    val resumeById by container.resumePagesById.collectAsState()
+    val archiveResumeByPath by container.archiveResumeStore.pagesByPath.collectAsState()
+
+    var searchScope by remember { mutableStateOf(SearchScope.ONLINE) }
+    var favoritePool by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
+    var favoriteTotalCount by remember { mutableIntStateOf(0) }
+    var scopedOfflineResults by remember { mutableStateOf<List<LocalGalleryItem>>(emptyList()) }
+    var scopedFavoriteResults by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
+
+    LaunchedEffect(Unit) {
+        favoriteTotalCount = runCatching { container.database.getFavoriteCount("") }.getOrDefault(0)
+    }
+
+    LaunchedEffect(searchScope, settings.titleType) {
+        if (searchScope == SearchScope.FAVORITES && favoritePool.isEmpty()) {
+            val loaded = runCatching {
+                container.database.getFavoritesPage(
+                    query = "",
+                    sortByTitle = false,
+                    titleType = settings.titleType,
+                    limit = 5000,
+                    offset = 0
+                )
+            }.getOrDefault(emptyList())
+            favoritePool = loaded
+            favoriteTotalCount = loaded.size.coerceAtLeast(favoriteTotalCount)
+        }
+    }
 
     var selectedDateFilter by remember { mutableStateOf(SearchHistoryDateFilter.ALL) }
     val groupedSections = remember(recentSearches, selectedDateFilter) {
@@ -289,6 +336,41 @@ fun SearchScreen(
 
     val numericIdCandidate = remember(queryText) {
         GalleryCodeJumpPolicy.parseDirectGalleryCode(queryText)
+    }
+
+    LaunchedEffect(searchScope, queryText, offlineItems) {
+        if (searchScope != SearchScope.OFFLINE) return@LaunchedEffect
+        val trimmed = queryText.trim()
+        if (trimmed.isEmpty()) {
+            scopedOfflineResults = offlineItems.take(80)
+            return@LaunchedEffect
+        }
+        delay(80L)
+        scopedOfflineResults = withContext(Dispatchers.Default) {
+            container.gallerySearchIndex.searchLocalGalleries(
+                query = trimmed,
+                items = offlineItems,
+                limit = 200
+            )
+        }
+    }
+
+    LaunchedEffect(searchScope, queryText, favoritePool) {
+        if (searchScope != SearchScope.FAVORITES) return@LaunchedEffect
+        val trimmed = queryText.trim()
+        if (trimmed.isEmpty()) {
+            scopedFavoriteResults = favoritePool.take(80)
+            return@LaunchedEffect
+        }
+        delay(80L)
+        scopedFavoriteResults = withContext(Dispatchers.Default) {
+            container.gallerySearchIndex.searchSummaries(
+                corpusId = PascalGallerySearchIndex.CORPUS_FAVORITES,
+                query = trimmed,
+                items = favoritePool,
+                limit = 200
+            )
+        }
     }
 
     LaunchedEffect(queryText, settings.favoriteTagLimit, settings.exactTagMatch) {
@@ -592,6 +674,237 @@ fun SearchScreen(
                     }
                 }
             }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FluentChip(
+                label = "Online",
+                selected = searchScope == SearchScope.ONLINE,
+                onClick = { searchScope = SearchScope.ONLINE }
+            )
+            FluentChip(
+                label = "Offline (${offlineItems.size})",
+                selected = searchScope == SearchScope.OFFLINE,
+                onClick = {
+                    exitSelectionMode()
+                    searchScope = SearchScope.OFFLINE
+                }
+            )
+            FluentChip(
+                label = "Favorites ($favoriteTotalCount)",
+                selected = searchScope == SearchScope.FAVORITES,
+                onClick = {
+                    exitSelectionMode()
+                    searchScope = SearchScope.FAVORITES
+                }
+            )
+        }
+
+        if (searchScope != SearchScope.ONLINE) {
+            val trimmed = queryText.trim()
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .dismissKeyboardOnInteraction(),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (numericIdCandidate != null) {
+                    item(key = "scoped_direct_id_jump") {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                    onOpenGalleryById(numericIdCandidate)
+                                },
+                            shape = RoundedCornerShape(14.dp),
+                            color = fluent.accentContainer,
+                            border = BorderStroke(1.dp, fluent.accent)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_hashtag),
+                                    contentDescription = null,
+                                    tint = fluent.accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "Open Gallery #$numericIdCandidate directly",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.textPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_arrow_forward),
+                                    contentDescription = null,
+                                    tint = fluent.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (searchScope == SearchScope.OFFLINE) {
+                    if (scopedOfflineResults.isEmpty()) {
+                        item(key = "offline_scope_empty") {
+                            FluentEmptyState(
+                                title = if (trimmed.isNotEmpty()) "No matching offline galleries" else "No offline galleries",
+                                subtitle = if (trimmed.isNotEmpty()) {
+                                    "0 of ${offlineItems.size} offline galleries matched \"$trimmed\"."
+                                } else {
+                                    "Downloaded folders and CBZ/ZIP/PDF archives appear here for instant offline search."
+                                },
+                                emptyKind = FluentEmptyKind.DOWNLOADED,
+                                actionLabel = if (trimmed.isNotEmpty()) "Search Online for \"$trimmed\"" else null,
+                                onAction = if (trimmed.isNotEmpty()) {
+                                    { submitCompiledQuery(buildCompiledSearchQuery(trimmed).ifEmpty { trimmed }) }
+                                } else null
+                            )
+                        }
+                    } else {
+                        items(
+                            items = scopedOfflineResults,
+                            key = { "sc_off_${it.folderPath}" },
+                            contentType = { "scoped_offline_row" }
+                        ) { localItem ->
+                            val summary = remember(localItem) { localItem.toSummary() }
+                            val subtitleMeta = remember(localItem) {
+                                LibraryShelfPolicy.formatLocalItemSubtitle(localItem)
+                            }
+                            val resolvedResume = LibraryShelfPolicy.resolveResumePageForLocalItem(
+                                localItem,
+                                resumeById,
+                                archiveResumeByPath
+                            )
+                            FluentGalleryDetailedRow(
+                                gallery = summary,
+                                enableSharedCover = false,
+                                isDownloaded = true,
+                                localCoverPath = localItem.coverFilePath,
+                                resumePage = resolvedResume,
+                                subtitleMeta = subtitleMeta,
+                                onResumeClick = if (onOpenReaderDirect != null) {
+                                    {
+                                        focusManager.clearFocus(force = true)
+                                        keyboardController?.hide()
+                                        onOpenReaderDirect(
+                                            localItem.id.coerceAtLeast(0),
+                                            resolvedResume.coerceAtLeast(1),
+                                            localItem.folderPath
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                    if (onOpenLocalGallery != null) {
+                                        onOpenLocalGallery(localItem)
+                                    } else if (localItem.id > 0) {
+                                        onOpenGalleryById(localItem.id)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    if (scopedFavoriteResults.isEmpty()) {
+                        item(key = "fav_scope_empty") {
+                            FluentEmptyState(
+                                title = if (trimmed.isNotEmpty()) "No matching favorites" else "No favorites saved",
+                                subtitle = if (trimmed.isNotEmpty()) {
+                                    "No saved favorites matched \"$trimmed\"."
+                                } else {
+                                    "Saved favorites appear here for instant offline search."
+                                },
+                                emptyKind = FluentEmptyKind.FAVORITES,
+                                actionLabel = if (trimmed.isNotEmpty()) "Search Online for \"$trimmed\"" else null,
+                                onAction = if (trimmed.isNotEmpty()) {
+                                    { submitCompiledQuery(buildCompiledSearchQuery(trimmed).ifEmpty { trimmed }) }
+                                } else null
+                            )
+                        }
+                    } else {
+                        items(
+                            items = scopedFavoriteResults,
+                            key = { "sc_fav_${it.id}" },
+                            contentType = { "scoped_fav_row" }
+                        ) { gallery ->
+                            val localCover = localCovers[gallery.id]
+                            val savedResume = resumeById[gallery.id] ?: 0
+                            FluentGalleryDetailedRow(
+                                gallery = gallery,
+                                enableSharedCover = false,
+                                isDownloaded = localCover != null,
+                                localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                resumePage = savedResume,
+                                onResumeClick = if (onOpenReaderDirect != null) {
+                                    {
+                                        focusManager.clearFocus(force = true)
+                                        keyboardController?.hide()
+                                        val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                            ?: gallery.localFolderPath
+                                        onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                    }
+                                } else null,
+                                onClick = {
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                    if (onOpenGallery != null) {
+                                        onOpenGallery(gallery)
+                                    } else {
+                                        onOpenGalleryById(gallery.id)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (trimmed.isNotEmpty()) {
+                Surface(
+                    color = fluent.surfaceElevated,
+                    border = BorderStroke(1.dp, fluent.border)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                submitCompiledQuery(buildCompiledSearchQuery(trimmed).ifEmpty { trimmed })
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = fluent.accent,
+                                contentColor = fluent.onAccent
+                            )
+                        ) {
+                            Text("Search Online for \"$trimmed\"")
+                        }
+                    }
+                }
+            }
+            return@Column
         }
 
         LazyRow(

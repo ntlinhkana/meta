@@ -73,6 +73,16 @@ class MetaContainer private constructor(val appContext: Context) {
     private val _tagFilterRevision = MutableStateFlow(0L)
     val tagFilterRevision: StateFlow<Long> = _tagFilterRevision.asStateFlow()
 
+    private val _resumePagesById = MutableStateFlow<Map<Int, Int>>(emptyMap())
+    val resumePagesById: StateFlow<Map<Int, Int>> = _resumePagesById.asStateFlow()
+
+    fun refreshResumeMapAsync() {
+        appScope.launch {
+            val loaded = runCatching { database.getAllResumePages() }.getOrDefault(emptyMap())
+            _resumePagesById.value = loaded
+        }
+    }
+
     fun notifyTagFiltersChanged() {
         apiCache.clearFeedMemoryOnly()
         appScope.launch {
@@ -237,11 +247,59 @@ class MetaContainer private constructor(val appContext: Context) {
         }
     }
 
-    fun persistResumePageAsync(galleryId: Int, pageOneBased: Int) {
+    fun persistResumePageAsync(galleryId: Int, pageOneBased: Int, localPath: String? = null) {
         if (galleryId <= 0 || pageOneBased <= 0) return
+        _resumePagesById.update { prev ->
+            if (prev[galleryId] == pageOneBased) prev else (prev + (galleryId to pageOneBased))
+        }
+        val resolvedPath = localPath ?: localLibraryIndex.getRecord(galleryId)?.directory?.absolutePath
+        settingsStore.setLastReadTarget(galleryId = galleryId, localPath = resolvedPath)
         appScope.launch {
             runCatching { database.setResumePage(galleryId, pageOneBased) }
         }
+    }
+
+    fun persistArchiveResumePage(archivePath: String?, pageOneBased: Int) {
+        if (archivePath.isNullOrBlank() || pageOneBased <= 0) return
+        archiveResumeStore.setResumePage(archivePath, pageOneBased)
+        settingsStore.setLastReadTarget(galleryId = 0, localPath = archivePath)
+    }
+
+    suspend fun resolveLastReadReaderTarget(): Triple<Int, Int, String?>? {
+        val snap = settingsStore.current
+        if (snap.lastReadGalleryId > 0) {
+            val id = snap.lastReadGalleryId
+            val page = (_resumePagesById.value[id] ?: runCatching { database.getResumePage(id) }.getOrDefault(1))
+                .coerceAtLeast(1)
+            val lp = snap.lastReadLocalPath.takeIf { it.isNotBlank() && File(it).exists() }
+                ?: localLibraryIndex.getRecord(id)?.directory?.absolutePath
+            return Triple(id, page, lp)
+        }
+        if (snap.lastReadLocalPath.isNotBlank() && File(snap.lastReadLocalPath).exists()) {
+            val lp = snap.lastReadLocalPath
+            val page = archiveResumeStore.getResumePage(lp).coerceAtLeast(1)
+            return Triple(0, page, lp)
+        }
+        val recentHistId = runCatching { database.getMostRecentHistoryGalleryId() }.getOrDefault(-1)
+        if (recentHistId > 0) {
+            val page = (_resumePagesById.value[recentHistId] ?: runCatching { database.getResumePage(recentHistId) }.getOrDefault(1))
+                .coerceAtLeast(1)
+            val lp = localLibraryIndex.getRecord(recentHistId)?.directory?.absolutePath
+            return Triple(recentHistId, page, lp)
+        }
+        val firstResumedOffline = localLibraryIndex.items.value.firstOrNull { item ->
+            val p = if (item.id > 0) _resumePagesById.value[item.id] ?: 0 else archiveResumeStore.getResumePage(item.folderPath)
+            p > 1
+        }
+        if (firstResumedOffline != null) {
+            val p = if (firstResumedOffline.id > 0) {
+                (_resumePagesById.value[firstResumedOffline.id] ?: 1).coerceAtLeast(1)
+            } else {
+                archiveResumeStore.getResumePage(firstResumedOffline.folderPath).coerceAtLeast(1)
+            }
+            return Triple(firstResumedOffline.id.coerceAtLeast(0), p, firstResumedOffline.folderPath)
+        }
+        return null
     }
 
     fun clearApiCacheAsync(onDone: (() -> Unit)? = null) {
@@ -309,6 +367,7 @@ class MetaContainer private constructor(val appContext: Context) {
 
     private fun runStartupChecks() {
         appScope.launch {
+            refreshResumeMapAsync()
             localLibraryIndex.hydrateSnapshotAsync()
             val pathUpgraded = runCatching {
                 settingsStore.reconcileStorageRootAsync(maxAttempts = 8)

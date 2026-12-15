@@ -134,6 +134,7 @@ object SettingsSearchIndex {
         Entry("column_port_hist", "History columns", "Adjust column count on the History screen", "Browsing & Feed · Columns", "history grid columns", TargetSection.COLUMNS_SHEET),
         Entry("column_port_stat", "Status viewer columns", "Adjust column count on the Status Viewer screen", "Browsing & Feed · Columns", "status grid columns", TargetSection.COLUMNS_SHEET),
         Entry("show_titles", "Show gallery titles", "Display titles on gallery cards in feeds", "Browsing & Feed", "cards title hide cover only", TargetSection.MAIN_SETTING),
+        Entry("meta_remember_last_tab", "Remember last active tab on launch", "Reopen your last viewed bottom tab instead of always starting on Home", "Browsing & Feed", "startup launch tab remember downloaded favorites home", TargetSection.MAIN_SETTING),
         Entry("change_page_buttons", "Reader edge tap zones", "Tap left/right 20% screen edges to turn pages", "Browsing & Feed", "tap zones buttons page turn", TargetSection.MAIN_SETTING),
         Entry("keep_history", "Keep search history", "Remember recent search queries inside the Search screen", "Browsing & Feed", "search history recent queries clear", TargetSection.MAIN_SETTING),
         Entry("precise_tag", "Exact tag match only", "Hide galleries missing any searched tag", "Browsing & Feed", "strict exact tag search filter", TargetSection.MAIN_SETTING),

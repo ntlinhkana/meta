@@ -11,6 +11,8 @@ import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.LibraryDisplayMode
+import com.kana.meta.core.policy.LibraryGroupBy
 import com.kana.meta.core.policy.OnboardingDefaults
 import com.kana.meta.core.policy.ReaderBackgroundMode
 import com.kana.meta.core.policy.ReaderColorPreset
@@ -104,7 +106,15 @@ data class MetaSettingsSnapshot(
     val readerAutoWebtoonDetect: Boolean = true,
     val readerAutoScrollSpeedDp: Int = 95,
     val downloadFormat: GalleryDownloadFormat = GalleryDownloadFormat.FOLDER,
-    val externalArchivesPath: String = ""
+    val externalArchivesPath: String = "",
+    val rememberLastTabOnLaunch: Boolean = false,
+    val lastActiveTabOrdinal: Int = 0,
+    val continueRailCollapsed: Boolean = false,
+    val libraryDisplayMode: LibraryDisplayMode = LibraryDisplayMode.COMFORTABLE,
+    val libraryGroupBy: LibraryGroupBy = LibraryGroupBy.NONE,
+    val lastReadGalleryId: Int = 0,
+    val lastReadLocalPath: String = "",
+    val collapsedLibraryGroupKeys: Set<String> = emptySet()
 ) {
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
@@ -579,6 +589,55 @@ class SettingsStore(private val appContext: Context) {
         _state.update { it.copy(externalArchivesPath = cleaned) }
     }
 
+    fun setRememberLastTabOnLaunch(enabled: Boolean) {
+        if (current.rememberLastTabOnLaunch == enabled) return
+        prefs.edit().putBoolean(KEY_REMEMBER_LAST_TAB, enabled).apply()
+        _state.update { it.copy(rememberLastTabOnLaunch = enabled) }
+    }
+
+    fun setLastActiveTabOrdinal(ordinal: Int) {
+        val clamped = ordinal.coerceIn(0, 3)
+        if (current.lastActiveTabOrdinal == clamped) return
+        prefs.edit().putInt(KEY_LAST_ACTIVE_TAB, clamped).apply()
+        _state.update { it.copy(lastActiveTabOrdinal = clamped) }
+    }
+
+    fun setContinueRailCollapsed(collapsed: Boolean) {
+        if (current.continueRailCollapsed == collapsed) return
+        prefs.edit().putBoolean(KEY_CONTINUE_RAIL_COLLAPSED, collapsed).apply()
+        _state.update { it.copy(continueRailCollapsed = collapsed) }
+    }
+
+    fun setLibraryDisplayMode(mode: LibraryDisplayMode) {
+        if (current.libraryDisplayMode == mode) return
+        prefs.edit().putInt(KEY_LIBRARY_DISPLAY_MODE, mode.storageKey).apply()
+        _state.update { it.copy(libraryDisplayMode = mode) }
+    }
+
+    fun setLibraryGroupBy(groupBy: LibraryGroupBy) {
+        if (current.libraryGroupBy == groupBy) return
+        prefs.edit().putInt(KEY_LIBRARY_GROUP_BY, groupBy.storageKey).apply()
+        _state.update { it.copy(libraryGroupBy = groupBy) }
+    }
+
+    fun setLastReadTarget(galleryId: Int, localPath: String?) {
+        val safeId = galleryId.coerceAtLeast(0)
+        val safePath = localPath?.trim().orEmpty()
+        if (current.lastReadGalleryId == safeId && current.lastReadLocalPath == safePath) return
+        prefs.edit()
+            .putInt(KEY_LAST_READ_GALLERY_ID, safeId)
+            .putString(KEY_LAST_READ_LOCAL_PATH, safePath)
+            .apply()
+        _state.update { it.copy(lastReadGalleryId = safeId, lastReadLocalPath = safePath) }
+    }
+
+    fun setCollapsedLibraryGroupKeys(keys: Set<String>) {
+        if (current.collapsedLibraryGroupKeys == keys) return
+        val encoded = keys.joinToString("\n")
+        prefs.edit().putString(KEY_COLLAPSED_GROUP_KEYS, encoded).apply()
+        _state.update { it.copy(collapsedLibraryGroupKeys = keys) }
+    }
+
     fun setSavedImageDestination(dest: SavedImageConfig.Destination) {
         val effective = SavedImageConfig.resolveEffectiveDestination(
             dest,
@@ -810,7 +869,20 @@ class SettingsStore(private val appContext: Context) {
             readerAutoWebtoonDetect = readBooleanFrom(all, KEY_READER_AUTO_WEBTOON, true),
             readerAutoScrollSpeedDp = readIntFrom(all, KEY_READER_AUTOSCROLL_SPEED, 95).coerceIn(30, 360),
             downloadFormat = GalleryDownloadFormat.fromStorageKey(readIntFrom(all, KEY_DOWNLOAD_FORMAT, 0)),
-            externalArchivesPath = readStringFrom(all, KEY_EXTERNAL_ARCHIVES_PATH, "")?.trim().orEmpty()
+            externalArchivesPath = readStringFrom(all, KEY_EXTERNAL_ARCHIVES_PATH, "")?.trim().orEmpty(),
+            rememberLastTabOnLaunch = readBooleanFrom(all, KEY_REMEMBER_LAST_TAB, false),
+            lastActiveTabOrdinal = readIntFrom(all, KEY_LAST_ACTIVE_TAB, 0).coerceIn(0, 3),
+            continueRailCollapsed = readBooleanFrom(all, KEY_CONTINUE_RAIL_COLLAPSED, false),
+            libraryDisplayMode = LibraryDisplayMode.fromStorageKey(readIntFrom(all, KEY_LIBRARY_DISPLAY_MODE, 0)),
+            libraryGroupBy = LibraryGroupBy.fromStorageKey(readIntFrom(all, KEY_LIBRARY_GROUP_BY, 0)),
+            lastReadGalleryId = readIntFrom(all, KEY_LAST_READ_GALLERY_ID, 0).coerceAtLeast(0),
+            lastReadLocalPath = readStringFrom(all, KEY_LAST_READ_LOCAL_PATH, "")?.trim().orEmpty(),
+            collapsedLibraryGroupKeys = readStringFrom(all, KEY_COLLAPSED_GROUP_KEYS, "")
+                ?.lineSequence()
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                .orEmpty()
         )
     }
 
@@ -935,6 +1007,14 @@ class SettingsStore(private val appContext: Context) {
         const val KEY_READER_AUTOSCROLL_SPEED: String = "meta_reader_autoscroll_speed"
         const val KEY_DOWNLOAD_FORMAT: String = "meta_download_format"
         const val KEY_EXTERNAL_ARCHIVES_PATH: String = "meta_external_archives_path"
+        const val KEY_REMEMBER_LAST_TAB: String = "meta_remember_last_tab"
+        const val KEY_LAST_ACTIVE_TAB: String = "meta_last_active_tab"
+        const val KEY_CONTINUE_RAIL_COLLAPSED: String = "meta_continue_rail_collapsed"
+        const val KEY_LIBRARY_DISPLAY_MODE: String = "meta_library_display_mode"
+        const val KEY_LIBRARY_GROUP_BY: String = "meta_library_group_by"
+        const val KEY_LAST_READ_GALLERY_ID: String = "meta_last_read_gallery_id"
+        const val KEY_LAST_READ_LOCAL_PATH: String = "meta_last_read_local_path"
+        const val KEY_COLLAPSED_GROUP_KEYS: String = "meta_collapsed_group_keys"
         const val DEFAULT_RECEIVE_BETA_UPDATES: Boolean = false
     }
 }

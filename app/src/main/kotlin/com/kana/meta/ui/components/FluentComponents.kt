@@ -58,6 +58,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -485,6 +486,8 @@ fun FluentEmptyState(
     modifier: Modifier = Modifier,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
     emptyKind: FluentEmptyKind? = null
 ) {
     val fluent = LocalFluentColors.current
@@ -517,21 +520,44 @@ fun FluentEmptyState(
             color = fluent.textSecondary,
             textAlign = TextAlign.Center
         )
-        if (!actionLabel.isNullOrBlank() && onAction != null) {
+        val hasPrimary = !actionLabel.isNullOrBlank() && onAction != null
+        val hasSecondary = !secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null
+        if (hasPrimary || hasSecondary) {
             Spacer(Modifier.height(16.dp))
-            Button(
-                onClick = onAction,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = fluent.accent,
-                    contentColor = fluent.onAccent
-                )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = actionLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
+                if (hasPrimary) {
+                    Button(
+                        onClick = onAction!!,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = fluent.accent,
+                            contentColor = fluent.onAccent
+                        )
+                    ) {
+                        Text(
+                            text = actionLabel!!,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                if (hasSecondary) {
+                    OutlinedButton(
+                        onClick = onSecondaryAction!!,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, fluent.accent)
+                    ) {
+                        Text(
+                            text = secondaryActionLabel!!,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.accent
+                        )
+                    }
+                }
             }
         }
     }

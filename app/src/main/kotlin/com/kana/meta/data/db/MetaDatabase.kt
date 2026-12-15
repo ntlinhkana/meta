@@ -949,6 +949,24 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
     }
 
+    suspend fun getAllResumePages(): Map<Int, Int> = withContext(Dispatchers.IO) {
+        db.rawQuery("SELECT id_gallery, page FROM Resume WHERE page > 0", null).use { c ->
+            val out = HashMap<Int, Int>(c.count + 4)
+            while (c.moveToNext()) {
+                val gid = c.getInt(0)
+                val pg = c.getInt(1)
+                if (gid > 0 && pg > 0) out[gid] = pg
+            }
+            out
+        }
+    }
+
+    suspend fun getMostRecentHistoryGalleryId(): Int = withContext(Dispatchers.IO) {
+        db.rawQuery("SELECT id FROM History ORDER BY time DESC LIMIT 1", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else -1
+        }
+    }
+
     suspend fun setResumePage(galleryId: Int, pageOneBased: Int) = runWrite { d ->
         if (galleryId <= 0) return@runWrite
         if (pageOneBased <= 0) {

@@ -192,6 +192,17 @@ fun MetaNavHost(
                     onOpenGalleryById = { id ->
                         navigateToDetailWithSharedCover(id, enableShared = false)
                     },
+                    onOpenReaderDirect = { gId, page, lp ->
+                        pendingSharedCoverRef[0] = -1
+                        activeSharedCoverId = -1
+                        navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
+                    },
+                    onSearchOnlineQuery = { rawQuery ->
+                        val cleaned = rawQuery.trim()
+                        if (cleaned.isNotEmpty()) {
+                            navController.navigate(MetaRoutes.feedSub(cleaned, SortType.RECENT_ALL_TIME, cleaned))
+                        }
+                    },
                     onOpenRandomGallery = {
                         navigateToDetailWithSharedCover(0, randomMode = "RANDOM", enableShared = false)
                     },
@@ -240,6 +251,19 @@ fun MetaNavHost(
                 },
                 onOpenGalleryById = { id ->
                     navigateToDetailWithSharedCover(id, enableShared = false)
+                },
+                onOpenGallery = { g ->
+                    container.rememberGalleryPreview(g)
+                    navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = false)
+                },
+                onOpenLocalGallery = { local ->
+                    container.rememberGalleryPreview(local.toSummary())
+                    navigateToDetailWithSharedCover(local.id, local.folderPath, enableShared = false)
+                },
+                onOpenReaderDirect = { gId, page, lp ->
+                    pendingSharedCoverRef[0] = -1
+                    activeSharedCoverId = -1
+                    navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
                 }
             )
         }
