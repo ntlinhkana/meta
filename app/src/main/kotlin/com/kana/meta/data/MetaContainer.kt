@@ -4,6 +4,7 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import com.kana.meta.BuildConfig
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.SortType
 import com.kana.meta.core.policy.HistoryPruningPolicy
 import com.kana.meta.core.policy.OnboardingDefaults
 import com.kana.meta.data.archive.ArchiveDocumentEngine
@@ -82,6 +83,60 @@ class MetaContainer private constructor(val appContext: Context) {
 
     private val _incognitoActive = MutableStateFlow(false)
     val incognitoActive: StateFlow<Boolean> = _incognitoActive.asStateFlow()
+
+    data class ChainedSearchBreadcrumb(
+        val query: String,
+        val sort: SortType,
+        val displayTitle: String
+    )
+
+    private val chainedSearchLock = Any()
+    private val chainedSearchDeque = ArrayDeque<ChainedSearchBreadcrumb>()
+    private val _previousChainedSearch = MutableStateFlow<ChainedSearchBreadcrumb?>(null)
+    val previousChainedSearch: StateFlow<ChainedSearchBreadcrumb?> = _previousChainedSearch.asStateFlow()
+
+    fun pushChainedSearch(query: String, sort: SortType, displayTitle: String = query) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        synchronized(chainedSearchLock) {
+            val top = chainedSearchDeque.lastOrNull()
+            if (top != null && top.query.equals(clean, ignoreCase = true)) {
+                return
+            }
+            chainedSearchDeque.addLast(
+                ChainedSearchBreadcrumb(
+                    query = clean,
+                    sort = sort,
+                    displayTitle = displayTitle.ifBlank { clean }
+                )
+            )
+            while (chainedSearchDeque.size > 12) {
+                chainedSearchDeque.removeFirst()
+            }
+            _previousChainedSearch.value = chainedSearchDeque.lastOrNull()
+        }
+    }
+
+    fun popChainedSearch(currentQueryToSkip: String? = null): ChainedSearchBreadcrumb? {
+        synchronized(chainedSearchLock) {
+            while (chainedSearchDeque.isNotEmpty()) {
+                val popped = chainedSearchDeque.removeLast()
+                _previousChainedSearch.value = chainedSearchDeque.lastOrNull()
+                if (currentQueryToSkip == null || !popped.query.equals(currentQueryToSkip.trim(), ignoreCase = true)) {
+                    return popped
+                }
+            }
+            _previousChainedSearch.value = null
+            return null
+        }
+    }
+
+    fun clearChainedSearches() {
+        synchronized(chainedSearchLock) {
+            chainedSearchDeque.clear()
+            _previousChainedSearch.value = null
+        }
+    }
 
     fun setIncognitoActive(active: Boolean) {
         _incognitoActive.value = active

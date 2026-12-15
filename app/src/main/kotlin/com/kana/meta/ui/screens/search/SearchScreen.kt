@@ -113,6 +113,7 @@ import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
+import com.kana.meta.core.policy.GalleryCodeJumpTarget
 import com.kana.meta.core.policy.LibraryShelfPolicy
 import com.kana.meta.core.policy.OnlineQueryCompiler
 import com.kana.meta.core.policy.SearchHistoryDateFilter
@@ -302,20 +303,24 @@ fun SearchScreen(
     var scopedOfflineResults by remember { mutableStateOf<List<LocalGalleryItem>>(emptyList()) }
     var scopedFavoriteResults by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
     var liveOfflinePreviewMatches by remember { mutableStateOf<List<LocalGalleryItem>>(emptyList()) }
-    var clipboardGalleryCode by remember { mutableStateOf<Int?>(null) }
+    var clipboardJumpTarget by remember { mutableStateOf<GalleryCodeJumpTarget?>(null) }
     var showSortMenu by remember { mutableStateOf(false) }
 
     fun refreshClipboardGalleryCode() {
-        val code = runCatching {
+        val target = try {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val text = cm?.primaryClip
                 ?.takeIf { it.itemCount > 0 }
                 ?.getItemAt(0)
                 ?.coerceToText(context)
                 ?.toString()
-            GalleryCodeJumpPolicy.extractClipboardGalleryCode(text)
-        }.getOrNull()
-        clipboardGalleryCode = code
+            GalleryCodeJumpPolicy.extractClipboardJumpTarget(text)
+        } catch (_: SecurityException) {
+            null
+        } catch (_: Throwable) {
+            null
+        }
+        clipboardJumpTarget = target
     }
 
     LaunchedEffect(Unit) {
@@ -436,8 +441,8 @@ fun SearchScreen(
     var maxDateText by remember { mutableStateOf("") }
     var maxDateUnit by remember { mutableStateOf(Ranges.TimeUnit.DAY) }
 
-    val numericIdCandidate = remember(queryText) {
-        GalleryCodeJumpPolicy.parseDirectGalleryCode(queryText)
+    val directJumpTarget = remember(queryText) {
+        GalleryCodeJumpPolicy.parseJumpTarget(queryText)
     }
 
     LaunchedEffect(searchScope, queryText, offlineItems) {
@@ -717,15 +722,25 @@ fun SearchScreen(
         onSubmitSearch(clean, selectedSort)
     }
 
+    fun openJumpTarget(target: GalleryCodeJumpTarget) {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        val targetPage = target.pageOneBased
+        if (targetPage != null && targetPage >= 1 && onOpenReaderDirect != null) {
+            val localDir = container.localLibraryIndex.getRecord(target.galleryId)?.directory?.absolutePath
+            onOpenReaderDirect(target.galleryId, targetPage, localDir)
+        } else {
+            onOpenGalleryById(target.galleryId)
+        }
+    }
+
     fun executeSearch() {
-        val autoId = GalleryCodeJumpPolicy.shouldAutoOpenOnSubmit(
+        val autoTarget = GalleryCodeJumpPolicy.shouldAutoOpenTargetOnSubmit(
             rawInput = queryText,
             hasActiveAdvancedFilters = activeFilterCount > 0
         )
-        if (autoId != null) {
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
-            onOpenGalleryById(autoId)
+        if (autoTarget != null) {
+            openJumpTarget(autoTarget)
             return
         }
         val finalQuery = buildCompiledSearchQuery(queryText)
@@ -934,18 +949,19 @@ fun SearchScreen(
             }
         }
 
-        if (queryText.isBlank() && clipboardGalleryCode != null) {
-            val detectedCode = clipboardGalleryCode!!
+        if (queryText.isBlank() && clipboardJumpTarget != null) {
+            val detectedTarget = clipboardJumpTarget!!
+            val clipLabel = if (detectedTarget.pageOneBased != null) {
+                "Paste & Open #${detectedTarget.galleryId} · Page ${detectedTarget.pageOneBased} from clipboard"
+            } else {
+                "Paste & Open #${detectedTarget.galleryId} from clipboard"
+            }
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 3.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable {
-                        focusManager.clearFocus(force = true)
-                        keyboardController?.hide()
-                        onOpenGalleryById(detectedCode)
-                    },
+                    .clickable { openJumpTarget(detectedTarget) },
                 shape = RoundedCornerShape(12.dp),
                 color = fluent.accentContainer,
                 border = BorderStroke(1.dp, fluent.accent)
@@ -964,7 +980,7 @@ fun SearchScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Paste & Open #$detectedCode from clipboard",
+                        text = clipLabel,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = fluent.textPrimary,
@@ -990,17 +1006,18 @@ fun SearchScreen(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (numericIdCandidate != null) {
+                if (directJumpTarget != null) {
                     item(key = "scoped_direct_id_jump") {
+                        val jumpLabel = if (directJumpTarget.pageOneBased != null) {
+                            "Open Gallery #${directJumpTarget.galleryId} · Page ${directJumpTarget.pageOneBased} directly"
+                        } else {
+                            "Open Gallery #${directJumpTarget.galleryId} directly"
+                        }
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .clickable {
-                                    focusManager.clearFocus(force = true)
-                                    keyboardController?.hide()
-                                    onOpenGalleryById(numericIdCandidate)
-                                },
+                                .clickable { openJumpTarget(directJumpTarget) },
                             shape = RoundedCornerShape(14.dp),
                             color = fluent.accentContainer,
                             border = BorderStroke(1.dp, fluent.accent)
@@ -1017,7 +1034,7 @@ fun SearchScreen(
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Text(
-                                    text = "Open Gallery #$numericIdCandidate directly",
+                                    text = jumpLabel,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = fluent.textPrimary,
@@ -1301,17 +1318,18 @@ fun SearchScreen(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (numericIdCandidate != null) {
+            if (directJumpTarget != null) {
                 item(key = "direct_id_jump") {
+                    val onlineJumpLabel = if (directJumpTarget.pageOneBased != null) {
+                        "Open Gallery #${directJumpTarget.galleryId} · Page ${directJumpTarget.pageOneBased} directly"
+                    } else {
+                        "Open Gallery #${directJumpTarget.galleryId} directly"
+                    }
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                focusManager.clearFocus(force = true)
-                                keyboardController?.hide()
-                                onOpenGalleryById(numericIdCandidate)
-                            },
+                            .clickable { openJumpTarget(directJumpTarget) },
                         shape = RoundedCornerShape(14.dp),
                         color = fluent.accentContainer,
                         border = BorderStroke(1.dp, fluent.accent)
@@ -1328,7 +1346,7 @@ fun SearchScreen(
                                 modifier = Modifier.size(20.dp)
                             )
                             Text(
-                                text = "Open Gallery #$numericIdCandidate directly",
+                                text = onlineJumpLabel,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = fluent.textPrimary,

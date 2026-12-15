@@ -211,6 +211,7 @@ fun MetaNavHost(
                         navigateToDetailWithSharedCover(id, randomMode = "RANDOM_FAVORITE", enableShared = false)
                     },
                     onOpenSearch = {
+                        container.clearChainedSearches()
                         navController.navigate(MetaRoutes.search())
                     },
                     onOpenSearchOfflineScope = {
@@ -296,11 +297,16 @@ fun MetaNavHost(
                     query = q,
                     initialSort = s,
                     displayTitle = t,
-                    onBack = { safePopBack(entry) },
+                    onBack = {
+                        container.clearChainedSearches()
+                        safePopBack(entry)
+                    },
                     onRefineSearch = { curQ, curSort ->
+                        container.pushChainedSearch(curQ, curSort, t.ifBlank { curQ })
                         navController.navigate(MetaRoutes.search(curQ, curSort))
                     },
                     onOpenGallery = { g ->
+                        container.pushChainedSearch(q, s, t.ifBlank { q })
                         container.rememberGalleryPreview(g)
                         navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
                     },

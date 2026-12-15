@@ -155,9 +155,15 @@ fun MainShellScreen(
             previousTabIndex = lastSelectedTabIndex
             lastSelectedTabIndex = activeTab.ordinal
         }
-        if (activeTab != MainShellTab.FAVORITE && favSearchOpen) favSearchOpen = false
-        if (activeTab != MainShellTab.DOWNLOADED && downSearchOpen) downSearchOpen = false
-        if (activeTab != MainShellTab.SETTINGS && settingsSearchOpen) settingsSearchOpen = false
+        if (activeTab != MainShellTab.FAVORITE && favSearchOpen && viewModel.favoriteState.value.query.isBlank()) {
+            favSearchOpen = false
+        }
+        if (activeTab != MainShellTab.DOWNLOADED && downSearchOpen && viewModel.downloadedState.value.query.isBlank()) {
+            downSearchOpen = false
+        }
+        if (activeTab != MainShellTab.SETTINGS && settingsSearchOpen) {
+            settingsSearchOpen = false
+        }
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
     }

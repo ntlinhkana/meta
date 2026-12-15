@@ -74,6 +74,8 @@ import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.Tag
+import com.kana.meta.core.model.TagStatus
+import java.util.Locale
 import com.kana.meta.core.policy.ApiCachePolicy
 import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.CombinedQuerySuggestion
@@ -154,7 +156,9 @@ data class FeedSubUiState(
     val appendErrorMessage: String? = null,
     val errorMessage: String? = null,
     val failedPage: Int? = null,
-    val failedSort: SortType? = null
+    val failedSort: SortType? = null,
+    val bypassedAvoidedTagNames: ImmutableList<String> = persistentListOf(),
+    val effectiveAvoidedTagIds: Set<Int> = emptySet()
 )
 
 class FeedSubViewModel(
@@ -225,13 +229,27 @@ class FeedSubViewModel(
         fetchPage(targetPage = 1, targetSort = newSort, forceNetwork = false)
     }
 
-    fun replaceQueryAndFetch(newQuery: String, newTitle: String) {
+    fun replaceQueryAndFetch(
+        newQuery: String,
+        newTitle: String,
+        targetSort: SortType = _state.value.sort,
+        recordPrevious: Boolean = true
+    ) {
         val cleanQuery = newQuery.trim()
         if (cleanQuery.isEmpty()) return
+        val prevSnap = _state.value
+        if (recordPrevious && prevSnap.activeQuery.isNotBlank() && !prevSnap.activeQuery.equals(cleanQuery, ignoreCase = true)) {
+            container.pushChainedSearch(
+                query = prevSnap.activeQuery,
+                sort = prevSnap.sort,
+                displayTitle = prevSnap.activeDisplayTitle.ifBlank { prevSnap.activeQuery }
+            )
+        }
         _state.update {
             it.copy(
                 activeQuery = cleanQuery,
                 activeDisplayTitle = newTitle.ifBlank { cleanQuery },
+                sort = targetSort,
                 galleries = persistentListOf(),
                 combinedRecoveryQuery = null,
                 didYouMeanTags = persistentListOf(),
@@ -241,25 +259,33 @@ class FeedSubViewModel(
                 errorMessage = null
             )
         }
-        fetchPage(targetPage = 1, targetSort = _state.value.sort, forceNetwork = false)
+        fetchPage(targetPage = 1, targetSort = targetSort, forceNetwork = false)
     }
 
     private suspend fun computeRecoverySuggestions(
         rawQuery: String
     ): Pair<OnlineRecoveryResult, ImmutableList<GallerySummary>> {
-        val recovery = runCatching {
+        val recovery = try {
             OnlineQueryCompiler.buildZeroResultRecovery(
                 rawQuery = rawQuery,
                 tagSearchIndex = container.tagSearchIndex,
                 limit = 6
             )
-        }.getOrDefault(OnlineRecoveryResult(combinedQuery = null, suggestedTags = emptyList()))
-        val locals = runCatching {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            OnlineRecoveryResult(combinedQuery = null, suggestedTags = emptyList())
+        }
+        val locals = try {
             container.gallerySearchIndex.searchDownloadedSummaries(
                 query = rawQuery,
                 limit = 12
             )
-        }.getOrDefault(emptyList())
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyList()
+        }
         return recovery to locals.toImmutableList()
     }
 
@@ -281,11 +307,51 @@ class FeedSubViewModel(
         fetchJob = viewModelScope.launch {
             val snap = container.settingsStore.current
             val titleType = snap.titleType
+            val positiveExplicitNames = OnlineQueryCompiler.extractPositiveExplicitTagNames(currentQuery)
+            val allAvoidedTags = try {
+                container.database.getAvoidedTags(includeOnline = snap.useAccountTags)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            val bypassedNames = ArrayList<String>()
+            val activeAvoidedIds = HashSet<Int>()
+            for (av in allAvoidedTags) {
+                val lowerName = av.name.trim().lowercase(Locale.ROOT)
+                if (lowerName.isNotEmpty() && lowerName in positiveExplicitNames) {
+                    bypassedNames.add(av.name)
+                } else {
+                    activeAvoidedIds.add(av.id)
+                }
+            }
+            val bypassedImmutable = bypassedNames.distinct().toImmutableList()
+
+            val effectiveFeedLanguage = OnlineQueryCompiler.resolveEffectiveFeedLanguage(
+                rawQuery = currentQuery,
+                configuredFeedLanguage = snap.feedLanguage,
+                applyGlobalFeedLanguage = !snap.ignoreOtherTagsOnClick
+            )
+            val effectiveQuery = buildString {
+                append(currentQuery)
+                effectiveFeedLanguage.queryTag?.let { langClause ->
+                    append(' ').append(langClause)
+                }
+            }.trim()
+
             val extraGlobalTags = if (!snap.ignoreOtherTagsOnClick) {
-                runCatching {
+                try {
                     container.database.getFilteredTags(includeAvoided = snap.removeAvoidedGalleries)
-                        .filterNot { currentQuery.contains(it.name, ignoreCase = true) }
-                }.getOrDefault(emptyList())
+                        .filterNot { tag ->
+                            val lower = tag.name.trim().lowercase(Locale.ROOT)
+                            lower in positiveExplicitNames ||
+                                (tag.status == TagStatus.AVOIDED && tag.id !in activeAvoidedIds)
+                        }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    emptyList()
+                }
             } else {
                 emptyList()
             }
@@ -298,7 +364,7 @@ class FeedSubViewModel(
                 scope = "search",
                 query = currentQuery,
                 sort = targetSort,
-                feedLanguage = Language.ALL,
+                feedLanguage = effectiveFeedLanguage,
                 tagSignature = tagSig,
                 titleType = titleType,
                 page = targetPage
@@ -307,7 +373,12 @@ class FeedSubViewModel(
                 container.apiCache.getFeed(cacheKey)
             }
             if (!forceNetwork && cached.freshness == CacheFreshness.FRESH && cached.value != null) {
-                val incoming = cached.value.galleries.distinctBy { it.id }
+                val rawIncoming = cached.value.galleries.distinctBy { it.id }
+                val incoming = if (snap.removeAvoidedGalleries && !snap.ignoreOtherTagsOnClick && activeAvoidedIds.isNotEmpty()) {
+                    rawIncoming.filterNot { g -> g.tags.hasAnyId(activeAvoidedIds) }
+                } else {
+                    rawIncoming
+                }
                 val (recovery, localHits) = if (!append && incoming.isEmpty()) {
                     computeRecoverySuggestions(currentQuery)
                 } else {
@@ -342,7 +413,9 @@ class FeedSubViewModel(
                         turningPage = false,
                         refreshing = false,
                         appendingNextPage = false,
-                        appendErrorMessage = null
+                        appendErrorMessage = null,
+                        bypassedAvoidedTagNames = bypassedImmutable,
+                        effectiveAvoidedTagIds = activeAvoidedIds
                     )
                 }
                 if (!append) {
@@ -370,7 +443,7 @@ class FeedSubViewModel(
             val res = try {
                 Result.success(
                     container.api.searchGalleries(
-                        rawQuery = currentQuery,
+                        rawQuery = effectiveQuery,
                         page = targetPage,
                         sort = targetSort,
                         titleType = titleType,
@@ -386,7 +459,12 @@ class FeedSubViewModel(
                 withContext(Dispatchers.IO) {
                     container.apiCache.putFeed(cacheKey, feed)
                 }
-                val incoming = feed.galleries.distinctBy { it.id }
+                val rawIncoming = feed.galleries.distinctBy { it.id }
+                val incoming = if (snap.removeAvoidedGalleries && !snap.ignoreOtherTagsOnClick && activeAvoidedIds.isNotEmpty()) {
+                    rawIncoming.filterNot { g -> g.tags.hasAnyId(activeAvoidedIds) }
+                } else {
+                    rawIncoming
+                }
                 val (recovery, localHits) = if (!append && incoming.isEmpty()) {
                     computeRecoverySuggestions(currentQuery)
                 } else {
@@ -420,7 +498,9 @@ class FeedSubViewModel(
                         appendErrorMessage = null,
                         errorMessage = null,
                         failedPage = null,
-                        failedSort = null
+                        failedSort = null,
+                        bypassedAvoidedTagNames = bypassedImmutable,
+                        effectiveAvoidedTagIds = activeAvoidedIds
                     )
                 }
                 if (!append) {
@@ -543,15 +623,23 @@ fun FeedSubScreen(
     val settings by container.settingsStore.state.collectAsState()
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
     val resumeById by container.resumePagesById.collectAsState()
+    val previousChained by container.previousChainedSearch.collectAsState()
     val offlineCount = container.localLibraryIndex.items.collectAsState().value.size
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var revealedAvoidedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var showQuickSearchMenu by remember { mutableStateOf(false) }
     var quickClipboardCode by remember { mutableStateOf<Int?>(null) }
     var showJumpCodeDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        favIdsSnapshot = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+        favIdsSnapshot = try {
+            container.database.getAllFavoriteIds().toSet()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptySet()
+        }
     }
     val viewModel: FeedSubViewModel = viewModel(
         factory = FeedSubViewModel.Factory(container, query, initialSort, displayTitle)
@@ -785,11 +873,73 @@ fun FeedSubScreen(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        val prevCrumb = previousChained?.takeIf { !it.query.equals(activeQuery, ignoreCase = true) }
+                        if (prevCrumb != null) {
+                            item(key = "chained_prev_pill", contentType = "prev_pill") {
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            val popped = container.popChainedSearch(currentQueryToSkip = activeQuery) ?: prevCrumb
+                                            viewModel.replaceQueryAndFetch(
+                                                newQuery = popped.query,
+                                                newTitle = popped.displayTitle,
+                                                targetSort = popped.sort,
+                                                recordPrevious = false
+                                            )
+                                        },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = fluent.surfaceElevated,
+                                    border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.55f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_arrow_back),
+                                            contentDescription = null,
+                                            tint = fluent.accent,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Previous: ${prevCrumb.displayTitle.take(22)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = fluent.accent,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { itemSort ->
                             FluentChip(
                                 label = itemSort.displayLabel,
                                 selected = sort == itemSort,
                                 onClick = { viewModel.selectSort(itemSort) }
+                            )
+                        }
+                    }
+
+                    if (state.bypassedAvoidedTagNames.isNotEmpty()) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 3.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            color = fluent.accentContainer.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = "Showing requested avoided tag: ${state.bypassedAvoidedTagNames.joinToString(", ")} (global filter bypassed for this search)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = fluent.textPrimary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -836,7 +986,13 @@ fun FeedSubScreen(
                     },
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    val hasRecovery = combinedRecoveryQuery != null || didYouMeanTags.isNotEmpty() || localMatches.isNotEmpty()
+                    val removableClauses = remember(activeQuery) {
+                        OnlineQueryCompiler.splitRemovableQueryClauses(activeQuery)
+                    }
+                    val hasRecovery = combinedRecoveryQuery != null ||
+                        didYouMeanTags.isNotEmpty() ||
+                        localMatches.isNotEmpty() ||
+                        removableClauses.isNotEmpty()
                     when {
                         galleries.isEmpty() && (errorMessage != null || (state.loadedOnce && !loading)) && hasRecovery -> {
                             LazyVerticalGrid(
@@ -862,10 +1018,56 @@ fun FeedSubScreen(
                                             )
                                             Text(
                                                 text = errorMessage
-                                                    ?: "No online galleries matched \"$activeTitle\". Try a suggested tag or open a matching downloaded gallery below.",
+                                                    ?: "No online galleries matched \"$activeTitle\". Drop a strict filter chip below, try a suggested tag, or open a matching downloaded gallery.",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = fluent.textSecondary
                                             )
+                                            if (removableClauses.isNotEmpty() && errorMessage == null) {
+                                                Text(
+                                                    text = "Active filters (tap × to drop and re-run):",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = fluent.textPrimary
+                                                )
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    removableClauses.forEach { clause ->
+                                                        Surface(
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .clickable {
+                                                                    viewModel.replaceQueryAndFetch(
+                                                                        newQuery = clause.remainingQuery,
+                                                                        newTitle = clause.remainingQuery
+                                                                    )
+                                                                },
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            color = fluent.surfaceElevated,
+                                                            border = BorderStroke(1.dp, fluent.borderStrong)
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = clause.displayLabel,
+                                                                    style = MaterialTheme.typography.labelMedium,
+                                                                    color = fluent.textPrimary
+                                                                )
+                                                                Icon(
+                                                                    painter = painterResource(R.drawable.ic_close),
+                                                                    contentDescription = "Remove ${clause.displayLabel}",
+                                                                    tint = fluent.danger,
+                                                                    modifier = Modifier.size(14.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 Button(
                                                     onClick = {
@@ -1072,9 +1274,15 @@ fun FeedSubScreen(
                                 items(galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                                     val localCover = localCovers[gallery.id]
                                     val savedResume = resumeById[gallery.id] ?: 0
+                                    val isAvoidedDimmed = !settings.removeAvoidedGalleries &&
+                                        state.effectiveAvoidedTagIds.isNotEmpty() &&
+                                        gallery.tags.hasAnyId(state.effectiveAvoidedTagIds)
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         showTitles = settings.showTitles,
+                                        isAvoided = isAvoidedDimmed,
+                                        avoidedRevealed = gallery.id in revealedAvoidedIds,
+                                        onRevealAvoided = { revealedAvoidedIds = revealedAvoidedIds + gallery.id },
                                         isDownloaded = localCover != null,
                                         localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                         resumePage = savedResume,

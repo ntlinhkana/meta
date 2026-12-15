@@ -1,6 +1,7 @@
 package com.kana.meta.core.policy
 
 import androidx.compose.runtime.Immutable
+import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagType
 import com.kana.meta.data.tags.HybridFuzzyCore
@@ -38,11 +39,19 @@ data class OnlineRecoveryResult(
     val suggestedTags: List<Tag>
 )
 
+@Immutable
+data class RemovableQueryClause(
+    val rawClause: String,
+    val displayLabel: String,
+    val remainingQuery: String
+)
+
 object OnlineQueryCompiler {
     private val PURE_NUMERIC_REGEX = Regex("""^#?\d+$""")
     private val SIMPLE_SINGLE_WORD_REGEX = Regex("""^[a-z0-9]+$""")
     private val RANGE_PREFIXES = setOf("pages", "uploaded")
     private val KNOWN_TAG_ONLY_CATEGORIES = setOf("artistcg", "western")
+    private val EXPLICIT_LANGUAGE_NAMES = setOf("english", "japanese", "chinese", "translated")
 
     private const val MIN_COMBINED_ENTITY_SCORE = 600_000
     private const val MIN_SINGLE_TOKEN_COMBINED_SCORE = 615_000
@@ -199,7 +208,7 @@ object OnlineQueryCompiler {
         var freeRunStartIdx = tokens.size
         for (i in tokens.lastIndex downTo 0) {
             val t = tokens[i].text
-            if (t.contains(':') || t.contains('"') || t.startsWith("-")) break
+            if (parseStructuredSegment(t) != null || t.contains('"') || t.startsWith("-")) break
             freeRunStartIdx = i
         }
         if (freeRunStartIdx >= tokens.size) return null
@@ -298,6 +307,103 @@ object OnlineQueryCompiler {
             }
         }
         return out.joinToString(" ")
+    }
+
+    fun hasExplicitLanguageClause(rawQuery: String): Boolean {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) return false
+        val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
+        for (tok in tokens) {
+            val seg = parseStructuredSegment(tok.text)
+            if (seg != null && seg.type == TagType.LANGUAGE && seg.value.isNotBlank()) {
+                return true
+            }
+            val bare = tok.text.removePrefix("-").removeSurrounding("\"").trim().lowercase(Locale.ROOT)
+            if (bare in EXPLICIT_LANGUAGE_NAMES) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun resolveEffectiveFeedLanguage(
+        rawQuery: String,
+        configuredFeedLanguage: Language,
+        applyGlobalFeedLanguage: Boolean
+    ): Language {
+        if (!applyGlobalFeedLanguage || configuredFeedLanguage == Language.ALL || configuredFeedLanguage == Language.UNKNOWN) {
+            return Language.ALL
+        }
+        return if (hasExplicitLanguageClause(rawQuery)) {
+            Language.ALL
+        } else {
+            configuredFeedLanguage
+        }
+    }
+
+    fun extractPositiveExplicitTagNames(rawQuery: String): Set<String> {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) return emptySet()
+        val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
+        if (tokens.isEmpty()) return emptySet()
+        val out = LinkedHashSet<String>()
+        val freeWords = ArrayList<String>()
+        for (tok in tokens) {
+            val seg = parseStructuredSegment(tok.text)
+            if (seg != null) {
+                if (!seg.excluded && !seg.isRange) {
+                    val v = seg.value.trim().lowercase(Locale.ROOT)
+                    if (v.isNotEmpty()) out.add(v)
+                }
+            } else if (!tok.text.startsWith("-")) {
+                val cleaned = tok.text.removeSurrounding("\"").trim().lowercase(Locale.ROOT)
+                if (cleaned.isNotEmpty()) {
+                    out.add(cleaned)
+                    freeWords.add(cleaned)
+                }
+            }
+        }
+        if (freeWords.size >= 2) {
+            out.add(freeWords.joinToString(" "))
+        }
+        return out
+    }
+
+    fun splitRemovableQueryClauses(rawQuery: String): List<RemovableQueryClause> {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
+        if (tokens.size < 2) return emptyList()
+        val out = ArrayList<RemovableQueryClause>(tokens.size)
+        for (i in tokens.indices) {
+            val tok = tokens[i]
+            val remaining = buildString {
+                for (j in tokens.indices) {
+                    if (j == i) continue
+                    if (isNotEmpty()) append(' ')
+                    append(tokens[j].text)
+                }
+            }.trim()
+            if (remaining.isEmpty()) continue
+            val seg = parseStructuredSegment(tok.text)
+            val label = when {
+                seg != null && seg.isRange -> tok.text
+                seg != null && seg.type != null -> {
+                    val sign = if (seg.excluded) "−" else ""
+                    "$sign${typeBadgeLabel(seg.type)}: ${seg.value.trim()}"
+                }
+                tok.text.startsWith("-") -> "−${tok.text.substring(1).removeSurrounding("\"")}"
+                else -> tok.text.removeSurrounding("\"")
+            }
+            out.add(
+                RemovableQueryClause(
+                    rawClause = tok.text,
+                    displayLabel = label,
+                    remainingQuery = remaining
+                )
+            )
+        }
+        return out
     }
 
     suspend fun buildZeroResultRecovery(
