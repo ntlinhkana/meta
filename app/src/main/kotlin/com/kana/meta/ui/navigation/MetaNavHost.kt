@@ -39,6 +39,7 @@ import com.kana.meta.ui.screens.comments.CommentsScreen
 import com.kana.meta.ui.screens.gallery.GalleryDetailScreen
 import com.kana.meta.ui.screens.gallery.RelatedGalleriesScreen
 import com.kana.meta.ui.screens.history.HistoryScreen
+import com.kana.meta.ui.screens.insights.ReadingInsightsScreen
 import com.kana.meta.ui.screens.onboarding.OnboardingScreen
 import com.kana.meta.ui.screens.pin.PinLockScreen
 import com.kana.meta.ui.screens.profile.UserProfileScreen
@@ -221,6 +222,7 @@ fun MetaNavHost(
                     onOpenStatusViewer = { navController.navigate(MetaRoutes.statusViewer()) },
                     onOpenStatusManager = { navController.navigate(MetaRoutes.STATUS_MANAGER) },
                     onOpenHistory = { navController.navigate(MetaRoutes.HISTORY) },
+                    onOpenReadingInsights = { navController.navigate(MetaRoutes.READING_INSIGHTS) },
                     onOpenOnboarding = { navController.navigate(MetaRoutes.ONBOARDING) }
                 )
             }
@@ -393,6 +395,11 @@ fun MetaNavHost(
                     onOpenGallery = { g ->
                         container.rememberGalleryPreview(g)
                         navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
+                    },
+                    onOpenReaderDirect = { gId, page, lp ->
+                        pendingSharedCoverRef[0] = -1
+                        activeSharedCoverId = -1
+                        navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
                     }
                 )
             }
@@ -547,9 +554,27 @@ fun MetaNavHost(
                     },
                     onOpenGalleryById = { id ->
                         navigateToDetailWithSharedCover(id, enableShared = false)
+                    },
+                    onOpenReaderDirect = { gId, page, lp ->
+                        pendingSharedCoverRef[0] = -1
+                        activeSharedCoverId = -1
+                        navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
+                    },
+                    onOpenReadingInsights = {
+                        navController.navigate(MetaRoutes.READING_INSIGHTS)
                     }
                 )
             }
+        }
+
+        composable(MetaRoutes.READING_INSIGHTS) { entry ->
+            ReadingInsightsScreen(
+                container = container,
+                onBack = { safePopBack(entry) },
+                onDrillDownEntity = { tagQuery, label ->
+                    navController.navigate(MetaRoutes.feedSub(tagQuery, SortType.RECENT_ALL_TIME, label))
+                }
+            )
         }
 
         composable(MetaRoutes.LOGIN) { entry ->

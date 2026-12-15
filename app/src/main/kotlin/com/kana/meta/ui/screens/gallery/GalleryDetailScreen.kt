@@ -101,7 +101,11 @@ import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.archive.GalleryExportFormat
 import com.kana.meta.data.network.NhentaiApi
+import com.kana.meta.data.prefs.GalleryAnnotation
+import com.kana.meta.data.prefs.GalleryNotesAndBookmarksStore
+import com.kana.meta.data.tags.OfflineSimilarityRecommendations
 import com.kana.meta.ui.components.AnimatedFavoriteHeartButton
+import com.kana.meta.ui.components.GalleryNotesAndBookmarksSheet
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FluentCard
@@ -173,13 +177,19 @@ fun GalleryDetailScreen(
     val uiState by viewModel.uiState.collectAsState()
     val settings by container.settingsStore.state.collectAsState()
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
+    val offlineItems by container.localLibraryIndex.items.collectAsState()
+    val resumeById by container.resumePagesById.collectAsState()
+    val archiveResumeByPath by container.archiveResumeStore.pagesByPath.collectAsState()
+    val annotationsByKey by container.galleryNotesStore.annotationsByKey.collectAsState()
     val currentActiveId by rememberUpdatedState(uiState.activeId)
 
     var showRangeSheet by remember { mutableStateOf(false) }
     var showStatusSheet by remember { mutableStateOf(false) }
+    var showNotesSheet by remember { mutableStateOf(false) }
     var showRandomHistorySheet by remember { mutableStateOf(false) }
     var pendingJumpPage by remember { mutableStateOf<Int?>(null) }
     var shuffleFabVisible by remember { mutableStateOf(true) }
+    var offlineRecs by remember { mutableStateOf(OfflineSimilarityRecommendations()) }
 
     val gridState = rememberLazyGridState()
     val heroCoverVisible by remember(gridState) {
@@ -241,6 +251,23 @@ fun GalleryDetailScreen(
 
     val currentDetail = uiState.detail
     val activeId = uiState.activeId
+
+    LaunchedEffect(currentDetail?.id, currentDetail?.localFolderPath, offlineItems, settings.titleType) {
+        val anchor = currentDetail
+        if (anchor == null || offlineItems.isEmpty()) {
+            offlineRecs = OfflineSimilarityRecommendations()
+            return@LaunchedEffect
+        }
+        offlineRecs = withContext(Dispatchers.Default) {
+            container.gallerySearchIndex.recommendFromLocalLibrary(
+                anchorDetail = anchor,
+                localItems = offlineItems,
+                preferredTitle = settings.titleType,
+                maxSeries = 12,
+                maxSimilar = 14
+            )
+        }
+    }
     val isFavorite = uiState.isFavorite
     val resumePage = uiState.resumePage
     val commentCount = uiState.commentCount
@@ -399,6 +426,11 @@ fun GalleryDetailScreen(
                                         container.statusFeedback.show("Copied #${shownDetail.id}")
                                     },
                                     onOpenStatusSheet = { showStatusSheet = true },
+                                    hasAnnotation = run {
+                                        val k = GalleryNotesAndBookmarksStore.canonicalKey(shownDetail.id, shownDetail.localFolderPath)
+                                        k != null && annotationsByKey[k]?.isEmpty == false
+                                    },
+                                    onOpenNotesSheet = { showNotesSheet = true },
                                     onGoOnline = if (!uiState.forceOnline && shownDetail.isLocal && shownDetail.id > 0) {
                                         {
                                             viewModel.loadGallery(shownDetail.id, localPath = null, onlineOverride = true)
@@ -474,6 +506,21 @@ fun GalleryDetailScreen(
                                         context.startActivity(Intent.createChooser(send, "Share gallery"))
                                     }
                                 )
+                            }
+
+                            val activeAnnotation = GalleryNotesAndBookmarksStore
+                                .canonicalKey(shownDetail.id, shownDetail.localFolderPath)
+                                ?.let { annotationsByKey[it] }
+                            if (activeAnnotation != null && !activeAnnotation.isEmpty) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "personal_annotation_card", contentType = "annotation") {
+                                    PersonalAnnotationSummaryCard(
+                                        annotation = activeAnnotation,
+                                        onEdit = { showNotesSheet = true },
+                                        onJumpToBookmark = { bmPage ->
+                                            openReaderSafely(shownDetail.id, bmPage, shownDetail.localFolderPath, protectedJump = false)
+                                        }
+                                    )
+                                }
                             }
 
                             if (!shownDetail.tags.isEmpty()) {
@@ -562,6 +609,102 @@ fun GalleryDetailScreen(
                                         }
                                     }
                                 )
+                            }
+
+                            if (offlineRecs.seriesInLibrary.isNotEmpty()) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "offline_series_section", contentType = "offline_series") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Series in Your Library (${offlineRecs.seriesInLibrary.size})",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = fluent.textPrimary
+                                        )
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            items(
+                                                items = offlineRecs.seriesInLibrary,
+                                                key = { "off_ser_${it.localFolderPath ?: it.id}" },
+                                                contentType = { "related_card" }
+                                            ) { item ->
+                                                val savedResume = if (item.id > 0) {
+                                                    resumeById[item.id] ?: 0
+                                                } else {
+                                                    archiveResumeByPath[item.localFolderPath.orEmpty()] ?: 0
+                                                }
+                                                FluentGalleryCard(
+                                                    gallery = item,
+                                                    enableSharedCover = false,
+                                                    showTitles = true,
+                                                    isDownloaded = true,
+                                                    localCoverPath = item.thumbnailUrl,
+                                                    resumePage = savedResume,
+                                                    onResumeClick = {
+                                                        openReaderSafely(
+                                                            item.id.coerceAtLeast(0),
+                                                            savedResume.coerceAtLeast(1),
+                                                            item.localFolderPath,
+                                                            protectedJump = false
+                                                        )
+                                                    },
+                                                    onClick = { onOpenGallery(item) },
+                                                    modifier = Modifier.width(148.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (offlineRecs.similarInLibrary.isNotEmpty()) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "offline_similar_section", contentType = "offline_similar") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Similar in Your Library (${offlineRecs.similarInLibrary.size})",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = fluent.textPrimary
+                                        )
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            items(
+                                                items = offlineRecs.similarInLibrary,
+                                                key = { "off_sim_${it.localFolderPath ?: it.id}" },
+                                                contentType = { "related_card" }
+                                            ) { item ->
+                                                val savedResume = if (item.id > 0) {
+                                                    resumeById[item.id] ?: 0
+                                                } else {
+                                                    archiveResumeByPath[item.localFolderPath.orEmpty()] ?: 0
+                                                }
+                                                FluentGalleryCard(
+                                                    gallery = item,
+                                                    enableSharedCover = false,
+                                                    showTitles = true,
+                                                    isDownloaded = true,
+                                                    localCoverPath = item.thumbnailUrl,
+                                                    resumePage = savedResume,
+                                                    onResumeClick = {
+                                                        openReaderSafely(
+                                                            item.id.coerceAtLeast(0),
+                                                            savedResume.coerceAtLeast(1),
+                                                            item.localFolderPath,
+                                                            protectedJump = false
+                                                        )
+                                                    },
+                                                    onClick = { onOpenGallery(item) },
+                                                    modifier = Modifier.width(148.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             if (distinctRelated.isNotEmpty()) {
@@ -666,6 +809,32 @@ fun GalleryDetailScreen(
             },
             onCreateStatus = { name, colorArgb ->
                 viewModel.createStatus(name, colorArgb)
+            }
+        )
+    }
+
+    if (showNotesSheet && currentDetail != null) {
+        val currentKey = GalleryNotesAndBookmarksStore.canonicalKey(currentDetail.id, currentDetail.localFolderPath)
+        val currentAnn = currentKey?.let { annotationsByKey[it] }
+        GalleryNotesAndBookmarksSheet(
+            annotation = currentAnn,
+            totalPages = currentDetail.pageCount.coerceAtLeast(currentDetail.pages.size).coerceAtLeast(1),
+            defaultPageOneBased = resumePage.coerceAtLeast(1),
+            onDismiss = { showNotesSheet = false },
+            onSaveNote = { memo ->
+                container.galleryNotesStore.updateNote(currentDetail.id, currentDetail.localFolderPath, memo)
+                container.statusFeedback.show(if (memo.isBlank()) "Cleared memo" else "Saved gallery memo")
+            },
+            onUpsertBookmark = { pg, label ->
+                container.galleryNotesStore.upsertBookmark(currentDetail.id, currentDetail.localFolderPath, pg, label)
+                container.statusFeedback.show("Saved bookmark at Page $pg")
+            },
+            onDeleteBookmark = { pg ->
+                container.galleryNotesStore.removeBookmark(currentDetail.id, currentDetail.localFolderPath, pg)
+                container.statusFeedback.show("Removed Page $pg bookmark")
+            },
+            onJumpToBookmark = { pg ->
+                openReaderSafely(currentDetail.id, pg, currentDetail.localFolderPath, protectedJump = false)
             }
         )
     }
@@ -991,6 +1160,8 @@ private fun HeroDetailCard(
     onCopyCreator: () -> Unit,
     onCopyId: () -> Unit,
     onOpenStatusSheet: () -> Unit,
+    hasAnnotation: Boolean = false,
+    onOpenNotesSheet: () -> Unit = {},
     onGoOnline: (() -> Unit)?
 ) {
     val fluent = LocalFluentColors.current
@@ -1115,6 +1286,22 @@ private fun HeroDetailCard(
                         )
                     }
 
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onOpenNotesSheet),
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (hasAnnotation) fluent.accentContainer else fluent.sunken,
+                        border = BorderStroke(1.dp, if (hasAnnotation) fluent.accent else fluent.border)
+                    ) {
+                        Text(
+                            text = if (hasAnnotation) "Notes & Marks" else "+ Note",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hasAnnotation) fluent.accent else fluent.textPrimary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+
                     if (onGoOnline != null) {
                         Surface(
                             modifier = Modifier
@@ -1131,6 +1318,70 @@ private fun HeroDetailCard(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PersonalAnnotationSummaryCard(
+    annotation: GalleryAnnotation,
+    onEdit: () -> Unit,
+    onJumpToBookmark: (Int) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    FluentCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Personal Note & Bookmarks",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = fluent.textPrimary
+            )
+            TextButton(onClick = onEdit) {
+                Text("Edit")
+            }
+        }
+        if (annotation.note.isNotBlank()) {
+            Text(
+                text = annotation.note,
+                style = MaterialTheme.typography.bodyMedium,
+                color = fluent.textSecondary
+            )
+        }
+        if (annotation.bookmarks.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                annotation.bookmarks.forEach { bm ->
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable { onJumpToBookmark(bm.pageOneBased) },
+                        shape = RoundedCornerShape(9.dp),
+                        color = fluent.accentContainer,
+                        border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            text = if (bm.label.isNotBlank()) {
+                                "P.${bm.pageOneBased} · ${bm.label} ▶"
+                            } else {
+                                "P.${bm.pageOneBased} ▶"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.accent,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
                     }
                 }
             }

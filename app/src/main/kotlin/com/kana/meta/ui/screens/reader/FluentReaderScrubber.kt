@@ -41,7 +41,8 @@ fun FluentReaderScrubber(
     modifier: Modifier = Modifier,
     bookmarkedPageOneBased: Int = 0,
     pinnedPageOneBased: Int = 0,
-    checkpointPagesOneBased: List<Int> = emptyList()
+    checkpointPagesOneBased: List<Int> = emptyList(),
+    namedBookmarkPagesOneBased: List<Int> = emptyList()
 ) {
     val fluent = LocalFluentColors.current
     val density = LocalDensity.current
@@ -179,6 +180,22 @@ fun FluentReaderScrubber(
                             topLeft = Offset(tx - tickW * 0.5f, cy - tickHalfH),
                             size = Size(tickW, tickHalfH * 2f),
                             cornerRadius = CornerRadius(tickW * 0.5f, tickW * 0.5f)
+                        )
+                    }
+                }
+                for (i in namedBookmarkPagesOneBased.indices) {
+                    val bmPage = namedBookmarkPagesOneBased[i]
+                    if (bmPage in 1..safeTotal) {
+                        val rawF = (bmPage - 1).toFloat() / denom
+                        val visF = if (useRtl) 1f - rawF else rawF
+                        val mx = startX + trackW * visF
+                        val markW = 2.6.dp.toPx()
+                        val markHalfH = 5.8.dp.toPx()
+                        drawRoundRect(
+                            color = fluent.accent,
+                            topLeft = Offset(mx - markW * 0.5f, cy - markHalfH),
+                            size = Size(markW, markHalfH * 2f),
+                            cornerRadius = CornerRadius(markW * 0.5f, markW * 0.5f)
                         )
                     }
                 }

@@ -216,6 +216,7 @@ fun SearchScreen(
     val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
     val recentSearches by container.searchHistoryStore.recentSearches.collectAsState()
+    val incognitoActive by container.incognitoActive.collectAsState()
     val offlineItems by container.localLibraryIndex.items.collectAsState()
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
     val resumeById by container.resumePagesById.collectAsState()
@@ -564,7 +565,9 @@ fun SearchScreen(
         if (clean.isEmpty()) return
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
-        container.searchHistoryStore.addSearch(clean, settings.keepSearchHistory)
+        if (!container.incognitoActive.value) {
+            container.searchHistoryStore.addSearch(clean, settings.keepSearchHistory)
+        }
         onSubmitSearch(clean, selectedSort)
     }
 
@@ -672,6 +675,43 @@ fun SearchScreen(
                             color = fluent.onAccent
                         )
                     }
+                }
+            }
+        }
+
+        if (incognitoActive) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        container.setIncognitoActive(false)
+                        container.statusFeedback.show("Incognito off")
+                    },
+                shape = RoundedCornerShape(10.dp),
+                color = fluent.accentContainer,
+                border = BorderStroke(1.dp, fluent.accent)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Incognito active · Searches won't be saved",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary
+                    )
+                    Text(
+                        text = "Exit",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = fluent.accent
+                    )
                 }
             }
         }

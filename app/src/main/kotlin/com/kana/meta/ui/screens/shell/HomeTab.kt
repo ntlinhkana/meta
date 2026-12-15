@@ -1,8 +1,10 @@
 package com.kana.meta.ui.screens.shell
 
 import android.content.res.Configuration
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +22,12 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -34,9 +41,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
@@ -48,6 +57,7 @@ import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
+import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.InlineThemeModeBadge
 import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.SpinningRefreshIconButton
@@ -86,6 +96,7 @@ fun HomeTab(
     } else {
         viewModel.container.resumePagesById.value
     }
+    val incognitoActive by viewModel.container.incognitoActive.collectAsState()
     val avoidedIds by viewModel.avoidedTagIds.collectAsState()
     val revealedIds by viewModel.revealedGalleryIds.collectAsState()
     val tagFilterRevision by viewModel.container.tagFilterRevision.collectAsState()
@@ -207,6 +218,18 @@ fun HomeTab(
                             themeMode = settings.themeMode
                         )
                     }
+                    FluentIconButton(
+                        iconRes = R.drawable.ic_meta_eye_off,
+                        contentDescription = if (incognitoActive) "Disable Incognito session" else "Enable Incognito session",
+                        containerColor = if (incognitoActive) fluent.accentContainer else androidx.compose.ui.graphics.Color.Transparent,
+                        tint = if (incognitoActive) fluent.accent else fluent.textPrimary,
+                        onClick = {
+                            val nowActive = viewModel.container.toggleIncognitoSession()
+                            viewModel.showToast(
+                                if (nowActive) "Incognito active · zero history recorded" else "Incognito off"
+                            )
+                        }
+                    )
                     ThemeCycleIconButton(
                         themeMode = settings.themeMode,
                         onCycle = {
@@ -219,6 +242,54 @@ fun HomeTab(
                         contentDescription = "Refresh feed",
                         onClick = { viewModel.loadHome(page = state.page, forceNetwork = true) }
                     )
+                }
+
+                if (incognitoActive) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 3.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                viewModel.container.setIncognitoActive(false)
+                                viewModel.showToast("Incognito off")
+                            },
+                        shape = RoundedCornerShape(10.dp),
+                        color = fluent.accentContainer,
+                        border = BorderStroke(1.dp, fluent.accent)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_meta_eye_off),
+                                    contentDescription = null,
+                                    tint = fluent.accent,
+                                    modifier = Modifier.height(16.dp)
+                                )
+                                Text(
+                                    text = "Incognito · Zero history recorded",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.textPrimary
+                                )
+                            }
+                            Text(
+                                text = "Exit",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = fluent.accent
+                            )
+                        }
+                    }
                 }
 
                 LazyRow(

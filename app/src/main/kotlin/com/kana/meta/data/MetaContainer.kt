@@ -23,9 +23,11 @@ import com.kana.meta.data.network.CloudflareChallengeBridge
 import com.kana.meta.data.network.HttpClientProvider
 import com.kana.meta.data.network.NetworkMonitor
 import com.kana.meta.data.network.NhentaiApi
+import com.kana.meta.data.prefs.GalleryNotesAndBookmarksStore
 import com.kana.meta.data.prefs.MetaAuthStore
 import com.kana.meta.data.prefs.RandomHistoryStore
 import com.kana.meta.data.prefs.ReaderOverridesStore
+import com.kana.meta.data.prefs.ReadingAnalyticsStore
 import com.kana.meta.data.prefs.SearchHistoryStore
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.reader.ReaderCropRepository
@@ -68,7 +70,26 @@ class MetaContainer private constructor(val appContext: Context) {
     val archiveResumeStore: ArchiveResumeStore by lazy {
         ArchiveResumeStore(File(appContext.filesDir, ArchiveResumeStore.FILE_NAME), scope = appScope)
     }
+    val galleryNotesStore: GalleryNotesAndBookmarksStore by lazy {
+        GalleryNotesAndBookmarksStore(appContext, scope = appScope)
+    }
+    val readingAnalyticsStore: ReadingAnalyticsStore by lazy {
+        ReadingAnalyticsStore(appContext, scope = appScope)
+    }
     val storageTree: StorageTree = StorageTree(appContext, settingsStore)
+
+    private val _incognitoActive = MutableStateFlow(false)
+    val incognitoActive: StateFlow<Boolean> = _incognitoActive.asStateFlow()
+
+    fun setIncognitoActive(active: Boolean) {
+        _incognitoActive.value = active
+    }
+
+    fun toggleIncognitoSession(): Boolean {
+        val next = !_incognitoActive.value
+        _incognitoActive.value = next
+        return next
+    }
 
     private val _tagFilterRevision = MutableStateFlow(0L)
     val tagFilterRevision: StateFlow<Long> = _tagFilterRevision.asStateFlow()

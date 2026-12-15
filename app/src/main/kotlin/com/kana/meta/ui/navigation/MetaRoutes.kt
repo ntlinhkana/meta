@@ -19,6 +19,7 @@ object MetaRoutes {
     const val STATUS_VIEWER = "status_viewer?statusName={statusName}"
     const val STATUS_MANAGER = "status_manager"
     const val HISTORY = "history"
+    const val READING_INSIGHTS = "reading_insights"
     const val LOGIN = "login"
     const val API_KEY = "api_key"
 

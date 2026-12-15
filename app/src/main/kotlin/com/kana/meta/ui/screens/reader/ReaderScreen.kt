@@ -137,11 +137,15 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.prefs.GalleryReaderOverride
 import com.kana.meta.data.reader.PageCropMetrics
 import com.kana.meta.data.storage.LocalLibraryIndex
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.kana.meta.data.prefs.GalleryNotesAndBookmarksStore
 import com.kana.meta.data.storage.SaveImageResult
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentSheetDragHandle
+import com.kana.meta.ui.components.GalleryNotesAndBookmarksSheet
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -183,6 +187,8 @@ fun ReaderScreen(
     val settings by container.settingsStore.state.collectAsState()
     val overridesMap by container.readerOverridesStore.overrides.collectAsState()
     val localCoverPathsById by container.localLibraryIndex.coverPathsById.collectAsState()
+    val annotationsByKey by container.galleryNotesStore.annotationsByKey.collectAsState()
+    val incognitoActive by container.incognitoActive.collectAsState()
 
     val cachedInitial = remember(galleryId, localPath) {
         val cached = container.galleryDetailCache.get(galleryId)?.detail?.takeIf { d ->
@@ -223,7 +229,10 @@ fun ReaderScreen(
 
     var readingModeMenuExpanded by remember { mutableStateOf(false) }
     var showJumpSheet by remember { mutableStateOf(false) }
+    var showNotesSheet by remember { mutableStateOf(false) }
     var showVisualStudio by remember { mutableStateOf(false) }
+    var readerForegrounded by remember { mutableStateOf(true) }
+    var lastReaderInteractionMs by remember { mutableLongStateOf(SystemClock.uptimeMillis()) }
     var actionSheetTarget by remember { mutableStateOf<LongPressedPageTarget?>(null) }
     var webtoonTransformActive by remember { mutableStateOf(false) }
     var userTouchingPage by remember { mutableStateOf(false) }
@@ -248,6 +257,46 @@ fun ReaderScreen(
     var clockText by remember { mutableStateOf(ReaderLocationTracker.currentClockText()) }
 
     val activeGalleryId = detail?.id ?: galleryId
+    val activeLocalPathForNotes = detail?.localFolderPath ?: localPath
+    val activeAnnotation = remember(activeGalleryId, activeLocalPathForNotes, annotationsByKey) {
+        GalleryNotesAndBookmarksStore.canonicalKey(activeGalleryId, activeLocalPathForNotes)
+            ?.let { annotationsByKey[it] }
+    }
+    val namedBookmarkPages = remember(activeAnnotation) {
+        activeAnnotation?.bookmarks?.map { it.pageOneBased }.orEmpty()
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        readerForegrounded = true
+        lastReaderInteractionMs = SystemClock.uptimeMillis()
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        readerForegrounded = false
+    }
+
+    LaunchedEffect(activeGalleryId, activeLocalPathForNotes) {
+        container.readingAnalyticsStore.recordSessionOpened(incognito = container.incognitoActive.value)
+    }
+
+    LaunchedEffect(userTouchingPage, currentPageZero, autoScrollActive) {
+        lastReaderInteractionMs = SystemClock.uptimeMillis()
+    }
+
+    LaunchedEffect(readerForegrounded, incognitoActive) {
+        if (!readerForegrounded || incognitoActive) return@LaunchedEffect
+        while (readerForegrounded && !incognitoActive) {
+            delay(5000L)
+            val idleMs = SystemClock.uptimeMillis() - lastReaderInteractionMs
+            if (readerForegrounded && (idleMs <= 45_000L || autoScrollActive || userTouchingPage)) {
+                container.readingAnalyticsStore.recordActiveDelta(
+                    deltaSeconds = 5L,
+                    deltaPagesTurned = 0,
+                    incognito = container.incognitoActive.value
+                )
+            }
+        }
+    }
     val activeOverride = if (activeGalleryId > 0) overridesMap[activeGalleryId] else null
     val autoDetectedWebtoon = remember(detail?.pages, settings.readerAutoWebtoonDetect) {
         settings.readerAutoWebtoonDetect && ReaderVisualPolicy.shouldAutoDetectWebtoon(detail?.pages.orEmpty())
@@ -404,11 +453,15 @@ fun ReaderScreen(
             hudState = hudMachine.reset(isWebtoon = startAsWebtoon, startsInTopSpacer = resolvedZero == 0)
             container.chapterPreloadManager.onEnterReader(d.id, d, resolvedZero + 1)
             if (d.id > 0) {
-                container.database.upsertGalleryAndAddHistory(
-                    detail = d,
-                    summary = d.toSummary(settings.titleType),
-                    configuredCap = settings.effectiveHistoryCap
-                )
+                if (container.incognitoActive.value) {
+                    container.database.upsertGallery(d)
+                } else {
+                    container.database.upsertGalleryAndAddHistory(
+                        detail = d,
+                        summary = d.toSummary(settings.titleType),
+                        configuredCap = settings.effectiveHistoryCap
+                    )
+                }
             }
         }.onFailure { err ->
             loading = false
@@ -713,6 +766,16 @@ fun ReaderScreen(
         if (pages.isEmpty()) return@LaunchedEffect
 
         val nowMs = SystemClock.uptimeMillis()
+        if (!isScrubbing && lastObservedPacePage >= 0 && currentPageZero != lastObservedPacePage) {
+            val stepCount = abs(currentPageZero - lastObservedPacePage).coerceIn(1, 4)
+            val completedId = if (currentPageZero >= pages.lastIndex && d.id > 0) d.id else 0
+            container.readingAnalyticsStore.recordActiveDelta(
+                deltaSeconds = 0L,
+                deltaPagesTurned = stepCount,
+                completedGalleryId = completedId,
+                incognito = container.incognitoActive.value
+            )
+        }
         if (!isScrubbing && lastObservedPacePage >= 0 && abs(currentPageZero - lastObservedPacePage) == 1) {
             val dtSec = (nowMs - lastPageTurnUptimeMs) / 1000f
             if (dtSec in 1.2f..60f) {
@@ -1412,28 +1475,52 @@ fun ReaderScreen(
                         }
                     }
 
-                    val isCurrentBookmarked = bookmarkedPage == currentOneBased
-                    FluentIconButton(
-                        iconRes = if (isCurrentBookmarked) R.drawable.ic_bookmark else R.drawable.ic_bookmark_border,
-                        contentDescription = "Bookmark current page",
-                        tint = if (isCurrentBookmarked) fluent.accent else fluent.textPrimary,
-                        onClick = {
-                            val p = currentPageZero + 1
-                            bookmarkedPage = p
-                            resumeSession?.let { cur ->
-                                val dec = ResumeProgressPolicy.evaluateInReaderPageChange(
-                                    state = cur,
-                                    newPage = p,
-                                    isExplicitBookmark = true
-                                )
-                                resumeSession = dec.nextState
-                            }
-                            scope.launch {
-                                container.database.setResumePage(detail?.id ?: galleryId, p)
-                            }
-                            container.statusFeedback.show("Bookmarked page $p")
+                    val hasNamedBookmarkHere = currentOneBased in namedBookmarkPages
+                    val isCurrentBookmarked = bookmarkedPage == currentOneBased || hasNamedBookmarkHere
+                    Surface(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .combinedClickable(
+                                onClick = {
+                                    val p = currentPageZero + 1
+                                    bookmarkedPage = p
+                                    resumeSession?.let { cur ->
+                                        val dec = ResumeProgressPolicy.evaluateInReaderPageChange(
+                                            state = cur,
+                                            newPage = p,
+                                            isExplicitBookmark = true
+                                        )
+                                        resumeSession = dec.nextState
+                                    }
+                                    val gId = detail?.id ?: galleryId
+                                    if (gId > 0) {
+                                        container.persistResumePageAsync(gId, p, activeLocalPathForNotes)
+                                    } else {
+                                        container.persistArchiveResumePage(activeLocalPathForNotes, p)
+                                    }
+                                    container.statusFeedback.show("Bookmarked page $p (hold for notes)")
+                                },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    showNotesSheet = true
+                                }
+                            ),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isCurrentBookmarked) fluent.accentContainer else fluent.surface,
+                        border = BorderStroke(1.dp, if (isCurrentBookmarked) fluent.accent else fluent.border)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                painter = painterResource(
+                                    if (isCurrentBookmarked) R.drawable.ic_bookmark else R.drawable.ic_bookmark_border
+                                ),
+                                contentDescription = "Bookmark current page or hold for notes",
+                                tint = if (isCurrentBookmarked) fluent.accent else fluent.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
-                    )
+                    }
 
                     val hasStudioCustomizations = activeOverride != null ||
                         effectiveColorPreset != ReaderColorPreset.OFF ||
@@ -1689,10 +1776,11 @@ fun ReaderScreen(
                         currentPageOneBased = activeOneBased,
                         totalPages = totalPages,
                         cornerPillLabel = cornerPillLabel,
-                        isCurrentBookmarked = bookmarkedPage == activeOneBased,
+                        isCurrentBookmarked = bookmarkedPage == activeOneBased || activeOneBased in namedBookmarkPages,
                         bookmarkedPageOneBased = bookmarkedPage,
                         pinnedPageOneBased = locationState.pinnedPageOneBased,
                         checkpointPagesOneBased = locationState.undoPagesOneBased,
+                        namedBookmarkPagesOneBased = namedBookmarkPages,
                         useRtl = effectiveUseRtl && !isListMode,
                         onPreviousPage = { stepReaderByDirection(forward = false) },
                         onNextPage = { stepReaderByDirection(forward = true) },
@@ -1847,6 +1935,30 @@ fun ReaderScreen(
                     container.readerOverridesStore.clearForGallery(activeGalleryId)
                     container.statusFeedback.show("Restored global reader defaults")
                 }
+            }
+        )
+    }
+
+    if (showNotesSheet && pages.isNotEmpty()) {
+        GalleryNotesAndBookmarksSheet(
+            annotation = activeAnnotation,
+            totalPages = totalPages,
+            defaultPageOneBased = (currentPageZero + 1).coerceIn(1, totalPages),
+            onDismiss = { showNotesSheet = false },
+            onSaveNote = { memo ->
+                container.galleryNotesStore.updateNote(activeGalleryId, activeLocalPathForNotes, memo)
+                container.statusFeedback.show(if (memo.isBlank()) "Cleared memo" else "Saved gallery memo")
+            },
+            onUpsertBookmark = { pg, label ->
+                container.galleryNotesStore.upsertBookmark(activeGalleryId, activeLocalPathForNotes, pg, label)
+                container.statusFeedback.show("Saved bookmark at Page $pg")
+            },
+            onDeleteBookmark = { pg ->
+                container.galleryNotesStore.removeBookmark(activeGalleryId, activeLocalPathForNotes, pg)
+                container.statusFeedback.show("Removed Page $pg bookmark")
+            },
+            onJumpToBookmark = { pg ->
+                jumpToPageZero((pg - 1).coerceIn(0, pages.lastIndex), animate = false, recordInUndoStack = true)
             }
         )
     }
@@ -2216,6 +2328,7 @@ private fun MorphingReaderDock(
     bookmarkedPageOneBased: Int,
     pinnedPageOneBased: Int,
     checkpointPagesOneBased: List<Int>,
+    namedBookmarkPagesOneBased: List<Int>,
     useRtl: Boolean,
     onPreviousPage: () -> Unit,
     onNextPage: () -> Unit,
@@ -2310,6 +2423,7 @@ private fun MorphingReaderDock(
                                 bookmarkedPageOneBased = bookmarkedPageOneBased,
                                 pinnedPageOneBased = pinnedPageOneBased,
                                 checkpointPagesOneBased = checkpointPagesOneBased,
+                                namedBookmarkPagesOneBased = namedBookmarkPagesOneBased,
                                 onScrubStart = onScrubStart,
                                 onPagePreview = onPagePreview,
                                 onScrubEnd = onScrubEnd,

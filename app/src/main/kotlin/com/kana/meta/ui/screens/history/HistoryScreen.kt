@@ -16,17 +16,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -52,6 +56,7 @@ import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.db.TimestampedGallerySummary
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.DirectGalleryCodeBanner
@@ -69,10 +74,62 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 private enum class HistoryViewMode {
     READING,
     RANDOM
+}
+
+private data class HistoryDateSection(
+    val key: String,
+    val title: String,
+    val items: List<GallerySummary>
+)
+
+private fun groupHistoryByDate(
+    items: List<GallerySummary>,
+    timestampsById: Map<Int, Long>
+): List<HistoryDateSection> {
+    if (items.isEmpty()) return emptyList()
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
+    val yesterday = today.minusDays(1)
+    val weekAgo = today.minusDays(7)
+    val monthAgo = today.minusDays(30)
+
+    val todayList = ArrayList<GallerySummary>()
+    val yesterdayList = ArrayList<GallerySummary>()
+    val weekList = ArrayList<GallerySummary>()
+    val monthList = ArrayList<GallerySummary>()
+    val earlierList = ArrayList<GallerySummary>()
+
+    for (item in items) {
+        val ts = timestampsById[item.id] ?: 0L
+        if (ts <= 946_684_800_000L) {
+            earlierList.add(item)
+            continue
+        }
+        val date = runCatching { Instant.ofEpochMilli(ts).atZone(zone).toLocalDate() }.getOrNull()
+        when {
+            date == null -> earlierList.add(item)
+            !date.isBefore(today) -> todayList.add(item)
+            !date.isBefore(yesterday) -> yesterdayList.add(item)
+            !date.isBefore(weekAgo) -> weekList.add(item)
+            !date.isBefore(monthAgo) -> monthList.add(item)
+            else -> earlierList.add(item)
+        }
+    }
+
+    val out = ArrayList<HistoryDateSection>(5)
+    if (todayList.isNotEmpty()) out.add(HistoryDateSection("today", "Today", todayList))
+    if (yesterdayList.isNotEmpty()) out.add(HistoryDateSection("yesterday", "Yesterday", yesterdayList))
+    if (weekList.isNotEmpty()) out.add(HistoryDateSection("week", "This Week", weekList))
+    if (monthList.isNotEmpty()) out.add(HistoryDateSection("month", "This Month", monthList))
+    if (earlierList.isNotEmpty()) out.add(HistoryDateSection("earlier", "Earlier", earlierList))
+    return out
 }
 
 @Composable
@@ -80,12 +137,15 @@ fun HistoryScreen(
     container: MetaContainer,
     onBack: () -> Unit,
     onOpenGallery: (GallerySummary) -> Unit,
-    onOpenGalleryById: (Int) -> Unit = {}
+    onOpenGalleryById: (Int) -> Unit = {},
+    onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null,
+    onOpenReadingInsights: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
+    val resumeById by container.resumePagesById.collectAsState()
     val randomItems by container.randomHistoryStore.items.collectAsState()
     val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
@@ -96,7 +156,15 @@ fun HistoryScreen(
     val viewMode = remember(viewModeName) {
         HistoryViewMode.entries.firstOrNull { it.name == viewModeName } ?: HistoryViewMode.READING
     }
-    var readingItems by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
+    var readingTimestamped by remember { mutableStateOf<List<TimestampedGallerySummary>>(emptyList()) }
+    val readingItems = remember(readingTimestamped) { readingTimestamped.map { it.summary } }
+    val readingTimestampsById = remember(readingTimestamped) {
+        readingTimestamped.associate { it.summary.id to it.timestampMs }
+    }
+    val randomTimestampsById = remember(randomItems) {
+        randomItems.associate { it.id to it.rolledAtMs }
+    }
+
     var filteredReading by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
     var filteredRandom by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
@@ -106,11 +174,22 @@ fun HistoryScreen(
     var loadedOnce by remember { mutableStateOf(false) }
     var showColdShimmer by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
-    var pendingDeleteItem by remember { mutableStateOf<GallerySummary?>(null) }
+    var selectedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = searchOpen) {
-        searchOpen = false
-        searchQuery = ""
+    val selectionMode = selectedIds.isNotEmpty()
+
+    BackHandler(enabled = selectionMode || searchOpen) {
+        if (selectionMode) {
+            selectedIds = emptySet()
+        } else {
+            searchOpen = false
+            searchQuery = ""
+        }
+    }
+
+    LaunchedEffect(viewMode) {
+        selectedIds = emptySet()
     }
 
     LaunchedEffect(searchOpen) {
@@ -134,7 +213,9 @@ fun HistoryScreen(
 
     suspend fun reloadReading() {
         loading = true
-        readingItems = container.database.getHistory(limit = 1000).distinctBy { it.id }
+        val loaded = container.database.getHistoryWithTimestamps(limit = 1000)
+        val seen = HashSet<Int>(loaded.size)
+        readingTimestamped = loaded.filter { seen.add(it.summary.id) }
         loading = false
         loadedOnce = true
     }
@@ -197,87 +278,158 @@ fun HistoryScreen(
     val activeDisplayedItems = if (viewMode == HistoryViewMode.READING) filteredReading else filteredRandom
     val isFiltering = searchQuery.isNotBlank()
 
+    fun toggleSelection(galleryId: Int) {
+        selectedIds = if (galleryId in selectedIds) selectedIds - galleryId else selectedIds + galleryId
+    }
+
+    fun fillSelectionRange() {
+        if (selectedIds.size < 2 || activeDisplayedItems.isEmpty()) return
+        var minIdx = Int.MAX_VALUE
+        var maxIdx = -1
+        for (i in activeDisplayedItems.indices) {
+            if (activeDisplayedItems[i].id in selectedIds) {
+                if (i < minIdx) minIdx = i
+                if (i > maxIdx) maxIdx = i
+            }
+        }
+        if (minIdx in 0 until maxIdx) {
+            val next = LinkedHashSet<Int>(selectedIds)
+            for (i in minIdx..maxIdx) next.add(activeDisplayedItems[i].id)
+            selectedIds = next
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
             .navigationBarsPadding()
     ) {
-        FluentTopBar(
-            title = if (viewMode == HistoryViewMode.READING) "Reading History" else "Random History",
-            subtitle = when {
-                isFiltering -> "${activeDisplayedItems.size} of ${activeSourceItems.size} matches"
-                activeSourceItems.isNotEmpty() -> "${activeSourceItems.size} entries"
-                else -> null
-            },
-            onBack = onBack,
-            actions = {
-                FluentIconButton(
-                    iconRes = if (searchOpen) R.drawable.ic_close else R.drawable.ic_search,
-                    contentDescription = if (searchOpen) "Close history search" else "Search history",
-                    onClick = {
-                        if (searchOpen) {
-                            searchOpen = false
-                            searchQuery = ""
-                        } else {
-                            searchOpen = true
-                            searchFocusNonce++
-                        }
-                    }
-                )
-                val randomSelected = viewMode == HistoryViewMode.RANDOM
-                Surface(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable {
-                            viewModeName = if (randomSelected) {
-                                HistoryViewMode.READING.name
-                            } else {
-                                HistoryViewMode.RANDOM.name
-                            }
-                        },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (randomSelected) fluent.accentContainer else fluent.surface,
-                    border = BorderStroke(1.dp, if (randomSelected) fluent.accent else fluent.border)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shuffle,
-                            contentDescription = "Toggle random roll history",
-                            tint = if (randomSelected) fluent.accent else fluent.textPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        if (randomItems.isNotEmpty()) {
+        if (selectionMode) {
+            FluentTopBar(
+                title = "${selectedIds.size} selected",
+                onBack = { selectedIds = emptySet() },
+                actions = {
+                    if (selectedIds.size >= 2) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { fillSelectionRange() },
+                            shape = RoundedCornerShape(10.dp),
+                            color = fluent.accentContainer,
+                            border = BorderStroke(1.dp, fluent.accent)
+                        ) {
                             Text(
-                                text = randomItems.size.toString(),
-                                style = MaterialTheme.typography.labelSmall,
+                                text = "Range",
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (randomSelected) fluent.accent else fluent.textSecondary
+                                color = fluent.accent,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
                             )
                         }
                     }
-                }
-                if (activeSourceItems.isNotEmpty()) {
+                    FluentIconButton(
+                        iconRes = R.drawable.ic_select_all,
+                        contentDescription = "Select all",
+                        onClick = {
+                            val allVisible = activeDisplayedItems.mapTo(LinkedHashSet()) { it.id }
+                            selectedIds = if (selectedIds.size == allVisible.size) emptySet() else allVisible
+                        }
+                    )
                     FluentIconButton(
                         iconRes = R.drawable.ic_delete,
-                        contentDescription = if (viewMode == HistoryViewMode.READING) {
-                            "Clear reading history"
-                        } else {
-                            "Clear random roll history"
-                        },
+                        contentDescription = "Delete selected history",
                         tint = fluent.danger,
-                        onClick = { showClearConfirm = true }
+                        onClick = { showBatchDeleteConfirm = true }
                     )
                 }
-            }
-        )
+            )
+        } else {
+            FluentTopBar(
+                title = if (viewMode == HistoryViewMode.READING) "Reading History" else "Random History",
+                subtitle = when {
+                    isFiltering -> "${activeDisplayedItems.size} of ${activeSourceItems.size} matches"
+                    activeSourceItems.isNotEmpty() -> "${activeSourceItems.size} entries"
+                    else -> null
+                },
+                onBack = onBack,
+                actions = {
+                    if (onOpenReadingInsights != null) {
+                        IconButton(onClick = onOpenReadingInsights) {
+                            Icon(
+                                imageVector = Icons.Rounded.BarChart,
+                                contentDescription = "Reading Insights",
+                                tint = fluent.accent
+                            )
+                        }
+                    }
+                    FluentIconButton(
+                        iconRes = if (searchOpen) R.drawable.ic_close else R.drawable.ic_search,
+                        contentDescription = if (searchOpen) "Close history search" else "Search history",
+                        onClick = {
+                            if (searchOpen) {
+                                searchOpen = false
+                                searchQuery = ""
+                            } else {
+                                searchOpen = true
+                                searchFocusNonce++
+                            }
+                        }
+                    )
+                    val randomSelected = viewMode == HistoryViewMode.RANDOM
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                viewModeName = if (randomSelected) {
+                                    HistoryViewMode.READING.name
+                                } else {
+                                    HistoryViewMode.RANDOM.name
+                                }
+                            },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (randomSelected) fluent.accentContainer else fluent.surface,
+                        border = BorderStroke(1.dp, if (randomSelected) fluent.accent else fluent.border)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shuffle,
+                                contentDescription = "Toggle random roll history",
+                                tint = if (randomSelected) fluent.accent else fluent.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            if (randomItems.isNotEmpty()) {
+                                Text(
+                                    text = randomItems.size.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (randomSelected) fluent.accent else fluent.textSecondary
+                                )
+                            }
+                        }
+                    }
+                    if (activeSourceItems.isNotEmpty()) {
+                        FluentIconButton(
+                            iconRes = R.drawable.ic_delete,
+                            contentDescription = if (viewMode == HistoryViewMode.READING) {
+                                "Clear reading history"
+                            } else {
+                                "Clear random roll history"
+                            },
+                            tint = fluent.danger,
+                            onClick = { showClearConfirm = true }
+                        )
+                    }
+                }
+            )
+        }
 
         FluentInlineSearchBar(
-            visible = searchOpen,
+            visible = searchOpen && !selectionMode,
             query = searchQuery,
             onQueryChange = { searchQuery = it },
             placeholder = "Search history title, artist, tag, #ID...",
@@ -288,8 +440,8 @@ fun HistoryScreen(
             focusRequestNonce = searchFocusNonce
         )
 
-        val directCodeId = remember(searchOpen, searchQuery) {
-            if (searchOpen) GalleryCodeJumpPolicy.parseDirectGalleryCode(searchQuery) else null
+        val directCodeId = remember(searchOpen, selectionMode, searchQuery) {
+            if (searchOpen && !selectionMode) GalleryCodeJumpPolicy.parseDirectGalleryCode(searchQuery) else null
         }
         DirectGalleryCodeBanner(
             galleryId = directCodeId,
@@ -305,12 +457,17 @@ fun HistoryScreen(
             modifier = Modifier
                 .weight(1f)
                 .inlineSearchContentDismiss(
-                    searchOpen = searchOpen,
+                    searchOpen = searchOpen && !selectionMode,
                     queryIsBlank = searchQuery.isBlank(),
                     onCollapseBlankSearch = { searchOpen = false }
                 )
         ) { mode ->
             val displayed = if (mode == HistoryViewMode.READING) filteredReading else filteredRandom
+            val timestampsMap = if (mode == HistoryViewMode.READING) readingTimestampsById else randomTimestampsById
+            val dateSections = remember(displayed, timestampsMap, isFiltering) {
+                if (isFiltering) emptyList() else groupHistoryByDate(displayed, timestampsMap)
+            }
+
             when {
                 mode == HistoryViewMode.READING && !loadedOnce && showColdShimmer -> {
                     FluentGalleryGridShimmer(columns = columns)
@@ -344,25 +501,119 @@ fun HistoryScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            items(displayed, key = { "${mode.name}_${it.id}" }, contentType = { "gallery_card" }) { gallery ->
-                                val localCover = localCovers[gallery.id]
-                                FluentGalleryCard(
-                                    gallery = gallery,
-                                    showTitles = settings.showTitles,
-                                    enableSharedCover = mode == viewMode,
-                                    isDownloaded = localCover != null,
-                                    localCoverPath = localCover?.takeIf { it.isNotEmpty() },
-                                    onClick = { onOpenGallery(gallery) },
-                                    onLongClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        pendingDeleteItem = gallery
+                            if (!isFiltering && dateSections.isNotEmpty()) {
+                                dateSections.forEach { sec ->
+                                    item(
+                                        key = "${mode.name}_sec_${sec.key}",
+                                        span = { GridItemSpan(maxLineSpan) },
+                                        contentType = "history_date_header"
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 4.dp, bottom = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = sec.title,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = fluent.textSecondary
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = fluent.sunken
+                                            ) {
+                                                Text(
+                                                    text = "${sec.items.size}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                    color = fluent.textTertiary,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                     }
-                                )
+
+                                    items(
+                                        items = sec.items,
+                                        key = { "${mode.name}_${sec.key}_${it.id}" },
+                                        contentType = { "gallery_card" }
+                                    ) { gallery ->
+                                        val localCover = localCovers[gallery.id]
+                                        val savedResume = resumeById[gallery.id] ?: 0
+                                        val isSelected = gallery.id in selectedIds
+                                        FluentGalleryCard(
+                                            gallery = gallery,
+                                            showTitles = settings.showTitles,
+                                            enableSharedCover = mode == viewMode && !selectionMode,
+                                            enableSelection = true,
+                                            selectionMode = selectionMode,
+                                            selected = isSelected,
+                                            isDownloaded = localCover != null,
+                                            localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                            resumePage = savedResume,
+                                            onResumeClick = if (onOpenReaderDirect != null) {
+                                                {
+                                                    val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                        ?: gallery.localFolderPath
+                                                    onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                                }
+                                            } else null,
+                                            onClick = {
+                                                if (selectionMode) {
+                                                    toggleSelection(gallery.id)
+                                                } else {
+                                                    onOpenGallery(gallery)
+                                                }
+                                            },
+                                            onLongClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                toggleSelection(gallery.id)
+                                            }
+                                        )
+                                    }
+                                }
+                            } else {
+                                items(displayed, key = { "${mode.name}_${it.id}" }, contentType = { "gallery_card" }) { gallery ->
+                                    val localCover = localCovers[gallery.id]
+                                    val savedResume = resumeById[gallery.id] ?: 0
+                                    val isSelected = gallery.id in selectedIds
+                                    FluentGalleryCard(
+                                        gallery = gallery,
+                                        showTitles = settings.showTitles,
+                                        enableSharedCover = mode == viewMode && !selectionMode,
+                                        enableSelection = true,
+                                        selectionMode = selectionMode,
+                                        selected = isSelected,
+                                        isDownloaded = localCover != null,
+                                        localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                        resumePage = savedResume,
+                                        onResumeClick = if (onOpenReaderDirect != null) {
+                                            {
+                                                val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                    ?: gallery.localFolderPath
+                                                onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                            }
+                                        } else null,
+                                        onClick = {
+                                            if (selectionMode) {
+                                                toggleSelection(gallery.id)
+                                            } else {
+                                                onOpenGallery(gallery)
+                                            }
+                                        },
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            toggleSelection(gallery.id)
+                                        }
+                                    )
+                                }
                             }
                         }
                         FluentGridFastScroller(
                             gridState = gridState,
-                            itemCount = displayed.size,
+                            itemCount = displayed.size + dateSections.size,
                             bottomPadding = 16.dp,
                             bubbleLabelForIndex = { idx -> "#${idx + 1}" },
                             modifier = Modifier.align(Alignment.CenterEnd)
@@ -373,26 +624,27 @@ fun HistoryScreen(
         }
     }
 
-    val deleteTarget = pendingDeleteItem
-    if (deleteTarget != null) {
+    if (showBatchDeleteConfirm && selectedIds.isNotEmpty()) {
         val isReading = viewMode == HistoryViewMode.READING
+        val count = selectedIds.size
         ConfirmActionSheet(
-            title = if (isReading) "Remove from reading history?" else "Remove from random history?",
-            message = "${deleteTarget.title} (#${deleteTarget.id})",
-            confirmLabel = "Remove",
+            title = if (isReading) "Delete Selected Reading History" else "Delete Selected Random History",
+            message = "Remove $count selected ${if (count == 1) "entry" else "entries"} from ${if (isReading) "reading" else "random"} history?",
+            confirmLabel = "Delete ($count)",
             destructive = true,
-            onDismiss = { pendingDeleteItem = null },
+            onDismiss = { showBatchDeleteConfirm = false },
             onConfirm = {
-                pendingDeleteItem = null
+                val idsToRemove = selectedIds
+                selectedIds = emptySet()
                 if (isReading) {
-                    readingItems = readingItems.filterNot { it.id == deleteTarget.id }
+                    readingTimestamped = readingTimestamped.filterNot { it.summary.id in idsToRemove }
                     scope.launch {
-                        container.database.removeHistory(deleteTarget.id)
+                        container.database.removeHistoryBatch(idsToRemove)
                     }
-                    container.statusFeedback.show("Removed from reading history")
+                    container.statusFeedback.show("Removed $count reading history ${if (count == 1) "entry" else "entries"}")
                 } else {
-                    container.randomHistoryStore.remove(deleteTarget.id)
-                    container.statusFeedback.show("Removed from random history")
+                    container.randomHistoryStore.removeBatch(idsToRemove)
+                    container.statusFeedback.show("Removed $count random history ${if (count == 1) "entry" else "entries"}")
                 }
             }
         )
@@ -411,6 +663,7 @@ fun HistoryScreen(
             destructive = true,
             onDismiss = { showClearConfirm = false },
             onConfirm = {
+                selectedIds = emptySet()
                 if (isReading) {
                     scope.launch {
                         container.database.clearHistory()

@@ -95,6 +95,7 @@ fun MainShellScreen(
     onOpenStatusViewer: () -> Unit,
     onOpenStatusManager: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenReadingInsights: () -> Unit,
     onOpenOnboarding: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
@@ -254,6 +255,7 @@ fun MainShellScreen(
                                 onOpenStatusViewer = onOpenStatusViewer,
                                 onOpenStatusManager = onOpenStatusManager,
                                 onOpenHistory = onOpenHistory,
+                                onOpenReadingInsights = onOpenReadingInsights,
                                 onOpenOnboarding = onOpenOnboarding
                             )
                         }

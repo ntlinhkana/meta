@@ -41,6 +41,11 @@ data class GalleryBadgesSnapshot(
     val isPendingDownload: Boolean
 )
 
+data class TimestampedGallerySummary(
+    val summary: GallerySummary,
+    val timestampMs: Long
+)
+
 class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     private val writeMutex = Mutex()
 
@@ -885,17 +890,24 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
     }
 
-    suspend fun getHistory(limit: Int = 1000): List<GallerySummary> = withContext(Dispatchers.IO) {
+    suspend fun getHistory(limit: Int = 1000): List<GallerySummary> =
+        getHistoryWithTimestamps(limit).map { it.summary }
+
+    suspend fun getHistoryWithTimestamps(limit: Int = 1000): List<TimestampedGallerySummary> = withContext(Dispatchers.IO) {
         val lim = if (limit <= 0) "" else "LIMIT $limit"
-        val rawRows = db.rawQuery("SELECT id, mediaId, title, thumbType, time FROM History ORDER BY time DESC $lim", null).use { c ->
-            val out = ArrayList<GallerySummary>(c.count)
+        val rawRows = ArrayList<GallerySummary>()
+        val rowTimestamps = ArrayList<Long>()
+        db.rawQuery("SELECT id, mediaId, title, thumbType, time FROM History ORDER BY time DESC $lim", null).use { c ->
+            rawRows.ensureCapacity(c.count)
+            rowTimestamps.ensureCapacity(c.count)
             while (c.moveToNext()) {
                 val id = c.getInt(0)
                 val mediaId = c.getInt(1)
                 val title = c.getString(2).orEmpty()
                 val rawThumb = c.getString(3).orEmpty()
+                val timeMs = c.getLong(4)
                 val thumbUrl = resolveHistoryThumb(rawThumb, mediaId)
-                out.add(
+                rawRows.add(
                     GallerySummary(
                         id = id,
                         mediaId = mediaId,
@@ -903,8 +915,8 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                         thumbnailUrl = thumbUrl
                     )
                 )
+                rowTimestamps.add(timeMs)
             }
-            out
         }
         if (rawRows.isEmpty()) return@withContext emptyList()
         val ids = ArrayList<Int>(rawRows.size)
@@ -915,27 +927,53 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         val tagsByGallery = readTagsForGalleriesSync(ids)
         val galleryMetaById = readPageCountsAndTitlesForGalleriesSync(ids)
         val statusByGallery = readStatusesForGalleriesSync(ids)
-        rawRows.map { item ->
+        val out = ArrayList<TimestampedGallerySummary>(rawRows.size)
+        for (i in rawRows.indices) {
+            val item = rawRows[i]
             val tags = tagsByGallery[item.id] ?: TagList()
             val lang = if (!tags.isEmpty()) tags.language() else Language.UNKNOWN
             val meta = galleryMetaById[item.id]
             val pageCount = meta?.first ?: item.pageCount
             val searchTitles = GallerySummary.combineSearchTitles(item.title, meta?.second)
             val status = statusByGallery[item.id]
-            item.copy(
-                pageCount = pageCount,
-                language = lang,
-                tags = tags,
-                statusName = status?.name,
-                statusColorArgb = status?.colorArgb,
-                searchTitles = searchTitles
+            out.add(
+                TimestampedGallerySummary(
+                    summary = item.copy(
+                        pageCount = pageCount,
+                        language = lang,
+                        tags = tags,
+                        statusName = status?.name,
+                        statusColorArgb = status?.colorArgb,
+                        searchTitles = searchTitles
+                    ),
+                    timestampMs = rowTimestamps[i]
+                )
             )
         }
+        out
     }
 
     suspend fun removeHistory(galleryId: Int) = runWrite { d ->
         if (galleryId <= 0) return@runWrite
         d.delete("History", "id = ?", arrayOf(galleryId.toString()))
+    }
+
+    suspend fun removeHistoryBatch(galleryIds: Collection<Int>) {
+        val chunks = chunkIdsForInClause(galleryIds)
+        if (chunks.isEmpty()) return
+        runWrite { d ->
+            d.beginTransaction()
+            try {
+                for (chunk in chunks) {
+                    val placeholders = buildPlaceholders(chunk.size)
+                    val args = Array(chunk.size) { chunk[it].toString() }
+                    d.delete("History", "id IN ($placeholders)", args)
+                }
+                d.setTransactionSuccessful()
+            } finally {
+                d.endTransaction()
+            }
+        }
     }
 
     suspend fun clearHistory() = runWrite { d ->

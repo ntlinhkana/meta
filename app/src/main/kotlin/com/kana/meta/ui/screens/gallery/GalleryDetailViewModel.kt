@@ -127,18 +127,22 @@ class GalleryDetailViewModel(
             if (knownLocal != null) {
                 container.galleryDetailCache.put(cached)
             }
-            if (isRandomSession) {
-                container.randomHistoryStore.record(cached.detail, container.settingsStore.current.titleType)
-            } else {
-                recordReadingHistoryIfEligible(cached.detail)
+            if (!container.incognitoActive.value) {
+                if (isRandomSession) {
+                    container.randomHistoryStore.record(cached.detail, container.settingsStore.current.titleType)
+                } else {
+                    recordReadingHistoryIfEligible(cached.detail)
+                }
             }
             container.chapterPreloadManager.startFromDetail(cached.detail, cached.resumePage.coerceAtLeast(1))
             refreshBadgesSilently(cached.detail)
         } else if (immediateLocalDetail != null && knownLocal != null) {
-            if (isRandomSession) {
-                container.randomHistoryStore.record(immediateLocalDetail, container.settingsStore.current.titleType)
-            } else {
-                recordReadingHistoryIfEligible(immediateLocalDetail)
+            if (!container.incognitoActive.value) {
+                if (isRandomSession) {
+                    container.randomHistoryStore.record(immediateLocalDetail, container.settingsStore.current.titleType)
+                } else {
+                    recordReadingHistoryIfEligible(immediateLocalDetail)
+                }
             }
             container.chapterPreloadManager.startFromDetail(immediateLocalDetail, 1)
             enrichImmediateLocalAsync(immediateLocalDetail, knownLocal)
@@ -241,10 +245,12 @@ class GalleryDetailViewModel(
                     onDiskPageCount = cached.onDiskPageCount
                 )
             }
-            if (isRandomSession) {
-                container.randomHistoryStore.record(cached.detail, container.settingsStore.current.titleType)
-            } else {
-                recordReadingHistoryIfEligible(cached.detail)
+            if (!container.incognitoActive.value) {
+                if (isRandomSession) {
+                    container.randomHistoryStore.record(cached.detail, container.settingsStore.current.titleType)
+                } else {
+                    recordReadingHistoryIfEligible(cached.detail)
+                }
             }
             container.chapterPreloadManager.startFromDetail(cached.detail, cached.resumePage.coerceAtLeast(1))
             refreshBadgesSilently(cached.detail)
@@ -682,7 +688,10 @@ class GalleryDetailViewModel(
                         container.apiCache.putRelated(loaded.id, loaded.related)
                     }
                 }
-                if (isRandomSession) {
+                val incognito = container.incognitoActive.value
+                if (incognito) {
+                    container.database.upsertGallery(loaded)
+                } else if (isRandomSession) {
                     container.randomHistoryStore.record(loaded, titleType)
                     container.database.upsertGallery(loaded)
                 } else if (recordReadingHistory) {
@@ -701,6 +710,7 @@ class GalleryDetailViewModel(
     private fun recordReadingHistoryIfEligible(
         loaded: GalleryDetail
     ) {
+        if (container.incognitoActive.value) return
         if (!HistoryPruningPolicy.shouldRecordDetailOpen(
                 galleryId = loaded.id,
                 isRandomSession = isRandomSession,

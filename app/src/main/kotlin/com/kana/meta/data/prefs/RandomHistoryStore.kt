@@ -250,6 +250,42 @@ class RandomHistoryStore(
         }
     }
 
+    fun removeBatch(ids: Set<Int>) {
+        if (ids.isEmpty()) return
+        synchronized(lock) {
+            mutatedBeforeInitialLoad = true
+            val next = _items.value.filterNot { it.id in ids }.toImmutableList()
+            _items.value = next
+            schedulePersist(next)
+        }
+    }
+
+    fun exportRawJson(): String {
+        return synchronized(lock) { RandomHistoryCodec.encodeJson(_items.value) }
+    }
+
+    fun importRawJson(rawJson: String, merge: Boolean) {
+        val incoming = RandomHistoryCodec.decodeJson(rawJson)
+        synchronized(lock) {
+            mutatedBeforeInitialLoad = true
+            val next = if (merge) {
+                val combined = ArrayList<RandomHistoryItem>(RandomHistoryCodec.MAX_ITEMS)
+                val seen = HashSet<Int>()
+                for (item in (_items.value + incoming).sortedByDescending { it.rolledAtMs }) {
+                    if (seen.add(item.id)) {
+                        combined.add(item)
+                        if (combined.size >= RandomHistoryCodec.MAX_ITEMS) break
+                    }
+                }
+                combined.toImmutableList()
+            } else {
+                incoming.toImmutableList()
+            }
+            _items.value = next
+            schedulePersist(next)
+        }
+    }
+
     fun clearAll() {
         synchronized(lock) {
             mutatedBeforeInitialLoad = true

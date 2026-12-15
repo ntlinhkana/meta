@@ -143,12 +143,14 @@ fun SettingsTab(
     onOpenStatusViewer: () -> Unit,
     onOpenStatusManager: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenReadingInsights: () -> Unit,
     onOpenOnboarding: () -> Unit,
     searchFocusNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
     val container = viewModel.container
     val settings by container.settingsStore.state.collectAsState()
+    val incognitoActive by container.incognitoActive.collectAsState()
     val account by container.loginManager.accountState.collectAsState()
     val offlineGalleryIds by container.localLibraryIndex.downloadedIds.collectAsState()
     val libDiagnostics by container.localLibraryIndex.diagnostics.collectAsState()
@@ -433,8 +435,15 @@ fun SettingsTab(
                         SettingsActionRow(
                             iconRes = R.drawable.ic_access_time,
                             title = "Reading History",
-                            subtitle = "View recently opened galleries",
+                            subtitle = "View chronological reading & random roll history",
                             onClick = onOpenHistory
+                        )
+                        SettingsDivider()
+                        SettingsActionRow(
+                            iconRes = R.drawable.ic_view_3,
+                            title = "Reading Insights & Library Stats",
+                            subtitle = "Daily streak, active reading time, and top artists/parodies/tags",
+                            onClick = onOpenReadingInsights
                         )
                     }
                 }
@@ -1169,6 +1178,18 @@ fun SettingsTab(
             if (sectionMatches("Security")) {
                 item(key = "sec_security") {
                     SettingsSectionCard(title = "Security & Privacy") {
+                        SettingsToggleRow(
+                            title = "Incognito Session (RAM-Only)",
+                            subtitle = "Pause reading history, search history, random history, and analytics until turned off or app restarts",
+                            checked = incognitoActive,
+                            onCheckedChange = { enabled ->
+                                container.setIncognitoActive(enabled)
+                                viewModel.showToast(
+                                    if (enabled) "Incognito active · zero history recorded" else "Incognito off"
+                                )
+                            }
+                        )
+                        SettingsDivider()
                         SettingsToggleRow(
                             title = "Biometric / PIN Lock",
                             subtitle = "Require device authentication whenever Meta opens",

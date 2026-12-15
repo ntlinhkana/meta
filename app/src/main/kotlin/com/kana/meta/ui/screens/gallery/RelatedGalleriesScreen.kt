@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -19,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -34,12 +36,16 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.sync.RelatedGalleryPager
+import com.kana.meta.data.tags.OfflineSimilarityRecommendations
+import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
@@ -60,16 +66,23 @@ fun RelatedGalleriesScreen(
     seedGalleryId: Int,
     seedTitle: String,
     onBack: () -> Unit,
-    onOpenGallery: (GallerySummary) -> Unit
+    onOpenGallery: (GallerySummary) -> Unit,
+    onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val settings by container.settingsStore.state.collectAsState()
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
+    val offlineItems by container.localLibraryIndex.items.collectAsState()
+    val resumeById by container.resumePagesById.collectAsState()
+    val archiveResumeByPath by container.archiveResumeStore.pagesByPath.collectAsState()
     val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val columns = (if (isLandscape) settings.colLandMain.coerceIn(1, 8) else settings.colPortMain.coerceIn(1, 6))
 
+    var showOfflineTab by remember { mutableStateOf(false) }
+    var resolvedSeedDetail by remember(seedGalleryId) { mutableStateOf<GalleryDetail?>(null) }
+    var offlineRecs by remember(seedGalleryId) { mutableStateOf(OfflineSimilarityRecommendations()) }
     var pager by remember(seedGalleryId) { mutableStateOf<RelatedGalleryPager?>(null) }
     var items by remember(seedGalleryId) { mutableStateOf<ImmutableList<GallerySummary>>(persistentListOf()) }
     var loading by remember(seedGalleryId) { mutableStateOf(true) }
@@ -79,9 +92,28 @@ fun RelatedGalleriesScreen(
     var retryNonce by remember(seedGalleryId) { mutableIntStateOf(0) }
     val gridState = rememberLazyGridState()
 
+    val totalOfflineMatches = offlineRecs.seriesInLibrary.size + offlineRecs.similarInLibrary.size
+
     DisposableEffect(Unit) {
         onDispose {
             container.feedThumbnailPrefetcher.cancelScope("related")
+        }
+    }
+
+    LaunchedEffect(resolvedSeedDetail, offlineItems, settings.titleType) {
+        val anchor = resolvedSeedDetail ?: return@LaunchedEffect
+        if (offlineItems.isEmpty()) {
+            offlineRecs = OfflineSimilarityRecommendations()
+            return@LaunchedEffect
+        }
+        offlineRecs = withContext(Dispatchers.Default) {
+            container.gallerySearchIndex.recommendFromLocalLibrary(
+                anchorDetail = anchor,
+                localItems = offlineItems,
+                preferredTitle = settings.titleType,
+                maxSeries = 16,
+                maxSimilar = 32
+            )
         }
     }
 
@@ -122,6 +154,7 @@ fun RelatedGalleriesScreen(
         val cachedDetail = withContext(Dispatchers.IO) {
             container.apiCache.getDetail(seedGalleryId)
         }
+        val localDetail = container.localLibraryIndex.getRecord(seedGalleryId)?.localGalleryItem?.detail
         val seedDetail = if (cachedDetail.freshness == CacheFreshness.FRESH && cachedDetail.value != null) {
             cachedDetail.value
         } else {
@@ -129,8 +162,9 @@ fun RelatedGalleriesScreen(
                 container.api.fetchGalleryDetail(seedGalleryId, includeRelatedAndFav = true).also { loaded ->
                     withContext(Dispatchers.IO) { container.apiCache.putDetail(loaded) }
                 }
-            }.getOrNull() ?: cachedDetail.value ?: container.database.getGalleryById(seedGalleryId)
+            }.getOrNull() ?: cachedDetail.value ?: container.database.getGalleryById(seedGalleryId) ?: localDetail
         }
+        resolvedSeedDetail = seedDetail
 
         if (seedDetail == null) {
             loading = false
@@ -161,7 +195,8 @@ fun RelatedGalleriesScreen(
             loading = false
             return@LaunchedEffect
         }
-        val firstBatch = runCatching { created.loadNextPage() }.getOrDefault(emptyList())
+        val firstBatchResult = runCatching { created.loadNextPage() }
+        val firstBatch = firstBatchResult.getOrDefault(emptyList())
         if (firstBatch.isNotEmpty()) {
             container.feedThumbnailPrefetcher.prefetchCovers("related", firstBatch)
             val merged = (items + firstBatch).distinctBy { it.id }
@@ -173,11 +208,20 @@ fun RelatedGalleriesScreen(
             withContext(Dispatchers.IO) {
                 container.apiCache.putRelated(seedGalleryId, initialRelated)
             }
+        } else if (firstBatchResult.isFailure) {
+            errorMessage = NhentaiApi.friendlyErrorMessage(
+                firstBatchResult.exceptionOrNull() ?: Exception(),
+                "Unable to load online related galleries"
+            )
+            if (totalOfflineMatches > 0) {
+                showOfflineTab = true
+            }
         }
         loading = false
     }
 
-    LaunchedEffect(gridState, hasMore, loadingMore) {
+    LaunchedEffect(gridState, hasMore, loadingMore, showOfflineTab) {
+        if (showOfflineTab) return@LaunchedEffect
         snapshotFlow {
             val info = gridState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -203,79 +247,208 @@ fun RelatedGalleriesScreen(
             onBack = onBack
         )
 
-        when {
-            loading && items.isEmpty() -> {
-                FluentGalleryGridShimmer(columns = columns, modifier = Modifier.weight(1f))
-            }
-            errorMessage != null && items.isEmpty() -> {
-                FluentEmptyState(
-                    title = "Unable to load related galleries",
-                    subtitle = errorMessage ?: "Try again later.",
-                    actionLabel = "Retry",
-                    emptyKind = FluentEmptyKind.HOME_OFFLINE,
-                    onAction = {
-                        if (pager == null) {
-                            retryNonce += 1
-                        } else {
-                            loadMore(initial = true)
-                        }
-                    }
+        if (offlineItems.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FluentChip(
+                    label = "Online Related",
+                    selected = !showOfflineTab,
+                    onClick = { showOfflineTab = false }
+                )
+                FluentChip(
+                    label = "In Your Library ($totalOfflineMatches)",
+                    selected = showOfflineTab,
+                    onClick = { showOfflineTab = true }
                 )
             }
-            items.isEmpty() -> {
+        }
+
+        if (showOfflineTab) {
+            if (totalOfflineMatches == 0) {
                 FluentEmptyState(
-                    title = "No related galleries",
-                    subtitle = "No matching tags or related recommendations were found.",
-                    emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY
+                    title = "No similar offline galleries",
+                    subtitle = "No matching series or similar creators/tags were found in your offline library.",
+                    emptyKind = FluentEmptyKind.DOWNLOADED,
+                    actionLabel = "View Online Related",
+                    onAction = { showOfflineTab = false }
                 )
-            }
-            else -> {
+            } else {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
-                    state = gridState,
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(items, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
-                        val localCover = localCovers[gallery.id]
-                        FluentGalleryCard(
-                            gallery = gallery,
-                            showTitles = settings.showTitles,
-                            isDownloaded = localCover != null,
-                            localCoverPath = localCover?.takeIf { it.isNotEmpty() },
-                            onClick = { onOpenGallery(gallery) }
-                        )
-                    }
-                    if (loadingMore) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "rel_loading", contentType = "loading") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(color = fluent.accent)
-                            }
+                    if (offlineRecs.seriesInLibrary.isNotEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "off_series_hdr") {
+                            Text(
+                                text = "Series in Your Library (${offlineRecs.seriesInLibrary.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary,
+                                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                            )
                         }
-                    } else if (hasMore) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "rel_more_btn", contentType = "load_more") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Button(
-                                    onClick = { loadMore(initial = false) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = fluent.accent,
-                                        contentColor = fluent.onAccent
-                                    )
+                        items(
+                            items = offlineRecs.seriesInLibrary,
+                            key = { "off_ser_${it.localFolderPath ?: it.id}" },
+                            contentType = { "gallery_card" }
+                        ) { gallery ->
+                            val savedResume = if (gallery.id > 0) {
+                                resumeById[gallery.id] ?: 0
+                            } else {
+                                archiveResumeByPath[gallery.localFolderPath.orEmpty()] ?: 0
+                            }
+                            FluentGalleryCard(
+                                gallery = gallery,
+                                showTitles = settings.showTitles,
+                                isDownloaded = true,
+                                localCoverPath = gallery.thumbnailUrl,
+                                resumePage = savedResume,
+                                onResumeClick = if (onOpenReaderDirect != null) {
+                                    { onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), gallery.localFolderPath) }
+                                } else null,
+                                onClick = { onOpenGallery(gallery) }
+                            )
+                        }
+                    }
+
+                    if (offlineRecs.similarInLibrary.isNotEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "off_sim_hdr") {
+                            Text(
+                                text = "Similar in Your Library (${offlineRecs.similarInLibrary.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                            )
+                        }
+                        items(
+                            items = offlineRecs.similarInLibrary,
+                            key = { "off_sim_${it.localFolderPath ?: it.id}" },
+                            contentType = { "gallery_card" }
+                        ) { gallery ->
+                            val savedResume = if (gallery.id > 0) {
+                                resumeById[gallery.id] ?: 0
+                            } else {
+                                archiveResumeByPath[gallery.localFolderPath.orEmpty()] ?: 0
+                            }
+                            FluentGalleryCard(
+                                gallery = gallery,
+                                showTitles = settings.showTitles,
+                                isDownloaded = true,
+                                localCoverPath = gallery.thumbnailUrl,
+                                resumePage = savedResume,
+                                onResumeClick = if (onOpenReaderDirect != null) {
+                                    { onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), gallery.localFolderPath) }
+                                } else null,
+                                onClick = { onOpenGallery(gallery) }
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            when {
+                loading && items.isEmpty() -> {
+                    FluentGalleryGridShimmer(columns = columns, modifier = Modifier.weight(1f))
+                }
+                errorMessage != null && items.isEmpty() -> {
+                    FluentEmptyState(
+                        title = "Unable to load related galleries",
+                        subtitle = errorMessage ?: "Try again later.",
+                        actionLabel = "Retry",
+                        emptyKind = FluentEmptyKind.HOME_OFFLINE,
+                        onAction = {
+                            if (pager == null) {
+                                retryNonce += 1
+                            } else {
+                                loadMore(initial = true)
+                            }
+                        },
+                        secondaryActionLabel = if (totalOfflineMatches > 0) {
+                            "Show Similar in Offline Library ($totalOfflineMatches)"
+                        } else null,
+                        onSecondaryAction = if (totalOfflineMatches > 0) {
+                            { showOfflineTab = true }
+                        } else null
+                    )
+                }
+                items.isEmpty() -> {
+                    FluentEmptyState(
+                        title = "No related galleries",
+                        subtitle = "No matching tags or related recommendations were found.",
+                        emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY,
+                        actionLabel = if (totalOfflineMatches > 0) {
+                            "Show Similar in Offline Library ($totalOfflineMatches)"
+                        } else null,
+                        onAction = if (totalOfflineMatches > 0) {
+                            { showOfflineTab = true }
+                        } else null
+                    )
+                }
+                else -> {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(columns),
+                        state = gridState,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(items, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                            val localCover = localCovers[gallery.id]
+                            val savedResume = resumeById[gallery.id] ?: 0
+                            FluentGalleryCard(
+                                gallery = gallery,
+                                showTitles = settings.showTitles,
+                                isDownloaded = localCover != null,
+                                localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                resumePage = savedResume,
+                                onResumeClick = if (onOpenReaderDirect != null) {
+                                    {
+                                        val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                            ?: gallery.localFolderPath
+                                        onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                    }
+                                } else null,
+                                onClick = { onOpenGallery(gallery) }
+                            )
+                        }
+                        if (loadingMore) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "rel_loading", contentType = "loading") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Text("Load More Related")
+                                    CircularProgressIndicator(color = fluent.accent)
+                                }
+                            }
+                        } else if (hasMore) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "rel_more_btn", contentType = "load_more") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Button(
+                                        onClick = { loadMore(initial = false) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = fluent.accent,
+                                            contentColor = fluent.onAccent
+                                        )
+                                    ) {
+                                        Text("Load More Related")
+                                    }
                                 }
                             }
                         }
