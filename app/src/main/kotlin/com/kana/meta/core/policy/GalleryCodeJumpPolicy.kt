@@ -8,11 +8,22 @@ data class GalleryCodeJumpTarget(
     val pageOneBased: Int? = null
 )
 
+@Immutable
+data class InlineGalleryJumpSpan(
+    val start: Int,
+    val endExclusive: Int,
+    val target: GalleryCodeJumpTarget
+)
+
 object GalleryCodeJumpPolicy {
     private val BARE_FIVE_TO_SEVEN_DIGITS = Regex("""^\d{5,7}$""")
     private val HASH_PREFIXED_DIGITS = Regex("""^#(\d{1,7})$""")
     private val NHENTAI_GALLERY_URL_REGEX = Regex(
         """(?:https?://)?(?:www\.)?nhentai\.(?:net|to|xxx)/g/(\d{1,7})(?:/(\d{1,4}))?(?:[/?#]|$|\b)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val INLINE_COMMENT_CODE_REGEX = Regex(
+        """(?:https?://)?(?:www\.)?nhentai\.(?:net|to|xxx)/g/(\d{1,7})(?:/(\d{1,4}))?/?|(?<![\w/#])#(\d{1,7})\b|(?<![\w/#.\d])(\d{5,7})\b(?![\w.\d])""",
         RegexOption.IGNORE_CASE
     )
     private val MESSY_PASTE_CODE_REGEX = Regex(
@@ -117,5 +128,42 @@ object GalleryCodeJumpPolicy {
 
     fun shouldAutoOpenOnSubmit(rawInput: String?, hasActiveAdvancedFilters: Boolean): Int? {
         return shouldAutoOpenTargetOnSubmit(rawInput, hasActiveAdvancedFilters)?.galleryId
+    }
+
+    fun findInlineJumpSpans(text: String): List<InlineGalleryJumpSpan> {
+        if (text.isEmpty() || text.length > 16_000) return emptyList()
+        val matches = INLINE_COMMENT_CODE_REGEX.findAll(text)
+        val out = ArrayList<InlineGalleryJumpSpan>(4)
+        for (m in matches) {
+            val urlIdRaw = m.groupValues[1]
+            val urlPageRaw = m.groupValues[2]
+            val hashIdRaw = m.groupValues[3]
+            val bareIdRaw = m.groupValues[4]
+            val target = when {
+                urlIdRaw.isNotEmpty() -> {
+                    val id = sanitizeValidGalleryId(urlIdRaw, allowFourDigitsOrLess = true) ?: continue
+                    val pg = urlPageRaw.takeIf { it.isNotEmpty() }?.toIntOrNull()?.takeIf { it in 1..5000 }
+                    GalleryCodeJumpTarget(galleryId = id, pageOneBased = pg)
+                }
+                hashIdRaw.isNotEmpty() -> {
+                    val id = sanitizeValidGalleryId(hashIdRaw, allowFourDigitsOrLess = true) ?: continue
+                    GalleryCodeJumpTarget(galleryId = id, pageOneBased = null)
+                }
+                bareIdRaw.isNotEmpty() -> {
+                    val id = sanitizeValidGalleryId(bareIdRaw, allowFourDigitsOrLess = false) ?: continue
+                    if (id > 1_999_999) continue
+                    GalleryCodeJumpTarget(galleryId = id, pageOneBased = null)
+                }
+                else -> continue
+            }
+            out.add(
+                InlineGalleryJumpSpan(
+                    start = m.range.first,
+                    endExclusive = m.range.last + 1,
+                    target = target
+                )
+            )
+        }
+        return out
     }
 }

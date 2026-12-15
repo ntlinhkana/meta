@@ -650,6 +650,15 @@ fun SettingsTab(
                         )
                         SettingsDivider()
                         SettingsToggleRow(
+                            title = "Record Gallery Detail Views in History",
+                            subtitle = "Log galleries when opening Gallery Detail (when off, only galleries opened in the Reader are added to Reading History)",
+                            checked = settings.recordDetailViewsInHistory,
+                            onCheckedChange = { enabled ->
+                                container.settingsStore.setRecordDetailViewsInHistory(enabled)
+                            }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
                             title = "Unlimited Reading History",
                             subtitle = "Keep all history without automatic pruning (legacy safe)",
                             checked = settings.historyUnlimited,
@@ -1327,6 +1336,15 @@ fun SettingsTab(
                                 )
                             }
                         }
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Preload Full Chapter on Mobile Data",
+                            subtitle = "Automatically cache all pages on 4G/5G while viewing Gallery Detail (otherwise caps detail preload to cover + first 3 pages until Reader opens)",
+                            checked = settings.preloadFullChapterOnCellular,
+                            onCheckedChange = { enabled ->
+                                container.settingsStore.setPreloadFullChapterOnCellular(enabled)
+                            }
+                        )
                         SettingsDivider()
                         SettingsSubheading("Max Concurrent Notifications")
                         FluentSlider(

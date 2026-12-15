@@ -9,6 +9,7 @@ import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.HistoryPruningPolicy
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -136,7 +137,7 @@ object RandomHistoryCodec {
                         language = lang,
                         author = o.optString("author", "").ifBlank { null },
                         parody = o.optString("parody", "").ifBlank { null },
-                        rolledAtMs = o.optLong("rolledAtMs", 0L)
+                        rolledAtMs = HistoryPruningPolicy.normalizeEpochMillis(o.optLong("rolledAtMs", 0L))
                     )
                 )
                 if (out.size >= MAX_ITEMS) break

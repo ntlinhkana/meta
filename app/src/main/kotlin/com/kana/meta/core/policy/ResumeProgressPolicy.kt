@@ -28,7 +28,7 @@ sealed interface ResumeUpdateDecision {
 
 object ResumeProgressPolicy {
     const val MAX_AUTO_ADVANCE_DELTA: Int = 5
-    const val SEQUENTIAL_CONFIRM_STEPS: Int = 2
+    const val SEQUENTIAL_CONFIRM_STEPS: Int = 3
 
     fun shouldPromptBeforeOpeningPage(
         savedResumePage: Int,
@@ -42,12 +42,28 @@ object ResumeProgressPolicy {
     fun initialSession(
         savedResumePage: Int,
         openedPage: Int,
-        startInProtectedJump: Boolean
+        startInProtectedJump: Boolean,
+        totalPages: Int = 0
     ): ResumeSessionState {
         val safeSaved = savedResumePage.coerceAtLeast(1)
         val safeOpened = openedPage.coerceAtLeast(1)
-        val protect = safeSaved > 1 && (
-            startInProtectedJump || abs(safeOpened - safeSaved) > MAX_AUTO_ADVANCE_DELTA
+        val isExplicitReadAgainFromStart = !startInProtectedJump &&
+            safeOpened == 1 &&
+            totalPages > 1 &&
+            safeSaved >= totalPages
+        if (isExplicitReadAgainFromStart) {
+            return ResumeSessionState(
+                savedResumePage = 1,
+                protectedJumpMode = false,
+                pendingJumpAnchorPage = null,
+                lastObservedPage = 1,
+                consecutiveStepsFromJump = 0
+            )
+        }
+        val protect = safeSaved > 1 && safeOpened != safeSaved && (
+            startInProtectedJump ||
+                safeOpened < safeSaved ||
+                abs(safeOpened - safeSaved) > MAX_AUTO_ADVANCE_DELTA
         )
         return ResumeSessionState(
             savedResumePage = safeSaved,

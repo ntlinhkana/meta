@@ -540,6 +540,20 @@ fun MetaNavHost(
                 onBack = { safePopBack(entry) },
                 onOpenUserProfile = { uid, slug, username ->
                     navController.navigate(MetaRoutes.userProfile(uid, slug, username))
+                },
+                onOpenGalleryById = { targetId ->
+                    navigateToDetailWithSharedCover(targetId, enableShared = false)
+                },
+                onOpenReaderAtPage = { targetId, pageOneBased ->
+                    val localRec = container.localLibraryIndex.getRecord(targetId)
+                    navController.navigate(
+                        MetaRoutes.reader(
+                            id = targetId,
+                            page = pageOneBased,
+                            localPath = localRec?.directory?.absolutePath,
+                            protectedJump = false
+                        )
+                    )
                 }
             )
         }

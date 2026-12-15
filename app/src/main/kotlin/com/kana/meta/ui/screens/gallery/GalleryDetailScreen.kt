@@ -461,14 +461,23 @@ fun GalleryDetailScreen(
                                     }
                                 }
                             }
+                            val totalPagesForCta = shownDetail.pageCount
+                                .coerceAtLeast(shownDetail.pages.size)
+                                .coerceAtLeast(1)
+                            val isCompletedAtEnd = resumePage > 0 && resumePage >= totalPagesForCta
+
                             item(span = { GridItemSpan(maxLineSpan) }, key = "hero_card", contentType = "hero") {
+                                val otherVersionsTarget = remember(shownDetail.id, shownDetail.titlePretty, displayTitle, shownDetail.tags) {
+                                    buildOtherVersionsSearchTarget(shownDetail, displayTitle)
+                                }
                                 HeroDetailCard(
                                     detail = shownDetail,
                                     displayTitle = displayTitle,
                                     creator = creator,
                                     enableSharedCover = allowSharedCover && !isRandomSession && heroCoverVisible,
                                     onCoverClick = {
-                                        openReaderSafely(shownDetail.id, resumePage, shownDetail.localFolderPath, false)
+                                        val startPage = if (isCompletedAtEnd) 1 else resumePage.coerceAtLeast(1)
+                                        openReaderSafely(shownDetail.id, startPage, shownDetail.localFolderPath, false)
                                     },
                                     onSearchCreator = {
                                         val primaryCreatorTag = shownDetail.tags.forType(TagType.ARTIST).firstOrNull()
@@ -510,6 +519,11 @@ fun GalleryDetailScreen(
                                         k != null && annotationsByKey[k]?.isEmpty == false
                                     },
                                     onOpenNotesSheet = { showNotesSheet = true },
+                                    onFindOtherVersions = if (otherVersionsTarget != null) {
+                                        {
+                                            onOpenTagSearch(otherVersionsTarget.first, otherVersionsTarget.second)
+                                        }
+                                    } else null,
                                     onGoOnline = if (!uiState.forceOnline && shownDetail.isLocal && shownDetail.id > 0) {
                                         {
                                             viewModel.loadGallery(shownDetail.id, localPath = null, onlineOverride = true)
@@ -521,9 +535,16 @@ fun GalleryDetailScreen(
                             item(span = { GridItemSpan(maxLineSpan) }, key = "read_cta_row", contentType = "read_cta") {
                                 StartReadingPrimaryCta(
                                     resumePage = resumePage,
-                                    totalPages = shownDetail.pageCount.coerceAtLeast(shownDetail.pages.size).coerceAtLeast(1),
+                                    totalPages = totalPagesForCta,
                                     onPrimaryRead = {
-                                        if (resumePage > 1) {
+                                        if (isCompletedAtEnd) {
+                                            openReaderSafely(
+                                                shownDetail.id,
+                                                1,
+                                                shownDetail.localFolderPath,
+                                                protectedJump = false
+                                            )
+                                        } else if (resumePage > 1) {
                                             openReaderSafely(
                                                 shownDetail.id,
                                                 resumePage,
@@ -544,7 +565,7 @@ fun GalleryDetailScreen(
                                             shownDetail.id,
                                             1,
                                             shownDetail.localFolderPath,
-                                            protectedJump = resumePage > 1
+                                            protectedJump = resumePage > 1 && !isCompletedAtEnd
                                         )
                                     }
                                 )
@@ -697,7 +718,13 @@ fun GalleryDetailScreen(
                                         if (ResumeProgressPolicy.shouldPromptBeforeOpeningPage(resumePage, targetPageOneBased)) {
                                             pendingJumpPage = targetPageOneBased
                                         } else {
-                                            openReaderSafely(shownDetail.id, targetPageOneBased, shownDetail.localFolderPath, false)
+                                            val isPreviewJump = resumePage > 1 && targetPageOneBased != resumePage
+                                            openReaderSafely(
+                                                shownDetail.id,
+                                                targetPageOneBased,
+                                                shownDetail.localFolderPath,
+                                                isPreviewJump
+                                            )
                                         }
                                     }
                                 )
@@ -1056,7 +1083,7 @@ private fun PreloadReadyBadge(
         )
     ) {
         Text(
-            text = "${preloadStatus.cachedPagesCount}/${preloadStatus.totalPages} ready",
+            text = "${preloadStatus.cachedPagesCount}/${preloadStatus.totalPages} cached",
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFeatureSettings = "tnum"
             ),
@@ -1178,8 +1205,9 @@ private fun StartReadingPrimaryCta(
     onStartFromFirstPage: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
-    val hasResume = resumePage > 1
     val clampedTotal = totalPages.coerceAtLeast(resumePage).coerceAtLeast(1)
+    val isCompletedAtEnd = resumePage > 0 && resumePage >= clampedTotal
+    val hasMidProgressResume = resumePage > 1 && !isCompletedAtEnd
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1206,10 +1234,10 @@ private fun StartReadingPrimaryCta(
                     modifier = Modifier.size(22.dp)
                 )
                 Text(
-                    text = if (hasResume) {
-                        "Continue Reading · Page $resumePage / $clampedTotal"
-                    } else {
-                        "Start Reading"
+                    text = when {
+                        isCompletedAtEnd -> "Read Again"
+                        hasMidProgressResume -> "Continue Reading · Page $resumePage / $clampedTotal"
+                        else -> "Start Reading"
                     },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
@@ -1219,7 +1247,7 @@ private fun StartReadingPrimaryCta(
                 )
             }
         }
-        if (hasResume) {
+        if (hasMidProgressResume) {
             Surface(
                 modifier = Modifier
                     .height(50.dp)
@@ -1246,7 +1274,7 @@ private fun StartReadingPrimaryCta(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun HeroDetailCard(
     detail: GalleryDetail,
@@ -1260,6 +1288,7 @@ private fun HeroDetailCard(
     onCopyId: () -> Unit,
     hasAnnotation: Boolean = false,
     onOpenNotesSheet: () -> Unit = {},
+    onFindOtherVersions: (() -> Unit)? = null,
     onGoOnline: (() -> Unit)?
 ) {
     val fluent = LocalFluentColors.current
@@ -1364,7 +1393,10 @@ private fun HeroDetailCard(
                     color = fluent.textSecondary
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Surface(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -1379,6 +1411,24 @@ private fun HeroDetailCard(
                             color = if (hasAnnotation) fluent.accent else fluent.textPrimary,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
+                    }
+
+                    if (onFindOtherVersions != null) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onFindOtherVersions),
+                            shape = RoundedCornerShape(8.dp),
+                            color = fluent.sunken,
+                            border = BorderStroke(1.dp, fluent.borderStrong)
+                        ) {
+                            Text(
+                                text = "Other versions",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = fluent.textPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                     }
 
                     if (onGoOnline != null) {
@@ -2058,4 +2108,43 @@ private fun PagePreviewThumb(
             )
         }
     }
+}
+
+private val BRACKETED_METADATA_REGEX = Regex("""\[[^\]]*]|\([^\)]*\)|\{[^}]*}|【[^】]*】|［[^］]*］|（[^）]*）""")
+private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
+private fun extractCoreWorkTitleStem(detail: GalleryDetail, displayTitle: String): String {
+    val candidates = listOf(detail.titlePretty, displayTitle, detail.titleEnglish, detail.titleJapanese)
+    for (raw in candidates) {
+        if (raw.isBlank()) continue
+        val stripped = BRACKETED_METADATA_REGEX.replace(raw, " ")
+            .replace("\"", " ")
+            .replace("\\", " ")
+            .trim(' ', '-', '|', '~', ':', '/', '·')
+            .let { MULTI_SPACE_REGEX.replace(it, " ").trim() }
+        if (stripped.length >= 2 && stripped.any { it.isLetterOrDigit() }) {
+            val tokens = stripped.split(' ').filter { it.isNotBlank() }
+            return tokens.take(6).joinToString(" ")
+        }
+    }
+    return ""
+}
+
+private fun buildOtherVersionsSearchTarget(detail: GalleryDetail, displayTitle: String): Pair<String, String>? {
+    val stem = extractCoreWorkTitleStem(detail, displayTitle)
+    val primaryArtist = detail.tags.forType(TagType.ARTIST).firstOrNull()
+    val primaryGroup = detail.tags.forType(TagType.GROUP).firstOrNull()
+    if (stem.isBlank() && primaryArtist == null && primaryGroup == null) return null
+    val creatorClause = when {
+        primaryArtist != null -> primaryArtist.toQueryTag()
+        primaryGroup != null -> primaryGroup.toQueryTag()
+        else -> ""
+    }
+    val query = when {
+        stem.isNotBlank() && creatorClause.isNotBlank() -> "$stem $creatorClause"
+        stem.isNotBlank() -> "\"$stem\""
+        else -> return null
+    }
+    val labelStem = if (stem.length > 28) "${stem.take(26)}…" else stem
+    return query to "Versions · $labelStem"
 }

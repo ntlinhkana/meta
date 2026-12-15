@@ -133,7 +133,9 @@ fun FluentGalleryCard(
     val maskedByAvoid = isAvoided && !avoidedRevealed
     val author = remember(gallery.tags) { gallery.authorDisplay }
     val parody = remember(gallery.tags) { gallery.parodyDisplay }
-    val hasBottomMeta = (gallery.language != Language.UNKNOWN && gallery.language != Language.ALL) || !parody.isNullOrBlank()
+    val hasBottomMeta = (gallery.language != Language.UNKNOWN && gallery.language != Language.ALL) ||
+        !parody.isNullOrBlank() ||
+        !subtitleMeta.isNullOrBlank()
     val progressFraction = remember(resumePage, gallery.pageCount) {
         if (resumePage > 1 && gallery.pageCount > 1) {
             (resumePage.toFloat() / gallery.pageCount.toFloat()).coerceIn(0.04f, 1f)
@@ -201,7 +203,7 @@ fun FluentGalleryCard(
                 )
             }
 
-            if (!selectionMode && !enableSelection && !relationBadge.isNullOrBlank() && !maskedByAvoid) {
+            if (!selectionMode && !relationBadge.isNullOrBlank() && !maskedByAvoid) {
                 Surface(
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -445,6 +447,7 @@ fun FluentGalleryCard(
                         )
                         if (!parody.isNullOrBlank()) {
                             Surface(
+                                modifier = Modifier.weight(1f, fill = false),
                                 shape = ParodyPillShape,
                                 color = fluent.sunken,
                                 border = BorderStroke(0.75.dp, fluent.borderStrong)
@@ -459,7 +462,24 @@ fun FluentGalleryCard(
                                 )
                             }
                         }
+                        if (!subtitleMeta.isNullOrBlank()) {
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = subtitleMeta,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = fluent.textTertiary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
+                } else if (!subtitleMeta.isNullOrBlank() && isCompact) {
+                    Text(
+                        text = subtitleMeta,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = fluent.textTertiary,
+                        maxLines = 1
+                    )
                 }
             }
         }

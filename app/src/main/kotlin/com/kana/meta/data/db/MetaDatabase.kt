@@ -870,7 +870,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         val excess = HistoryPruningPolicy.rowsToPrune(newCount, effectiveCap)
         if (excess > 0) {
             d.execSQL(
-                "DELETE FROM History WHERE id IN (SELECT id FROM History ORDER BY time ASC LIMIT ?)",
+                "DELETE FROM History WHERE id IN (SELECT id FROM History ORDER BY $SQL_NORMALIZED_HISTORY_TIME ASC LIMIT ?)",
                 arrayOf(excess)
             )
             return (newCount - excess).coerceAtLeast(0)
@@ -884,7 +884,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         val excess = HistoryPruningPolicy.rowsToPrune(current, cap)
         if (excess > 0) {
             d.execSQL(
-                "DELETE FROM History WHERE id IN (SELECT id FROM History ORDER BY time ASC LIMIT ?)",
+                "DELETE FROM History WHERE id IN (SELECT id FROM History ORDER BY $SQL_NORMALIZED_HISTORY_TIME ASC LIMIT ?)",
                 arrayOf(excess)
             )
         }
@@ -897,7 +897,10 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         val lim = if (limit <= 0) "" else "LIMIT $limit"
         val rawRows = ArrayList<GallerySummary>()
         val rowTimestamps = ArrayList<Long>()
-        db.rawQuery("SELECT id, mediaId, title, thumbType, time FROM History ORDER BY time DESC $lim", null).use { c ->
+        db.rawQuery(
+            "SELECT id, mediaId, title, thumbType, time FROM History ORDER BY $SQL_NORMALIZED_HISTORY_TIME DESC $lim",
+            null
+        ).use { c ->
             rawRows.ensureCapacity(c.count)
             rowTimestamps.ensureCapacity(c.count)
             while (c.moveToNext()) {
@@ -905,7 +908,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                 val mediaId = c.getInt(1)
                 val title = c.getString(2).orEmpty()
                 val rawThumb = c.getString(3).orEmpty()
-                val timeMs = c.getLong(4)
+                val timeMs = HistoryPruningPolicy.normalizeEpochMillis(c.getLong(4))
                 val thumbUrl = resolveHistoryThumb(rawThumb, mediaId)
                 rawRows.add(
                     GallerySummary(
@@ -1610,6 +1613,8 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
     companion object {
         const val SQL_IN_CHUNK_SIZE: Int = 400
+        private const val SQL_NORMALIZED_HISTORY_TIME: String =
+            "(CASE WHEN time > 0 AND time < 100000000000 THEN time * 1000 ELSE time END)"
 
         fun chunkIdsForInClause(
             ids: Collection<Int>,

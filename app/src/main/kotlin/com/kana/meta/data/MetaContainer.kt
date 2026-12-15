@@ -311,7 +311,8 @@ class MetaContainer private constructor(val appContext: Context) {
             imageLoader = httpProvider.imageLoader,
             networkMonitor = networkMonitor,
             localPageFileProvider = localLibraryIndex::getPageFile,
-            tier1AheadProvider = { settingsStore.current.offscreenLimit }
+            tier1AheadProvider = { settingsStore.current.offscreenLimit },
+            allowFullDetailPreloadOnCellularProvider = { settingsStore.current.preloadFullChapterOnCellular }
         )
     }
     val appUpdateManager: AppUpdateManager by lazy {

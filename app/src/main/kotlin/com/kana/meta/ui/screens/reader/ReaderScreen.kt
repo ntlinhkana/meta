@@ -442,7 +442,8 @@ fun ReaderScreen(
             resumeSession = ResumeProgressPolicy.initialSession(
                 savedResumePage = dbResume,
                 openedPage = resolvedZero + 1,
-                startInProtectedJump = protectedJump
+                startInProtectedJump = protectedJump,
+                totalPages = d.pages.size
             )
             val startAsWebtoon = (activeOverride?.readingMode
                 ?: if (settings.readerAutoWebtoonDetect && ReaderVisualPolicy.shouldAutoDetectWebtoon(d.pages)) {

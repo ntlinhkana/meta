@@ -130,7 +130,9 @@ data class MetaSettingsSnapshot(
     val collapsedLibraryGroupKeys: Set<String> = emptySet(),
     val autoBackupFrequency: AutoBackupFrequency = AutoBackupFrequency.OFF,
     val lastAutoBackupMillis: Long = 0L,
-    val launcherIconPreset: LauncherIconPreset = LauncherIconPreset.DEFAULT
+    val launcherIconPreset: LauncherIconPreset = LauncherIconPreset.DEFAULT,
+    val preloadFullChapterOnCellular: Boolean = false,
+    val recordDetailViewsInHistory: Boolean = false
 ) {
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
@@ -272,6 +274,18 @@ class SettingsStore(private val appContext: Context) {
         if (current.lastAutoBackupMillis == epochMs) return
         prefs.edit().putLong(KEY_LAST_AUTO_BACKUP_MS, epochMs).apply()
         _state.update { it.copy(lastAutoBackupMillis = epochMs) }
+    }
+
+    fun setPreloadFullChapterOnCellular(enabled: Boolean) {
+        if (current.preloadFullChapterOnCellular == enabled) return
+        prefs.edit().putBoolean(KEY_PRELOAD_FULL_CELLULAR, enabled).apply()
+        _state.update { it.copy(preloadFullChapterOnCellular = enabled) }
+    }
+
+    fun setRecordDetailViewsInHistory(enabled: Boolean) {
+        if (current.recordDetailViewsInHistory == enabled) return
+        prefs.edit().putBoolean(KEY_RECORD_DETAIL_IN_HISTORY, enabled).apply()
+        _state.update { it.copy(recordDetailViewsInHistory = enabled) }
     }
 
     fun setReadingMode(mode: ReadingMode) {
@@ -939,7 +953,9 @@ class SettingsStore(private val appContext: Context) {
             launcherIconPreset = LauncherIconPreset.fromStorageKey(
                 raw = readStringFrom(all, KEY_LAUNCHER_ICON_PRESET, null),
                 legacyFakeCalculator = readBooleanFrom(all, KEY_FAKE_ICON, false)
-            )
+            ),
+            preloadFullChapterOnCellular = readBooleanFrom(all, KEY_PRELOAD_FULL_CELLULAR, false),
+            recordDetailViewsInHistory = readBooleanFrom(all, KEY_RECORD_DETAIL_IN_HISTORY, false)
         )
     }
 
@@ -1076,6 +1092,8 @@ class SettingsStore(private val appContext: Context) {
         const val KEY_LAST_AUTO_BACKUP_MS: String = "meta_last_auto_backup_ms"
         const val KEY_LAUNCHER_ICON_PRESET: String = "meta_launcher_icon_preset"
         const val KEY_LAST_NON_CALC_PRESET: String = "meta_last_non_calc_preset"
+        const val KEY_PRELOAD_FULL_CELLULAR: String = "meta_preload_full_cellular"
+        const val KEY_RECORD_DETAIL_IN_HISTORY: String = "meta_record_detail_in_history"
         const val DEFAULT_RECEIVE_BETA_UPDATES: Boolean = false
     }
 }

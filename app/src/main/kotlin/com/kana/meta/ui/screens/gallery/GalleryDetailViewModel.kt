@@ -755,15 +755,16 @@ class GalleryDetailViewModel(
         loaded: GalleryDetail,
         titleType: com.kana.meta.core.model.TitleType
     ) {
+        val settings = container.settingsStore.current
         val recordReadingHistory = !isRandomSession && HistoryPruningPolicy.shouldRecordDetailOpen(
             galleryId = loaded.id,
             isRandomSession = false,
-            lastRecordedGalleryId = lastRecordedHistoryId
+            lastRecordedGalleryId = lastRecordedHistoryId,
+            recordDetailViewsEnabled = settings.recordDetailViewsInHistory
         )
         if (recordReadingHistory) {
             lastRecordedHistoryId = loaded.id
         }
-        val settings = container.settingsStore.current
         viewModelScope.launch(Dispatchers.IO + NonCancellable) {
             runCatching {
                 if (!loaded.isLocal && loaded.pages.none { !it.localPath.isNullOrBlank() }) {
@@ -795,16 +796,17 @@ class GalleryDetailViewModel(
         loaded: GalleryDetail
     ) {
         if (container.incognitoActive.value) return
+        val settings = container.settingsStore.current
         if (!HistoryPruningPolicy.shouldRecordDetailOpen(
                 galleryId = loaded.id,
                 isRandomSession = isRandomSession,
-                lastRecordedGalleryId = lastRecordedHistoryId
+                lastRecordedGalleryId = lastRecordedHistoryId,
+                recordDetailViewsEnabled = settings.recordDetailViewsInHistory
             )
         ) {
             return
         }
         lastRecordedHistoryId = loaded.id
-        val settings = container.settingsStore.current
         viewModelScope.launch(Dispatchers.IO + NonCancellable) {
             runCatching {
                 container.database.upsertGalleryAndAddHistory(

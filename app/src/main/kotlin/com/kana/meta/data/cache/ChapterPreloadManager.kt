@@ -99,7 +99,8 @@ class ChapterPreloadManager(
     private val isWifiProvider: () -> Boolean,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val localPageFileProvider: (galleryId: Int, pageNumberOneBased: Int) -> File? = { _, _ -> null },
-    private val tier1AheadProvider: () -> Int = { ChapterPreloadPlanner.TIER1_AHEAD }
+    private val tier1AheadProvider: () -> Int = { ChapterPreloadPlanner.TIER1_AHEAD },
+    private val allowFullDetailPreloadOnCellularProvider: () -> Boolean = { false }
 ) {
     private data class CompletedKey(
         val galleryId: Int,
@@ -111,13 +112,15 @@ class ChapterPreloadManager(
         imageLoader: ImageLoader,
         networkMonitor: NetworkMonitor,
         localPageFileProvider: (galleryId: Int, pageNumberOneBased: Int) -> File? = { _, _ -> null },
-        tier1AheadProvider: () -> Int = { ChapterPreloadPlanner.TIER1_AHEAD }
+        tier1AheadProvider: () -> Int = { ChapterPreloadPlanner.TIER1_AHEAD },
+        allowFullDetailPreloadOnCellularProvider: () -> Boolean = { false }
     ) : this(
         backend = CoilPagePreloadBackend(appContext, imageLoader),
         usageProvider = { networkMonitor.currentDataUsagePolicy() },
         isWifiProvider = { networkMonitor.transport.value != TransportKind.CELLULAR },
         localPageFileProvider = localPageFileProvider,
-        tier1AheadProvider = tier1AheadProvider
+        tier1AheadProvider = tier1AheadProvider,
+        allowFullDetailPreloadOnCellularProvider = allowFullDetailPreloadOnCellularProvider
     )
 
     private val stateLock = Any()
@@ -127,6 +130,7 @@ class ChapterPreloadManager(
     private var mountedDetailGalleryId: Int? = null
     private var inReaderGalleryId: Int? = null
     private var activeSweepJob: Job? = null
+    private var activeSweepCellularCapped: Boolean = false
 
     private val _status = MutableStateFlow(ChapterPreloadStatus())
     val status: StateFlow<ChapterPreloadStatus> = _status.asStateFlow()
@@ -158,7 +162,7 @@ class ChapterPreloadManager(
             activeGallery?.id == detail.id && activeSweepJob?.isActive == true
         }
         if (shouldSkipRestart) return
-        startChapter(detail, startPageOneBased, includePreviewThumbs = true)
+        startChapter(detail, startPageOneBased, includePreviewThumbs = true, fromDetailOnly = true)
     }
 
     fun onEnterReader(galleryId: Int, detail: GalleryDetail, currentPageOneBased: Int) {
@@ -166,12 +170,13 @@ class ChapterPreloadManager(
         val clamped = currentPageOneBased.coerceIn(1, detail.pages.size)
         val shouldKeepRunning = synchronized(stateLock) {
             inReaderGalleryId = galleryId
-            activeGallery?.id == galleryId &&
+            !activeSweepCellularCapped &&
+                activeGallery?.id == galleryId &&
                 activeSweepJob?.isActive == true &&
                 abs(activeAnchorPage - clamped) <= 2
         }
         if (shouldKeepRunning) return
-        startChapter(detail, clamped, includePreviewThumbs = false)
+        startChapter(detail, clamped, includePreviewThumbs = false, fromDetailOnly = false)
     }
 
     fun onPageChanged(galleryId: Int, newPageOneBased: Int) {
@@ -239,7 +244,8 @@ class ChapterPreloadManager(
     fun startChapter(
         detail: GalleryDetail,
         currentPageOneBased: Int,
-        includePreviewThumbs: Boolean = false
+        includePreviewThumbs: Boolean = false,
+        fromDetailOnly: Boolean = false
     ) {
         if (detail.pages.isEmpty()) return
         val usage = usageProvider()
@@ -250,12 +256,18 @@ class ChapterPreloadManager(
             synchronized(stateLock) {
                 activeGallery = detail
                 activeAnchorPage = clampedAnchor
+                activeSweepCellularCapped = false
                 activeSweepJob?.cancel()
                 activeSweepJob = null
             }
             publishStatus(detail.id, totalPages, totalPages, isActive = false, allOffline = true)
             return
         }
+
+        val capDetailOnCellular = fromDetailOnly &&
+            synchronized(stateLock) { inReaderGalleryId != detail.id } &&
+            !isWifiProvider() &&
+            !allowFullDetailPreloadOnCellularProvider()
 
         val completedKey = CompletedKey(detail.id, usage)
         lateinit var completedSet: MutableSet<Int>
@@ -281,17 +293,28 @@ class ChapterPreloadManager(
                 completedSet.addAll(localPageNums)
             }
             val completedSnapshot = synchronized(completedSet) { completedSet.toSet() }
-            publishStatus(detail.id, completedSnapshot.size, totalPages, isActive = completedSnapshot.size < totalPages, allOffline = false)
+            val effectiveTier1Ahead = if (capDetailOnCellular) {
+                (CELLULAR_DETAIL_PAGE_CAP - 1).coerceAtLeast(0)
+            } else {
+                tier1AheadProvider()
+            }
 
             val plan = ChapterPreloadPlanner.buildPlan(
                 totalPages = totalPages,
                 currentPageOneBased = clampedAnchor,
                 completedDiskPages = completedSnapshot,
                 isLocal = false,
-                tier1Ahead = tier1AheadProvider()
+                tier1Ahead = effectiveTier1Ahead
             )
 
-            val tier1Pages = plan.tier1HotPages.filterNot { it in localPageNums }
+            val rawTier1Pages = plan.tier1HotPages.filterNot { it in localPageNums }
+            val tier1Pages = if (capDetailOnCellular) {
+                rawTier1Pages.take(CELLULAR_DETAIL_PAGE_CAP)
+            } else {
+                rawTier1Pages
+            }
+            val hasPendingWork = tier1Pages.isNotEmpty() || (!capDetailOnCellular && completedSnapshot.size < totalPages)
+            publishStatus(detail.id, completedSnapshot.size, totalPages, isActive = hasPendingWork, allOffline = false)
             if (tier1Pages.isNotEmpty()) {
                 val tier1Concurrency = ChapterPreloadPlanner.resolveConcurrency(isWifiProvider())
                 val workerCount = minOf(tier1Concurrency, tier1Pages.size)
@@ -330,7 +353,11 @@ class ChapterPreloadManager(
                 tier1Workers.joinAll()
             }
 
-            val tier2Pages = plan.tier2SweepPages.filterNot { it in localPageNums }
+            val tier2Pages = if (capDetailOnCellular) {
+                emptyList()
+            } else {
+                plan.tier2SweepPages.filterNot { it in localPageNums }
+            }
             val tier2Workers = if (tier2Pages.isNotEmpty()) {
                 val sweepConcurrency = ChapterPreloadPlanner.resolveConcurrency(isWifiProvider())
                 val workerCount = minOf(sweepConcurrency, tier2Pages.size)
@@ -380,6 +407,7 @@ class ChapterPreloadManager(
             val thumbWorkers = if (includePreviewThumbs) {
                 val thumbTargets = ArrayList<Pair<Page, String>>(detail.pages.size)
                 for (page in detail.pages) {
+                    if (capDetailOnCellular && thumbTargets.size >= CELLULAR_DETAIL_THUMB_CAP) break
                     if (resolveExistingLocalPageFile(detail.id, page) != null) continue
                     val thumbUrl = page.thumbUrl?.takeIf { it.isNotBlank() } ?: page.imageUrl
                     if (thumbUrl.isNotBlank()) {
@@ -424,6 +452,7 @@ class ChapterPreloadManager(
         synchronized(stateLock) {
             activeGallery = detail
             activeAnchorPage = clampedAnchor
+            activeSweepCellularCapped = capDetailOnCellular
             activeSweepJob?.cancel()
             completedSet = completedDiskByGallery.getOrPut(completedKey) {
                 Collections.synchronizedSet(HashSet())
@@ -431,6 +460,11 @@ class ChapterPreloadManager(
             activeSweepJob = job
         }
         job.start()
+    }
+
+    companion object {
+        const val CELLULAR_DETAIL_PAGE_CAP: Int = 3
+        const val CELLULAR_DETAIL_THUMB_CAP: Int = 6
     }
 
     internal suspend fun awaitActiveSweepForTest() {

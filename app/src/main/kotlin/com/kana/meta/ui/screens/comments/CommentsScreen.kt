@@ -5,6 +5,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,10 +52,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -65,6 +71,8 @@ import com.kana.meta.core.model.MetaApiException
 import com.kana.meta.core.model.PowChallenge
 import com.kana.meta.core.policy.ApiErrorParser
 import com.kana.meta.core.policy.CacheFreshness
+import com.kana.meta.core.policy.GalleryCodeJumpPolicy
+import com.kana.meta.core.policy.GalleryCodeJumpTarget
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.auth.PowSolveResult
@@ -97,7 +105,9 @@ fun CommentsScreen(
     galleryId: Int,
     galleryTitle: String,
     onBack: () -> Unit,
-    onOpenUserProfile: (Int, String, String) -> Unit
+    onOpenUserProfile: (Int, String, String) -> Unit,
+    onOpenGalleryById: (Int) -> Unit = {},
+    onOpenReaderAtPage: ((Int, Int) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val scope = rememberCoroutineScope()
@@ -329,6 +339,14 @@ fun CommentsScreen(
                                             rawValue = comment.body,
                                             stripCountSuffix = false
                                         )
+                                    },
+                                    onOpenJumpTarget = { target ->
+                                        val pg = target.pageOneBased
+                                        if (pg != null && pg > 0 && onOpenReaderAtPage != null) {
+                                            onOpenReaderAtPage(target.galleryId, pg)
+                                        } else {
+                                            onOpenGalleryById(target.galleryId)
+                                        }
                                     }
                                 )
                             }
@@ -688,11 +706,34 @@ private fun CommentComposerSheet(
 private fun CommentCard(
     comment: CommentItem,
     onPosterClick: () -> Unit,
-    onCopyComment: () -> Unit
+    onCopyComment: () -> Unit,
+    onOpenJumpTarget: (GalleryCodeJumpTarget) -> Unit
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
     val initialChar = comment.posterUsername.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+    val inlineSpans = remember(comment.body) {
+        GalleryCodeJumpPolicy.findInlineJumpSpans(comment.body)
+    }
+    val annotatedBody = remember(comment.body, inlineSpans, fluent.accent) {
+        buildAnnotatedString {
+            append(comment.body)
+            for (span in inlineSpans) {
+                if (span.start in 0 until span.endExclusive && span.endExclusive <= comment.body.length) {
+                    addStyle(
+                        style = SpanStyle(
+                            color = fluent.accent,
+                            fontWeight = FontWeight.SemiBold,
+                            textDecoration = TextDecoration.Underline
+                        ),
+                        start = span.start,
+                        end = span.endExclusive
+                    )
+                }
+            }
+        }
+    }
+    var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
 
     FluentCard {
         Row(
@@ -766,17 +807,44 @@ private fun CommentCard(
             }
         }
 
-        Text(
-            text = comment.body,
-            style = MaterialTheme.typography.bodyMedium,
-            color = fluent.textPrimary,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp)
-                .combinedClickable(
-                    onClick = {},
-                    onLongClick = onCopyComment
-                )
-        )
+        if (inlineSpans.isEmpty()) {
+            Text(
+                text = comment.body,
+                style = MaterialTheme.typography.bodyMedium,
+                color = fluent.textPrimary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClick = onCopyComment
+                    )
+            )
+        } else {
+            Text(
+                text = annotatedBody,
+                style = MaterialTheme.typography.bodyMedium,
+                color = fluent.textPrimary,
+                onTextLayout = { textLayoutResult = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .pointerInput(inlineSpans, onCopyComment) {
+                        detectTapGestures(
+                            onLongPress = { onCopyComment() },
+                            onTap = { tapOffset ->
+                                val layout = textLayoutResult ?: return@detectTapGestures
+                                val charOffset = layout.getOffsetForPosition(tapOffset)
+                                val hit = inlineSpans.firstOrNull { span ->
+                                    charOffset in span.start until span.endExclusive
+                                }
+                                if (hit != null) {
+                                    onOpenJumpTarget(hit.target)
+                                }
+                            }
+                        )
+                    }
+            )
+        }
     }
 }

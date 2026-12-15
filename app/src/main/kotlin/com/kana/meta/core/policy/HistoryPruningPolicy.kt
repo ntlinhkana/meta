@@ -19,11 +19,25 @@ object HistoryPruningPolicy {
         return configuredCap > UNLIMITED && existingRowCount > configuredCap
     }
 
+    private const val MAX_EPOCH_SECONDS_BOUND: Long = 99_999_999_999L
+
+    fun normalizeEpochMillis(rawTimestamp: Long): Long {
+        return when {
+            rawTimestamp <= 0L -> 0L
+            rawTimestamp <= MAX_EPOCH_SECONDS_BOUND -> rawTimestamp * 1000L
+            else -> rawTimestamp
+        }
+    }
+
     fun shouldRecordDetailOpen(
         galleryId: Int,
         isRandomSession: Boolean,
-        lastRecordedGalleryId: Int
+        lastRecordedGalleryId: Int,
+        recordDetailViewsEnabled: Boolean = false
     ): Boolean {
-        return galleryId > 0 && !isRandomSession && galleryId != lastRecordedGalleryId
+        return recordDetailViewsEnabled &&
+            galleryId > 0 &&
+            !isRandomSession &&
+            galleryId != lastRecordedGalleryId
     }
 }
