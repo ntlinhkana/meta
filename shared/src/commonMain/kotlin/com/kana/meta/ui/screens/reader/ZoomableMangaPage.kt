@@ -31,6 +31,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,11 +50,14 @@ import coil3.request.CachePolicy
 import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.Page
 import com.kana.meta.core.policy.ChapterPreloadPlanner
+import com.kana.meta.core.policy.ReaderLongPressPolicy
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 private const val FALLBACK_PAGE_ASPECT_RATIO: Float = 100f / 141f
+
+private class LongPressFlag(var disqualified: Boolean = false)
 
 @Composable
 fun ZoomableMangaPage(
@@ -68,10 +72,16 @@ fun ZoomableMangaPage(
     onTapLeftEdge: () -> Unit,
     onTapRightEdge: () -> Unit,
     onTapCenter: () -> Unit,
+    onLongPressPage: (isReady: Boolean, isFailed: Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
     val scope = rememberCoroutineScope()
+    val currentOnTapLeft by rememberUpdatedState(onTapLeftEdge)
+    val currentOnTapRight by rememberUpdatedState(onTapRightEdge)
+    val currentOnTapCenter by rememberUpdatedState(onTapCenter)
+    val currentOnLongPressPage by rememberUpdatedState(onLongPressPage)
+    val longPressFlag = remember(galleryId, page.index) { LongPressFlag() }
 
     var retryNonce by remember(galleryId, page.index) { mutableIntStateOf(0) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
@@ -221,29 +231,62 @@ fun ZoomableMangaPage(
                             }
                         }
                     },
+                    onLongPress = {
+                        if (!longPressFlag.disqualified) {
+                            val isReady = decodedTallStrip != null || imageState is AsyncImagePainter.State.Success
+                            val isFailed = decodedTallStrip == null && imageState is AsyncImagePainter.State.Error
+                            currentOnLongPressPage(isReady, isFailed)
+                        }
+                    },
                     onTap = { tapOffset ->
                         val w = viewportSize.width.toFloat().coerceAtLeast(1f)
                         val relX = tapOffset.x / w
                         if (edgeTapZonesEnabled && scale <= 1.05f && !inVerticalList) {
                             when {
-                                relX < 0.20f -> onTapLeftEdge()
-                                relX > 0.80f -> onTapRightEdge()
-                                else -> onTapCenter()
+                                relX < 0.20f -> currentOnTapLeft()
+                                relX > 0.80f -> currentOnTapRight()
+                                else -> currentOnTapCenter()
                             }
                         } else {
-                            onTapCenter()
+                            currentOnTapCenter()
                         }
                     }
                 )
             }
             .pointerInput(galleryId, page.index, inVerticalList) {
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
+                    val firstDown = awaitFirstDown(requireUnconsumed = false)
+                    val downPosition = firstDown.position
+                    val primaryPointerId = firstDown.id
+                    longPressFlag.disqualified = false
                     do {
                         val event = awaitPointerEvent()
-                        val pointerCount = event.changes.count { it.pressed }
+                        var pointerCount = 0
+                        var displacement = 0f
+                        for (i in event.changes.indices) {
+                            val change = event.changes[i]
+                            if (change.pressed) {
+                                pointerCount++
+                                if (change.id == primaryPointerId) {
+                                    displacement = (change.position - downPosition).getDistance()
+                                }
+                            }
+                        }
                         val zoomChange = event.calculateZoom()
                         val panChange = event.calculatePan()
+                        val transformActive = pointerCount >= 2 ||
+                            zoomChange != 1f ||
+                            (scale > 1.02f && panChange != Offset.Zero)
+
+                        if (ReaderLongPressPolicy.shouldCancelLongPress(
+                                pointerCount = pointerCount,
+                                displacementPx = displacement,
+                                touchSlopPx = viewConfiguration.touchSlop,
+                                isTransformActive = transformActive
+                            )
+                        ) {
+                            longPressFlag.disqualified = true
+                        }
 
                         if (pointerCount >= 2 || zoomChange != 1f) {
                             val prevScale = scale

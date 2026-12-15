@@ -1,9 +1,11 @@
 package com.kana.meta.ui.screens.tags
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,6 +75,7 @@ import com.kana.meta.resources.ic_delete
 import com.kana.meta.resources.ic_search
 import com.kana.meta.resources.ic_sort
 import com.kana.meta.resources.ic_sort_by_alpha
+import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FluentChip
@@ -370,6 +374,7 @@ fun ManageTagsScreen(
     val fluent = LocalFluentColors.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val viewModel: ManageTagsViewModel = viewModel { ManageTagsViewModel(container) }
     val account by container.loginManager.accountState.collectAsState()
@@ -553,6 +558,14 @@ fun ManageTagsScreen(
                             minCount = minCount,
                             exactTagMatch = exactTagMatch
                         )
+                    },
+                    onTagLongClick = { tag ->
+                        ClipboardFeedbackHelper.copyWithFeedback(
+                            haptic = haptic,
+                            statusFeedback = container.statusFeedback,
+                            rawValue = tag.name,
+                            stripCountSuffix = false
+                        )
                     }
                 )
             }
@@ -674,13 +687,15 @@ fun ManageTagsScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TagScopeGridPage(
     tab: TagScopeTab,
     chunkState: TagTabChunkState,
     sortByName: Boolean,
     onRequestLoadMore: () -> Unit,
-    onTagClick: (Tag) -> Unit
+    onTagClick: (Tag) -> Unit,
+    onTagLongClick: (Tag) -> Unit
 ) {
     val fluent = LocalFluentColors.current
     val gridState = rememberLazyGridState()
@@ -771,7 +786,10 @@ private fun TagScopeGridPage(
                                     .clip(TagCardShape)
                                     .background(bg)
                                     .border(BorderStroke(1.dp, borderColor), TagCardShape)
-                                    .clickable { onTagClick(tag) }
+                                    .combinedClickable(
+                                        onClick = { onTagClick(tag) },
+                                        onLongClick = { onTagLongClick(tag) }
+                                    )
                                     .padding(horizontal = 11.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {

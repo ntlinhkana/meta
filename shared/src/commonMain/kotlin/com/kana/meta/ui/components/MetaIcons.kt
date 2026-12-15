@@ -454,4 +454,68 @@ object MetaIcons {
             close()
         }
     }
+
+    val ViewCarousel: ImageVector by lazy {
+        icon("MetaViewCarousel") {
+            moveTo(2f, 7f)
+            horizontalLineToRelative(4f)
+            verticalLineToRelative(10f)
+            horizontalLineTo(2f)
+            close()
+            moveTo(7f, 19f)
+            horizontalLineToRelative(10f)
+            verticalLineTo(5f)
+            horizontalLineTo(7f)
+            close()
+            moveTo(18f, 7f)
+            horizontalLineToRelative(4f)
+            verticalLineToRelative(10f)
+            horizontalLineToRelative(-4f)
+            close()
+        }
+    }
+
+    val ViewDay: ImageVector by lazy {
+        icon("MetaViewDay") {
+            moveTo(2f, 21f)
+            horizontalLineToRelative(19f)
+            verticalLineToRelative(-3f)
+            horizontalLineTo(2f)
+            verticalLineToRelative(3f)
+            close()
+            moveTo(20f, 8f)
+            horizontalLineTo(3f)
+            curveToRelative(-0.55f, 0f, -1f, 0.45f, -1f, 1f)
+            verticalLineToRelative(6f)
+            curveToRelative(0f, 0.55f, 0.45f, 1f, 1f, 1f)
+            horizontalLineToRelative(17f)
+            curveToRelative(0.55f, 0f, 1f, -0.45f, 1f, -1f)
+            verticalLineTo(9f)
+            curveToRelative(0f, -0.55f, -0.45f, -1f, -1f, -1f)
+            close()
+            moveTo(2f, 3f)
+            verticalLineToRelative(3f)
+            horizontalLineToRelative(19f)
+            verticalLineTo(3f)
+            horizontalLineTo(2f)
+            close()
+        }
+    }
+
+    val ViewStream: ImageVector by lazy {
+        icon("MetaViewStream") {
+            moveTo(4f, 18f)
+            horizontalLineToRelative(17f)
+            verticalLineToRelative(-6f)
+            horizontalLineTo(4f)
+            verticalLineToRelative(6f)
+            close()
+            moveTo(4f, 5f)
+            verticalLineToRelative(6f)
+            horizontalLineToRelative(17f)
+            verticalLineTo(5f)
+            horizontalLineTo(4f)
+            close()
+        }
+    }
 }

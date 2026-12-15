@@ -7,8 +7,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +54,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,6 +80,7 @@ import com.kana.meta.resources.ic_arrow_forward
 import com.kana.meta.resources.ic_search
 import com.kana.meta.ui.components.BookPageTurnStage
 import com.kana.meta.ui.components.ChangePageSheet
+import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.ErgonomicPageSwitcher
 import com.kana.meta.ui.components.FloatingChildOverlayBottomOffset
 import com.kana.meta.ui.components.FloatingMonetActionButton
@@ -373,7 +377,7 @@ class FeedSubViewModel(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun FeedSubScreen(
     container: MetaContainer,
@@ -385,6 +389,7 @@ fun FeedSubScreen(
     onOpenGallery: (GallerySummary) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
     val viewModel: FeedSubViewModel = viewModel(
         key = "feed_sub_${query}_${initialSort.prefValue}"
@@ -505,7 +510,17 @@ fun FeedSubScreen(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable { onRefineSearch(activeQuery, sort) },
+                            .combinedClickable(
+                                onClick = { onRefineSearch(activeQuery, sort) },
+                                onLongClick = {
+                                    ClipboardFeedbackHelper.copyWithFeedback(
+                                        haptic = haptic,
+                                        statusFeedback = container.statusFeedback,
+                                        rawValue = activeQuery,
+                                        stripCountSuffix = false
+                                    )
+                                }
+                            ),
                         shape = RoundedCornerShape(14.dp),
                         color = fluent.surface,
                         border = BorderStroke(1.dp, fluent.border)

@@ -8,8 +8,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
@@ -105,6 +107,7 @@ import com.kana.meta.resources.ic_arrow_forward
 import com.kana.meta.resources.ic_close
 import com.kana.meta.resources.ic_hashtag
 import com.kana.meta.resources.ic_remove
+import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentIconButton
@@ -185,7 +188,7 @@ private fun resolveHistoryRowIndexAtY(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun SearchScreen(
     container: MetaContainer,
@@ -646,20 +649,30 @@ fun SearchScreen(
                         Surface(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    val status = if (suggestion.excluded) TagStatus.AVOIDED else TagStatus.ACCEPTED
-                                    val remaining = PascalGallerySearchIndex.removeSpanFromQuery(
-                                        queryText,
-                                        suggestion.replaceSpan
-                                    )
-                                    val finalQuery = buildCompiledSearchQuery(
-                                        rawInput = remaining,
-                                        extraEntity = tag to status
-                                    )
-                                    if (finalQuery.isNotEmpty()) {
-                                        submitCompiledQuery(finalQuery)
+                                .combinedClickable(
+                                    onClick = {
+                                        val status = if (suggestion.excluded) TagStatus.AVOIDED else TagStatus.ACCEPTED
+                                        val remaining = PascalGallerySearchIndex.removeSpanFromQuery(
+                                            queryText,
+                                            suggestion.replaceSpan
+                                        )
+                                        val finalQuery = buildCompiledSearchQuery(
+                                            rawInput = remaining,
+                                            extraEntity = tag to status
+                                        )
+                                        if (finalQuery.isNotEmpty()) {
+                                            submitCompiledQuery(finalQuery)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        ClipboardFeedbackHelper.copyWithFeedback(
+                                            haptic = haptic,
+                                            statusFeedback = container.statusFeedback,
+                                            rawValue = tag.name,
+                                            stripCountSuffix = false
+                                        )
                                     }
-                                },
+                                ),
                             shape = RoundedCornerShape(10.dp),
                             color = chipBg,
                             border = BorderStroke(1.dp, chipBorder)
@@ -870,7 +883,17 @@ fun SearchScreen(
                                 Surface(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(10.dp))
-                                        .clickable { selectedTags.remove(tag.id) },
+                                        .combinedClickable(
+                                            onClick = { selectedTags.remove(tag.id) },
+                                            onLongClick = {
+                                                ClipboardFeedbackHelper.copyWithFeedback(
+                                                    haptic = haptic,
+                                                    statusFeedback = container.statusFeedback,
+                                                    rawValue = tag.name,
+                                                    stripCountSuffix = false
+                                                )
+                                            }
+                                        ),
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (isAvoid) fluent.danger.copy(alpha = 0.16f) else fluent.accentContainer,
                                     border = BorderStroke(1.dp, if (isAvoid) fluent.danger else fluent.accent)
@@ -944,14 +967,24 @@ fun SearchScreen(
                                     Surface(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                val next = status.nextCycle()
-                                                if (next == TagStatus.DEFAULT) {
-                                                    selectedTags.remove(tag.id)
-                                                } else {
-                                                    selectedTags[tag.id] = tag to next
+                                            .combinedClickable(
+                                                onClick = {
+                                                    val next = status.nextCycle()
+                                                    if (next == TagStatus.DEFAULT) {
+                                                        selectedTags.remove(tag.id)
+                                                    } else {
+                                                        selectedTags[tag.id] = tag to next
+                                                    }
+                                                },
+                                                onLongClick = {
+                                                    ClipboardFeedbackHelper.copyWithFeedback(
+                                                        haptic = haptic,
+                                                        statusFeedback = container.statusFeedback,
+                                                        rawValue = tag.name,
+                                                        stripCountSuffix = false
+                                                    )
                                                 }
-                                            },
+                                            ),
                                         shape = RoundedCornerShape(10.dp),
                                         color = bg,
                                         border = BorderStroke(1.dp, border)

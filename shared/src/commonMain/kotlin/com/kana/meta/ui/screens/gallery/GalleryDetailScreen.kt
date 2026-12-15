@@ -69,9 +69,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -109,6 +111,7 @@ import com.kana.meta.resources.ic_refresh
 import com.kana.meta.resources.ic_share
 import com.kana.meta.resources.ic_shuffle
 import com.kana.meta.ui.components.AnimatedFavoriteHeartButton
+import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.EditorialScreentoneSurface
 import com.kana.meta.ui.components.FloatingBookLoader
 import com.kana.meta.ui.components.FloatingMonetActionButton
@@ -161,6 +164,7 @@ fun GalleryDetailScreen(
     val settings by container.settingsStore.state.collectAsState()
     val randomHistory by container.randomHistoryStore.items.collectAsState()
     val currentActiveId by rememberUpdatedState(uiState.activeId)
+    val haptic = LocalHapticFeedback.current
 
     var showRangeSheet by remember { mutableStateOf(false) }
     var showStatusSheet by remember { mutableStateOf(false) }
@@ -358,8 +362,21 @@ fun GalleryDetailScreen(
                                         openReaderSafely(shownDetail.id, resumePage, shownDetail.localFolderPath, false)
                                     },
                                     onCopyTitle = {
-                                        PlatformPhotosAndShare.copyToClipboard(displayTitle)
-                                        container.statusFeedback.show("Title copied")
+                                        ClipboardFeedbackHelper.copyWithFeedback(
+                                            haptic = haptic,
+                                            statusFeedback = container.statusFeedback,
+                                            rawValue = displayTitle,
+                                            stripCountSuffix = false
+                                        )
+                                    },
+                                    onCopyCreator = {
+                                        ClipboardFeedbackHelper.copyWithFeedback(
+                                            haptic = haptic,
+                                            statusFeedback = container.statusFeedback,
+                                            rawValue = creator,
+                                            stripCountSuffix = false,
+                                            rejectPlaceholderCreator = true
+                                        )
                                     },
                                     onCopyId = {
                                         PlatformPhotosAndShare.copyToClipboard(shownDetail.id.toString())
@@ -442,6 +459,14 @@ fun GalleryDetailScreen(
                                                 )
                                                 onOpenTagSearch(q, tag.name)
                                             }
+                                        },
+                                        onTagLongClick = { tag ->
+                                            ClipboardFeedbackHelper.copyWithFeedback(
+                                                haptic = haptic,
+                                                statusFeedback = container.statusFeedback,
+                                                rawValue = tag.name,
+                                                stripCountSuffix = false
+                                            )
                                         }
                                     )
                                 }
@@ -794,6 +819,7 @@ private fun HeroDetailCard(
     enableSharedCover: Boolean,
     onCoverClick: () -> Unit,
     onCopyTitle: () -> Unit,
+    onCopyCreator: () -> Unit,
     onCopyId: () -> Unit,
     onOpenStatusSheet: () -> Unit,
     onGoOnline: (() -> Unit)?
@@ -837,17 +863,25 @@ private fun HeroDetailCard(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = fluent.textPrimary,
-                    modifier = Modifier.combinedClickable(
-                        onClick = {},
-                        onLongClick = onCopyTitle
-                    )
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClick = onCopyTitle
+                        )
                 )
                 Text(
                     text = creator,
                     style = MaterialTheme.typography.bodyMedium,
                     color = fluent.accent,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClick = onCopyCreator
+                        )
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1061,11 +1095,12 @@ private fun ActionTile(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun GalleryTagsSection(
     detail: GalleryDetail,
-    onTagClick: (Tag) -> Unit
+    onTagClick: (Tag) -> Unit,
+    onTagLongClick: (Tag) -> Unit
 ) {
     val fluent = LocalFluentColors.current
     val orderedTypes = listOf(
@@ -1109,7 +1144,10 @@ private fun GalleryTagsSection(
                                 Surface(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable { onTagClick(tag) },
+                                        .combinedClickable(
+                                            onClick = { onTagClick(tag) },
+                                            onLongClick = { onTagLongClick(tag) }
+                                        ),
                                     shape = RoundedCornerShape(8.dp),
                                     color = bg,
                                     border = BorderStroke(1.dp, border)

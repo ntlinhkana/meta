@@ -5,6 +5,8 @@ import coil3.annotation.ExperimentalCoilApi
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import com.kana.meta.core.model.Page
+import com.kana.meta.core.policy.PageSourceResolution
+import com.kana.meta.core.policy.ReaderLongPressPolicy
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.data.cache.DISK_ONLY_PRELOAD_EXTRA
@@ -13,6 +15,7 @@ import com.kana.meta.platform.PlatformCoilSupport
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformPaths
 import com.kana.meta.platform.PlatformPhotosAndShare
+import com.kana.meta.platform.PlatformTime
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.statement.readRawBytes
@@ -23,6 +26,7 @@ import kotlinx.coroutines.withContext
 import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
+import okio.use
 
 sealed interface SaveImageResult {
     data class Success(val destinationLabel: String, val fellBackFromSaf: Boolean = false) : SaveImageResult
@@ -38,11 +42,47 @@ class PageImageSaver(
     private val cacheDir: Path = PlatformPaths.cacheDir
 ) {
 
-    suspend fun savePage(galleryId: Int, page: Page): SaveImageResult = withContext(Dispatchers.IO) {
-        val sourceBytes = resolveRawBytes(page)
+    @OptIn(ExperimentalCoilApi::class)
+    suspend fun inspectPageSource(
+        page: Page,
+        resolvedLocalPath: Path? = null
+    ): PageSourceResolution = withContext(Dispatchers.IO) {
+        val localCandidate = resolveExistingLocalPath(page, resolvedLocalPath)
+        val remoteUrl = page.imageUrl.takeIf { it.isNotBlank() }
+        val inDiskCache = if (localCandidate == null && remoteUrl != null) {
+            runCatching {
+                imageLoader.diskCache?.openSnapshot(remoteUrl)?.use { snap ->
+                    val meta = fs.metadataOrNull(snap.data)
+                    meta?.isRegularFile == true && (meta.size ?: 0L) > 0L
+                } ?: false
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        ReaderLongPressPolicy.resolveSourcePriority(
+            localFileExists = localCandidate != null,
+            localPath = localCandidate?.toString(),
+            inDiskCache = inDiskCache,
+            remoteUrl = remoteUrl
+        )
+    }
+
+    suspend fun savePage(
+        galleryId: Int,
+        page: Page,
+        resolvedLocalPath: Path? = null
+    ): SaveImageResult = withContext(Dispatchers.IO) {
+        val effectiveLocal = resolveExistingLocalPath(page, resolvedLocalPath)
+        val sourceBytes = resolveRawBytes(page, effectiveLocal)
             ?: return@withContext SaveImageResult.Failure("Unable to read image bytes")
 
-        val ext = SavedImageConfig.normalizeExtension(page.localPath ?: page.imageUrl)
+        val headerLen = minOf(sourceBytes.size, 12)
+        val (ext, _) = ReaderLongPressPolicy.resolveExtensionAndMime(
+            localPath = effectiveLocal?.toString() ?: page.localPath,
+            remoteUrl = page.imageUrl,
+            headerBytes = sourceBytes,
+            headerLength = headerLen
+        )
         val fileName = SavedImageConfig.buildFileName("${galleryId}_${page.index + 1}", ext)
         val settings = settingsStore.current
 
@@ -53,33 +93,58 @@ class PageImageSaver(
         }
     }
 
-    suspend fun prepareSharePath(galleryId: Int, page: Page): Path? = withContext(Dispatchers.IO) {
-        val bytes = resolveRawBytes(page) ?: return@withContext null
-        val ext = SavedImageConfig.normalizeExtension(page.localPath ?: page.imageUrl)
+    suspend fun prepareSharePath(
+        galleryId: Int,
+        page: Page,
+        resolvedLocalPath: Path? = null
+    ): Path? = withContext(Dispatchers.IO) {
+        val effectiveLocal = resolveExistingLocalPath(page, resolvedLocalPath)
+        val bytes = resolveRawBytes(page, effectiveLocal) ?: return@withContext null
+        val headerLen = minOf(bytes.size, 12)
+        val (ext, _) = ReaderLongPressPolicy.resolveExtensionAndMime(
+            localPath = effectiveLocal?.toString() ?: page.localPath,
+            remoteUrl = page.imageUrl,
+            headerBytes = bytes,
+            headerLength = headerLen
+        )
         val shareDir = cacheDir / "shared_pages"
         runCatching {
             if (!fs.exists(shareDir)) fs.createDirectories(shareDir)
+            pruneShareDir(shareDir)
             val file = shareDir / "meta_${galleryId}_${page.index + 1}.$ext"
             fs.write(file) { write(bytes) }
             file
         }.getOrNull()
     }
 
-    suspend fun sharePage(galleryId: Int, page: Page, title: String): Boolean {
-        val path = prepareSharePath(galleryId, page) ?: return false
+    suspend fun sharePage(
+        galleryId: Int,
+        page: Page,
+        title: String,
+        resolvedLocalPath: Path? = null
+    ): Boolean {
+        val path = prepareSharePath(galleryId, page, resolvedLocalPath) ?: return false
         PlatformPhotosAndShare.shareFile(path, title)
         return true
     }
 
-    @OptIn(ExperimentalCoilApi::class)
-    private suspend fun resolveRawBytes(page: Page): ByteArray? {
-        val localPath = page.localPath
-        if (!localPath.isNullOrBlank()) {
-            val p = localPath.toPath()
-            val meta = runCatching { fs.metadataOrNull(p) }.getOrNull()
+    private fun resolveExistingLocalPath(page: Page, explicitLocalPath: Path?): Path? {
+        if (explicitLocalPath != null) {
+            val meta = runCatching { fs.metadataOrNull(explicitLocalPath) }.getOrNull()
             if (meta?.isRegularFile == true && (meta.size ?: 0L) > 0L) {
-                return runCatching { fs.read(p) { readByteArray() } }.getOrNull()
+                return explicitLocalPath
             }
+        }
+        val embedded = page.localPath?.takeIf { it.isNotBlank() } ?: return null
+        val candidate = embedded.toPath()
+        val meta = runCatching { fs.metadataOrNull(candidate) }.getOrNull()
+        return if (meta?.isRegularFile == true && (meta.size ?: 0L) > 0L) candidate else null
+    }
+
+    @OptIn(ExperimentalCoilApi::class)
+    private suspend fun resolveRawBytes(page: Page, resolvedLocal: Path?): ByteArray? {
+        if (resolvedLocal != null) {
+            return runCatching { fs.read(resolvedLocal) { readByteArray() } }.getOrNull()
         }
         val url = page.imageUrl
         if (url.isBlank()) return null
@@ -122,6 +187,20 @@ class PageImageSaver(
         }.onFailure { MetaLog.w("Direct byte fetch failed for $url", it) }.getOrNull()
     }
 
+    private fun pruneShareDir(shareDir: Path) {
+        runCatching {
+            val cutoff = PlatformTime.currentTimeMillis() - SHARE_CACHE_MAX_AGE_MS
+            val children = fs.list(shareDir)
+                .filter { runCatching { fs.metadataOrNull(it)?.isRegularFile == true }.getOrDefault(false) }
+                .sortedByDescending { PlatformFs.lastModifiedMillis(it) }
+            children.forEachIndexed { idx, file ->
+                if (idx >= SHARE_CACHE_KEEP_COUNT || PlatformFs.lastModifiedMillis(file) < cutoff) {
+                    runCatching { fs.delete(file, mustExist = false) }
+                }
+            }
+        }
+    }
+
     private suspend fun writeToPhotosOrFiles(fileName: String, bytes: ByteArray): SaveImageResult {
         val (ok, label) = runCatching {
             PlatformPhotosAndShare.saveImageToPhotos(bytes, fileName)
@@ -142,5 +221,10 @@ class PageImageSaver(
         }.getOrElse {
             SaveImageResult.Failure(it.message ?: "Write failed")
         }
+    }
+
+    private companion object {
+        const val SHARE_CACHE_KEEP_COUNT = 12
+        const val SHARE_CACHE_MAX_AGE_MS = 24L * 60L * 60L * 1000L
     }
 }

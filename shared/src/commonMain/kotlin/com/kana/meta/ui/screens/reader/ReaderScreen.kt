@@ -14,8 +14,10 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,10 +41,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -59,21 +64,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kana.meta.core.model.Page
 import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.policy.GalleryTagClassifier
+import com.kana.meta.core.policy.PageImageSourceKind
+import com.kana.meta.core.policy.PageSourceResolution
 import com.kana.meta.core.policy.ReaderHudScrollStateMachine
 import com.kana.meta.core.policy.ResumeProgressPolicy
 import com.kana.meta.core.policy.ResumeSessionState
 import com.kana.meta.core.policy.ResumeUpdateDecision
+import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.storage.SaveImageResult
 import com.kana.meta.platform.PlatformBackHandler
+import com.kana.meta.platform.PlatformPaths
 import com.kana.meta.platform.PlatformScreenKeeper
 import com.kana.meta.platform.PlatformSystemChrome
 import com.kana.meta.resources.Res
@@ -84,9 +96,13 @@ import com.kana.meta.resources.ic_keyboard_arrow_left
 import com.kana.meta.resources.ic_keyboard_arrow_right
 import com.kana.meta.resources.ic_meta_eye
 import com.kana.meta.resources.ic_meta_eye_off
-import com.kana.meta.resources.ic_more_vert
+import com.kana.meta.resources.ic_save
+import com.kana.meta.resources.ic_share
+import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.FluentSheetDragHandle
+import com.kana.meta.ui.components.MetaIcons
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -94,10 +110,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okio.Path
 import okio.Path.Companion.toPath
+import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 import kotlin.math.abs
 
+private data class LongPressedPageTarget(
+    val page: Page,
+    val isReady: Boolean,
+    val isFailed: Boolean
+)
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ReaderScreen(
     container: MetaContainer,
@@ -109,6 +134,7 @@ fun ReaderScreen(
 ) {
     val fluent = LocalFluentColors.current
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val settings by container.settingsStore.state.collectAsState()
 
@@ -126,7 +152,8 @@ fun ReaderScreen(
     var bookmarkedPage by remember(galleryId) { mutableIntStateOf(0) }
     var resumeSession by remember(galleryId) { mutableStateOf<ResumeSessionState?>(null) }
     var isScrubbing by remember { mutableStateOf(false) }
-    var moreMenuExpanded by remember { mutableStateOf(false) }
+    var readingModeMenuExpanded by remember { mutableStateOf(false) }
+    var actionSheetTarget by remember { mutableStateOf<LongPressedPageTarget?>(null) }
 
     val hudMachine = remember { ReaderHudScrollStateMachine() }
     var hudState by remember { mutableStateOf(hudMachine.state) }
@@ -397,7 +424,15 @@ fun ReaderScreen(
                                 dataUsageType = dataUsageType,
                                 onTapLeftEdge = { jumpToPageZero(currentPageZero - 1) },
                                 onTapRightEdge = { jumpToPageZero(currentPageZero + 1) },
-                                onTapCenter = { hudState = hudMachine.onCenterImageTapped() }
+                                onTapCenter = { hudState = hudMachine.onCenterImageTapped() },
+                                onLongPressPage = { isReady, isFailed ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    actionSheetTarget = LongPressedPageTarget(
+                                        page = pageItem,
+                                        isReady = isReady,
+                                        isFailed = isFailed
+                                    )
+                                }
                             )
                         }
                     }
@@ -426,7 +461,15 @@ fun ReaderScreen(
                                 val step = if (settings.useRtl) -1 else 1
                                 jumpToPageZero(currentPageZero + step)
                             },
-                            onTapCenter = { hudState = hudMachine.onCenterImageTapped() }
+                            onTapCenter = { hudState = hudMachine.onCenterImageTapped() },
+                            onLongPressPage = { isReady, isFailed ->
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                actionSheetTarget = LongPressedPageTarget(
+                                    page = pageItem,
+                                    isReady = isReady,
+                                    isFailed = isFailed
+                                )
+                            }
                         )
                     }
                 }
@@ -468,6 +511,7 @@ fun ReaderScreen(
                     val creatorLabel = remember(detail?.tags) {
                         detail?.let { GalleryTagClassifier.resolveCreator(it.tags) }.orEmpty()
                     }
+                    val headerTitle = detail?.displayTitle(settings.titleType) ?: "Gallery #$galleryId"
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -475,7 +519,7 @@ fun ReaderScreen(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = detail?.displayTitle(settings.titleType) ?: "Gallery #$galleryId",
+                            text = headerTitle,
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontSize = 15.sp,
                                 lineHeight = 20.sp,
@@ -483,7 +527,20 @@ fun ReaderScreen(
                             ),
                             color = fluent.textPrimary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = {
+                                        ClipboardFeedbackHelper.copyWithFeedback(
+                                            haptic = haptic,
+                                            statusFeedback = container.statusFeedback,
+                                            rawValue = headerTitle,
+                                            stripCountSuffix = false
+                                        )
+                                    }
+                                )
                         )
                         if (creatorLabel.isNotBlank()) {
                             Text(
@@ -495,7 +552,21 @@ fun ReaderScreen(
                                 color = fluent.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(bottom = 1.dp)
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .combinedClickable(
+                                        onClick = {},
+                                        onLongClick = {
+                                            ClipboardFeedbackHelper.copyWithFeedback(
+                                                haptic = haptic,
+                                                statusFeedback = container.statusFeedback,
+                                                rawValue = creatorLabel,
+                                                stripCountSuffix = false,
+                                                rejectPlaceholderCreator = true
+                                            )
+                                        }
+                                    )
+                                    .padding(bottom = 1.dp)
                             )
                         }
                     }
@@ -523,46 +594,35 @@ fun ReaderScreen(
                         }
                     )
                     Box {
-                        FluentIconButton(
-                            iconRes = Res.drawable.ic_more_vert,
-                            contentDescription = "More reader options",
-                            onClick = { moreMenuExpanded = true }
-                        )
+                        val modeIcon = when (settings.readingMode) {
+                            ReadingMode.PAGED -> MetaIcons.ViewCarousel
+                            ReadingMode.VERTICAL -> MetaIcons.ViewDay
+                            ReadingMode.WEBTOON -> MetaIcons.ViewStream
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { readingModeMenuExpanded = true },
+                            shape = RoundedCornerShape(12.dp),
+                            color = fluent.surface,
+                            border = BorderStroke(1.dp, fluent.border)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = modeIcon,
+                                    contentDescription = "Reading mode: ${settings.readingMode.displayLabel}",
+                                    tint = fluent.textPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                         DropdownMenu(
-                            expanded = moreMenuExpanded,
-                            onDismissRequest = { moreMenuExpanded = false },
+                            expanded = readingModeMenuExpanded,
+                            onDismissRequest = { readingModeMenuExpanded = false },
                             containerColor = fluent.surfaceElevated,
                             border = BorderStroke(1.dp, fluent.borderStrong)
                         ) {
-                            DropdownMenuItem(
-                                text = { Text("Save Page Image") },
-                                onClick = {
-                                    moreMenuExpanded = false
-                                    val p = pages.getOrNull(currentPageZero) ?: return@DropdownMenuItem
-                                    scope.launch {
-                                        when (val res = container.pageImageSaver.savePage(detail?.id ?: galleryId, p)) {
-                                            is SaveImageResult.Success -> container.statusFeedback.show(
-                                                "Saved to ${res.destinationLabel}"
-                                            )
-                                            is SaveImageResult.Failure -> container.statusFeedback.show(res.message)
-                                        }
-                                    }
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Share Page Image") },
-                                onClick = {
-                                    moreMenuExpanded = false
-                                    val p = pages.getOrNull(currentPageZero) ?: return@DropdownMenuItem
-                                    val title = detail?.displayTitle(settings.titleType) ?: "Gallery #$galleryId"
-                                    scope.launch {
-                                        val ok = container.pageImageSaver.sharePage(detail?.id ?: galleryId, p, title)
-                                        if (!ok) {
-                                            container.statusFeedback.show("Unable to prepare page for sharing")
-                                        }
-                                    }
-                                }
-                            )
                             ReadingMode.entries.forEach { mode ->
                                 DropdownMenuItem(
                                     text = {
@@ -571,7 +631,7 @@ fun ReaderScreen(
                                         )
                                     },
                                     onClick = {
-                                        moreMenuExpanded = false
+                                        readingModeMenuExpanded = false
                                         container.settingsStore.setReadingMode(mode)
                                     }
                                 )
@@ -620,6 +680,210 @@ fun ReaderScreen(
                     .displayCutoutPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             )
+        }
+    }
+
+    val activeTarget = actionSheetTarget
+    if (activeTarget != null) {
+        val activeGalleryId = detail?.id ?: galleryId
+        val activeTitle = detail?.displayTitle(settings.titleType) ?: "Gallery #$galleryId"
+        val resolvedLocalPath = activeTarget.page.localPath?.takeIf { it.isNotBlank() }?.toPath()
+        val saveDestinationLabel = when (settings.savedImageMode) {
+            SavedImageConfig.Destination.PUBLIC_GALLERY,
+            SavedImageConfig.Destination.CUSTOM_SAF -> if (PlatformPaths.isIos) {
+                SavedImageConfig.IOS_PUBLIC_DISPLAY_LABEL
+            } else {
+                settings.savedImageTreeLabel.ifBlank { SavedImageConfig.PUBLIC_DISPLAY_LABEL }
+            }
+            SavedImageConfig.Destination.APP_PRIVATE -> SavedImageConfig.PRIVATE_DISPLAY_LABEL
+        }
+        ReaderPageActionSheet(
+            container = container,
+            target = activeTarget,
+            resolvedLocalPath = resolvedLocalPath,
+            totalPages = totalPages,
+            saveDestinationLabel = saveDestinationLabel,
+            onDismiss = { actionSheetTarget = null },
+            onSavePage = {
+                val pageToSave = activeTarget.page
+                actionSheetTarget = null
+                scope.launch {
+                    when (val res = container.pageImageSaver.savePage(activeGalleryId, pageToSave, resolvedLocalPath)) {
+                        is SaveImageResult.Success -> container.statusFeedback.show(
+                            "Saved to ${res.destinationLabel}"
+                        )
+                        is SaveImageResult.Failure -> container.statusFeedback.show(res.message)
+                    }
+                }
+            },
+            onSharePage = {
+                val pageToShare = activeTarget.page
+                actionSheetTarget = null
+                scope.launch {
+                    val ok = container.pageImageSaver.sharePage(activeGalleryId, pageToShare, activeTitle, resolvedLocalPath)
+                    if (!ok) {
+                        container.statusFeedback.show("Unable to prepare page for sharing")
+                    }
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReaderPageActionSheet(
+    container: MetaContainer,
+    target: LongPressedPageTarget,
+    resolvedLocalPath: Path?,
+    totalPages: Int,
+    saveDestinationLabel: String,
+    onDismiss: () -> Unit,
+    onSavePage: () -> Unit,
+    onSharePage: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var sourceResolution by remember(target.page, resolvedLocalPath) {
+        mutableStateOf<PageSourceResolution?>(null)
+    }
+
+    LaunchedEffect(target.page, resolvedLocalPath) {
+        sourceResolution = container.pageImageSaver.inspectPageSource(target.page, resolvedLocalPath)
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = fluent.surfaceElevated,
+        contentColor = fluent.textPrimary,
+        dragHandle = { FluentSheetDragHandle() },
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Page ${target.page.index + 1} / $totalPages",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary
+                )
+                val badge = sourceResolution
+                if (badge != null) {
+                    val isOffline = badge.kind == PageImageSourceKind.LOCAL_FILE
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isOffline) fluent.accentContainer else fluent.surface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isOffline) fluent.accent.copy(alpha = 0.55f) else fluent.border
+                        )
+                    ) {
+                        Text(
+                            text = badge.badgeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = if (isOffline) fluent.accent else fluent.textSecondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            if (!target.isReady) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = fluent.surface,
+                    border = BorderStroke(1.dp, fluent.border)
+                ) {
+                    Text(
+                        text = if (target.isFailed) {
+                            "This page failed to load. Tap Retry on the page before saving or sharing."
+                        } else {
+                            "This page is still loading. Wait a moment for the image to finish before saving or sharing."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = fluent.textSecondary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            ReaderPageSheetActionRow(
+                iconRes = Res.drawable.ic_save,
+                title = "Save Page",
+                subtitle = "Save to $saveDestinationLabel",
+                enabled = target.isReady,
+                onClick = onSavePage
+            )
+
+            ReaderPageSheetActionRow(
+                iconRes = Res.drawable.ic_share,
+                title = "Share Page",
+                subtitle = "Share original image file",
+                enabled = target.isReady,
+                onClick = onSharePage
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReaderPageSheetActionRow(
+    iconRes: DrawableResource,
+    title: String,
+    subtitle: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val contentAlpha = if (enabled) 1f else 0.45f
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = fluent.surface,
+        border = BorderStroke(1.dp, fluent.border)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                tint = fluent.accent.copy(alpha = contentAlpha),
+                modifier = Modifier.size(22.dp)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary.copy(alpha = contentAlpha)
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = fluent.textSecondary.copy(alpha = contentAlpha)
+                )
+            }
         }
     }
 }

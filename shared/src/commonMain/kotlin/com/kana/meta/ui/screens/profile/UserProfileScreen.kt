@@ -1,8 +1,10 @@
 package com.kana.meta.ui.screens.profile
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,6 +52,7 @@ import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.platform.PlatformCoilSupport
+import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentTopBar
@@ -56,7 +60,7 @@ import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun UserProfileScreen(
     container: MetaContainer,
@@ -68,6 +72,7 @@ fun UserProfileScreen(
     onOpenTagSearch: (String, String) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
     val platformContext = remember { PlatformCoilSupport.platformContext() }
     val scope = rememberCoroutineScope()
@@ -222,26 +227,36 @@ fun UserProfileScreen(
                                         Surface(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .clickable {
-                                                    scope.launch {
-                                                        val globalTags = if (settings.ignoreOtherTagsOnClick) {
-                                                            emptyList()
-                                                        } else {
-                                                            runCatching {
-                                                                container.database.getFilteredTags(
-                                                                    includeAvoided = settings.removeAvoidedGalleries
-                                                                )
-                                                            }.getOrDefault(emptyList())
+                                                .combinedClickable(
+                                                    onClick = {
+                                                        scope.launch {
+                                                            val globalTags = if (settings.ignoreOtherTagsOnClick) {
+                                                                emptyList()
+                                                            } else {
+                                                                runCatching {
+                                                                    container.database.getFilteredTags(
+                                                                        includeAvoided = settings.removeAvoidedGalleries
+                                                                    )
+                                                                }.getOrDefault(emptyList())
+                                                            }
+                                                            val q = TagFilterPolicy.buildClickedTagQuery(
+                                                                clickedTag = tag,
+                                                                ignoreOtherTags = settings.ignoreOtherTagsOnClick,
+                                                                globalFilteredTags = globalTags,
+                                                                feedLanguage = settings.feedLanguage
+                                                            )
+                                                            onOpenTagSearch(q, tag.name)
                                                         }
-                                                        val q = TagFilterPolicy.buildClickedTagQuery(
-                                                            clickedTag = tag,
-                                                            ignoreOtherTags = settings.ignoreOtherTagsOnClick,
-                                                            globalFilteredTags = globalTags,
-                                                            feedLanguage = settings.feedLanguage
+                                                    },
+                                                    onLongClick = {
+                                                        ClipboardFeedbackHelper.copyWithFeedback(
+                                                            haptic = haptic,
+                                                            statusFeedback = container.statusFeedback,
+                                                            rawValue = tag.name,
+                                                            stripCountSuffix = false
                                                         )
-                                                        onOpenTagSearch(q, tag.name)
                                                     }
-                                                },
+                                                ),
                                             shape = RoundedCornerShape(8.dp),
                                             color = fluent.surfaceElevated,
                                             border = BorderStroke(1.dp, fluent.border)
