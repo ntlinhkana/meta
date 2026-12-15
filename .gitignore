@@ -28,3 +28,5 @@ iosApp/build/
 iosApp/*.xcodeproj/
 native/pascal/toolchain/
 native/pascal/build/
+ppas.bat
+ppas.sh

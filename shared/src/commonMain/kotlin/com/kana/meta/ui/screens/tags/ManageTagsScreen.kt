@@ -62,6 +62,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
+import com.kana.meta.core.policy.OnlineQueryCompiler
 import com.kana.meta.core.policy.TagFilterPolicy
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.platform.PlatformIme
@@ -317,26 +318,33 @@ class ManageTagsViewModel(
         val isFilteredScope = tab.scopeId == TagFilterPolicy.SCOPE_APPLIED ||
             tab.scopeId == TagFilterPolicy.SCOPE_ONLINE
         val trimmed = query.trim()
-        if (!isFilteredScope && trimmed.isNotEmpty()) {
+        val (qualifiedType, qualifiedTerm) = if (tab.type == null && !isFilteredScope) {
+            OnlineQueryCompiler.parseManageTagsQualifier(trimmed)
+        } else {
+            null to trimmed
+        }
+        val effectiveType = qualifiedType ?: tab.type
+        val effectiveTerm = qualifiedTerm
+        if (!isFilteredScope && effectiveTerm.isNotEmpty()) {
             val maxFuzzyWindow = 200
             if (offset >= maxFuzzyWindow) {
                 return emptyList()
             }
             val fetchLimit = if (exactTagMatch) maxFuzzyWindow else (offset + TagFilterPolicy.PAGE_SIZE).coerceAtMost(maxFuzzyWindow)
             val fuzzy = container.tagSearchIndex.searchTags(
-                query = trimmed,
-                type = tab.type,
+                query = effectiveTerm,
+                type = effectiveType,
                 minCount = minCount,
                 limit = fetchLimit
             )
             if (fuzzy.isNotEmpty() || container.tagSearchIndex.indexedCount > 0) {
-                val filtered = if (exactTagMatch) TagFilterPolicy.filterExactOrPrefix(fuzzy, trimmed) else fuzzy
+                val filtered = if (exactTagMatch) TagFilterPolicy.filterExactOrPrefix(fuzzy, effectiveTerm) else fuzzy
                 return filtered.drop(offset).take(TagFilterPolicy.PAGE_SIZE)
             }
         }
         val dbRows = container.database.queryTagsPaged(
-            query = query,
-            type = tab.type,
+            query = effectiveTerm,
+            type = effectiveType,
             onlyApplied = tab.scopeId == TagFilterPolicy.SCOPE_APPLIED,
             onlyOnline = tab.scopeId == TagFilterPolicy.SCOPE_ONLINE,
             sortByName = sortByName,
@@ -344,8 +352,8 @@ class ManageTagsViewModel(
             limit = TagFilterPolicy.PAGE_SIZE,
             offset = offset
         )
-        return if (exactTagMatch && trimmed.isNotEmpty()) {
-            TagFilterPolicy.filterExactOrPrefix(dbRows, trimmed)
+        return if (exactTagMatch && effectiveTerm.isNotEmpty()) {
+            TagFilterPolicy.filterExactOrPrefix(dbRows, effectiveTerm)
         } else {
             dbRows
         }

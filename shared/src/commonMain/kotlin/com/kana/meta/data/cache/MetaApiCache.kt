@@ -240,7 +240,7 @@ class MetaApiCache(
 
     fun invalidateAllFeeds() {
         feedLock.withLock { feedL1.clear() }
-        val (snapshotMinSeq, namesToDelete) = diskLock.withLock {
+        val snapshotMinSeq = diskLock.withLock {
             writeSeq += 1L
             minValidFeedWriteSeq = writeSeq
             val pendingIter = pendingWrites.entries.iterator()
@@ -249,7 +249,7 @@ class MetaApiCache(
                     pendingIter.remove()
                 }
             }
-            val targets = if (diskIndexHydrated) {
+            if (diskIndexHydrated) {
                 val matched = diskMetaIndex.keys.filter { it.startsWith("${PREFIX_FEED}_") }
                 for (name in matched) {
                     val removed = diskMetaIndex.remove(name)
@@ -257,30 +257,26 @@ class MetaApiCache(
                         trackedDiskBytes = (trackedDiskBytes - removed.sizeBytes).coerceAtLeast(0L)
                     }
                 }
-                matched
-            } else {
-                null
             }
-            minValidFeedWriteSeq to targets
+            minValidFeedWriteSeq
         }
         enqueueDiskIo {
-            val filesToDelete = namesToDelete ?: diskLock.withLock {
-                ensureDiskIndexHydratedLocked()
-                val matched = diskMetaIndex.keys.filter {
-                    it.startsWith("${PREFIX_FEED}_") && (fileWriteSeq[it] ?: 0L) <= snapshotMinSeq
-                }
-                for (name in matched) {
-                    val removed = diskMetaIndex.remove(name)
-                    if (removed != null) {
-                        trackedDiskBytes = (trackedDiskBytes - removed.sizeBytes).coerceAtLeast(0L)
+            val files = runCatching { fs.list(diskDir) }.getOrDefault(emptyList())
+            for (file in files) {
+                val name = file.name
+                if (!name.startsWith("${PREFIX_FEED}_")) continue
+                val stillStale = diskLock.withLock {
+                    val stale = (fileWriteSeq[name] ?: 0L) <= snapshotMinSeq
+                    if (stale) {
+                        val removed = diskMetaIndex.remove(name)
+                        if (removed != null) {
+                            trackedDiskBytes = (trackedDiskBytes - removed.sizeBytes).coerceAtLeast(0L)
+                        }
                     }
+                    stale
                 }
-                matched
-            }
-            for (name in filesToDelete) {
-                val stillStale = diskLock.withLock { (fileWriteSeq[name] ?: 0L) <= snapshotMinSeq }
                 if (stillStale) {
-                    runCatching { fs.delete(diskDir / name) }
+                    runCatching { fs.delete(file) }
                 }
             }
         }
@@ -479,10 +475,13 @@ class MetaApiCache(
                     if (trackedDiskBytes > maxDiskBytes) {
                         pruneDiskLocked()
                     }
-                } else if (!wroteOk) {
+                } else {
                     val removed = diskMetaIndex.remove(fileName)
                     if (removed != null) {
                         trackedDiskBytes = (trackedDiskBytes - removed.sizeBytes).coerceAtLeast(0L)
+                    }
+                    if (wroteOk) {
+                        runCatching { fs.delete(diskDir / fileName) }
                     }
                 }
             }

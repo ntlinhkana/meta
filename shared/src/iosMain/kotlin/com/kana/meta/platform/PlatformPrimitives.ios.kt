@@ -18,10 +18,15 @@ import platform.CoreCrypto.CC_SHA256_DIGEST_LENGTH
 import platform.CoreCrypto.CC_SHA256_Final
 import platform.CoreCrypto.CC_SHA256_Init
 import platform.CoreCrypto.CC_SHA256_Update
+import platform.Foundation.NSCalendar
+import platform.Foundation.NSCalendarUnitDay
+import platform.Foundation.NSCalendarUnitMonth
+import platform.Foundation.NSCalendarUnitYear
 import platform.Foundation.NSDate
 import platform.Foundation.NSLog
 import platform.Foundation.NSProcessInfo
 import platform.Foundation.NSRecursiveLock
+import platform.Foundation.dateWithTimeIntervalSince1970
 import platform.Foundation.timeIntervalSince1970
 import platform.posix.pthread_rwlock_init
 import platform.posix.pthread_rwlock_rdlock
@@ -32,6 +37,21 @@ import platform.posix.pthread_rwlock_wrlock
 actual object PlatformTime {
     actual fun currentTimeMillis(): Long {
         return (NSDate().timeIntervalSince1970 * 1000.0).toLong()
+    }
+}
+
+actual object PlatformCalendar {
+    actual fun localDateForEpochMillis(epochMillis: Long): PlatformLocalDate {
+        val date = NSDate.dateWithTimeIntervalSince1970(epochMillis.toDouble() / 1000.0)
+        val comps = NSCalendar.currentCalendar.components(
+            NSCalendarUnitYear or NSCalendarUnitMonth or NSCalendarUnitDay,
+            fromDate = date
+        )
+        return PlatformLocalDate(
+            year = comps.year.toInt(),
+            month = comps.month.toInt(),
+            dayOfMonth = comps.day.toInt()
+        )
     }
 }
 

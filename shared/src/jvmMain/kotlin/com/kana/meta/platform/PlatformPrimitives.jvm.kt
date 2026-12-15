@@ -10,12 +10,25 @@ import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.MessageDigest
+import java.util.Calendar
 import java.util.concurrent.locks.ReentrantLock
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import javax.net.ssl.SSLException
 
 actual object PlatformTime {
     actual fun currentTimeMillis(): Long = System.currentTimeMillis()
+}
+
+actual object PlatformCalendar {
+    actual fun localDateForEpochMillis(epochMillis: Long): PlatformLocalDate {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = epochMillis
+        return PlatformLocalDate(
+            year = cal.get(Calendar.YEAR),
+            month = cal.get(Calendar.MONTH) + 1,
+            dayOfMonth = cal.get(Calendar.DAY_OF_MONTH)
+        )
+    }
 }
 
 actual object PlatformCrypto {
