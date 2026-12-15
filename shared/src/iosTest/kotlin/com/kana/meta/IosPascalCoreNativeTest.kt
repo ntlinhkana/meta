@@ -5,10 +5,13 @@ import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagType
+import com.kana.meta.core.model.TitleType
 import com.kana.meta.data.nativebridge.PascalEngine
+import com.kana.meta.data.storage.LocalLibraryScanner
 import com.kana.meta.data.tags.CompactTagCorpus
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import kotlinx.coroutines.test.runTest
+import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformTime
 import com.kana.meta.platform.toLowerHexString
 import kotlin.test.Test
@@ -221,5 +224,44 @@ class IosPascalCoreNativeTest {
         assertEquals(0, index.indexedCount(PascalGallerySearchIndex.CORPUS_FAVORITES))
         assertEquals(3, index.indexedCount(PascalGallerySearchIndex.CORPUS_HISTORY))
         index.clearCorpus(PascalGallerySearchIndex.CORPUS_HISTORY)
+    }
+
+    @Test
+    fun pascalDarwinPosixScannerListsRootDirsAndScansGalleryBatch() = runTest {
+        val fs = PlatformFs.fileSystem
+        val root = PlatformFs.createTempDir("ios_pascal_scanner_test")
+        try {
+            val downloadDir = root / "Download"
+            val galleryDir = downloadDir / "Sample_Darwin_712345"
+            fs.createDirectories(galleryDir)
+            fs.write(galleryDir / ".712345") { }
+            fs.write(galleryDir / ".nomedia") {
+                writeUtf8("""{"id":712345,"num_pages":3,"title":{"pretty":"Test Darwin Gallery","english":"Test Darwin Gallery"}}""")
+            }
+            fs.write(galleryDir / "002.webp") { writeUtf8("webp-p2") }
+            fs.write(galleryDir / "001.jpg") { writeUtf8("jpg-p1") }
+            fs.write(galleryDir / "cover.png") { writeUtf8("png-cover") }
+
+            val rawDirs = PascalEngine.listDownloadRootDirs(downloadDir.toString().encodeToByteArray())
+            assertNotNull(rawDirs, "Darwin Pascal listDownloadRootDirs must return a buffer")
+            assertTrue(rawDirs.size >= 4)
+
+            val scanner = LocalLibraryScanner(storageTree = null, fs = fs)
+            val subdirs = scanner.listRootSubdirsFast(downloadDir)
+            assertEquals(1, subdirs.size)
+            assertEquals("Sample_Darwin_712345", subdirs[0].dirName)
+            assertTrue(subdirs[0].mtimeSec > 0L, "TDarwinStat st_mtimespec.tv_sec must decode > 0 on iOS")
+
+            val scanned = scanner.scanFolder(downloadDir, TitleType.PRETTY)
+            assertEquals(1, scanned.size)
+            val item = scanned[0]
+            assertEquals(712345, item.id)
+            assertEquals("Test Darwin Gallery", item.title)
+            assertEquals(2, item.pageFiles.size)
+            assertTrue(item.pageFiles[0].localPath?.endsWith("001.jpg") == true)
+            assertTrue(item.pageFiles[1].localPath?.endsWith("002.webp") == true)
+        } finally {
+            PlatformFs.deleteRecursively(root)
+        }
     }
 }

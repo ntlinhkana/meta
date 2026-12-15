@@ -160,8 +160,31 @@ class MainShellViewModel(
             ensureHomeInitialized()
         }
         viewModelScope.launch {
+            container.localLibraryIndex.items.collect { indexedItems ->
+                if (_downloadedState.value.selectedFolder != null) return@collect
+                val hydrated = container.localLibraryIndex.hasHydratedOrScanned.value
+                if (!hydrated && indexedItems.isEmpty()) return@collect
+                val roots = container.storageTree.getUsableStorageRoots().map { it.toString() }
+                allScannedItems = indexedItems
+                val query = _downloadedState.value.query
+                val sort = _downloadedState.value.sortConfig
+                val sorted = withContext(Dispatchers.Default) {
+                    resolveLocalItems(indexedItems, query, sort)
+                }
+                _downloadedState.update { prev ->
+                    prev.copy(
+                        items = sorted.toImmutableList(),
+                        availableFolders = roots.toImmutableList(),
+                        loading = false,
+                        loadedOnce = true,
+                        selectedPaths = prev.selectedPaths.intersect(sorted.map { it.folderPath }.toSet()).toImmutableSet()
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
             container.downloadRepository.completedLibraryVersion.collect { version ->
-                if (version > 0 || _downloadedState.value.loadedOnce) {
+                if (version > 0) {
                     loadDownloaded(forceRescan = true)
                 }
             }
@@ -200,6 +223,7 @@ class MainShellViewModel(
                     loadHome(page = _homeState.value.page, forceNetwork = false)
                 }
                 if (titleTypeChanged) {
+                    container.localLibraryIndex.reapplyTitleType(snap.titleType)
                     if (_favoriteState.value.loadedOnce) {
                         loadFavorites(
                             page = _favoriteState.value.page,
@@ -208,7 +232,7 @@ class MainShellViewModel(
                             scrollToTop = false
                         )
                     }
-                    if (_downloadedState.value.loadedOnce) {
+                    if (_downloadedState.value.loadedOnce && _downloadedState.value.selectedFolder != null) {
                         loadDownloaded(forceRescan = true)
                     }
                 }
@@ -758,15 +782,58 @@ class MainShellViewModel(
 
     fun loadDownloaded(forceRescan: Boolean = true, userInitiated: Boolean = false) {
         if (!forceRescan && _downloadedState.value.loadedOnce) return
+        val selectedFolder = _downloadedState.value.selectedFolder
+        if (selectedFolder == null) {
+            localLoadJob?.cancel()
+            localLoadJob = viewModelScope.launch {
+                val hadCached = allScannedItems.isNotEmpty() || container.localLibraryIndex.hasHydratedOrScanned.value
+                if (!hadCached) {
+                    _downloadedState.update { it.copy(loading = true) }
+                }
+                if (forceRescan || !container.localLibraryIndex.hasHydratedOrScanned.value) {
+                    container.storageTree.invalidateDirectoryCache()
+                    container.localScanner.invalidateCache()
+                    container.localLibraryIndex.rescanNow(forceFullVerify = userInitiated)
+                }
+                val indexedItems = container.localLibraryIndex.items.value
+                val roots = container.storageTree.getUsableStorageRoots().map { it.toString() }
+                allScannedItems = indexedItems
+                val sorted = withContext(Dispatchers.Default) {
+                    resolveLocalItems(
+                        items = indexedItems,
+                        query = _downloadedState.value.query,
+                        sort = _downloadedState.value.sortConfig
+                    )
+                }
+                _downloadedState.update { prev ->
+                    prev.copy(
+                        items = sorted.toImmutableList(),
+                        availableFolders = roots.toImmutableList(),
+                        loading = false,
+                        loadedOnce = true,
+                        selectedPaths = prev.selectedPaths.intersect(sorted.map { it.folderPath }.toSet()).toImmutableSet()
+                    )
+                }
+                if (userInitiated) {
+                    val msg = if (sorted.isEmpty()) {
+                        "0 offline galleries found"
+                    } else {
+                        "Scanned ${sorted.size} offline galleries"
+                    }
+                    showToast(msg)
+                }
+            }
+            return
+        }
         localLoadJob?.cancel()
         localLoadJob = viewModelScope.launch {
             _downloadedState.update { it.copy(loading = true) }
             if (forceRescan) {
                 container.storageTree.invalidateDirectoryCache()
+                container.localScanner.invalidateCache()
             }
             val roots = container.storageTree.getUsableStorageRoots()
             val folders = roots.map { it.toString() }
-            val selectedFolder = _downloadedState.value.selectedFolder
             val downloadDirs = container.storageTree.resolveDownloadDirs(selectedFolder)
             val titleType = container.settingsStore.current.titleType
             val scanned = mutableListOf<LocalGalleryItem>()
@@ -774,7 +841,6 @@ class MainShellViewModel(
                 scanned.addAll(container.localScanner.scanFolder(downloadDir, titleType))
             }
             val uniqueScanned = scanned.distinctBy { it.folderPath }
-            container.localLibraryIndex.replaceFromScannedItems(uniqueScanned)
             allScannedItems = uniqueScanned
             val sorted = withContext(Dispatchers.Default) {
                 container.gallerySearchIndex.indexLocalGalleries(uniqueScanned)

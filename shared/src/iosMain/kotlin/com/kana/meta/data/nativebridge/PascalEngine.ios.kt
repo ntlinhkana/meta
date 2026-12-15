@@ -9,16 +9,26 @@ import com.kana.meta.platform.pascal.meta_pascal_fuzzy_search
 import com.kana.meta.platform.pascal.meta_pascal_gallery_clear
 import com.kana.meta.platform.pascal.meta_pascal_gallery_load
 import com.kana.meta.platform.pascal.meta_pascal_gallery_search
+import com.kana.meta.platform.pascal.meta_pascal_list_download_root_dirs
+import com.kana.meta.platform.pascal.meta_pascal_scan_free
+import com.kana.meta.platform.pascal.meta_pascal_scan_gallery_dirs_batch
 import com.kana.meta.platform.pascal.meta_pascal_sha256
 import com.kana.meta.platform.pascal.meta_pascal_solve_pow_chunk
 import com.kana.meta.platform.withReadLock
 import com.kana.meta.platform.withWriteLock
+import kotlinx.cinterop.CPointerVar
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.IntVar
 import kotlinx.cinterop.UByteVar
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.readBytes
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.value
 
 @OptIn(ExperimentalForeignApi::class)
 actual object PascalEngine {
@@ -226,6 +236,63 @@ actual object PascalEngine {
         if (corpusId !in 0 until GALLERY_SLOT_COUNT) return
         galleryCorpusLocks[corpusId].withWriteLock {
             meta_pascal_gallery_clear(corpusId)
+        }
+    }
+
+    actual fun listDownloadRootDirs(rootPathUtf8: ByteArray): ByteArray? {
+        if (rootPathUtf8.isEmpty()) return null
+        return memScoped {
+            val outData = alloc<CPointerVar<UByteVar>>()
+            val outLen = alloc<IntVar>()
+            val ok = rootPathUtf8.usePinned { pin ->
+                meta_pascal_list_download_root_dirs(
+                    root_path_utf8 = pin.addressOf(0).reinterpret<UByteVar>(),
+                    root_path_len = rootPathUtf8.size,
+                    out_data = outData.ptr,
+                    out_len = outLen.ptr
+                )
+            }
+            val dataPtr = outData.value
+            try {
+                if (ok != 1 || dataPtr == null) return@memScoped null
+                val len = outLen.value
+                if (len <= 0) ByteArray(0) else dataPtr.readBytes(len)
+            } finally {
+                if (dataPtr != null) {
+                    meta_pascal_scan_free(dataPtr)
+                }
+            }
+        }
+    }
+
+    actual fun scanGalleryDirsBatch(pathsConcatUtf8: ByteArray, pathOffsets: IntArray): ByteArray? {
+        val batchCount = pathOffsets.size - 1
+        if (batchCount <= 0 || pathsConcatUtf8.isEmpty()) return null
+        return memScoped {
+            val outData = alloc<CPointerVar<UByteVar>>()
+            val outLen = alloc<IntVar>()
+            val ok = pathsConcatUtf8.usePinned { bytesPin ->
+                pathOffsets.usePinned { offPin ->
+                    meta_pascal_scan_gallery_dirs_batch(
+                        paths_concat_utf8 = bytesPin.addressOf(0).reinterpret<UByteVar>(),
+                        paths_bytes_len = pathsConcatUtf8.size,
+                        path_offsets = offPin.addressOf(0),
+                        batch_count = batchCount,
+                        out_data = outData.ptr,
+                        out_len = outLen.ptr
+                    )
+                }
+            }
+            val dataPtr = outData.value
+            try {
+                if (ok != 1 || dataPtr == null) return@memScoped null
+                val len = outLen.value
+                if (len <= 0) ByteArray(0) else dataPtr.readBytes(len)
+            } finally {
+                if (dataPtr != null) {
+                    meta_pascal_scan_free(dataPtr)
+                }
+            }
         }
     }
 }

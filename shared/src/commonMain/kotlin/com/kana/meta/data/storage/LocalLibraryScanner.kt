@@ -2,13 +2,11 @@ package com.kana.meta.data.storage
 
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.LocalGalleryItem
-import com.kana.meta.core.model.Page
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
-import com.kana.meta.core.policy.LocalSortComparators
 import com.kana.meta.core.util.MetaJson
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.core.util.optArray
@@ -16,122 +14,362 @@ import com.kana.meta.core.util.optInt
 import com.kana.meta.core.util.optLong
 import com.kana.meta.core.util.optObject
 import com.kana.meta.core.util.optString
+import com.kana.meta.data.nativebridge.PascalEngine
 import com.kana.meta.platform.PlatformFs
+import com.kana.meta.platform.PlatformLock
+import com.kana.meta.platform.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okio.Buffer
 import okio.FileSystem
 import okio.Path
+import okio.Path.Companion.toPath
+import kotlin.concurrent.Volatile
+
+data class RootSubdirFingerprint(
+    val dirPath: String,
+    val dirName: String,
+    val mtimeSec: Long
+)
+
+data class ScannedLocalFolder(
+    val item: LocalGalleryItem,
+    val snapshot: LocalLibrarySnapshotEntry
+)
+
+data class IncrementalScanResult(
+    val entries: List<LocalLibrarySnapshotEntry>,
+    val items: List<LocalGalleryItem>,
+    val mutated: Boolean,
+    val scannedFolderCount: Int
+)
 
 class LocalLibraryScanner(
     private val storageTree: StorageTree? = null,
     private val fs: FileSystem = PlatformFs.fileSystem
 ) {
+    private data class FolderCacheKey(
+        val folderPath: String,
+        val preferredTitle: TitleType
+    )
 
-    suspend fun scanFolder(
-        downloadDir: Path = requireNotNull(storageTree) { "StorageTree required for default downloadFolder" }.downloadFolder,
-        preferredTitle: TitleType = TitleType.PRETTY
-    ): List<LocalGalleryItem> = withContext(Dispatchers.IO) {
-        if (runCatching { fs.metadataOrNull(downloadDir)?.isDirectory != true }.getOrDefault(true)) {
-            return@withContext emptyList()
-        }
-        val dirs = runCatching { fs.list(downloadDir) }.getOrDefault(emptyList())
-            .filter { runCatching { fs.metadataOrNull(it)?.isDirectory == true }.getOrDefault(false) }
-        if (dirs.isEmpty()) return@withContext emptyList()
+    private class CachedFolderEntry(
+        val folderMtime: Long,
+        val nomediaMtime: Long,
+        val nomediaLength: Long,
+        val item: LocalGalleryItem,
+        val snapshot: LocalLibrarySnapshotEntry
+    )
 
-        val semaphore = Semaphore(4)
-        coroutineScope {
-            dirs.map { dir ->
-                async {
-                    semaphore.withPermit {
-                        parseLocalFolder(dir, preferredTitle)
+    private val cacheLock = PlatformLock()
+    private val folderCache = LinkedHashMap<FolderCacheKey, CachedFolderEntry>(512)
+
+    fun invalidateCache(folderPath: String? = null) {
+        cacheLock.withLock {
+            if (folderPath == null) {
+                folderCache.clear()
+            } else {
+                val iter = folderCache.entries.iterator()
+                while (iter.hasNext()) {
+                    if (iter.next().key.folderPath == folderPath) {
+                        iter.remove()
                     }
                 }
-            }.awaitAll().filterNotNull()
+            }
         }
     }
 
-    suspend fun scanDirectories(
-        downloadDirs: List<Path>,
-        preferredTitle: TitleType = TitleType.PRETTY
-    ): List<LocalGalleryItem> = withContext(Dispatchers.IO) {
-        val seenPaths = LinkedHashSet<String>()
-        val results = ArrayList<LocalGalleryItem>()
-        for (dir in downloadDirs) {
-            if (runCatching { fs.metadataOrNull(dir)?.isDirectory != true }.getOrDefault(true)) continue
-            for (item in scanFolder(dir, preferredTitle)) {
-                if (seenPaths.add(item.folderPath)) {
-                    results.add(item)
+    private fun putCachedLocked(key: FolderCacheKey, entry: CachedFolderEntry) {
+        folderCache.remove(key)
+        folderCache[key] = entry
+        while (folderCache.size > MAX_CACHED_FOLDERS) {
+            val eldest = folderCache.keys.firstOrNull() ?: break
+            folderCache.remove(eldest)
+        }
+    }
+
+    fun listRootSubdirsFast(rootDir: Path): List<RootSubdirFingerprint> {
+        val cleanRoot = rootDir.toString().trimEnd('/', '\\')
+        if (PascalEngine.isAvailable && cleanRoot.isNotEmpty()) {
+            val raw = PascalEngine.listDownloadRootDirs(cleanRoot.encodeToByteArray())
+            if (raw != null && raw.size >= 4) {
+                val parsed = decodeRootSubdirBuffer(raw, cleanRoot)
+                if (parsed != null) {
+                    return parsed
                 }
             }
         }
-        results
-    }
-
-    fun parseLocalFolder(folder: Path, preferredTitle: TitleType = TitleType.PRETTY): LocalGalleryItem? {
-        if (runCatching { fs.metadataOrNull(folder)?.isDirectory != true }.getOrDefault(true)) return null
-        val files = runCatching { fs.list(folder) }.getOrDefault(emptyList())
-
-        var detectedId = -1
-        var nomediaFile: Path? = null
-        var nomediaSize = 0L
-        val pageEntries = ArrayList<Pair<Int, Path>>()
-
-        for (file in files) {
-            val meta = runCatching { fs.metadataOrNull(file) }.getOrNull() ?: continue
-            if (meta.isDirectory) continue
-            val name = file.name
-            if (name == ".nomedia") {
-                nomediaFile = file
-                nomediaSize = meta.size ?: 0L
-                continue
-            }
-            val dotId = StorageTree.parseDotIdFileName(name)
-            if (dotId > 0) {
-                detectedId = dotId
-                continue
-            }
-            val pageNum = parsePageFileNameFast(name)
-            if (pageNum > 0 && (meta.size ?: 0L) > 0L) {
-                pageEntries.add(pageNum to file)
-            }
-        }
-
-        if (pageEntries.isEmpty()) return null
-        pageEntries.sortBy { it.first }
-        val pages = pageEntries.mapIndexed { idx, (_, file) ->
-            val uri = PlatformFs.toFileUri(file)
-            Page(
-                index = idx,
-                imageUrl = uri,
-                thumbUrl = uri,
-                localPath = file.toString()
+        val children = runCatching { fs.list(rootDir) }.getOrDefault(emptyList())
+        val out = ArrayList<RootSubdirFingerprint>(children.size)
+        for (child in children) {
+            val meta = runCatching { fs.metadataOrNull(child) }.getOrNull() ?: continue
+            if (!meta.isDirectory) continue
+            val mtimeMs = PlatformFs.lastModifiedMillis(child)
+            val mtimeSec = if (mtimeMs > 0L) mtimeMs / 1000L else 0L
+            out.add(
+                RootSubdirFingerprint(
+                    dirPath = child.toString(),
+                    dirName = child.name,
+                    mtimeSec = mtimeSec
+                )
             )
         }
-        val coverPath = pageEntries.first().second.toString()
+        return out
+    }
 
+    suspend fun scanIncremental(
+        downloadDirs: List<Path>,
+        existingByPath: Map<String, LocalLibrarySnapshotEntry>,
+        preferredTitle: TitleType = TitleType.PRETTY,
+        forceFullVerify: Boolean = false,
+        skipUnchangedMaterialization: Boolean = false,
+        batchSize: Int = PROGRESSIVE_BATCH_SIZE,
+        onBatchProgress: ((List<LocalGalleryItem>, List<LocalLibrarySnapshotEntry>) -> Unit)? = null
+    ): IncrementalScanResult = withContext(Dispatchers.IO) {
+        val liveFingerprints = ArrayList<RootSubdirFingerprint>(maxOf(existingByPath.size, 64))
+        val seenDirPaths = LinkedHashSet<String>()
+
+        for (rootDir in downloadDirs) {
+            val isDir = runCatching { fs.metadataOrNull(rootDir)?.isDirectory == true }.getOrDefault(false)
+            if (!isDir) continue
+            val subdirs = listRootSubdirsFast(rootDir)
+            for (fp in subdirs) {
+                if (seenDirPaths.add(fp.dirPath)) {
+                    liveFingerprints.add(fp)
+                }
+            }
+        }
+
+        val livePathSet = HashSet<String>(liveFingerprints.size * 2)
+        for (fp in liveFingerprints) {
+            livePathSet.add(fp.dirPath)
+        }
+
+        val unchangedEntries = ArrayList<LocalLibrarySnapshotEntry>(liveFingerprints.size)
+        val toScanPaths = ArrayList<String>()
+
+        var mutated = existingByPath.size != liveFingerprints.size
+        if (!mutated) {
+            for (prevPath in existingByPath.keys) {
+                if (prevPath !in livePathSet) {
+                    mutated = true
+                    break
+                }
+            }
+        }
+
+        for (fp in liveFingerprints) {
+            val prev = existingByPath[fp.dirPath]
+            if (prev != null &&
+                !forceFullVerify &&
+                prev.dirMtimeSec > 0L &&
+                fp.mtimeSec > 0L &&
+                prev.dirMtimeSec == fp.mtimeSec &&
+                prev.pageRelativeNames.isNotEmpty()
+            ) {
+                unchangedEntries.add(prev)
+            } else {
+                toScanPaths.add(fp.dirPath)
+                mutated = true
+            }
+        }
+
+        if (toScanPaths.isEmpty()) {
+            if (skipUnchangedMaterialization && !mutated && !forceFullVerify) {
+                return@withContext IncrementalScanResult(
+                    entries = unchangedEntries,
+                    items = emptyList(),
+                    mutated = false,
+                    scannedFolderCount = 0
+                )
+            }
+            val retainedItems = ArrayList<LocalGalleryItem>(unchangedEntries.size)
+            for (entry in unchangedEntries) {
+                retainedItems.add(entry.toLocalGalleryItem(preferredTitle))
+            }
+            val dedup = deduplicateScanned(unchangedEntries, retainedItems)
+            return@withContext IncrementalScanResult(
+                entries = dedup.first,
+                items = dedup.second,
+                mutated = mutated,
+                scannedFolderCount = 0
+            )
+        }
+
+        val effectiveBatch = batchSize.coerceIn(16, 128)
+        val allEntries = ArrayList<LocalLibrarySnapshotEntry>(unchangedEntries.size + toScanPaths.size)
+        val allItems = ArrayList<LocalGalleryItem>(unchangedEntries.size + toScanPaths.size)
+        for (entry in unchangedEntries) {
+            allEntries.add(entry)
+            allItems.add(entry.toLocalGalleryItem(preferredTitle))
+        }
+
+        var offset = 0
+        while (offset < toScanPaths.size) {
+            val end = minOf(offset + effectiveBatch, toScanPaths.size)
+            val chunkPaths = toScanPaths.subList(offset, end)
+            val scannedBatch = scanGalleryDirsBatchFast(chunkPaths, preferredTitle)
+            for (rec in scannedBatch) {
+                allEntries.add(rec.snapshot)
+                allItems.add(rec.item)
+            }
+            offset = end
+            if (onBatchProgress != null && offset < toScanPaths.size) {
+                val partial = deduplicateScanned(allEntries, allItems)
+                onBatchProgress(partial.second, partial.first)
+            }
+        }
+
+        val finalDedup = deduplicateScanned(allEntries, allItems)
+        IncrementalScanResult(
+            entries = finalDedup.first,
+            items = finalDedup.second,
+            mutated = true,
+            scannedFolderCount = toScanPaths.size
+        )
+    }
+
+    suspend fun scanGalleryDirsBatchFast(
+        dirPaths: List<String>,
+        preferredTitle: TitleType = TitleType.PRETTY
+    ): List<ScannedLocalFolder> = withContext(Dispatchers.IO) {
+        if (dirPaths.isEmpty()) return@withContext emptyList()
+        if (PascalEngine.isAvailable) {
+            val nativeParsed = scanGalleryDirsBatchNative(dirPaths, preferredTitle)
+            if (nativeParsed != null) {
+                return@withContext nativeParsed
+            }
+        }
+        val out = ArrayList<ScannedLocalFolder>(dirPaths.size)
+        val workerCount = minOf(SCAN_WORKERS, dirPaths.size)
+        if (workerCount <= 1) {
+            for (path in dirPaths) {
+                parseLocalFolderDetailed(path.toPath(), preferredTitle)?.let { out.add(it) }
+            }
+            return@withContext out
+        }
+        val results = arrayOfNulls<ScannedLocalFolder>(dirPaths.size)
+        val cursorLock = PlatformLock()
+        var nextIdx = 0
+        coroutineScope {
+            val jobs = ArrayList<kotlinx.coroutines.Job>(workerCount)
+            repeat(workerCount) {
+                jobs.add(
+                    launch {
+                        while (true) {
+                            val idx = cursorLock.withLock {
+                                val current = nextIdx
+                                if (current < dirPaths.size) nextIdx = current + 1
+                                current
+                            }
+                            if (idx >= dirPaths.size) break
+                            results[idx] = parseLocalFolderDetailed(dirPaths[idx].toPath(), preferredTitle)
+                        }
+                    }
+                )
+            }
+            jobs.joinAll()
+        }
+        for (res in results) {
+            if (res != null) out.add(res)
+        }
+        out
+    }
+
+    private fun scanGalleryDirsBatchNative(
+        dirPaths: List<String>,
+        preferredTitle: TitleType
+    ): List<ScannedLocalFolder>? {
+        val count = dirPaths.size
+        val offsets = IntArray(count + 1)
+        val buffer = Buffer()
+        for (i in 0 until count) {
+            offsets[i] = buffer.size.toInt()
+            buffer.write(dirPaths[i].encodeToByteArray())
+        }
+        offsets[count] = buffer.size.toInt()
+        val raw = PascalEngine.scanGalleryDirsBatch(buffer.readByteArray(), offsets) ?: return null
+        if (raw.size < 4) return null
+
+        val cursor = BinaryReader(raw)
+        val batchCount = cursor.readIntLe()
+        if (batchCount != count) return null
+
+        val out = ArrayList<ScannedLocalFolder>(count)
+        for (i in 0 until batchCount) {
+            val flags = cursor.readByte()
+            val dirMtimeSec = cursor.readLongLe()
+            val nomediaMtimeSec = cursor.readLongLe()
+            val detectedId = cursor.readIntLe()
+            val coverNameLen = cursor.readU16Le()
+            val explicitCoverName = if (coverNameLen > 0) cursor.readUtf8(coverNameLen) else ""
+            val nomediaLen = cursor.readIntLe()
+            val nomediaText = if (nomediaLen > 0) cursor.readUtf8(nomediaLen) else ""
+            val pageCount = cursor.readIntLe()
+            if (pageCount < 0 || pageCount > 32_768) return null
+
+            val pageNums = IntArray(pageCount)
+            val pageNames = ArrayList<String>(pageCount)
+            for (p in 0 until pageCount) {
+                pageNums[p] = cursor.readIntLe()
+                val nameLen = cursor.readU16Le()
+                pageNames.add(cursor.readUtf8(nameLen))
+            }
+
+            val validDir = (flags and FLAG_VALID_DIR) != 0
+            if (!validDir || pageNames.isEmpty()) continue
+
+            val dirPath = dirPaths[i]
+            val built = buildScannedFromRaw(
+                dirPath = dirPath,
+                dirMtimeSec = dirMtimeSec,
+                nomediaMtimeSec = nomediaMtimeSec,
+                detectedId = detectedId,
+                explicitCoverName = explicitCoverName,
+                nomediaText = nomediaText,
+                pageNums = pageNums,
+                pageRelativeNames = pageNames,
+                preferredTitle = preferredTitle
+            )
+            out.add(built)
+        }
+        return out
+    }
+
+    private fun buildScannedFromRaw(
+        dirPath: String,
+        dirMtimeSec: Long,
+        nomediaMtimeSec: Long,
+        detectedId: Int,
+        explicitCoverName: String,
+        nomediaText: String,
+        pageNums: IntArray,
+        pageRelativeNames: List<String>,
+        preferredTitle: TitleType
+    ): ScannedLocalFolder {
+        val folderName = extractFileName(dirPath)
         var metaId = detectedId
         var mediaId = 0
         var uploadMillis = 0L
         var favCount = 0
-        var titlePretty = folder.name
-        var titleEnglish = folder.name
+        var nomediaNumPages = 0
+        var titlePretty = folderName
+        var titleEnglish = folderName
         var titleJapanese = ""
         var tags = TagList()
         var hasNomedia = false
 
-        if (nomediaFile != null && nomediaSize > 2L) {
+        val trimmedJson = nomediaText.trim()
+        if (trimmedJson.length > 2 && trimmedJson.startsWith("{")) {
             runCatching {
-                val text = fs.read(nomediaFile) { readUtf8() }.trim()
-                val json = MetaJson.parseObjectOrNull(text)
+                val json = MetaJson.parseObjectOrNull(trimmedJson)
                 if (json != null) {
                     val jsonId = json.optInt("id", -1)
                     if (jsonId > 0) metaId = jsonId
@@ -139,6 +377,10 @@ class LocalLibraryScanner(
                     val rawUpload = json.optLong("upload_date", 0L)
                     uploadMillis = if (rawUpload in 1L..9_999_999_999L) rawUpload * 1000L else rawUpload
                     favCount = json.optInt("num_favorites", 0)
+                    nomediaNumPages = json.optInt("num_pages", 0)
+                    if (nomediaNumPages <= 0) {
+                        nomediaNumPages = json.optObject("images")?.optArray("pages")?.size ?: 0
+                    }
 
                     val titleObj = json.optObject("title")
                     if (titleObj != null) {
@@ -153,8 +395,8 @@ class LocalLibraryScanner(
                     val tagArr = json.optArray("tags")
                     if (tagArr != null && tagArr.isNotEmpty()) {
                         val parsedTags = ArrayList<Tag>(tagArr.size)
-                        for (i in tagArr.indices) {
-                            val obj = tagArr.optObject(i) ?: continue
+                        for (t in tagArr.indices) {
+                            val obj = tagArr.optObject(t) ?: continue
                             val tid = obj.optInt("id", -1)
                             val tname = obj.optString("name").trim()
                             if (tname.isEmpty()) continue
@@ -166,54 +408,201 @@ class LocalLibraryScanner(
                     }
                     hasNomedia = true
                 }
-            }.onFailure { MetaLog.w("Failed parsing .nomedia in ${folder.name}", it) }
+            }.onFailure { MetaLog.w("Failed parsing .nomedia in $folderName", it) }
         }
 
-        val lang = tags.language()
-        val detail = GalleryDetail(
-            id = metaId,
+        val maxPageNum = if (pageNums.isNotEmpty()) pageNums[pageNums.size - 1] else 0
+        val expectedTotal = maxOf(nomediaNumPages, maxPageNum, pageRelativeNames.size)
+        val firstPageName = pageRelativeNames.firstOrNull().orEmpty()
+        val coverRel = if (pageNums.isNotEmpty() && pageNums[0] == 1) {
+            firstPageName
+        } else if (explicitCoverName.isNotEmpty()) {
+            explicitCoverName
+        } else {
+            firstPageName
+        }
+
+        val snapshot = LocalLibrarySnapshotEntry(
+            dirPath = dirPath,
+            dirMtimeSec = dirMtimeSec,
+            nomediaMtimeSec = nomediaMtimeSec,
+            galleryId = metaId,
             mediaId = mediaId,
+            uploadDateMillis = uploadMillis,
+            favoriteCount = favCount,
+            expectedTotalPages = expectedTotal,
+            hasNomediaMetadata = hasNomedia,
             titlePretty = titlePretty,
             titleEnglish = titleEnglish,
             titleJapanese = titleJapanese,
-            favoriteCount = favCount,
-            uploadDateMillis = uploadMillis,
-            pageCount = pages.size,
-            coverUrl = coverPath,
-            thumbnailUrl = coverPath,
-            pages = pages,
-            tags = tags,
-            language = lang,
-            isLocal = true,
-            localFolderPath = folder.toString()
+            coverRelativeName = coverRel,
+            pageNumbers = pageNums,
+            pageRelativeNames = pageRelativeNames,
+            tags = tags
         )
+        val item = snapshot.toLocalGalleryItem(preferredTitle)
+        if (dirMtimeSec > 0L) {
+            val cacheKey = FolderCacheKey(dirPath, preferredTitle)
+            cacheLock.withLock {
+                putCachedLocked(
+                    cacheKey,
+                    CachedFolderEntry(
+                        folderMtime = dirMtimeSec * 1000L,
+                        nomediaMtime = nomediaMtimeSec * 1000L,
+                        nomediaLength = nomediaText.length.toLong(),
+                        item = item,
+                        snapshot = snapshot
+                    )
+                )
+            }
+        }
+        return ScannedLocalFolder(item = item, snapshot = snapshot)
+    }
 
-        val resolvedTitle = detail.displayTitle(preferredTitle)
-        val firstArtist = tags.forType(TagType.ARTIST).firstOrNull()?.name.orEmpty()
-        val firstGroup = tags.forType(TagType.GROUP).firstOrNull()?.name.orEmpty()
-        val lastMod = PlatformFs.lastModifiedMillis(folder)
-        val effectiveDate = if (lastMod > 0L) lastMod else uploadMillis
+    suspend fun scanFolder(
+        downloadDir: Path = requireNotNull(storageTree) { "StorageTree required for default downloadFolder" }.downloadFolder,
+        preferredTitle: TitleType = TitleType.PRETTY
+    ): List<LocalGalleryItem> = withContext(Dispatchers.IO) {
+        if (runCatching { fs.metadataOrNull(downloadDir)?.isDirectory != true }.getOrDefault(true)) {
+            return@withContext emptyList()
+        }
+        val subdirs = listRootSubdirsFast(downloadDir)
+        if (subdirs.isEmpty()) return@withContext emptyList()
+        val paths = ArrayList<String>(subdirs.size)
+        for (fp in subdirs) paths.add(fp.dirPath)
+        val out = ArrayList<LocalGalleryItem>(paths.size)
+        var offset = 0
+        while (offset < paths.size) {
+            val end = minOf(offset + PROGRESSIVE_BATCH_SIZE, paths.size)
+            val batch = scanGalleryDirsBatchFast(paths.subList(offset, end), preferredTitle)
+            for (rec in batch) out.add(rec.item)
+            offset = end
+        }
+        out
+    }
 
-        return LocalGalleryItem(
-            id = metaId,
-            folderPath = folder.toString(),
-            folderName = folder.name,
-            title = resolvedTitle,
-            coverFilePath = coverPath,
-            pageFiles = pages,
-            uploadDateMillis = uploadMillis,
-            lastModifiedMillis = lastMod,
-            favoriteCount = favCount,
-            tags = tags,
-            language = lang,
-            hasNomediaMetadata = hasNomedia,
-            detail = detail,
-            sortTitle = LocalSortComparators.normalizeKey(resolvedTitle),
-            sortDateMillis = effectiveDate,
-            sortPageCount = pages.size,
-            sortArtist = LocalSortComparators.normalizeKey(firstArtist),
-            sortGroup = LocalSortComparators.normalizeKey(firstGroup)
+    suspend fun scanDirectories(
+        downloadDirs: List<Path>,
+        preferredTitle: TitleType = TitleType.PRETTY
+    ): List<LocalGalleryItem> = withContext(Dispatchers.IO) {
+        val res = scanIncremental(
+            downloadDirs = downloadDirs,
+            existingByPath = emptyMap(),
+            preferredTitle = preferredTitle,
+            forceFullVerify = false
         )
+        res.items
+    }
+
+    fun parseLocalFolder(folder: Path, preferredTitle: TitleType = TitleType.PRETTY): LocalGalleryItem? {
+        return parseLocalFolderDetailed(folder, preferredTitle)?.item
+    }
+
+    fun parseLocalFolderDetailed(
+        folder: Path,
+        preferredTitle: TitleType = TitleType.PRETTY
+    ): ScannedLocalFolder? {
+        if (runCatching { fs.metadataOrNull(folder)?.isDirectory != true }.getOrDefault(true)) return null
+        val folderPath = folder.toString()
+        val folderMtime = PlatformFs.lastModifiedMillis(folder)
+        val nomediaCandidate = folder / ".nomedia"
+        val nomediaMeta = runCatching { fs.metadataOrNull(nomediaCandidate) }.getOrNull()
+        val nomediaIsReg = nomediaMeta?.isRegularFile == true
+        val nomediaMtime = if (nomediaIsReg) PlatformFs.lastModifiedMillis(nomediaCandidate) else 0L
+        val nomediaLength = if (nomediaIsReg) (nomediaMeta?.size ?: 0L) else 0L
+        val cacheKey = FolderCacheKey(folderPath, preferredTitle)
+        if (folderMtime > 0L) {
+            val cached = cacheLock.withLock { folderCache[cacheKey] }
+            if (cached != null &&
+                cached.folderMtime == folderMtime &&
+                cached.nomediaMtime == nomediaMtime &&
+                cached.nomediaLength == nomediaLength
+            ) {
+                return ScannedLocalFolder(item = cached.item, snapshot = cached.snapshot)
+            }
+        }
+
+        val files = runCatching { fs.list(folder) }.getOrNull() ?: return null
+
+        var detectedId = -1
+        var nomediaFile: Path? = null
+        var nomediaSize = 0L
+        var explicitCoverName = ""
+        val pageNums = ArrayList<Int>(files.size)
+        val pageNames = ArrayList<String>(files.size)
+
+        for (file in files) {
+            val meta = runCatching { fs.metadataOrNull(file) }.getOrNull() ?: continue
+            if (meta.isDirectory) continue
+            val name = file.name
+            val size = meta.size ?: 0L
+            if (name == ".nomedia") {
+                nomediaFile = file
+                nomediaSize = size
+                continue
+            }
+            val parsedId = StorageTree.parseDotIdFileName(name)
+            if (parsedId > 0) {
+                detectedId = parsedId
+                continue
+            }
+            val pageNum = parsePageFileNameFast(name)
+            if (pageNum > 0 && size > 0L) {
+                pageNums.add(pageNum)
+                pageNames.add(name)
+                continue
+            }
+            if (explicitCoverName.isEmpty() && isCoverName(name) && size > 0L) {
+                explicitCoverName = name
+            }
+        }
+
+        val count = pageNums.size
+        if (count == 0) return null
+
+        val order = IntArray(count) { it }
+        sortPageIndices(order, pageNums)
+
+        val sortedNums = IntArray(count)
+        val sortedNames = ArrayList<String>(count)
+        for (idx in 0 until count) {
+            val origIdx = order[idx]
+            sortedNums[idx] = pageNums[origIdx]
+            sortedNames.add(pageNames[origIdx])
+        }
+
+        val nomediaText = if (nomediaFile != null && nomediaSize > 2L) {
+            runCatching { fs.read(nomediaFile) { readUtf8() } }.getOrDefault("")
+        } else {
+            ""
+        }
+
+        val built = buildScannedFromRaw(
+            dirPath = folderPath,
+            dirMtimeSec = if (folderMtime > 0L) folderMtime / 1000L else 0L,
+            nomediaMtimeSec = if (nomediaMtime > 0L) nomediaMtime / 1000L else 0L,
+            detectedId = detectedId,
+            explicitCoverName = explicitCoverName,
+            nomediaText = nomediaText,
+            pageNums = sortedNums,
+            pageRelativeNames = sortedNames,
+            preferredTitle = preferredTitle
+        )
+        if (folderMtime > 0L) {
+            cacheLock.withLock {
+                putCachedLocked(
+                    cacheKey,
+                    CachedFolderEntry(
+                        folderMtime = folderMtime,
+                        nomediaMtime = nomediaMtime,
+                        nomediaLength = nomediaLength,
+                        item = built.item,
+                        snapshot = built.snapshot
+                    )
+                )
+            }
+        }
+        return built
     }
 
     fun writeNomediaMetadata(folder: Path, detail: GalleryDetail) {
@@ -255,6 +644,8 @@ class LocalLibraryScanner(
                     fs.write(marker) { }
                 }
             }
+            invalidateCache(folder.toString())
+            storageTree?.invalidateDirectoryCache()
         }.onFailure { MetaLog.w("Failed writing .nomedia metadata for ${detail.id}", it) }
     }
 
@@ -272,21 +663,166 @@ class LocalLibraryScanner(
         return count
     }
 
+    private fun deduplicateScanned(
+        entries: List<LocalLibrarySnapshotEntry>,
+        items: List<LocalGalleryItem>
+    ): Pair<List<LocalLibrarySnapshotEntry>, List<LocalGalleryItem>> {
+        val outEntries = ArrayList<LocalLibrarySnapshotEntry>(entries.size)
+        val outItems = ArrayList<LocalGalleryItem>(items.size)
+        val seenPaths = HashSet<String>(entries.size * 2)
+        val idToIndex = HashMap<Int, Int>(entries.size * 2)
+
+        for (i in entries.indices) {
+            val entry = entries[i]
+            val item = items[i]
+            if (!seenPaths.add(entry.dirPath)) continue
+            if (item.id > 0) {
+                val existingIdx = idToIndex[item.id]
+                if (existingIdx != null) {
+                    val existing = outItems[existingIdx]
+                    if (item.pageFiles.size > existing.pageFiles.size ||
+                        (item.pageFiles.size == existing.pageFiles.size && item.hasNomediaMetadata && !existing.hasNomediaMetadata)
+                    ) {
+                        outEntries[existingIdx] = entry
+                        outItems[existingIdx] = item
+                    }
+                } else {
+                    idToIndex[item.id] = outItems.size
+                    outEntries.add(entry)
+                    outItems.add(item)
+                }
+            } else {
+                outEntries.add(entry)
+                outItems.add(item)
+            }
+        }
+        return outEntries to outItems
+    }
+
+    private fun decodeRootSubdirBuffer(
+        raw: ByteArray,
+        cleanRoot: String
+    ): List<RootSubdirFingerprint>? {
+        return try {
+            val reader = BinaryReader(raw)
+            val count = reader.readIntLe()
+            if (count < 0 || count > 200_000) return null
+            val out = ArrayList<RootSubdirFingerprint>(count)
+            val basePath = cleanRoot.toPath()
+            for (i in 0 until count) {
+                val nameLen = reader.readU16Le()
+                val name = reader.readUtf8(nameLen)
+                val mtimeSec = reader.readLongLe()
+                if (name.isNotEmpty()) {
+                    out.add(
+                        RootSubdirFingerprint(
+                            dirPath = (basePath / name).toString(),
+                            dirName = name,
+                            mtimeSec = mtimeSec
+                        )
+                    )
+                }
+            }
+            out
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun sortPageIndices(order: IntArray, pageNums: ArrayList<Int>) {
+        val n = order.size
+        if (n <= 1) return
+        var sorted = true
+        for (i in 1 until n) {
+            if (pageNums[order[i]] < pageNums[order[i - 1]]) {
+                sorted = false
+                break
+            }
+        }
+        if (sorted) return
+        if (n <= 32) {
+            for (i in 1 until n) {
+                val keyIdx = order[i]
+                val keyVal = pageNums[keyIdx]
+                var j = i - 1
+                while (j >= 0 && pageNums[order[j]] > keyVal) {
+                    order[j + 1] = order[j]
+                    j--
+                }
+                order[j + 1] = keyIdx
+            }
+            return
+        }
+        val packed = LongArray(n) { i ->
+            (pageNums[i].toLong() shl 32) or (i.toLong() and 0xFFFF_FFFFL)
+        }
+        packed.sort()
+        for (i in 0 until n) {
+            order[i] = (packed[i] and 0xFFFF_FFFFL).toInt()
+        }
+    }
+
+    private class BinaryReader(private val buf: ByteArray) {
+        private var pos: Int = 0
+
+        fun readByte(): Int {
+            if (pos >= buf.size) throw IllegalStateException("EOF")
+            return buf[pos++].toInt() and 0xFF
+        }
+
+        fun readU16Le(): Int {
+            if (pos + 2 > buf.size) throw IllegalStateException("EOF")
+            val b0 = buf[pos].toInt() and 0xFF
+            val b1 = buf[pos + 1].toInt() and 0xFF
+            pos += 2
+            return b0 or (b1 shl 8)
+        }
+
+        fun readIntLe(): Int {
+            if (pos + 4 > buf.size) throw IllegalStateException("EOF")
+            val b0 = buf[pos].toInt() and 0xFF
+            val b1 = buf[pos + 1].toInt() and 0xFF
+            val b2 = buf[pos + 2].toInt() and 0xFF
+            val b3 = buf[pos + 3].toInt() and 0xFF
+            pos += 4
+            return b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
+        }
+
+        fun readLongLe(): Long {
+            if (pos + 8 > buf.size) throw IllegalStateException("EOF")
+            var acc = 0L
+            for (i in 0 until 8) {
+                acc = acc or ((buf[pos + i].toLong() and 0xFFL) shl (i * 8))
+            }
+            pos += 8
+            return acc
+        }
+
+        fun readUtf8(len: Int): String {
+            if (len == 0) return ""
+            if (len < 0 || pos + len > buf.size) throw IllegalStateException("EOF")
+            val s = buf.decodeToString(startIndex = pos, endIndex = pos + len)
+            pos += len
+            return s
+        }
+    }
+
     companion object {
+        private const val SCAN_WORKERS = 4
+        private const val MAX_CACHED_FOLDERS = 4096
+        private const val PROGRESSIVE_BATCH_SIZE = 48
+        private const val FLAG_VALID_DIR = 1
+
+        private fun extractFileName(path: String): String {
+            val clean = path.trimEnd('/', '\\')
+            val slash = maxOf(clean.lastIndexOf('/'), clean.lastIndexOf('\\'))
+            return if (slash >= 0 && slash < clean.length - 1) clean.substring(slash + 1) else clean
+        }
+
         fun parsePageFileNameFast(name: String): Int {
             val dot = name.lastIndexOf('.')
             if (dot <= 0 || dot >= name.length - 1) return -1
-            val extLen = name.length - dot - 1
-            if (extLen !in 3..4) return -1
-            val extValid = when (extLen) {
-                3 -> name.regionMatches(dot + 1, "jpg", 0, 3, ignoreCase = true) ||
-                    name.regionMatches(dot + 1, "png", 0, 3, ignoreCase = true) ||
-                    name.regionMatches(dot + 1, "gif", 0, 3, ignoreCase = true)
-                4 -> name.regionMatches(dot + 1, "webp", 0, 4, ignoreCase = true) ||
-                    name.regionMatches(dot + 1, "jpeg", 0, 4, ignoreCase = true)
-                else -> false
-            }
-            if (!extValid) return -1
+            if (!isSupportedImageExt(name, dot + 1)) return -1
             var value = 0
             var nonZeroDigits = 0
             for (i in 0 until dot) {
@@ -299,6 +835,24 @@ class LocalLibraryScanner(
                 value = value * 10 + d
             }
             return if (value > 0) value else -1
+        }
+
+        private fun isCoverName(name: String): Boolean {
+            if (name.length < 9 || name.length > 10) return false
+            if (!name.regionMatches(0, "cover.", 0, 6, ignoreCase = true)) return false
+            return isSupportedImageExt(name, 6)
+        }
+
+        private fun isSupportedImageExt(name: String, extStart: Int): Boolean {
+            val extLen = name.length - extStart
+            return when (extLen) {
+                3 -> name.regionMatches(extStart, "jpg", 0, 3, ignoreCase = true) ||
+                    name.regionMatches(extStart, "png", 0, 3, ignoreCase = true) ||
+                    name.regionMatches(extStart, "gif", 0, 3, ignoreCase = true)
+                4 -> name.regionMatches(extStart, "webp", 0, 4, ignoreCase = true) ||
+                    name.regionMatches(extStart, "jpeg", 0, 4, ignoreCase = true)
+                else -> false
+            }
         }
     }
 }

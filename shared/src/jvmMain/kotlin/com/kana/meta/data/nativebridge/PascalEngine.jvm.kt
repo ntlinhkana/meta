@@ -51,4 +51,8 @@ actual object PascalEngine {
 
     actual fun clearGalleryCorpus(corpusId: Int) {
     }
+
+    actual fun listDownloadRootDirs(rootPathUtf8: ByteArray): ByteArray? = null
+
+    actual fun scanGalleryDirsBatch(pathsConcatUtf8: ByteArray, pathOffsets: IntArray): ByteArray? = null
 }

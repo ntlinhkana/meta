@@ -53,6 +53,7 @@ class LocalLibraryIndex(
     private val findFolderById: (Int) -> Path?,
     private val scanner: LocalLibraryScanner,
     private val titleTypeProvider: () -> TitleType,
+    private val snapshotStore: LocalLibrarySnapshotStore? = null,
     private val invalidateStorageCaches: () -> Unit = {},
     private val onItemsChanged: (List<LocalGalleryItem>) -> Unit = {},
     private val fs: FileSystem = PlatformFs.fileSystem,
@@ -62,14 +63,17 @@ class LocalLibraryIndex(
         storageTree: StorageTree,
         scanner: LocalLibraryScanner,
         settingsStore: SettingsStore,
+        snapshotStore: LocalLibrarySnapshotStore? = null,
         onItemsChanged: (List<LocalGalleryItem>) -> Unit = {}
     ) : this(
         downloadDirsProvider = { storageTree.resolveDownloadDirs() },
         findFolderById = { id -> storageTree.findGalleryFolder(id) },
         scanner = scanner,
         titleTypeProvider = { settingsStore.current.titleType },
+        snapshotStore = snapshotStore,
         invalidateStorageCaches = {
             storageTree.invalidateDirectoryCache()
+            scanner.invalidateCache()
         },
         onItemsChanged = onItemsChanged
     )
@@ -91,17 +95,29 @@ class LocalLibraryIndex(
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
+    private var snapshotByPath: LinkedHashMap<String, LocalLibrarySnapshotEntry> = LinkedHashMap()
+
+    @Volatile
+    private var hasHydratedFromSnapshot: Boolean = false
+
     @Volatile
     private var hasCompletedInitialScan: Boolean = false
 
     @Volatile
     private var activeScanJob: Job? = null
 
+    fun currentSnapshotMap(): Map<String, LocalLibrarySnapshotEntry> {
+        return stateLock.withLock {
+            HashMap(snapshotByPath)
+        }
+    }
+
     fun warmUpAsync() {
         stateLock.withLock {
             if (hasCompletedInitialScan || activeScanJob?.isActive == true) return
             activeScanJob = scope.launch {
-                rescanInternal()
+                hydrateSnapshotIfNeeded()
+                rescanInternal(forceFullVerify = false)
             }
         }
     }
@@ -110,48 +126,171 @@ class LocalLibraryIndex(
         stateLock.withLock {
             if (activeScanJob?.isActive == true) return
             activeScanJob = scope.launch {
-                rescanInternal()
+                hydrateSnapshotIfNeeded()
+                rescanInternal(forceFullVerify = false)
             }
         }
     }
 
-    fun rescanAsync() {
+    fun rescanAsync(forceFullVerify: Boolean = false) {
         stateLock.withLock {
             activeScanJob?.cancel()
             activeScanJob = scope.launch {
-                rescanInternal()
+                hydrateSnapshotIfNeeded()
+                rescanInternal(forceFullVerify = forceFullVerify)
             }
         }
     }
 
-    suspend fun rescanNow(): Map<Int, LocalGalleryRecord> = withContext(Dispatchers.IO) {
-        rescanInternal()
+    suspend fun rescanNow(forceFullVerify: Boolean = true): Map<Int, LocalGalleryRecord> = withContext(Dispatchers.IO) {
+        hydrateSnapshotIfNeeded()
+        rescanInternal(forceFullVerify = forceFullVerify)
     }
 
-    private suspend fun rescanInternal(): Map<Int, LocalGalleryRecord> {
+    internal fun hydrateSnapshotNowForTest() {
+        hydrateSnapshotIfNeeded()
+    }
+
+    private fun hydrateSnapshotIfNeeded() {
+        if (hasHydratedFromSnapshot) return
+        val store = snapshotStore ?: run {
+            hasHydratedFromSnapshot = true
+            return
+        }
+        val entries = runCatching { store.loadEntries() }.getOrDefault(emptyList())
+        if (entries.isEmpty()) {
+            hasHydratedFromSnapshot = true
+            return
+        }
+        val titleType = titleTypeProvider()
+        val hydratedItems = ArrayList<LocalGalleryItem>(entries.size)
+        for (entry in entries) {
+            hydratedItems.add(entry.toLocalGalleryItem(titleType))
+        }
+        val rebuiltRecords = buildRecordsMap(hydratedItems, entries, trustPreScanned = true)
+        stateLock.withLock {
+            if (hasHydratedFromSnapshot) return
+            snapshotByPath = LinkedHashMap<String, LocalLibrarySnapshotEntry>(entries.size * 2).apply {
+                for (e in entries) put(e.dirPath, e)
+            }
+            _records.value = rebuiltRecords
+            _downloadedIds.value = rebuiltRecords.keys.toSet()
+            _items.value = hydratedItems
+            _hasHydratedOrScanned.value = true
+            hasHydratedFromSnapshot = true
+        }
+        runCatching { onItemsChanged(hydratedItems) }
+    }
+
+    private suspend fun rescanInternal(forceFullVerify: Boolean): Map<Int, LocalGalleryRecord> {
         _isScanning.value = true
         try {
             val dirs = runCatching { downloadDirsProvider() }.getOrDefault(emptyList())
             val titleType = titleTypeProvider()
-            val scanned = runCatching {
-                scanner.scanDirectories(dirs, titleType)
-            }.getOrDefault(emptyList()).distinctBy { it.folderPath }
-            return replaceFromScannedItems(scanned)
+            val baseSnapshot = currentSnapshotMap()
+            val allowProgressiveEmit = baseSnapshot.isEmpty()
+
+            val result = runCatching {
+                scanner.scanIncremental(
+                    downloadDirs = dirs,
+                    existingByPath = baseSnapshot,
+                    preferredTitle = titleType,
+                    forceFullVerify = forceFullVerify,
+                    skipUnchangedMaterialization = baseSnapshot.isNotEmpty() && !forceFullVerify,
+                    onBatchProgress = if (allowProgressiveEmit) {
+                        { partialItems, partialEntries ->
+                            applyScannedState(
+                                items = partialItems,
+                                entries = partialEntries,
+                                markCompleted = false,
+                                notifySearchIndex = false
+                            )
+                        }
+                    } else {
+                        null
+                    }
+                )
+            }.getOrNull() ?: IncrementalScanResult(
+                entries = baseSnapshot.values.toList(),
+                items = _items.value,
+                mutated = false,
+                scannedFolderCount = 0
+            )
+
+            if (!result.mutated && baseSnapshot.isNotEmpty() && !forceFullVerify) {
+                stateLock.withLock {
+                    hasCompletedInitialScan = true
+                    _hasHydratedOrScanned.value = true
+                }
+                return _records.value
+            }
+
+            val rebuilt = applyScannedState(
+                items = result.items,
+                entries = result.entries,
+                markCompleted = true,
+                notifySearchIndex = result.mutated || baseSnapshot.isEmpty() || forceFullVerify
+            )
+
+            val store = snapshotStore
+            if (store != null && (result.mutated || baseSnapshot.isEmpty() || forceFullVerify)) {
+                runCatching { store.saveEntries(result.entries) }
+            }
+            return rebuilt
         } finally {
             _isScanning.value = false
         }
     }
 
-    fun replaceFromScannedItems(items: List<LocalGalleryItem>): Map<Int, LocalGalleryRecord> {
-        val rebuilt = buildRecordsMap(items, trustPreScanned = true, fs = fs)
+    private fun applyScannedState(
+        items: List<LocalGalleryItem>,
+        entries: List<LocalLibrarySnapshotEntry>,
+        markCompleted: Boolean,
+        notifySearchIndex: Boolean
+    ): Map<Int, LocalGalleryRecord> {
+        val rebuilt = buildRecordsMap(items, entries, trustPreScanned = true)
         stateLock.withLock {
+            snapshotByPath = LinkedHashMap<String, LocalLibrarySnapshotEntry>(entries.size * 2).apply {
+                for (e in entries) put(e.dirPath, e)
+            }
             _records.value = rebuilt
             _downloadedIds.value = rebuilt.keys.toSet()
             _items.value = items
             _hasHydratedOrScanned.value = true
-            hasCompletedInitialScan = true
+            if (markCompleted) {
+                hasCompletedInitialScan = true
+            }
         }
-        runCatching { onItemsChanged(items) }
+        if (notifySearchIndex) {
+            runCatching { onItemsChanged(items) }
+        }
+        return rebuilt
+    }
+
+    fun replaceFromScannedItems(items: List<LocalGalleryItem>): Map<Int, LocalGalleryRecord> {
+        val entries = ArrayList<LocalLibrarySnapshotEntry>(items.size)
+        for (item in items) {
+            val existing = stateLock.withLock { snapshotByPath[item.folderPath] }
+            entries.add(
+                LocalLibrarySnapshotEntry.fromItem(
+                    item = item,
+                    dirMtimeSec = existing?.dirMtimeSec ?: (item.lastModifiedMillis / 1000L),
+                    nomediaMtimeSec = existing?.nomediaMtimeSec ?: 0L,
+                    expectedTotalPages = maxOf(
+                        existing?.expectedTotalPages ?: 0,
+                        item.detail?.pageCount ?: 0,
+                        item.pageFiles.size
+                    )
+                )
+            )
+        }
+        val rebuilt = applyScannedState(
+            items = items,
+            entries = entries,
+            markCompleted = true,
+            notifySearchIndex = true
+        )
+        persistSnapshotAsync(entries)
         return rebuilt
     }
 
@@ -181,15 +320,23 @@ class LocalLibraryIndex(
 
     suspend fun findOrProbe(galleryId: Int): LocalGalleryRecord? = withContext(Dispatchers.IO) {
         if (galleryId <= 0) return@withContext null
+        hydrateSnapshotIfNeeded()
         val existing = getRecord(galleryId)
         if (existing != null) return@withContext existing
         val probedDir = runCatching { findFolderById(galleryId) }.getOrNull()
         if (probedDir != null && isExistingDirectory(fs, probedDir)) {
-            val item = runCatching { scanner.parseLocalFolder(probedDir, titleTypeProvider()) }.getOrNull()
-            if (item != null) {
-                val rec = buildRecordFromItem(item = item, trustPreScanned = true, fs = fs)
+            val parsed = runCatching {
+                scanner.parseLocalFolderDetailed(probedDir, titleTypeProvider())
+            }.getOrNull()
+            if (parsed != null) {
+                val rec = buildRecordFromItem(
+                    item = parsed.item,
+                    expectedTotalPagesOverride = parsed.snapshot.expectedTotalPages,
+                    trustPreScanned = true,
+                    fs = fs
+                )
                 if (rec != null) {
-                    upsertRecord(rec)
+                    upsertRecord(rec, parsed.snapshot)
                     return@withContext rec
                 }
             }
@@ -240,13 +387,21 @@ class LocalLibraryIndex(
 
     fun onGalleryDownloadCompleted(galleryId: Int, folder: Path) {
         if (galleryId <= 0) return
-        val item = runCatching { scanner.parseLocalFolder(folder, titleTypeProvider()) }.getOrNull() ?: return
-        val rec = buildRecordFromItem(item = item, trustPreScanned = true, fs = fs) ?: return
-        upsertRecord(rec)
+        scanner.invalidateCache(folder.toString())
+        val parsed = runCatching {
+            scanner.parseLocalFolderDetailed(folder, titleTypeProvider())
+        }.getOrNull() ?: return
+        val rec = buildRecordFromItem(
+            item = parsed.item,
+            expectedTotalPagesOverride = parsed.snapshot.expectedTotalPages,
+            trustPreScanned = true,
+            fs = fs
+        ) ?: return
+        upsertRecord(rec, parsed.snapshot)
     }
 
     fun onGalleryDeleted(galleryId: Int, folderPath: String? = null) {
-        val nextItems = stateLock.withLock {
+        val (nextItems, nextEntries) = stateLock.withLock {
             val currentMap = _records.value
             val targetId = when {
                 galleryId > 0 -> galleryId
@@ -256,12 +411,15 @@ class LocalLibraryIndex(
             }
             val removedRec = if (targetId > 0) currentMap[targetId] else null
             val targetDirPath = folderPath?.takeIf { it.isNotBlank() } ?: removedRec?.directory?.toString()
-            if (removedRec == null && targetDirPath == null) {
+            if (removedRec == null && (targetDirPath == null || !snapshotByPath.containsKey(targetDirPath))) {
                 return
             }
             val nextMap = HashMap(currentMap)
             if (targetId > 0) {
                 nextMap.remove(targetId)
+            }
+            if (targetDirPath != null) {
+                snapshotByPath.remove(targetDirPath)
             }
             val updatedItems = _items.value.filterNot { item ->
                 (targetId > 0 && item.id == targetId) ||
@@ -270,9 +428,10 @@ class LocalLibraryIndex(
             _records.value = nextMap
             _downloadedIds.value = nextMap.keys.toSet()
             _items.value = updatedItems
-            updatedItems
+            updatedItems to snapshotByPath.values.toList()
         }
         runCatching { onItemsChanged(nextItems) }
+        persistSnapshotAsync(nextEntries)
     }
 
     fun onSavePathChanged() {
@@ -280,13 +439,33 @@ class LocalLibraryIndex(
         stateLock.withLock {
             hasCompletedInitialScan = false
         }
-        rescanAsync()
+        rescanAsync(forceFullVerify = false)
     }
 
-    private fun upsertRecord(record: LocalGalleryRecord) {
-        val nextItems = stateLock.withLock {
+    fun reapplyTitleType(titleType: TitleType) {
+        val entries = stateLock.withLock {
+            if (snapshotByPath.isEmpty()) return
+            snapshotByPath.values.toList()
+        }
+        val rebuiltItems = ArrayList<LocalGalleryItem>(entries.size)
+        for (entry in entries) {
+            rebuiltItems.add(entry.toLocalGalleryItem(titleType))
+        }
+        applyScannedState(
+            items = rebuiltItems,
+            entries = entries,
+            markCompleted = hasCompletedInitialScan,
+            notifySearchIndex = true
+        )
+    }
+
+    private fun upsertRecord(record: LocalGalleryRecord, snapshotEntry: LocalLibrarySnapshotEntry?) {
+        val (nextItems, nextEntries) = stateLock.withLock {
             val nextMap = HashMap(_records.value)
             nextMap[record.galleryId] = record
+            if (snapshotEntry != null) {
+                snapshotByPath[snapshotEntry.dirPath] = snapshotEntry
+            }
             val item = record.localGalleryItem
             val updatedItems = if (item != null) {
                 val prev = _items.value
@@ -311,21 +490,34 @@ class LocalLibraryIndex(
             _downloadedIds.value = nextMap.keys.toSet()
             _items.value = updatedItems
             _hasHydratedOrScanned.value = true
-            updatedItems
+            updatedItems to snapshotByPath.values.toList()
         }
         runCatching { onItemsChanged(nextItems) }
+        persistSnapshotAsync(nextEntries)
+    }
+
+    private fun persistSnapshotAsync(entries: List<LocalLibrarySnapshotEntry>) {
+        val store = snapshotStore ?: return
+        scope.launch {
+            runCatching { store.saveEntries(entries) }
+        }
     }
 
     private fun buildRecordsMap(
         items: List<LocalGalleryItem>,
-        trustPreScanned: Boolean,
-        fs: FileSystem
+        entries: List<LocalLibrarySnapshotEntry>,
+        trustPreScanned: Boolean
     ): HashMap<Int, LocalGalleryRecord> {
+        val expectedByPath = HashMap<String, Int>(entries.size * 2)
+        for (e in entries) {
+            expectedByPath[e.dirPath] = e.expectedTotalPages
+        }
         val rebuilt = HashMap<Int, LocalGalleryRecord>(items.size * 2)
         for (item in items) {
+            val expectedOverride = expectedByPath[item.folderPath] ?: 0
             val rec = buildRecordFromItem(
                 item = item,
-                expectedTotalPagesOverride = 0,
+                expectedTotalPagesOverride = expectedOverride,
                 trustPreScanned = trustPreScanned,
                 fs = fs
             ) ?: continue

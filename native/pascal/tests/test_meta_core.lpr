@@ -3,7 +3,7 @@ program test_meta_core;
 {$mode objfpc}{$H+}
 
 uses
-  SysUtils, jni_minimal, meta_sha256, meta_pow, meta_fuzzy_core, meta_fuzzy_tags, meta_fuzzy_galleries, meta_pascal_capi;
+  SysUtils, jni_minimal, meta_sha256, meta_pow, meta_fuzzy_core, meta_fuzzy_tags, meta_fuzzy_galleries, meta_local_scanner, meta_pascal_capi;
 
 var
   TotalTests: Integer = 0;
@@ -680,6 +680,28 @@ begin
   MetaGalleryClearAll;
 end;
 
+procedure TestLocalScannerHelpers;
+var
+  S: AnsiString;
+begin
+  S := '.512345';
+  AssertEqualsInt('Scanner parses valid dot-id marker', 512345, MetaScannerParseIdMarker(@S[1], Length(S)));
+  S := '.nomedia';
+  AssertEqualsInt('Scanner rejects .nomedia as id marker', -1, MetaScannerParseIdMarker(@S[1], Length(S)));
+  S := '001.webp';
+  AssertEqualsInt('Scanner parses zero-padded webp page number', 1, MetaScannerParsePageNumber(@S[1], Length(S)));
+  S := '12.JPG';
+  AssertEqualsInt('Scanner parses uppercase JPG page number', 12, MetaScannerParsePageNumber(@S[1], Length(S)));
+  S := '000.jpg';
+  AssertEqualsInt('Scanner rejects zero page number', -1, MetaScannerParsePageNumber(@S[1], Length(S)));
+  S := 'thumb.jpg';
+  AssertEqualsInt('Scanner rejects non-numeric image file as page', -1, MetaScannerParsePageNumber(@S[1], Length(S)));
+  S := 'cover.webp';
+  AssertTrue('Scanner detects cover.webp', MetaScannerIsCoverName(@S[1], Length(S)));
+  S := 'cover.txt';
+  AssertTrue('Scanner rejects non-image cover.txt', not MetaScannerIsCoverName(@S[1], Length(S)));
+end;
+
 begin
   WriteLn('=== Meta Pascal Host Unit Tests (FPC ', {$I %FPCVERSION%}, ' ', {$I %FPCTARGETCPU%}, '-', {$I %FPCTARGETOS%}, ') ===');
   TestJniTableLayout;
@@ -688,6 +710,7 @@ begin
   TestFzyAndRapidFuzzPrimitives;
   TestFuzzyRankingAndBenchmark;
   TestGalleryCorpusSearchAndBenchmark;
+  TestLocalScannerHelpers;
   WriteLn('Ran ', TotalTests, ' checks, ', FailedTests, ' failed.');
   if FailedTests > 0 then
     Halt(1);

@@ -8,7 +8,8 @@ uses
   meta_sha256,
   meta_pow,
   meta_fuzzy_tags,
-  meta_fuzzy_galleries;
+  meta_fuzzy_galleries,
+  meta_local_scanner;
 
 {$ifdef DARWIN}
 const
@@ -63,6 +64,21 @@ function meta_pascal_gallery_search(
   OutIds: PLongInt
 ): LongInt; cdecl;
 procedure meta_pascal_gallery_clear(CorpusId: LongInt); cdecl;
+function meta_pascal_list_download_root_dirs(
+  RootPathUtf8: PByte;
+  RootPathLen: LongInt;
+  OutData: PPointer;
+  OutLen: PLongInt
+): LongInt; cdecl;
+function meta_pascal_scan_gallery_dirs_batch(
+  PathsConcatUtf8: PByte;
+  PathsBytesLen: LongInt;
+  PathOffsets: PLongInt;
+  BatchCount: LongInt;
+  OutData: PPointer;
+  OutLen: PLongInt
+): LongInt; cdecl;
+procedure meta_pascal_scan_free(Ptr: Pointer); cdecl;
 
 implementation
 
@@ -173,6 +189,53 @@ end;
 procedure meta_pascal_gallery_clear(CorpusId: LongInt); cdecl; public name C_SYM_PREFIX + 'meta_pascal_gallery_clear';
 begin
   MetaGalleryClearCorpus(CorpusId);
+end;
+
+function meta_pascal_list_download_root_dirs(
+  RootPathUtf8: PByte;
+  RootPathLen: LongInt;
+  OutData: PPointer;
+  OutLen: PLongInt
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_list_download_root_dirs';
+var
+  Buf: TMetaScanBuffer;
+begin
+  if (OutData = nil) or (OutLen = nil) then
+    Exit(0);
+  OutData^ := nil;
+  OutLen^ := 0;
+  if not MetaListDownloadRootDirs(RootPathUtf8, RootPathLen, Buf) then
+    Exit(0);
+  OutData^ := Buf.Data;
+  OutLen^ := Buf.Len;
+  Result := 1;
+end;
+
+function meta_pascal_scan_gallery_dirs_batch(
+  PathsConcatUtf8: PByte;
+  PathsBytesLen: LongInt;
+  PathOffsets: PLongInt;
+  BatchCount: LongInt;
+  OutData: PPointer;
+  OutLen: PLongInt
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_scan_gallery_dirs_batch';
+var
+  Buf: TMetaScanBuffer;
+begin
+  if (OutData = nil) or (OutLen = nil) then
+    Exit(0);
+  OutData^ := nil;
+  OutLen^ := 0;
+  if not MetaScanGalleryDirsBatch(PathsConcatUtf8, PathsBytesLen, PathOffsets, BatchCount, Buf) then
+    Exit(0);
+  OutData^ := Buf.Data;
+  OutLen^ := Buf.Len;
+  Result := 1;
+end;
+
+procedure meta_pascal_scan_free(Ptr: Pointer); cdecl; public name C_SYM_PREFIX + 'meta_pascal_scan_free';
+begin
+  MetaScanFree(Ptr);
 end;
 
 end.

@@ -27,6 +27,7 @@ import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.storage.BackupManager
 import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.storage.LocalLibraryScanner
+import com.kana.meta.data.storage.LocalLibrarySnapshotStore
 import com.kana.meta.data.storage.PageImageSaver
 import com.kana.meta.data.storage.StorageTree
 import com.kana.meta.data.sync.FavoriteSyncEngine
@@ -60,6 +61,7 @@ class MetaContainer internal constructor(
     runStartupTasks: Boolean = true,
     databasePath: Path = PlatformPaths.databasePath,
     cacheDir: Path = PlatformPaths.cacheDir,
+    appSupportDir: Path = PlatformPaths.appSupportDir,
     val settingsStore: SettingsStore = SettingsStore(),
     val authStore: MetaAuthStore = MetaAuthStore(),
     httpProviderOverride: HttpClientProvider? = null
@@ -143,10 +145,14 @@ class MetaContainer internal constructor(
         )
     }
     val localScanner: LocalLibraryScanner = LocalLibraryScanner(storageTree)
+    val localLibrarySnapshotStore: LocalLibrarySnapshotStore = LocalLibrarySnapshotStore(
+        snapshotPath = appSupportDir / LocalLibrarySnapshotStore.SNAPSHOT_FILE_NAME
+    )
     val localLibraryIndex: LocalLibraryIndex = LocalLibraryIndex(
         storageTree = storageTree,
         scanner = localScanner,
         settingsStore = settingsStore,
+        snapshotStore = localLibrarySnapshotStore,
         onItemsChanged = { items ->
             appScope.launch {
                 gallerySearchIndex.indexLocalGalleries(items)

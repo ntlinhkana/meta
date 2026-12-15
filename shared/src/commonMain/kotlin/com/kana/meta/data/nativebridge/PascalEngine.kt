@@ -39,4 +39,6 @@ expect object PascalEngine {
         limit: Int
     ): IntArray
     fun clearGalleryCorpus(corpusId: Int)
+    fun listDownloadRootDirs(rootPathUtf8: ByteArray): ByteArray?
+    fun scanGalleryDirsBatch(pathsConcatUtf8: ByteArray, pathOffsets: IntArray): ByteArray?
 }

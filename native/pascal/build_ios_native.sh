@@ -139,7 +139,7 @@ build_target_archive() {
       "${SRC_DIR}/meta_pascal_capi.pas"
   fi
 
-  local units=(meta_sha256 meta_pow meta_fuzzy_core meta_fuzzy_tags meta_fuzzy_galleries meta_pascal_capi)
+  local units=(meta_sha256 meta_pow meta_fuzzy_core meta_fuzzy_tags meta_fuzzy_galleries meta_local_scanner meta_pascal_capi)
   local objs=()
   for u in "${units[@]}"; do
     local asm_file="${obj_dir}/${u}.s"
@@ -209,7 +209,10 @@ PYEOF
     _meta_pascal_fuzzy_search \
     _meta_pascal_gallery_load \
     _meta_pascal_gallery_search \
-    _meta_pascal_gallery_clear
+    _meta_pascal_gallery_clear \
+    _meta_pascal_list_download_root_dirs \
+    _meta_pascal_scan_gallery_dirs_batch \
+    _meta_pascal_scan_free
   do
     echo "${defined_syms}" | grep -q " ${sym}$" || {
       echo "ERROR: Missing required C-ABI symbol ${sym} in ${archive}" >&2
@@ -226,7 +229,12 @@ PYEOF
   python3 - "${archive}" <<'PYEOF'
 import subprocess, sys
 archive = sys.argv[1]
-allowed = {"_malloc", "_free", "_memcpy", "_memset", "_memmove", "_bzero", "___bzero", "___chkstk_darwin"}
+allowed = {
+    "_malloc", "_free", "_realloc", "_memcpy", "_memset", "_memmove",
+    "_bzero", "___bzero", "___chkstk_darwin",
+    "_opendir", "_readdir", "_closedir", "_dirfd",
+    "_fstat", "_fstatat", "_openat", "_read", "_close"
+}
 defined = set()
 for line in subprocess.check_output(["nm", "-gU", archive], text=True).splitlines():
     parts = line.split()
@@ -249,6 +257,44 @@ PYEOF
   echo "VERIFIED ARCHIVE: ${archive} ($(wc -c < "${archive}") bytes)"
 }
 
+verify_darwin_posix_abi() {
+  local label="$1"
+  local sdk="$2"
+  local clang_target="$3"
+  mkdir -p "${BUILD_DIR}"
+  local probe_c="${BUILD_DIR}/darwin_abi_probe_${sdk}.c"
+  local probe_o="${BUILD_DIR}/darwin_abi_probe_${sdk}.o"
+  cat > "${probe_c}" <<'CEOF'
+#include <stddef.h>
+#include <stdint.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+
+_Static_assert(sizeof(struct dirent) == 1048, "struct dirent size must match TDarwinDirent");
+_Static_assert(offsetof(struct dirent, d_ino) == 0, "d_ino offset mismatch");
+_Static_assert(offsetof(struct dirent, d_seekoff) == 8, "d_seekoff offset mismatch");
+_Static_assert(offsetof(struct dirent, d_reclen) == 16, "d_reclen offset mismatch");
+_Static_assert(offsetof(struct dirent, d_namlen) == 18, "d_namlen offset mismatch");
+_Static_assert(offsetof(struct dirent, d_type) == 20, "d_type offset mismatch");
+_Static_assert(offsetof(struct dirent, d_name) == 21, "d_name offset mismatch");
+_Static_assert(sizeof(struct stat) == 144, "struct stat size must match TDarwinStat");
+_Static_assert(offsetof(struct stat, st_mode) == 4, "st_mode offset mismatch");
+_Static_assert(offsetof(struct stat, st_mtimespec) == 48, "st_mtimespec offset mismatch");
+_Static_assert(offsetof(struct stat, st_size) == 96, "st_size offset mismatch");
+_Static_assert(AT_SYMLINK_NOFOLLOW == 0x0020, "AT_SYMLINK_NOFOLLOW mismatch");
+_Static_assert(O_RDONLY == 0, "O_RDONLY mismatch");
+_Static_assert(DT_DIR == 4 && DT_REG == 8 && DT_LNK == 10, "DT_* mismatch");
+_Static_assert(S_IFMT == 0xF000 && S_IFDIR == 0x4000 && S_IFREG == 0x8000, "S_IF* mismatch");
+int meta_darwin_abi_probe(void) { return (int)(sizeof(struct dirent) + sizeof(struct stat)); }
+CEOF
+  xcrun --sdk "${sdk}" clang -target "${clang_target}" -std=c11 -c "${probe_c}" -o "${probe_o}"
+  echo "VERIFIED ${label} POSIX ABI: sizeof(struct dirent)=1048, sizeof(struct stat)=144, st_mtimespec.tv_sec@48, st_size@96"
+}
+
+verify_darwin_posix_abi "iOS Device (arm64)" "iphoneos" "arm64-apple-ios16.0"
+verify_darwin_posix_abi "iOS Simulator (arm64)" "iphonesimulator" "arm64-apple-ios16.0-simulator"
+
 build_target_archive \
   "iOS Device (arm64)" \
   "iphoneos" \
@@ -257,6 +303,44 @@ build_target_archive \
   "" \
   "${OBJ_ARM64_DIR}" \
   "${IOS_ARM64_DIR}"
+
+verify_darwin_posix_abi() {
+  local label="$1"
+  local sdk="$2"
+  local clang_target="$3"
+  mkdir -p "${BUILD_DIR}"
+  local probe_c="${BUILD_DIR}/darwin_abi_probe_${sdk}.c"
+  local probe_o="${BUILD_DIR}/darwin_abi_probe_${sdk}.o"
+  cat > "${probe_c}" <<'CEOF'
+#include <stddef.h>
+#include <stdint.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+
+_Static_assert(sizeof(struct dirent) == 1048, "struct dirent size must match TDarwinDirent");
+_Static_assert(offsetof(struct dirent, d_ino) == 0, "d_ino offset mismatch");
+_Static_assert(offsetof(struct dirent, d_seekoff) == 8, "d_seekoff offset mismatch");
+_Static_assert(offsetof(struct dirent, d_reclen) == 16, "d_reclen offset mismatch");
+_Static_assert(offsetof(struct dirent, d_namlen) == 18, "d_namlen offset mismatch");
+_Static_assert(offsetof(struct dirent, d_type) == 20, "d_type offset mismatch");
+_Static_assert(offsetof(struct dirent, d_name) == 21, "d_name offset mismatch");
+_Static_assert(sizeof(struct stat) == 144, "struct stat size must match TDarwinStat");
+_Static_assert(offsetof(struct stat, st_mode) == 4, "st_mode offset mismatch");
+_Static_assert(offsetof(struct stat, st_mtimespec) == 48, "st_mtimespec offset mismatch");
+_Static_assert(offsetof(struct stat, st_size) == 96, "st_size offset mismatch");
+_Static_assert(AT_SYMLINK_NOFOLLOW == 0x0020, "AT_SYMLINK_NOFOLLOW mismatch");
+_Static_assert(O_RDONLY == 0, "O_RDONLY mismatch");
+_Static_assert(DT_DIR == 4 && DT_REG == 8 && DT_LNK == 10, "DT_* mismatch");
+_Static_assert(S_IFMT == 0xF000 && S_IFDIR == 0x4000 && S_IFREG == 0x8000, "S_IF* mismatch");
+int meta_darwin_abi_probe(void) { return (int)(sizeof(struct dirent) + sizeof(struct stat)); }
+CEOF
+  xcrun --sdk "${sdk}" clang -target "${clang_target}" -std=c11 -c "${probe_c}" -o "${probe_o}"
+  echo "VERIFIED ${label} POSIX ABI: sizeof(struct dirent)=1048, sizeof(struct stat)=144, st_mtimespec.tv_sec@48, st_size@96"
+}
+
+verify_darwin_posix_abi "iOS Device (arm64)" "iphoneos" "arm64-apple-ios16.0"
+verify_darwin_posix_abi "iOS Simulator (arm64)" "iphonesimulator" "arm64-apple-ios16.0-simulator"
 
 build_target_archive \
   "iOS Simulator (arm64)" \

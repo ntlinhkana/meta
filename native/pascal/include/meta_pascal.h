@@ -62,6 +62,24 @@ int32_t meta_pascal_gallery_search(
 
 void meta_pascal_gallery_clear(int32_t corpus_id);
 
+int32_t meta_pascal_list_download_root_dirs(
+    const uint8_t* root_path_utf8,
+    int32_t root_path_len,
+    uint8_t** out_data,
+    int32_t* out_len
+);
+
+int32_t meta_pascal_scan_gallery_dirs_batch(
+    const uint8_t* paths_concat_utf8,
+    int32_t paths_bytes_len,
+    const int32_t* path_offsets,
+    int32_t batch_count,
+    uint8_t** out_data,
+    int32_t* out_len
+);
+
+void meta_pascal_scan_free(void* ptr);
+
 #ifdef __cplusplus
 }
 #endif
