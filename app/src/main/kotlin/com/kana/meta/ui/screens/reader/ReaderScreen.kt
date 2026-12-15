@@ -420,50 +420,73 @@ fun ReaderScreen(
         val d = detail ?: return@LaunchedEffect
         withContext(Dispatchers.Default) {
             val offlineItems = container.localLibraryIndex.items.value
-            val offlineSummaries = ArrayList<GallerySummary>(offlineItems.size + d.related.size)
-            for (item in offlineItems) {
-                if (item.id != d.id) {
-                    offlineSummaries.add(item.toSummary())
-                }
-            }
-            val combinedPool = ArrayList<GallerySummary>(offlineSummaries.size + d.related.size)
-            val seenPool = HashSet<Int>(offlineSummaries.size + d.related.size + 4)
-            for (s in offlineSummaries) {
-                if (s.id <= 0 || seenPool.add(s.id)) combinedPool.add(s)
-            }
+            val offlineRecs = container.gallerySearchIndex.recommendFromLocalLibrary(
+                anchorDetail = d,
+                localItems = offlineItems,
+                preferredTitle = settings.titleType,
+                maxSeries = 6,
+                maxSimilar = 6
+            )
+            val combinedSeriesAndOnline = ArrayList<GallerySummary>(offlineRecs.seriesInLibrary.size + d.related.size)
+            combinedSeriesAndOnline.addAll(offlineRecs.seriesInLibrary)
             for (r in d.related) {
-                if (r.id > 0 && r.id != d.id && seenPool.add(r.id)) combinedPool.add(r)
+                if (r.id > 0 && r.id != d.id) combinedSeriesAndOnline.add(r)
             }
-
             val detectedSequel = ReaderVisualPolicy.detectNextPartCandidate(
                 currentGalleryId = d.id,
                 currentTitle = d.displayTitle(settings.titleType),
-                candidates = combinedPool
-            )
-            val avoided = runCatching { container.database.getAvoidedTags(settings.useAccountTags) }.getOrDefault(emptyList())
-            val plan = RelatedQueryPlanner.buildPlan(
-                sourceGalleryId = d.id,
-                sourceTags = d.tags.allTags,
-                sourceLanguage = d.language,
-                userOnlyLanguage = settings.feedLanguage,
-                globalAvoidedTags = avoided
-            )
-            val seenRanked = HashSet<Int>().apply {
+                candidates = combinedSeriesAndOnline
+            ) ?: offlineRecs.seriesInLibrary.firstOrNull()
+
+            val avoidedIds = if (settings.removeAvoidedGalleries) {
+                runCatching { container.database.getAvoidedTags(settings.useAccountTags) }
+                    .getOrDefault(emptyList())
+                    .mapTo(HashSet()) { it.id }
+            } else {
+                emptySet()
+            }
+            val rankedOut = ArrayList<GallerySummary>(4)
+            val seenIds = HashSet<Int>(16).apply {
                 if (d.id > 0) add(d.id)
                 if (detectedSequel != null && detectedSequel.id > 0) add(detectedSequel.id)
             }
-            val rankedSimilar = RelatedQueryPlanner.filterAndRankCandidates(
-                plan = plan,
-                candidates = combinedPool,
-                seenIds = seenRanked,
-                removeAvoided = settings.removeAvoidedGalleries,
-                idOf = { it.id },
-                languageOf = { it.language },
-                tagsOf = { it.tags.allTags }
-            ).take(4)
+            for (s in offlineRecs.seriesInLibrary) {
+                if (rankedOut.size >= 4) break
+                if (detectedSequel != null && s.localFolderPath != null && s.localFolderPath == detectedSequel.localFolderPath) continue
+                if (avoidedIds.isNotEmpty() && s.tags.hasAnyId(avoidedIds)) continue
+                if (s.id <= 0 || seenIds.add(s.id)) rankedOut.add(s)
+            }
+            for (s in offlineRecs.similarInLibrary) {
+                if (rankedOut.size >= 4) break
+                if (avoidedIds.isNotEmpty() && s.tags.hasAnyId(avoidedIds)) continue
+                if (s.id <= 0 || seenIds.add(s.id)) rankedOut.add(s)
+            }
+            if (rankedOut.size < 4 && d.related.isNotEmpty()) {
+                val plan = RelatedQueryPlanner.buildPlan(
+                    sourceGalleryId = d.id,
+                    sourceTags = d.tags.allTags,
+                    sourceLanguage = d.language,
+                    userOnlyLanguage = settings.feedLanguage,
+                    globalAvoidedTags = emptyList()
+                )
+                val extraOnline = RelatedQueryPlanner.filterAndRankCandidates(
+                    plan = plan,
+                    candidates = d.related,
+                    seenIds = seenIds,
+                    removeAvoided = false,
+                    idOf = { it.id },
+                    languageOf = { it.language },
+                    tagsOf = { it.tags.allTags }
+                )
+                for (r in extraOnline) {
+                    if (rankedOut.size >= 4) break
+                    if (avoidedIds.isNotEmpty() && r.tags.hasAnyId(avoidedIds)) continue
+                    rankedOut.add(r)
+                }
+            }
 
             nextPartCandidate = detectedSequel
-            similarInLibrary = rankedSimilar
+            similarInLibrary = rankedOut
         }
     }
 

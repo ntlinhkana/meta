@@ -1,10 +1,12 @@
 package com.kana.meta.data.tags
 
+import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagType
+import com.kana.meta.core.model.TitleType
 import com.kana.meta.data.nativebridge.PascalEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -433,6 +435,45 @@ class PascalGallerySearchIndex(
             }
             out
         }
+    }
+
+    suspend fun recommendFromLocalLibrary(
+        anchorDetail: GalleryDetail,
+        localItems: List<LocalGalleryItem>,
+        preferredTitle: TitleType = TitleType.PRETTY,
+        maxSeries: Int = 12,
+        maxSimilar: Int = 16
+    ): OfflineSimilarityRecommendations = withContext(Dispatchers.Default) {
+        if (localItems.isEmpty()) return@withContext OfflineSimilarityRecommendations()
+        indexLocalGalleries(localItems)
+        val slot = slots[CORPUS_DOWNLOADED]
+        val lookupSnapshot = synchronized(slot.lock) { slot.localLookup }
+        OfflineSimilarityEngine.recommendNativeOrFallback(
+            corpusId = CORPUS_DOWNLOADED,
+            anchorDetail = anchorDetail,
+            localItems = localItems,
+            localLookup = lookupSnapshot,
+            preferredTitle = preferredTitle,
+            maxSeries = maxSeries,
+            maxSimilar = maxSimilar
+        )
+    }
+
+    suspend fun computeLocalEntityHistogram(
+        fieldIdx: Int,
+        localItems: List<LocalGalleryItem>,
+        topK: Int = 50,
+        mergeNameSwaps: Boolean = true
+    ): List<EntityHistogramEntry> = withContext(Dispatchers.Default) {
+        if (localItems.isEmpty() || topK <= 0) return@withContext emptyList()
+        indexLocalGalleries(localItems)
+        OfflineSimilarityEngine.computeHistogramNativeOrFallback(
+            corpusId = CORPUS_DOWNLOADED,
+            fieldIdx = fieldIdx,
+            localItems = localItems,
+            topK = topK,
+            mergeNameSwaps = mergeNameSwaps
+        )
     }
 
     suspend fun searchSummaries(

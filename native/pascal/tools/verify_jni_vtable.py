@@ -38,6 +38,8 @@ REQUIRED_EXPORTS = (
     "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeAnalyzeBitmapCrop",
     "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLz4Compress",
     "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLz4Decompress",
+    "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeRecommendSimilarInCorpus",
+    "Java_com_kana_meta_data_nativebridge_PascalEngine_nativeComputeEntityHistogram",
 )
 
 ALLOWED_NEEDED_LIBS = {"libc.so", "libdl.so", "liblog.so", "libjnigraphics.so"}

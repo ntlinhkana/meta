@@ -303,6 +303,55 @@ object PascalEngine {
         }
     }
 
+    fun recommendSimilarInCorpus(
+        corpusId: Int,
+        anchorGalleryId: Int,
+        fieldsConcatUtf8: ByteArray?,
+        fieldOffsets: IntArray?,
+        maxSeries: Int,
+        maxSimilar: Int
+    ): IntArray? {
+        if (!isAvailable || (maxSeries <= 0 && maxSimilar <= 0)) {
+            return null
+        }
+        return galleryLock.read {
+            try {
+                nativeRecommendSimilarInCorpus(
+                    corpusId = corpusId,
+                    anchorGalleryId = anchorGalleryId,
+                    fieldsConcatUtf8 = fieldsConcatUtf8,
+                    fieldOffsets = fieldOffsets,
+                    maxSeries = maxSeries,
+                    maxSimilar = maxSimilar
+                )
+            } catch (_: UnsatisfiedLinkError) {
+                null
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
+    fun computeEntityHistogram(
+        corpusId: Int,
+        fieldIdx: Int,
+        topK: Int,
+        mergeNameSwaps: Boolean = true
+    ): ByteArray? {
+        if (!isAvailable || topK <= 0) {
+            return null
+        }
+        return galleryLock.read {
+            try {
+                nativeComputeEntityHistogram(corpusId, fieldIdx, topK, mergeNameSwaps)
+            } catch (_: UnsatisfiedLinkError) {
+                null
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
     @JvmStatic
     private external fun nativeGetEngineInfo(): String
 
@@ -383,4 +432,22 @@ object PascalEngine {
 
     @JvmStatic
     private external fun nativeLz4Decompress(src: ByteArray, originalLen: Int): ByteArray?
+
+    @JvmStatic
+    private external fun nativeRecommendSimilarInCorpus(
+        corpusId: Int,
+        anchorGalleryId: Int,
+        fieldsConcatUtf8: ByteArray?,
+        fieldOffsets: IntArray?,
+        maxSeries: Int,
+        maxSimilar: Int
+    ): IntArray?
+
+    @JvmStatic
+    private external fun nativeComputeEntityHistogram(
+        corpusId: Int,
+        fieldIdx: Int,
+        topK: Int,
+        mergeNameSwaps: Boolean
+    ): ByteArray?
 }

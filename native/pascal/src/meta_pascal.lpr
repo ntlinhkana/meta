@@ -10,6 +10,8 @@ uses
   meta_fuzzy_core,
   meta_fuzzy_tags,
   meta_fuzzy_galleries,
+  meta_similarity,
+  meta_library_stats,
   meta_img_probe,
   meta_image_crop,
   meta_lz4,
@@ -529,6 +531,107 @@ begin
   Result := ResArr;
 end;
 
+function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeRecommendSimilarInCorpus(
+  Env: PJNIEnv;
+  Obj: jobject;
+  CorpusId: jint;
+  AnchorGalleryId: jint;
+  FieldsConcatUtf8: jbyteArray;
+  FieldOffsets: jintArray;
+  MaxSeries: jint;
+  MaxSimilar: jint
+): jintArray; cdecl;
+var
+  OffsetsBuf: array[0..META_GALLERY_FIELD_COUNT] of LongInt;
+  OffsetsPtr: PLongInt;
+  LocalBytes: PByte;
+  BytesLen, OffsetsLen: jsize;
+  SeriesIds: array[0..META_SIM_MAX_RESULTS - 1] of LongInt;
+  SimIds: array[0..META_SIM_MAX_RESULTS - 1] of LongInt;
+  SeriesCnt, SimCnt, TotalOut: LongInt;
+  PackedOut: array[0..(META_SIM_MAX_RESULTS * 2) + 1] of LongInt;
+  ResArr: jintArray;
+begin
+  if (Env = nil) or (Obj = nil) then
+    Exit(nil);
+
+  LocalBytes := nil;
+  OffsetsPtr := nil;
+  BytesLen := 0;
+  if (FieldsConcatUtf8 <> nil) and (FieldOffsets <> nil) then
+  begin
+    OffsetsLen := JniGetArrayLength(Env, FieldOffsets);
+    BytesLen := JniGetArrayLength(Env, FieldsConcatUtf8);
+    if (OffsetsLen = META_GALLERY_FIELD_COUNT + 1) and (BytesLen > 0) and (BytesLen <= 65536) then
+    begin
+      JniGetIntArrayRegion(Env, FieldOffsets, 0, META_GALLERY_FIELD_COUNT + 1, @OffsetsBuf[0]);
+      LocalBytes := PByte(MetaScanAlloc(PtrUInt(BytesLen)));
+      if LocalBytes <> nil then
+      begin
+        JniGetByteArrayRegion(Env, FieldsConcatUtf8, 0, BytesLen, LocalBytes);
+        OffsetsPtr := @OffsetsBuf[0];
+      end;
+    end;
+  end;
+
+  SeriesCnt := 0;
+  SimCnt := 0;
+  ResArr := nil;
+  if MetaRecommendSimilarInCorpus(
+    CorpusId,
+    AnchorGalleryId,
+    LocalBytes,
+    OffsetsPtr,
+    MaxSeries,
+    @SeriesIds[0],
+    SeriesCnt,
+    MaxSimilar,
+    @SimIds[0],
+    SimCnt
+  ) then
+  begin
+    PackedOut[0] := SeriesCnt;
+    PackedOut[1] := SimCnt;
+    if SeriesCnt > 0 then
+      Move(SeriesIds[0], PackedOut[2], SeriesCnt * SizeOf(LongInt));
+    if SimCnt > 0 then
+      Move(SimIds[0], PackedOut[2 + SeriesCnt], SimCnt * SizeOf(LongInt));
+    TotalOut := 2 + SeriesCnt + SimCnt;
+    ResArr := JniNewIntArray(Env, TotalOut);
+    if ResArr <> nil then
+      JniSetIntArrayRegion(Env, ResArr, 0, TotalOut, @PackedOut[0]);
+  end;
+
+  if LocalBytes <> nil then
+    MetaScanFree(LocalBytes);
+  Result := ResArr;
+end;
+
+function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeComputeEntityHistogram(
+  Env: PJNIEnv;
+  Obj: jobject;
+  CorpusId: jint;
+  FieldIdx: jint;
+  TopK: jint;
+  MergeNameSwaps: jboolean
+): jbyteArray; cdecl;
+var
+  OutBuf: TMetaStatsBuffer;
+  ResArr: jbyteArray;
+begin
+  if (Env = nil) or (Obj = nil) then
+    Exit(nil);
+  ResArr := nil;
+  if MetaComputeCorpusEntityHistogram(CorpusId, FieldIdx, TopK, MergeNameSwaps <> 0, OutBuf) then
+  begin
+    ResArr := JniNewByteArray(Env, OutBuf.Len);
+    if (ResArr <> nil) and (OutBuf.Len > 0) then
+      JniSetByteArrayRegion(Env, ResArr, 0, OutBuf.Len, OutBuf.Data);
+    MetaStatsBufFree(OutBuf);
+  end;
+  Result := ResArr;
+end;
+
 exports
   JNI_OnLoad name 'JNI_OnLoad',
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetEngineInfo,
@@ -546,7 +649,9 @@ exports
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeProbeImageFile,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeAnalyzeBitmapCrop,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLz4Compress,
-  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLz4Decompress;
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLz4Decompress,
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeRecommendSimilarInCorpus,
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeComputeEntityHistogram;
 
 begin
 end.

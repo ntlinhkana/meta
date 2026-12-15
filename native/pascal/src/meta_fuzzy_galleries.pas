@@ -19,9 +19,45 @@ const
   META_GALLERY_MAX_RESULTS = 512;
   META_GALLERY_MAX_QUERY_LEN = 128;
 
+type
+  TGalleryPoolEntry = packed record
+    Mask: QWord;
+    Off: LongInt;
+    Len: Word;
+    FieldIdx: Byte;
+    Reserved: Byte;
+  end;
+  PGalleryPoolEntry = ^TGalleryPoolEntry;
+
+  TGalleryFieldRec = packed record
+    UnionMask: QWord;
+    FieldMask: array[0..META_GALLERY_FIELD_COUNT - 1] of QWord;
+    RefStart: array[0..META_GALLERY_FIELD_COUNT - 1] of LongInt;
+    RefCount: array[0..META_GALLERY_FIELD_COUNT - 1] of Word;
+    MaxItemLen: array[0..META_GALLERY_FIELD_COUNT - 1] of Word;
+  end;
+  PGalleryFieldRec = ^TGalleryFieldRec;
+
+  TMetaGalleryReadOnlyView = record
+    Count: LongInt;
+    PoolCount: LongInt;
+    RefTotal: LongInt;
+    Ids: PLongInt;
+    Scores: PLongInt;
+    Recs: PGalleryFieldRec;
+    Pool: PGalleryPoolEntry;
+    PoolRefs: PLongInt;
+    LowerBytes: PByte;
+    OrigBytes: PByte;
+  end;
+
 procedure MetaGalleryClearCorpus(CorpusId: LongInt);
 procedure MetaGalleryClearAll;
 function MetaGalleryCorpusCount(CorpusId: LongInt): LongInt;
+function MetaGalleryGetSlotReadOnly(
+  CorpusId: LongInt;
+  out View: TMetaGalleryReadOnlyView
+): Boolean;
 function MetaGalleryPrepareBuffers(
   CorpusId: LongInt;
   ItemCount: LongInt;
@@ -94,24 +130,6 @@ const
   );
 
 type
-  TGalleryPoolEntry = packed record
-    Mask: QWord;
-    Off: LongInt;
-    Len: Word;
-    FieldIdx: Byte;
-    Reserved: Byte;
-  end;
-  PGalleryPoolEntry = ^TGalleryPoolEntry;
-
-  TGalleryFieldRec = packed record
-    UnionMask: QWord;
-    FieldMask: array[0..META_GALLERY_FIELD_COUNT - 1] of QWord;
-    RefStart: array[0..META_GALLERY_FIELD_COUNT - 1] of LongInt;
-    RefCount: array[0..META_GALLERY_FIELD_COUNT - 1] of Word;
-    MaxItemLen: array[0..META_GALLERY_FIELD_COUNT - 1] of Word;
-  end;
-  PGalleryFieldRec = ^TGalleryFieldRec;
-
   TGalleryQueryClause = record
     Kind: Byte;
     FieldMask: Byte;
@@ -243,6 +261,35 @@ begin
   if (CorpusId < 0) or (CorpusId >= META_GALLERY_MAX_CORPORA) then
     Exit(0);
   Result := FSlots[CorpusId].Count;
+end;
+
+function MetaGalleryGetSlotReadOnly(
+  CorpusId: LongInt;
+  out View: TMetaGalleryReadOnlyView
+): Boolean;
+var
+  Slot: PGalleryCorpusSlot;
+begin
+  FillChar(View, SizeOf(View), 0);
+  EnsureSlots;
+  if (CorpusId < 0) or (CorpusId >= META_GALLERY_MAX_CORPORA) then
+    Exit(False);
+  Slot := @FSlots[CorpusId];
+  if (Slot^.Count <= 0) or (Slot^.Ids = nil) or (Slot^.Recs = nil) or
+     (Slot^.Pool = nil) or (Slot^.PoolRefs = nil) or
+     (Slot^.LowerBytes = nil) or (Slot^.OrigBytes = nil) then
+    Exit(False);
+  View.Count := Slot^.Count;
+  View.PoolCount := Slot^.PoolCount;
+  View.RefTotal := Slot^.RefTotal;
+  View.Ids := Slot^.Ids;
+  View.Scores := Slot^.Scores;
+  View.Recs := Slot^.Recs;
+  View.Pool := Slot^.Pool;
+  View.PoolRefs := Slot^.PoolRefs;
+  View.LowerBytes := Slot^.LowerBytes;
+  View.OrigBytes := Slot^.OrigBytes;
+  Result := True;
 end;
 
 function MetaGalleryPrepareBuffers(
