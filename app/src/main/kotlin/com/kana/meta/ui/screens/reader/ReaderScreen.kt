@@ -1,5 +1,7 @@
 package com.kana.meta.ui.screens.reader
 
+import com.kana.meta.core.util.runSuspendCatching
+
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -366,7 +368,7 @@ fun ReaderScreen(
     LaunchedEffect(galleryId, localPath) {
         if (detail == null) loading = true
         errorMessage = null
-        val loaded = runCatching {
+        val loaded = runSuspendCatching {
             val localRecord = if (galleryId > 0) {
                 container.localLibraryIndex.findOrProbe(galleryId)
             } else {
@@ -378,7 +380,7 @@ fun ReaderScreen(
                 } else {
                     existing
                 }
-                return@runCatching merged
+                return@runSuspendCatching merged
             }
             if (!localPath.isNullOrBlank()) {
                 val local = withContext(Dispatchers.IO) {
@@ -390,13 +392,13 @@ fun ReaderScreen(
                         val full = withContext(Dispatchers.IO) {
                             container.apiCache.getDetail(local.id).value
                         } ?: container.database.getGalleryById(local.id)?.takeIf { it.pages.isNotEmpty() }
-                            ?: runCatching {
+                            ?: runSuspendCatching {
                                 container.api.fetchGalleryDetail(local.id, includeRelatedAndFav = false)
                             }.getOrNull()
                             ?: local.detail
-                        return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(full, effectiveRecord)
+                        return@runSuspendCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(full, effectiveRecord)
                     }
-                    return@runCatching local.detail
+                    return@runSuspendCatching local.detail
                 }
             }
             val cachedDetail = withContext(Dispatchers.IO) {
@@ -407,12 +409,12 @@ fun ReaderScreen(
                     ?: container.database.getGalleryById(galleryId)?.takeIf { it.pages.isNotEmpty() }
                     ?: localRecord.localGalleryItem?.detail
                 if (base != null) {
-                    return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(base, localRecord)
+                    return@runSuspendCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(base, localRecord)
                 }
             }
             val baseDetail = cachedDetail?.takeIf { it.pages.isNotEmpty() }
                 ?: container.database.getGalleryById(galleryId)?.takeIf { it.pages.isNotEmpty() }
-                ?: runCatching {
+                ?: runSuspendCatching {
                     container.api.fetchGalleryDetail(galleryId, includeRelatedAndFav = false).also { fetched ->
                         withContext(Dispatchers.IO) { container.apiCache.putDetail(fetched) }
                     }
@@ -429,7 +431,7 @@ fun ReaderScreen(
             detail = d
             loading = false
             val badges = if (d.id > 0) {
-                runCatching { container.database.loadGalleryBadges(d.id) }.getOrNull()
+                runSuspendCatching { container.database.loadGalleryBadges(d.id) }.getOrNull()
             } else {
                 null
             }
@@ -505,7 +507,7 @@ fun ReaderScreen(
             ) ?: offlineRecs.seriesInLibrary.firstOrNull()
 
             val avoidedIds = if (settings.removeAvoidedGalleries) {
-                runCatching { container.database.getAvoidedTags(settings.useAccountTags) }
+                runSuspendCatching { container.database.getAvoidedTags(settings.useAccountTags) }
                     .getOrDefault(emptyList())
                     .mapTo(HashSet()) { it.id }
             } else {

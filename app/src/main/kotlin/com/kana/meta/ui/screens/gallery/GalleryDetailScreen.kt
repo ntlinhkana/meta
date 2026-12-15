@@ -104,6 +104,7 @@ import com.kana.meta.core.policy.ResumeProgressPolicy
 import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.UrlUtils
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.archive.GalleryExportFormat
 import com.kana.meta.data.download.DownloadRepository
@@ -314,7 +315,7 @@ fun GalleryDetailScreen(
             return@LaunchedEffect
         }
         offlineRecs = withContext(Dispatchers.Default) {
-            runCatching { container.tagSearchIndex.ensureLoaded() }
+            runSuspendCatching { container.tagSearchIndex.ensureLoaded() }
             container.gallerySearchIndex.recommendFromLocalLibrary(
                 anchorDetail = anchor,
                 localItems = offlineItems,
@@ -560,9 +561,17 @@ fun GalleryDetailScreen(
                                         )
                                     },
                                     onCopyId = {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        cm.setPrimaryClip(ClipData.newPlainText("Gallery ID", shownDetail.id.toString()))
-                                        container.statusFeedback.show("Copied #${shownDetail.id}")
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        if (cm != null) {
+                                            try {
+                                                cm.setPrimaryClip(ClipData.newPlainText("Gallery ID", shownDetail.id.toString()))
+                                                container.statusFeedback.show("Copied #${shownDetail.id}")
+                                            } catch (_: SecurityException) {
+                                                container.statusFeedback.show("Clipboard access denied by system")
+                                            } catch (_: RuntimeException) {
+                                                container.statusFeedback.show("Unable to copy #${shownDetail.id}")
+                                            }
+                                        }
                                     },
                                     hasAnnotation = run {
                                         val k = GalleryNotesAndBookmarksStore.canonicalKey(shownDetail.id, shownDetail.localFolderPath)

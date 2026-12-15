@@ -1,6 +1,17 @@
 package com.kana.meta.core.util
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
+
+inline fun <R> runSuspendCatching(block: () -> R): Result<R> {
+    return try {
+        Result.success(block())
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
+}
 
 object MetaLog {
     private const val TAG = "MetaReader"

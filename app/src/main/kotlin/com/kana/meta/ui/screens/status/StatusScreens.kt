@@ -1,5 +1,7 @@
 package com.kana.meta.ui.screens.status
 
+import com.kana.meta.core.util.runSuspendCatching
+
 import android.content.res.Configuration
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -104,7 +106,7 @@ fun StatusViewerScreen(
     LaunchedEffect(Unit) {
         val loaded = container.database.getAllStatuses().distinctBy { it.name }
         statusCounts = container.database.getStatusCounts()
-        favIdsSnapshot = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+        favIdsSnapshot = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
         statuses = loaded
         if (activeStatus.isBlank() && loaded.isNotEmpty()) {
             activeStatus = loaded.first().name

@@ -1,5 +1,7 @@
 package com.kana.meta.ui.screens.gallery
 
+import com.kana.meta.core.util.runSuspendCatching
+
 import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -90,7 +92,7 @@ fun RelatedGalleriesScreen(
     var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
 
     LaunchedEffect(Unit) {
-        favIdsSnapshot = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+        favIdsSnapshot = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
     }
     val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
@@ -124,7 +126,7 @@ fun RelatedGalleriesScreen(
             return@LaunchedEffect
         }
         offlineRecs = withContext(Dispatchers.Default) {
-            runCatching { container.tagSearchIndex.ensureLoaded() }
+            runSuspendCatching { container.tagSearchIndex.ensureLoaded() }
             container.gallerySearchIndex.recommendFromLocalLibrary(
                 anchorDetail = anchor,
                 localItems = offlineItems,
@@ -188,7 +190,7 @@ fun RelatedGalleriesScreen(
         val seedDetail = if (cachedDetail.freshness == CacheFreshness.FRESH && cachedDetail.value != null) {
             cachedDetail.value
         } else {
-            runCatching {
+            runSuspendCatching {
                 container.api.fetchGalleryDetail(seedGalleryId, includeRelatedAndFav = true).also { loaded ->
                     withContext(Dispatchers.IO) { container.apiCache.putDetail(loaded) }
                 }
@@ -225,7 +227,7 @@ fun RelatedGalleriesScreen(
             loading = false
             return@LaunchedEffect
         }
-        val firstBatchResult = runCatching { created.loadNextPage() }
+        val firstBatchResult = runSuspendCatching { created.loadNextPage() }
         val firstBatch = firstBatchResult.getOrDefault(emptyList())
         if (firstBatch.isNotEmpty()) {
             container.feedThumbnailPrefetcher.prefetchCovers("related", firstBatch)

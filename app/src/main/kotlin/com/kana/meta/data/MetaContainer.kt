@@ -1,5 +1,7 @@
 package com.kana.meta.data
 
+import com.kana.meta.core.util.runSuspendCatching
+
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.SystemClock
@@ -159,7 +161,7 @@ class MetaContainer private constructor(val appContext: Context) {
 
     fun refreshResumeMapAsync() {
         appScope.launch {
-            val loaded = runCatching { database.getAllResumePages() }.getOrDefault(emptyMap())
+            val loaded = runSuspendCatching { database.getAllResumePages() }.getOrDefault(emptyMap())
             _resumePagesById.value = loaded
         }
     }
@@ -167,7 +169,7 @@ class MetaContainer private constructor(val appContext: Context) {
     fun notifyTagFiltersChanged() {
         apiCache.clearFeedMemoryOnly()
         appScope.launch {
-            runCatching { apiCache.invalidateAllFeeds() }
+            runSuspendCatching { apiCache.invalidateAllFeeds() }
         }
         _tagFilterRevision.update { it + 1L }
     }
@@ -340,7 +342,7 @@ class MetaContainer private constructor(val appContext: Context) {
             },
             protectedDownloadIdsProvider = {
                 val activeIds = downloadRepository.downloads.value.keys
-                val dbPendingIds = runCatching {
+                val dbPendingIds = runSuspendCatching {
                     database.getAllPendingDownloads().map { it.first.id }
                 }.getOrDefault(emptyList())
                 (activeIds + dbPendingIds).toSet()
@@ -434,7 +436,7 @@ class MetaContainer private constructor(val appContext: Context) {
         val resolvedPath = localPath ?: localLibraryIndex.getRecord(galleryId)?.directory?.absolutePath
         settingsStore.setLastReadTarget(galleryId = galleryId, localPath = resolvedPath)
         appScope.launch {
-            runCatching { database.setResumePage(galleryId, pageOneBased) }
+            runSuspendCatching { database.setResumePage(galleryId, pageOneBased) }
         }
     }
 
@@ -448,7 +450,7 @@ class MetaContainer private constructor(val appContext: Context) {
         val snap = settingsStore.current
         if (snap.lastReadGalleryId > 0) {
             val id = snap.lastReadGalleryId
-            val page = (_resumePagesById.value[id] ?: runCatching { database.getResumePage(id) }.getOrDefault(1))
+            val page = (_resumePagesById.value[id] ?: runSuspendCatching { database.getResumePage(id) }.getOrDefault(1))
                 .coerceAtLeast(1)
             val lp = snap.lastReadLocalPath.takeIf { it.isNotBlank() && File(it).exists() }
                 ?: localLibraryIndex.getRecord(id)?.directory?.absolutePath
@@ -459,9 +461,9 @@ class MetaContainer private constructor(val appContext: Context) {
             val page = archiveResumeStore.getResumePage(lp).coerceAtLeast(1)
             return Triple(0, page, lp)
         }
-        val recentHistId = runCatching { database.getMostRecentHistoryGalleryId() }.getOrDefault(-1)
+        val recentHistId = runSuspendCatching { database.getMostRecentHistoryGalleryId() }.getOrDefault(-1)
         if (recentHistId > 0) {
-            val page = (_resumePagesById.value[recentHistId] ?: runCatching { database.getResumePage(recentHistId) }.getOrDefault(1))
+            val page = (_resumePagesById.value[recentHistId] ?: runSuspendCatching { database.getResumePage(recentHistId) }.getOrDefault(1))
                 .coerceAtLeast(1)
             val lp = localLibraryIndex.getRecord(recentHistId)?.directory?.absolutePath
             return Triple(recentHistId, page, lp)
@@ -484,7 +486,7 @@ class MetaContainer private constructor(val appContext: Context) {
     fun clearApiCacheAsync(onDone: (() -> Unit)? = null) {
         apiCache.clearMemoryOnly()
         appScope.launch {
-            runCatching { apiCache.clearAll() }
+            runSuspendCatching { apiCache.clearAll() }
             onDone?.invoke()
         }
     }
@@ -606,9 +608,9 @@ class MetaContainer private constructor(val appContext: Context) {
                 val shouldSkip = if (skipImmediately) {
                     true
                 } else {
-                    val favCount = runCatching { database.getFavoriteCount() }.getOrDefault(0)
-                    histCount = runCatching { database.getHistoryCount() }.getOrDefault(0)
-                    val (acc, av) = runCatching { database.getFilteredTagCounts() }.getOrDefault(0 to 0)
+                    val favCount = runSuspendCatching { database.getFavoriteCount() }.getOrDefault(0)
+                    histCount = runSuspendCatching { database.getHistoryCount() }.getOrDefault(0)
+                    val (acc, av) = runSuspendCatching { database.getFilteredTagCounts() }.getOrDefault(0 to 0)
                     OnboardingDefaults.shouldAutoSkipOnboarding(
                         hasExplicitOnboardingKey = false,
                         hasLastVersion = false,
@@ -625,7 +627,7 @@ class MetaContainer private constructor(val appContext: Context) {
             val configuredHistoryCap = settingsStore.current.effectiveHistoryCap
             if (configuredHistoryCap > 0) {
                 if (histCount < 0) {
-                    histCount = runCatching { database.getHistoryCount() }.getOrDefault(0)
+                    histCount = runSuspendCatching { database.getHistoryCount() }.getOrDefault(0)
                 }
                 if (HistoryPruningPolicy.shouldAutoRaiseStoredCap(configuredHistoryCap, histCount)) {
                     settingsStore.setMaxHistorySize(histCount.coerceAtMost(HistoryPruningPolicy.MAX_SLIDER_CAP))
@@ -637,7 +639,7 @@ class MetaContainer private constructor(val appContext: Context) {
                 settingsStore.setLastVersion(BuildConfig.VERSION_NAME)
             }
 
-            runCatching { database.clearOrphanedGalleries() }
+            runSuspendCatching { database.clearOrphanedGalleries() }
             downloadRepository.restorePendingFromDatabase()
             appUpdateManager.cleanupStaleApks()
             MetaScrapeTagsWorker.schedule(appContext, force = false)

@@ -1,5 +1,7 @@
 package com.kana.meta.data.download
 
+import com.kana.meta.core.util.runSuspendCatching
+
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -344,7 +346,7 @@ class DownloadRepository(
         )
         _downloads.update { it + (id to initial) }
         scope.launch {
-            runCatching { database.addPendingDownload(detail, rangeStart, rangeEnd) }
+            runSuspendCatching { database.addPendingDownload(detail, rangeStart, rangeEnd) }
             scheduleWorker()
         }
     }
@@ -556,7 +558,7 @@ class DownloadRepository(
         cancelActiveCallsFor(galleryId)
         _downloads.update { it - galleryId }
         scope.launch {
-            runCatching { database.removePendingDownload(galleryId) }
+            runSuspendCatching { database.removePendingDownload(galleryId) }
         }
     }
 
@@ -866,7 +868,7 @@ class DownloadRepository(
         val detail = cachedDetails[id]?.takeIf { hasCompleteRemotePageUrls(it, it.pageCount) } ?: try {
             val resolved = database.getGalleryById(id)?.takeIf { hasCompleteRemotePageUrls(it, it.pageCount) }
                 ?: api.fetchGalleryDetail(id)
-            runCatching { database.addPendingDownload(resolved, entry.rangeStart, entry.rangeEnd) }
+            runSuspendCatching { database.addPendingDownload(resolved, entry.rangeStart, entry.rangeEnd) }
             resolved
         } catch (ce: CancellationException) {
             throw ce
@@ -915,7 +917,7 @@ class DownloadRepository(
         val totalCount = targetPages.size
         if (totalCount == 0) {
             cachedDetails.remove(id)
-            runCatching { database.removePendingDownload(id) }
+            runSuspendCatching { database.removePendingDownload(id) }
             _downloads.update { it - id }
             return
         }
@@ -1106,7 +1108,7 @@ class DownloadRepository(
 
         if (canceledIds.contains(id)) {
             cachedDetails.remove(id)
-            runCatching { database.removePendingDownload(id) }
+            runSuspendCatching { database.removePendingDownload(id) }
             _downloads.update { it - id }
             return
         }
@@ -1136,7 +1138,7 @@ class DownloadRepository(
         scanner.invalidateCache(folder.absolutePath)
         storageTree.invalidateDirectoryCache(folder.parentFile)
         localLibraryIndex?.onGalleryDownloadCompleted(id, folder)
-        runCatching { database.removePendingDownload(id) }
+        runSuspendCatching { database.removePendingDownload(id) }
         _downloads.update { it - id }
         _completedLibraryVersion.update { it + 1 }
         val disguiseDone = settingsStore.current.isCalculatorDisguiseActive
@@ -1346,7 +1348,7 @@ class DownloadRepository(
                 runCatching { stagingDir.deleteRecursively() }
                 runCatching { streamPartFile.delete() }
                 cachedDetails.remove(id)
-                runCatching { database.removePendingDownload(id) }
+                runSuspendCatching { database.removePendingDownload(id) }
                 _downloads.update { it - id }
                 return
             }
@@ -1407,7 +1409,7 @@ class DownloadRepository(
             runCatching { streamPartFile.delete() }
             runCatching { stagingDir.deleteRecursively() }
             cachedDetails.remove(id)
-            runCatching { database.removePendingDownload(id) }
+            runSuspendCatching { database.removePendingDownload(id) }
             _downloads.update { it - id }
             return
         }
@@ -1420,13 +1422,13 @@ class DownloadRepository(
             return
         }
 
-        runCatching { database.upsertGallery(detail) }
+        runSuspendCatching { database.upsertGallery(detail) }
         cachedDetails.remove(id)
         readerDemandZeroBasedPage.remove(id)
         scanner.invalidateCache(finalArchiveFile.absolutePath)
         storageTree.invalidateDirectoryCache(downloadDir)
         localLibraryIndex?.onGalleryDownloadCompleted(id, finalArchiveFile, detailOverride = detail)
-        runCatching { database.removePendingDownload(id) }
+        runSuspendCatching { database.removePendingDownload(id) }
         _downloads.update { it - id }
         _completedLibraryVersion.update { it + 1 }
         val disguiseArchiveDone = settingsStore.current.isCalculatorDisguiseActive

@@ -25,8 +25,16 @@ object ClipboardFeedbackHelper {
         ) ?: return false
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
-        cm.setPrimaryClip(ClipData.newPlainText(label, normalized))
-        statusFeedback.show(ClipboardCopyPolicy.formatCopiedMessage(normalized))
-        return true
+        return try {
+            cm.setPrimaryClip(ClipData.newPlainText(label, normalized))
+            statusFeedback.show(ClipboardCopyPolicy.formatCopiedMessage(normalized))
+            true
+        } catch (_: SecurityException) {
+            statusFeedback.show("Clipboard access denied by system")
+            false
+        } catch (_: RuntimeException) {
+            statusFeedback.show("Unable to copy to system clipboard")
+            false
+        }
     }
 }

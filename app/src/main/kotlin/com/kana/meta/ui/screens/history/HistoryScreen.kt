@@ -1,5 +1,7 @@
 package com.kana.meta.ui.screens.history
 
+import com.kana.meta.core.util.runSuspendCatching
+
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -263,7 +265,7 @@ fun HistoryScreen(
     var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
 
     LaunchedEffect(Unit) {
-        favIdsSnapshot = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+        favIdsSnapshot = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
     }
 
     val selectionMode = selectedIds.isNotEmpty()

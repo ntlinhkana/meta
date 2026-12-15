@@ -1,5 +1,6 @@
 package com.kana.meta.data.update
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -14,6 +15,7 @@ import com.kana.meta.R
 import com.kana.meta.core.policy.OtaManifest
 import com.kana.meta.core.policy.OtaReleaseInfo
 import com.kana.meta.core.policy.OtaUpdatePolicy
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.download.MetaNotificationHelper
 import com.kana.meta.data.prefs.SettingsStore
 import kotlinx.coroutines.CancellationException
@@ -143,7 +145,7 @@ class AppUpdateManager(
                     errorMessage = null
                 )
             }
-            val result = runCatching { fetchManifest() }
+            val result = runSuspendCatching { fetchManifest() }
             result.onSuccess { manifest ->
                 val includeBeta = settingsStore.current.receiveBetaUpdates
                 val candidate = OtaUpdatePolicy.selectCandidate(manifest, includeBeta)
@@ -453,7 +455,7 @@ class AppUpdateManager(
 
     fun launchApkInstaller(context: Context, apkFile: File): Boolean {
         if (!apkFile.isFile) return false
-        return runCatching {
+        return try {
             val uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.provider",
@@ -466,7 +468,13 @@ class AppUpdateManager(
             }
             context.startActivity(intent)
             true
-        }.getOrDefault(false)
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
     }
 
     private fun resolveValidCachedApk(candidate: OtaReleaseInfo): File? {

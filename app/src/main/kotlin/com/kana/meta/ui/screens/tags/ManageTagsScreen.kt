@@ -1,5 +1,7 @@
 package com.kana.meta.ui.screens.tags
 
+import com.kana.meta.core.util.runSuspendCatching
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -154,7 +156,7 @@ class ManageTagsViewModel(
 
     fun refreshCounts() {
         viewModelScope.launch {
-            _counts.value = runCatching { container.database.getFilteredTagCounts() }.getOrDefault(0 to 0)
+            _counts.value = runSuspendCatching { container.database.getFilteredTagCounts() }.getOrDefault(0 to 0)
         }
     }
 

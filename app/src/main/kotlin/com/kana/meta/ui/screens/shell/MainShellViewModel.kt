@@ -1,5 +1,7 @@
 package com.kana.meta.ui.screens.shell
 
+import com.kana.meta.core.util.runSuspendCatching
+
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -498,7 +500,7 @@ class MainShellViewModel(
 
     fun refreshFavoriteIdsSet() {
         viewModelScope.launch {
-            val ids = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+            val ids = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
             _favoriteIdsSet.value = ids
         }
     }
@@ -520,7 +522,7 @@ class MainShellViewModel(
     fun refreshAvoidedTagCache() {
         viewModelScope.launch {
             val includeOnline = container.settingsStore.current.useAccountTags
-            val avoided = runCatching { container.database.getAvoidedTags(includeOnline) }.getOrDefault(emptyList())
+            val avoided = runSuspendCatching { container.database.getAvoidedTags(includeOnline) }.getOrDefault(emptyList())
             _avoidedTagIds.value = avoided.map { it.id }.toSet()
         }
     }
@@ -582,10 +584,10 @@ class MainShellViewModel(
         homeLoadJob = viewModelScope.launch {
             val snap = container.settingsStore.current
             val activeSort = _homeState.value.sort
-            val globalTags = runCatching {
+            val globalTags = runSuspendCatching {
                 container.database.getFilteredTags(includeAvoided = snap.removeAvoidedGalleries)
             }.getOrDefault(emptyList())
-            val avoided = runCatching {
+            val avoided = runSuspendCatching {
                 container.database.getAvoidedTags(snap.useAccountTags)
             }.getOrDefault(emptyList())
             _avoidedTagIds.value = avoided.map { it.id }.toSet()
@@ -799,10 +801,10 @@ class MainShellViewModel(
             val list: List<GallerySummary>
 
             if (trimmedQuery.isEmpty()) {
-                totalCount = runCatching { container.database.getFavoriteCount("") }.getOrDefault(0)
+                totalCount = runSuspendCatching { container.database.getFavoriteCount("") }.getOrDefault(0)
                 totalPages = ((totalCount + pageSize - 1) / pageSize).coerceAtLeast(1)
                 safePage = page.coerceIn(1, totalPages)
-                list = runCatching {
+                list = runSuspendCatching {
                     container.database.getFavoritesPage(
                         query = "",
                         sortByTitle = false,
@@ -818,8 +820,8 @@ class MainShellViewModel(
                     }
                 }
             } else {
-                val totalAll = runCatching { container.database.getFavoriteCount("") }.getOrDefault(0)
-                val headId = runCatching {
+                val totalAll = runSuspendCatching { container.database.getFavoriteCount("") }.getOrDefault(0)
+                val headId = runSuspendCatching {
                     container.database.getFavoritesPage(
                         query = "",
                         sortByTitle = false,
@@ -835,7 +837,7 @@ class MainShellViewModel(
                 ) {
                     cachedAllFavorites
                 } else {
-                    val loaded = runCatching {
+                    val loaded = runSuspendCatching {
                         container.database.getFavoritesPage(
                             query = "",
                             sortByTitle = false,
@@ -908,7 +910,7 @@ class MainShellViewModel(
     }
 
     suspend fun pickRandomFavoriteId(): Int? {
-        val ids = runCatching { container.database.getAllFavoriteIds() }.getOrDefault(emptyList())
+        val ids = runSuspendCatching { container.database.getAllFavoriteIds() }.getOrDefault(emptyList())
         return ids.randomOrNull()
     }
 
@@ -1443,7 +1445,7 @@ class MainShellViewModel(
             if (item.id > 0 && item.statusColorArgb == null) ids.add(item.id)
         }
         if (ids.isEmpty()) return items
-        val statusMap = runCatching { container.database.getStatusesForGalleries(ids) }.getOrDefault(emptyMap())
+        val statusMap = runSuspendCatching { container.database.getStatusesForGalleries(ids) }.getOrDefault(emptyMap())
         if (statusMap.isEmpty()) return items
         return items.map { summary ->
             val st = statusMap[summary.id]

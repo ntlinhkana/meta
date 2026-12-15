@@ -1,5 +1,7 @@
 package com.kana.meta.data.sync
 
+import com.kana.meta.core.util.runSuspendCatching
+
 import android.os.SystemClock
 import com.kana.meta.core.model.AuthSessionPayload
 import com.kana.meta.core.util.MetaLog
@@ -155,7 +157,7 @@ class LoginManager(
 
     suspend fun syncOnlineBlacklist() {
         if (!hasLoginSession() && !authStore.hasValidApiKey()) return
-        runCatching {
+        runSuspendCatching {
             val ids = api.fetchOnlineBlacklistIds()
             database.setOnlineBlacklistedTags(ids)
         }.onFailure { MetaLog.w("Failed syncing online blacklist", it) }
@@ -165,7 +167,7 @@ class LoginManager(
         val currentAccess = authStore.getUserToken()
         val currentRefresh = authStore.getRefreshToken()
         if (!currentAccess.isNullOrBlank() && !currentRefresh.isNullOrBlank()) {
-            runCatching { api.logoutSession(currentAccess, currentRefresh) }
+            runSuspendCatching { api.logoutSession(currentAccess, currentRefresh) }
                 .onFailure { MetaLog.w("Best-effort server logout failed", it) }
         }
         httpProvider.cookieJar.removeCookies(AUTH_COOKIES)

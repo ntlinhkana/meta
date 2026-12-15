@@ -1,5 +1,7 @@
 package com.kana.meta.ui.screens.gallery
 
+import com.kana.meta.core.util.runSuspendCatching
+
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -159,7 +161,7 @@ class GalleryDetailViewModel(
             val persistentCached = withContext(Dispatchers.IO) {
                 container.apiCache.getDetail(initialLocal.id).value
             }
-            val dbDetail = runCatching { container.database.getGalleryById(initialLocal.id) }.getOrNull()
+            val dbDetail = runSuspendCatching { container.database.getGalleryById(initialLocal.id) }.getOrNull()
             val richerBase = persistentCached?.takeIf { it.pages.isNotEmpty() }
                 ?: dbDetail?.takeIf { it.pages.isNotEmpty() }
                 ?: initialLocal
@@ -301,7 +303,7 @@ class GalleryDetailViewModel(
                             }
                             if (effectiveRecord != null) {
                                 val richerBase = persistentCached?.value?.takeIf { it.pages.isNotEmpty() }
-                                    ?: runCatching { container.database.getGalleryById(parsed.id) }.getOrNull()?.takeIf { it.pages.isNotEmpty() }
+                                    ?: runSuspendCatching { container.database.getGalleryById(parsed.id) }.getOrNull()?.takeIf { it.pages.isNotEmpty() }
                                     ?: parsedDetail
                                 return@run LocalLibraryIndex.mergeLocalPagesIntoDetail(richerBase, effectiveRecord)
                             }
@@ -309,7 +311,7 @@ class GalleryDetailViewModel(
                         }
                     }
                     if (!onlineOverride && probedLocal != null && probedLocal.isComplete) {
-                        val dbDetail = runCatching { container.database.getGalleryById(targetId) }.getOrNull()
+                        val dbDetail = runSuspendCatching { container.database.getGalleryById(targetId) }.getOrNull()
                         val base = persistentCached?.value?.takeIf { it.pages.isNotEmpty() }
                             ?: dbDetail?.takeIf { it.pages.isNotEmpty() }
                             ?: probedLocal.localGalleryItem?.detail
@@ -362,7 +364,7 @@ class GalleryDetailViewModel(
                 val rescueLocal = probedLocal
                     ?: (if (targetId > 0) container.localLibraryIndex.findOrProbe(targetId) else null)
                 val rescueDb = if (targetId > 0) {
-                    runCatching { container.database.getGalleryById(targetId) }.getOrNull()
+                    runSuspendCatching { container.database.getGalleryById(targetId) }.getOrNull()
                 } else {
                     null
                 }
@@ -472,19 +474,19 @@ class GalleryDetailViewModel(
         if (cachedFreshness == CacheFreshness.FRESH && cachedValue != null && cachedValue.pages.isNotEmpty()) {
             return cachedValue
         }
-        val fetched = runCatching {
+        val fetched = runSuspendCatching {
             container.api.fetchGalleryDetail(galleryId, includeRelatedAndFav = true)
         }.getOrNull()
         if (fetched != null) {
             withContext(Dispatchers.IO) {
-                runCatching { container.apiCache.putDetail(fetched) }
+                runSuspendCatching { container.apiCache.putDetail(fetched) }
             }
             return fetched
         }
         if (cachedValue != null && cachedValue.pages.isNotEmpty()) {
             return cachedValue
         }
-        return runCatching { container.database.getGalleryById(galleryId) }
+        return runSuspendCatching { container.database.getGalleryById(galleryId) }
             .getOrNull()
             ?.takeIf { it.pages.isNotEmpty() }
     }
@@ -759,7 +761,7 @@ class GalleryDetailViewModel(
             lastRecordedHistoryId = loaded.id
         }
         viewModelScope.launch(Dispatchers.IO + NonCancellable) {
-            runCatching {
+            runSuspendCatching {
                 if (!loaded.isLocal && loaded.pages.none { !it.localPath.isNullOrBlank() }) {
                     container.apiCache.putDetail(loaded)
                     if (loaded.related.isNotEmpty()) {
@@ -801,7 +803,7 @@ class GalleryDetailViewModel(
         }
         lastRecordedHistoryId = loaded.id
         viewModelScope.launch(Dispatchers.IO + NonCancellable) {
-            runCatching {
+            runSuspendCatching {
                 container.database.upsertGalleryAndAddHistory(
                     detail = loaded,
                     summary = loaded.toSummary(settings.titleType),

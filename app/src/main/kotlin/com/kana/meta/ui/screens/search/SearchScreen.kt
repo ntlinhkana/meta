@@ -1,5 +1,7 @@
 package com.kana.meta.ui.screens.search
 
+import com.kana.meta.core.util.runSuspendCatching
+
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.BackHandler
@@ -332,12 +334,12 @@ fun SearchScreen(
     }
 
     LaunchedEffect(Unit) {
-        favoriteTotalCount = runCatching { container.database.getFavoriteCount("") }.getOrDefault(0)
+        favoriteTotalCount = runSuspendCatching { container.database.getFavoriteCount("") }.getOrDefault(0)
     }
 
     LaunchedEffect(searchScope, settings.titleType) {
         if (searchScope == SearchScope.FAVORITES && favoritePool.isEmpty()) {
-            val loaded = runCatching {
+            val loaded = runSuspendCatching {
                 container.database.getFavoritesPage(
                     query = "",
                     sortByTitle = false,
