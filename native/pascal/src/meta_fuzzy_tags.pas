@@ -291,7 +291,7 @@ begin
   OutNameBytes := nil;
   MetaFuzzyClear;
 
-  if (TagCount <= 0) or (NameBytesLen < 0) or (TagCount > 5000000) then
+  if (TagCount <= 0) or (NameBytesLen < 0) or (TagCount > 2000000) then
     Exit(False);
 
   FRawIds := PLongInt(RawAlloc(PtrUInt(TagCount) * SizeOf(LongInt)));
@@ -325,11 +325,21 @@ var
   P: Pointer;
 begin
   MetaFuzzyCoreEnsureLuts;
-  if (TagCount <= 0) or (FRawIds = nil) or (FRawTypes = nil) or
+  if (TagCount <= 0) or (TagCount > 2000000) or (FRawIds = nil) or (FRawTypes = nil) or
      (FRawCounts = nil) or (FRawOffsets = nil) or (FRawNameBytes = nil) then
   begin
     MetaFuzzyClear;
     Exit(0);
+  end;
+
+  for I := 0 to TagCount do
+  begin
+    Off := FRawOffsets[I];
+    if (Off < 0) or (Off > NameBytesLen) or ((I > 0) and (Off < FRawOffsets[I - 1])) then
+    begin
+      MetaFuzzyClear;
+      Exit(0);
+    end;
   end;
 
   for B := 0 to BUCKET_COUNT - 1 do
@@ -409,6 +419,10 @@ begin
       NLen := NextOff - Off;
     if NLen > 65535 then
       NLen := 65535;
+    if OutOff + NLen > NameBytesLen then
+      NLen := NameBytesLen - OutOff;
+    if NLen < 0 then
+      NLen := 0;
 
     Rec := @FHotRecs[I];
     Rec^.NameOff := OutOff;
@@ -454,6 +468,8 @@ begin
     FillChar(FHashSlots^, PtrUInt(K) * SizeOf(LongInt), $FF);
     for I := 0 to TagCount - 1 do
     begin
+      if I >= K - 1 then
+        Break;
       Rec := @FHotRecs[I];
       NLen := LongInt(Rec^.NameLen);
       if NLen <= 0 then

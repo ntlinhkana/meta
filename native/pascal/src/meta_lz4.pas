@@ -133,8 +133,8 @@ end;
 
 function MetaLz4SetPresetDict(Dict: PByte; DictLen: LongInt): Boolean;
 var
-  NewDict: PByte;
-  NewTable: PLz4HashTable;
+  NewDict, OldDict: PByte;
+  NewTable, OldTable: PLz4HashTable;
   I: LongInt;
   Seq: DWord;
 begin
@@ -159,13 +159,16 @@ begin
     InsertTwoWayPos(NewTable, HashSeq4(Seq) * 2, I);
   end;
 
-  if FPresetDict <> nil then
-    Lz4Free(FPresetDict);
-  if FPresetTable <> nil then
-    Lz4Free(FPresetTable);
+  OldDict := FPresetDict;
+  OldTable := FPresetTable;
   FPresetDict := NewDict;
   FPresetTable := NewTable;
+  WriteBarrier;
   FPresetDictLen := DictLen;
+  if OldDict <> nil then
+    Lz4Free(OldDict);
+  if OldTable <> nil then
+    Lz4Free(OldTable);
   Result := True;
 end;
 
@@ -542,7 +545,7 @@ begin
       until ExtraByte <> 255;
     end;
 
-    if (LitLen < 0) or (SrcPos + LitLen > SrcLen) or (DstPos + LitLen > DstCap) then
+    if (LitLen < 0) or (LitLen > SrcLen - SrcPos) or (LitLen > DstCap - DstPos) then
       Exit(-1);
 
     if LitLen > 0 then
@@ -555,7 +558,7 @@ begin
     if SrcPos = SrcLen then
       Break;
 
-    if SrcPos + 2 > SrcLen then
+    if SrcLen - SrcPos < 2 then
       Exit(-1);
     Offset := LongInt(Src[SrcPos]) or (LongInt(Src[SrcPos + 1]) shl 8);
     Inc(SrcPos, 2);

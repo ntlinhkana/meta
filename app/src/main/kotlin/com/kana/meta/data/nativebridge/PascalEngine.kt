@@ -298,7 +298,7 @@ object PascalEngine {
         }
     }
 
-    fun setLz4PresetDict(dict: ByteArray): Boolean {
+    internal fun setLz4PresetDict(dict: ByteArray): Boolean {
         if (!isAvailable || dict.size < 4) {
             return false
         }

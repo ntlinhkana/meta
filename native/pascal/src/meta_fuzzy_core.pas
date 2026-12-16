@@ -1000,7 +1000,7 @@ function ScoreMultiTokenSet(
   Profile: LongInt
 ): LongInt;
 var
-  CandTokOff, CandTokLen: array[0..META_CORE_MAX_CAND_TOKENS - 1] of SmallInt;
+  CandTokOff, CandTokLen: array[0..META_CORE_MAX_CAND_TOKENS - 1] of LongInt;
   CandTokMask: array[0..META_CORE_MAX_CAND_TOKENS - 1] of QWord;
   CandTokHasMask: array[0..META_CORE_MAX_CAND_TOKENS - 1] of Boolean;
   CandTokUsed: array[0..META_CORE_MAX_CAND_TOKENS - 1] of Boolean;
@@ -1029,8 +1029,8 @@ begin
     TLen := I - TStart;
     if TLen > 0 then
     begin
-      CandTokOff[CandTokCount] := SmallInt(TStart);
-      CandTokLen[CandTokCount] := SmallInt(TLen);
+      CandTokOff[CandTokCount] := TStart;
+      CandTokLen[CandTokCount] := TLen;
       CandTokHasMask[CandTokCount] := False;
       CandTokUsed[CandTokCount] := False;
       Inc(CandTokCount);

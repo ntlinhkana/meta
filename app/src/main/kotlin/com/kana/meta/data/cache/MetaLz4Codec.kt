@@ -83,12 +83,22 @@ object MetaLz4Codec {
         }
     }
 
-    fun isLz4Frame(bytes: ByteArray): Boolean {
-        return bytes.size >= 9 &&
+    private fun hasLz4MagicPrefix(bytes: ByteArray): Boolean {
+        return bytes.size >= 4 &&
             bytes[0] == 'M'.code.toByte() &&
             bytes[1] == 'L'.code.toByte() &&
             bytes[2] == 'Z'.code.toByte() &&
             (bytes[3] == '4'.code.toByte() || bytes[3] == '5'.code.toByte())
+    }
+
+    private fun isExpansionPlausible(srcLen: Int, originalLen: Int): Boolean {
+        if (srcLen <= 0 || originalLen <= 0 || originalLen > MAX_UNCOMPRESSED_BYTES) return false
+        if (srcLen < 3 && originalLen > 15) return false
+        return originalLen.toLong() <= srcLen.toLong() * 255L + 16L
+    }
+
+    fun isLz4Frame(bytes: ByteArray): Boolean {
+        return bytes.size >= 9 && hasLz4MagicPrefix(bytes)
     }
 
     fun isDictFrame(bytes: ByteArray): Boolean {
@@ -130,19 +140,19 @@ object MetaLz4Codec {
     }
 
     fun decompressAuto(payload: ByteArray): ByteArray? {
-        if (!isLz4Frame(payload)) {
+        if (!hasLz4MagicPrefix(payload)) {
             return payload
+        }
+        if (payload.size < 9) {
+            return null
         }
         val usePresetDict = payload[3] == '5'.code.toByte()
         val origLen = ((payload[4].toInt() and 0xFF) shl 24) or
             ((payload[5].toInt() and 0xFF) shl 16) or
             ((payload[6].toInt() and 0xFF) shl 8) or
             (payload[7].toInt() and 0xFF)
-        if (origLen <= 0 || origLen > MAX_UNCOMPRESSED_BYTES) {
-            return null
-        }
         val srcLen = payload.size - 8
-        if (srcLen <= 0) {
+        if (!isExpansionPlausible(srcLen, origLen)) {
             return null
         }
         return decompressBlockSlice(
@@ -186,20 +196,18 @@ object MetaLz4Codec {
         usePresetDict: Boolean = false
     ): ByteArray? {
         if (srcOffset < 0 || srcLen <= 0 || srcOffset > compressed.size ||
-            srcLen > compressed.size - srcOffset || originalLen <= 0 || originalLen > MAX_UNCOMPRESSED_BYTES
+            srcLen > compressed.size - srcOffset || !isExpansionPlausible(srcLen, originalLen)
         ) {
             return null
         }
-        if (PascalEngine.isAvailable) {
-            if (!usePresetDict || ensureNativePresetDictLoaded()) {
-                PascalEngine.lz4Decompress(
-                    compressed = compressed,
-                    originalLen = originalLen,
-                    srcOffset = srcOffset,
-                    srcLen = srcLen,
-                    usePresetDict = usePresetDict
-                )?.let { return it }
-            }
+        if (PascalEngine.isAvailable && (!usePresetDict || ensureNativePresetDictLoaded())) {
+            return PascalEngine.lz4Decompress(
+                compressed = compressed,
+                originalLen = originalLen,
+                srcOffset = srcOffset,
+                srcLen = srcLen,
+                usePresetDict = usePresetDict
+            )
         }
         return decompressBlockJvm(
             src = compressed,
@@ -349,12 +357,16 @@ object MetaLz4Codec {
         dict: ByteArray? = null
     ): ByteArray? {
         if (srcOffset < 0 || srcLen <= 0 || srcOffset > src.size ||
-            srcLen > src.size - srcOffset || originalLen <= 0 || originalLen > MAX_UNCOMPRESSED_BYTES
+            srcLen > src.size - srcOffset || !isExpansionPlausible(srcLen, originalLen)
         ) {
             return null
         }
         val dictLen = dict?.size ?: 0
-        val dst = ByteArray(originalLen)
+        val dst = try {
+            ByteArray(originalLen)
+        } catch (_: OutOfMemoryError) {
+            return null
+        }
         val srcEnd = srcOffset + srcLen
         var srcPos = srcOffset
         var dstPos = 0
@@ -371,7 +383,7 @@ object MetaLz4Codec {
                     if (extra != 255) break
                 }
             }
-            if (litLen < 0 || srcPos + litLen > srcEnd || dstPos + litLen > originalLen) {
+            if (litLen < 0 || litLen > srcEnd - srcPos || litLen > originalLen - dstPos) {
                 return null
             }
             if (litLen > 0) {
@@ -382,7 +394,7 @@ object MetaLz4Codec {
             if (srcPos == srcEnd) {
                 break
             }
-            if (srcPos + 2 > srcEnd) return null
+            if (srcEnd - srcPos < 2) return null
             val offset = (src[srcPos].toInt() and 0xFF) or ((src[srcPos + 1].toInt() and 0xFF) shl 8)
             srcPos += 2
             if (offset <= 0 || offset > dstPos + dictLen) return null

@@ -197,7 +197,8 @@ begin
 {$ifdef ANDROID}
   Result := c_realloc(P, Bytes);
 {$else}
-  Result := ReallocMem(P, Bytes);
+  ReallocMem(P, Bytes);
+  Result := P;
 {$endif}
 end;
 
@@ -585,7 +586,7 @@ begin
   begin
     NamePtr := @Entry^.d_name[0];
     NameLen := CStrLenBounded(NamePtr, 255);
-    if (NameLen > 0) and (not IsDotOrDotDot(NamePtr, NameLen)) then
+    if (NameLen > 0) and (NamePtr[0] <> '.') then
     begin
       IsDir := False;
       MtimeSec := 0;
@@ -743,7 +744,7 @@ begin
         begin
           NamePtr := @Entry^.d_name[0];
           NameLen := CStrLenBounded(NamePtr, 255);
-          if (NameLen > 0) and (not IsDotOrDotDot(NamePtr, NameLen)) then
+          if (NameLen > 0) and (NamePtr[0] <> '.') then
           begin
             IsReg := False;
             HasEntryStat := False;
@@ -777,8 +778,15 @@ begin
                     TotalRead := 0;
                     while TotalRead < MAX_NOMEDIA_BYTES do
                     begin
+                      ClearBionicErrno;
                       ChunkRead := c_read(FileFd, @NomediaBuf[TotalRead], PtrUInt(MAX_NOMEDIA_BYTES - TotalRead));
-                      if ChunkRead <= 0 then
+                      if ChunkRead < 0 then
+                      begin
+                        if ReadBionicErrno = 4 then
+                          Continue;
+                        Break;
+                      end;
+                      if ChunkRead = 0 then
                         Break;
                       Inc(TotalRead, ChunkRead);
                     end;
@@ -822,7 +830,9 @@ begin
                           else
                             FileBytes := 0;
                           c_close(ImgFd);
-                        end;
+                        end
+                        else
+                          FileBytes := 0;
                       end
                       else
                       begin

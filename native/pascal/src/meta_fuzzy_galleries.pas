@@ -298,11 +298,13 @@ begin
   begin
     if InterlockedCompareExchange(FScratchInUse[I], 1, 0) = 0 then
     begin
+      ReadBarrier;
       if PrepareSearchScratch(@FScratchPool[I], PoolCount) then
       begin
         PoolIdx := I;
         Exit(@FScratchPool[I]);
       end;
+      ReadWriteBarrier;
       InterlockedExchange(FScratchInUse[I], 0);
       Exit(nil);
     end;
@@ -327,6 +329,7 @@ var
 begin
   if PoolIdx >= 0 then
   begin
+    ReadWriteBarrier;
     InterlockedExchange(FScratchInUse[PoolIdx], 0);
     Exit;
   end;
@@ -370,7 +373,9 @@ begin
   begin
     if InterlockedCompareExchange(FScratchInUse[I], 1, 0) = 0 then
     begin
+      ReadBarrier;
       FreeSearchScratchFields(FScratchPool[I]);
+      ReadWriteBarrier;
       InterlockedExchange(FScratchInUse[I], 0);
     end;
   end;
@@ -543,6 +548,15 @@ begin
   end;
 
   TotalRefs := 0;
+  for K := 0 to ItemCount * META_GALLERY_FIELD_COUNT do
+  begin
+    Off := Slot^.RawOffsets[K];
+    if (Off < 0) or (Off > Utf8BytesLen) or ((K > 0) and (Off < Slot^.RawOffsets[K - 1])) then
+    begin
+      MetaGalleryClearCorpus(CorpusId);
+      Exit(0);
+    end;
+  end;
   for I := 0 to ItemCount - 1 do
   begin
     for F := 0 to META_GALLERY_FIELD_COUNT - 1 do
@@ -666,6 +680,8 @@ begin
 
           if PoolId < 0 then
           begin
+            if OutOff + SegLen > Utf8BytesLen then
+              Break;
             PoolId := PoolCursor;
             DstLower := @Slot^.LowerBytes[OutOff];
             DstRaw := @Slot^.OrigBytes[OutOff];

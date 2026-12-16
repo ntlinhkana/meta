@@ -119,7 +119,7 @@ procedure ExtractPixelRgbLuma(
   RowPtr: PByte;
   X: LongInt;
   BitmapFormat: LongInt;
-  IsUnpremul: Boolean;
+  IsOpaque, IsUnpremul: Boolean;
   out R, G, B, Luma: LongInt
 ); inline;
 var
@@ -134,7 +134,7 @@ begin
     G := P[1];
     B := P[2];
     A := P[3];
-    if A < 255 then
+    if (not IsOpaque) and (A < 255) then
     begin
       if A <= 0 then
       begin
@@ -229,7 +229,7 @@ var
   MedR, MedG, MedB, BgLuma, NoiseP90, GradThresh, ContrastThresh: LongInt;
   X, Y, R, G, B, LVal, Gx, Gy, GSum, Idx: LongInt;
   RowPtr: PByte;
-  IsBorder, IsUnpremul, FoundTop, FoundBottom, FoundLeft, FoundRight: Boolean;
+  IsBorder, IsOpaque, IsUnpremul, FoundTop, FoundBottom, FoundLeft, FoundRight: Boolean;
   MinRowHits, MinColHits, Hits, TopY, BottomY, LeftX, RightX: LongInt;
   Nx, Ny, GradVotes, ContrastVotes: LongInt;
   PadX, PadY, MaxTrimX, MaxTrimY: LongInt;
@@ -252,6 +252,7 @@ begin
   if Stride < MinBytesPerRow then
     Exit(False);
 
+  IsOpaque := (AlphaFlags and ANDROID_BITMAP_FLAGS_ALPHA_MASK) = ANDROID_BITMAP_FLAGS_ALPHA_OPAQUE;
   IsUnpremul := (AlphaFlags and ANDROID_BITMAP_FLAGS_ALPHA_MASK) = ANDROID_BITMAP_FLAGS_ALPHA_UNPREMUL;
   TotalArea := Width * Height;
 
@@ -282,7 +283,7 @@ begin
     RowPtr := Pixels + (Y * Stride);
     for X := 0 to Width - 1 do
     begin
-      ExtractPixelRgbLuma(RowPtr, X, BitmapFormat, IsUnpremul, R, G, B, LVal);
+      ExtractPixelRgbLuma(RowPtr, X, BitmapFormat, IsOpaque, IsUnpremul, R, G, B, LVal);
       LumaBuf[Y * Width + X] := Byte(LVal);
       IsBorder := (Y < 2) or (Y >= Height - 2) or (X < 2) or (X >= Width - 2);
       if IsBorder then
@@ -490,11 +491,6 @@ begin
     end;
   end;
 
-  CropW := CropR - CropL;
-  CropH := CropB - CropT;
-  RetainedArea := (CropW * CropH * 100) div TotalArea;
-  Res.RetainedAreaPct := ClampInt(RetainedArea, 1, 100);
-
   if (CropL <= 1) and (CropR >= Width - 1) then
   begin
     CropL := 0;
@@ -505,6 +501,11 @@ begin
     CropT := 0;
     CropB := Height;
   end;
+
+  CropW := CropR - CropL;
+  CropH := CropB - CropT;
+  RetainedArea := (CropW * CropH * 100) div TotalArea;
+  Res.RetainedAreaPct := ClampInt(RetainedArea, 1, 100);
 
   Res.Left10k := (CropL * META_CROP_NORM_SCALE) div Width;
   Res.Top10k := (CropT * META_CROP_NORM_SCALE) div Height;

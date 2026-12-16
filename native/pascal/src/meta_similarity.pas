@@ -13,6 +13,7 @@ function MetaRecommendSimilarInCorpus(
   CorpusId: LongInt;
   AnchorGalleryId: LongInt;
   FieldsConcatUtf8: PByte;
+  FieldsBytesLen: LongInt;
   FieldOffsets: PLongInt;
   MaxSeries: LongInt;
   OutSeriesIds: PLongInt;
@@ -383,7 +384,10 @@ begin
       end;
       if Depth > 0 then
       begin
-        Inc(I, 3);
+        if ((B1 and $C0) = $80) and ((B2 and $C0) = $80) then
+          Inc(I, 3)
+        else
+          Inc(I);
         Continue;
       end;
       if (B = $E3) and (B1 = $80) and (B2 = $80) then
@@ -527,7 +531,8 @@ begin
         Stem.ChapterNum := NumVal; EndTrim := I; FoundPart := True;
       end;
     end
-    else if (Work[I] >= Ord('0')) and (Work[I] <= Ord('9')) then
+    else if (Work[I] >= Ord('0')) and (Work[I] <= Ord('9')) and
+            ((I = 0) or (Work[I - 1] < Ord('0')) or (Work[I - 1] > Ord('9'))) then
     begin
       P := I;
       while (P < WLen) and (Work[P] >= Ord('0')) and (Work[P] <= Ord('9')) do Inc(P);
@@ -611,7 +616,10 @@ begin
   while (EndTrim > 0) and ((Work[EndTrim - 1] = Ord(' ')) or (Work[EndTrim - 1] = SEP_MARK)) do
     Dec(EndTrim);
   if EndTrim < 4 then
+  begin
     EndTrim := WLen;
+    Stem.ChapterNum := -1;
+  end;
 
   OutLen := 0;
   PrevSpace := True;
@@ -808,6 +816,7 @@ function MetaRecommendSimilarInCorpus(
   CorpusId: LongInt;
   AnchorGalleryId: LongInt;
   FieldsConcatUtf8: PByte;
+  FieldsBytesLen: LongInt;
   FieldOffsets: PLongInt;
   MaxSeries: LongInt;
   OutSeriesIds: PLongInt;
@@ -891,6 +900,8 @@ begin
       else
       begin
         Idf := Ln((View.Count + 1.0) / (DocFreq[I] + 0.5)) + 1.0;
+        if Idf < 0.1 then
+          Idf := 0.1;
         Damp := ComputeGlobalDampingFactor(
           PE^.FieldIdx,
           View.LowerBytes,
@@ -922,6 +933,12 @@ begin
     begin
       Rec := @View.Recs[I];
       NormSq := 0.0;
+      Inc(StampGen);
+      if StampGen = 0 then
+      begin
+        FillChar(StampBuf^, PtrUInt(View.PoolCount) * SizeOf(Word), 0);
+        StampGen := 1;
+      end;
       for F := 1 to META_GALLERY_FIELD_COUNT - 1 do
       begin
         StartIdx := Rec^.RefStart[F];
@@ -929,8 +946,11 @@ begin
         for K := 0 to CountVal - 1 do
         begin
           PoolId := View.PoolRefs[StartIdx + K];
-          if (PoolId >= 0) and (PoolId < View.PoolCount) then
+          if (PoolId >= 0) and (PoolId < View.PoolCount) and (StampBuf[PoolId] <> StampGen) then
+          begin
+            StampBuf[PoolId] := StampGen;
             NormSq := NormSq + WeightsSq[PoolId];
+          end;
         end;
       end;
       if NormSq > 0.0 then
@@ -978,11 +998,11 @@ begin
       end;
     end;
 
-    if (FieldsConcatUtf8 <> nil) and (FieldOffsets <> nil) then
+    if (FieldsConcatUtf8 <> nil) and (FieldOffsets <> nil) and (FieldsBytesLen > 0) then
     begin
       FStart := FieldOffsets[META_GF_TITLE];
       FEnd := FieldOffsets[META_GF_TITLE + 1];
-      if (FStart >= 0) and (FEnd > FStart) and (AnchorStemCount < 3) then
+      if (FStart >= 0) and (FEnd > FStart) and (FEnd <= FieldsBytesLen) and (AnchorStemCount < 3) then
       begin
         Pos := FStart;
         while (Pos < FEnd) and (AnchorStemCount < 3) do
@@ -1010,6 +1030,7 @@ begin
               end;
             end;
           end;
+          if SegEnd >= FEnd then Break;
           Pos := SegEnd + 1;
         end;
       end;
@@ -1018,7 +1039,7 @@ begin
       begin
         FStart := FieldOffsets[F];
         FEnd := FieldOffsets[F + 1];
-        if (FStart < 0) or (FEnd <= FStart) then
+        if (FStart < 0) or (FEnd <= FStart) or (FEnd > FieldsBytesLen) then
           Continue;
         Pos := FStart;
         while Pos < FEnd do
@@ -1041,6 +1062,7 @@ begin
               Inc(AnchorPoolCount);
             end;
           end;
+          if SegEnd >= FEnd then Break;
           Pos := SegEnd + 1;
         end;
       end;
@@ -1075,6 +1097,12 @@ begin
       SameChar := False;
       NonMegaSharedTags := 0;
 
+      Inc(StampGen);
+      if StampGen = 0 then
+      begin
+        FillChar(StampBuf^, PtrUInt(View.PoolCount) * SizeOf(Word), 0);
+        StampGen := 1;
+      end;
       for F := 1 to META_GALLERY_FIELD_COUNT - 1 do
       begin
         StartIdx := Rec^.RefStart[F];
@@ -1082,8 +1110,9 @@ begin
         for K := 0 to CountVal - 1 do
         begin
           PoolId := View.PoolRefs[StartIdx + K];
-          if (PoolId >= 0) and (PoolId < View.PoolCount) and ((AnchorFlags[PoolId] and 1) <> 0) then
+          if (PoolId >= 0) and (PoolId < View.PoolCount) and ((AnchorFlags[PoolId] and 1) <> 0) and (StampBuf[PoolId] <> StampGen) then
           begin
+            StampBuf[PoolId] := StampGen;
             WSq := WeightsSq[PoolId];
             DotSum := DotSum + WSq;
             if (F = META_GF_ARTIST) or (F = META_GF_GROUP) then

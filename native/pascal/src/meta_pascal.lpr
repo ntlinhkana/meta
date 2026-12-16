@@ -586,6 +586,8 @@ begin
     Exit(nil);
   if SrcLen > META_LZ4_MAX_INPUT_SIZE + (META_LZ4_MAX_INPUT_SIZE div 64) then
     Exit(nil);
+  if ((SrcLen < 3) and (OriginalLen > 15)) or (Int64(OriginalLen) > Int64(SrcLen) * 255 + 16) then
+    Exit(nil);
 
   SrcBuf := PByte(MetaScanAlloc(PtrUInt(SrcLen)));
   if SrcBuf = nil then
@@ -630,6 +632,8 @@ var
   OffsetsPtr: PLongInt;
   LocalBytes: PByte;
   BytesLen, OffsetsLen: jsize;
+  OffIdx: LongInt;
+  OffsetsOk: Boolean;
   SeriesIds: array[0..META_SIM_MAX_RESULTS - 1] of LongInt;
   SimIds: array[0..META_SIM_MAX_RESULTS - 1] of LongInt;
   SeriesCnt, SimCnt, TotalOut: LongInt;
@@ -649,11 +653,23 @@ begin
     if (OffsetsLen = META_GALLERY_FIELD_COUNT + 1) and (BytesLen > 0) and (BytesLen <= 65536) then
     begin
       JniGetIntArrayRegion(Env, FieldOffsets, 0, META_GALLERY_FIELD_COUNT + 1, @OffsetsBuf[0]);
-      LocalBytes := PByte(MetaScanAlloc(PtrUInt(BytesLen)));
-      if LocalBytes <> nil then
+      OffsetsOk := True;
+      for OffIdx := 0 to META_GALLERY_FIELD_COUNT do
       begin
-        JniGetByteArrayRegion(Env, FieldsConcatUtf8, 0, BytesLen, LocalBytes);
-        OffsetsPtr := @OffsetsBuf[0];
+        if (OffsetsBuf[OffIdx] < 0) or (OffsetsBuf[OffIdx] > BytesLen) then
+        begin
+          OffsetsOk := False;
+          Break;
+        end;
+      end;
+      if OffsetsOk then
+      begin
+        LocalBytes := PByte(MetaScanAlloc(PtrUInt(BytesLen)));
+        if LocalBytes <> nil then
+        begin
+          JniGetByteArrayRegion(Env, FieldsConcatUtf8, 0, BytesLen, LocalBytes);
+          OffsetsPtr := @OffsetsBuf[0];
+        end;
       end;
     end;
   end;
@@ -665,6 +681,7 @@ begin
     CorpusId,
     AnchorGalleryId,
     LocalBytes,
+    BytesLen,
     OffsetsPtr,
     MaxSeries,
     @SeriesIds[0],

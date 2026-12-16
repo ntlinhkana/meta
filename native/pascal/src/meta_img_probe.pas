@@ -214,7 +214,7 @@ begin
     begin
       Break;
     end;
-    if ChunkLen > $40000000 then
+    if (Pos + 12 > BufLen) or (ChunkLen > LongWord(BufLen - Pos - 12)) then
       Break;
     Pos := Pos + 12 + LongInt(ChunkLen);
   end;
