@@ -88,7 +88,6 @@ import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
-import com.kana.meta.ui.components.contextualBlurIfActive
 import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.LibraryFilterGroupDisplaySheet
@@ -114,7 +113,8 @@ fun DownloadedTab(
     onSearchOnlineQuery: (String) -> Unit,
     onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
     externalOpenStudioNonce: Int = 0,
-    searchFocusNonce: Int = 0
+    searchFocusNonce: Int = 0,
+    onCardPeekActiveChanged: (Boolean) -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -127,6 +127,12 @@ fun DownloadedTab(
         viewModel.favoriteIdsSet.value
     }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    LaunchedEffect(contextMenuTarget != null) {
+        onCardPeekActiveChanged(contextMenuTarget != null)
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onCardPeekActiveChanged(false) }
+    }
     val diagnostics by viewModel.container.localLibraryIndex.diagnostics.collectAsState()
     val activeDownloadsMap = if (isActiveTab) {
         viewModel.container.downloadRepository.downloads.collectAsState().value
@@ -299,7 +305,6 @@ fun DownloadedTab(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
-            .contextualBlurIfActive(contextMenuTarget != null)
     ) {
         Column(
             modifier = Modifier
@@ -718,6 +723,7 @@ fun DownloadedTab(
                                                 selectionMode = state.selectionMode,
                                                 selected = isSelected,
                                                 resumePage = resolvedResume,
+                                                isHiddenForPeek = contextMenuTarget?.matchesCard(localItem.id, localItem.folderPath) == true,
                                                 onResumeClick = {
                                                     onOpenReaderDirect(
                                                         localItem.id.coerceAtLeast(0),
@@ -744,7 +750,10 @@ fun DownloadedTab(
                                                             isFavorite = localItem.id > 0 && localItem.id in favIdsSet,
                                                             resumePage = resolvedResume,
                                                             canSelectMultiple = true,
-                                                            onSelectMultiple = { viewModel.toggleDownloadedSelection(localItem.folderPath) }
+                                                            onSelectMultiple = { viewModel.toggleDownloadedSelection(localItem.folderPath) },
+                                                            displayMode = settings.libraryDisplayMode,
+                                                            showTitles = settings.showTitles,
+                                                            subtitleMeta = subtitleMeta
                                                         )
                                                     }
                                                 } else null,
@@ -783,6 +792,7 @@ fun DownloadedTab(
                                         selectionMode = state.selectionMode,
                                         selected = isSelected,
                                         resumePage = resolvedResume,
+                                        isHiddenForPeek = contextMenuTarget?.matchesCard(localItem.id, localItem.folderPath) == true,
                                         onResumeClick = {
                                             onOpenReaderDirect(
                                                 localItem.id.coerceAtLeast(0),
@@ -809,7 +819,10 @@ fun DownloadedTab(
                                                     isFavorite = localItem.id > 0 && localItem.id in favIdsSet,
                                                     resumePage = resolvedResume,
                                                     canSelectMultiple = true,
-                                                    onSelectMultiple = { viewModel.toggleDownloadedSelection(localItem.folderPath) }
+                                                    onSelectMultiple = { viewModel.toggleDownloadedSelection(localItem.folderPath) },
+                                                    displayMode = settings.libraryDisplayMode,
+                                                    showTitles = settings.showTitles,
+                                                    subtitleMeta = subtitleMeta
                                                 )
                                             }
                                         } else null,

@@ -40,6 +40,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -137,6 +138,8 @@ fun MainShellScreen(
     var downOpenStudioNonce by remember { mutableIntStateOf(0) }
     var showQuickSearchMenu by remember { mutableStateOf(false) }
     var quickMenuClipboardCode by remember { mutableStateOf<Int?>(null) }
+    var quickMenuFabBounds by remember { mutableStateOf(Rect.Zero) }
+    var cardPeekActive by remember { mutableStateOf(false) }
     var showJumpToCodeDialog by remember { mutableStateOf(false) }
     var showRandomHistorySheet by remember { mutableStateOf(false) }
     var lastRandomTapUptimeMs by remember { mutableLongStateOf(0L) }
@@ -200,7 +203,7 @@ fun MainShellScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
-            .contextualBlurIfActive(showQuickSearchMenu)
+            .contextualBlurIfActive(cardPeekActive)
     ) {
         val slideDistancePx = with(density) { 28.dp.toPx() }
         val moveDirection = if (activeTab.ordinal >= previousTabIndex) 1f else -1f
@@ -253,7 +256,8 @@ fun MainShellScreen(
                                 onOpenGallery = onOpenGallery,
                                 onOpenReaderDirect = onOpenReaderDirect,
                                 onOpenRelated = onOpenRelated,
-                                onSearchOnlineQuery = onSearchOnlineQuery
+                                onSearchOnlineQuery = onSearchOnlineQuery,
+                                onCardPeekActiveChanged = { cardPeekActive = it }
                             )
                             MainShellTab.FAVORITE -> FavoriteTab(
                                 viewModel = viewModel,
@@ -265,7 +269,8 @@ fun MainShellScreen(
                                 onOpenRandomFavorite = onOpenRandomFavorite,
                                 onOpenReaderDirect = onOpenReaderDirect,
                                 onSearchOnlineQuery = onSearchOnlineQuery,
-                                onOpenRelated = onOpenRelated
+                                onOpenRelated = onOpenRelated,
+                                onCardPeekActiveChanged = { cardPeekActive = it }
                             )
                             MainShellTab.DOWNLOADED -> DownloadedTab(
                                 viewModel = viewModel,
@@ -278,7 +283,8 @@ fun MainShellScreen(
                                 onOpenOriginalGallery = onOpenGalleryById,
                                 onOpenReaderDirect = onOpenReaderDirect,
                                 onSearchOnlineQuery = onSearchOnlineQuery,
-                                onOpenRelated = onOpenRelated
+                                onOpenRelated = onOpenRelated,
+                                onCardPeekActiveChanged = { cardPeekActive = it }
                             )
                             MainShellTab.SETTINGS -> SettingsTab(
                                 viewModel = viewModel,
@@ -306,9 +312,11 @@ fun MainShellScreen(
             activeTab = activeTab,
             activeInlineSearchOpen = activeInlineSearchOpen,
             anySelectionMode = downloadedSelectionMode || favoriteSelectionMode,
-            onSearchFabLongClick = {
+            hideSearchFabForOverlay = showQuickSearchMenu,
+            onSearchFabLongClick = { fabBounds ->
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 quickMenuClipboardCode = readSafeClipboardGalleryCode(context)
+                quickMenuFabBounds = fabBounds
                 showQuickSearchMenu = true
             },
             onSearchFabClick = {
@@ -416,6 +424,7 @@ fun MainShellScreen(
         onSearchOffline = { onOpenSearchOfflineScope() },
         onOpenCodeDialog = { showJumpToCodeDialog = true },
         onOpenClipboardCode = { code -> onOpenGalleryById(code) },
+        fabBoundsInWindow = quickMenuFabBounds,
         extraAction = when (activeTab) {
             MainShellTab.DOWNLOADED -> QuickFabExtraAction(
                 label = "Filter, Group & Sort",
@@ -481,7 +490,8 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
     activeTab: MainShellTab,
     activeInlineSearchOpen: Boolean,
     anySelectionMode: Boolean,
-    onSearchFabLongClick: () -> Unit,
+    hideSearchFabForOverlay: Boolean,
+    onSearchFabLongClick: (Rect) -> Unit,
     onSearchFabClick: () -> Unit
 ) {
     val homeState by viewModel.homeState.collectAsState()
@@ -581,7 +591,8 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
             contentDescription = if (activeInlineSearchOpen) "Close search" else "Search",
             modifier = Modifier.animateEndFabSlide(),
             onClick = onSearchFabClick,
-            onLongClick = onSearchFabLongClick
+            onLongClickWithBounds = onSearchFabLongClick,
+            hiddenForOverlay = hideSearchFabForOverlay
         )
     }
 

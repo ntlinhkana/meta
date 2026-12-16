@@ -42,20 +42,25 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -341,10 +346,31 @@ fun FloatingMonetActionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
+    onLongClickWithBounds: ((Rect) -> Unit)? = null,
+    hiddenForOverlay: Boolean = false,
     shape: Shape = RoundedCornerShape(16.dp)
 ) {
     val fluent = LocalFluentColors.current
     val easing = SmoothOutEasing
+    var outerCoordsRef by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+    val effectiveLongClick: (() -> Unit)? = when {
+        onLongClickWithBounds != null -> {
+            {
+                val coords = outerCoordsRef
+                val bounds = if (coords != null && coords.isAttached) {
+                    val pos = coords.positionInWindow()
+                    val sz = coords.size
+                    Rect(pos.x, pos.y, pos.x + sz.width, pos.y + sz.height)
+                } else {
+                    Rect.Zero
+                }
+                onLongClickWithBounds(bounds)
+            }
+        }
+        onLongClick != null -> onLongClick
+        else -> null
+    }
 
     AnimatedVisibility(
         visible = visible,
@@ -356,20 +382,33 @@ fun FloatingMonetActionButton(
             scaleOut(tween(220, easing = easing), targetScale = 0.90f) +
             slideOutHorizontally(tween(260, easing = easing)) { it + 72 }
     ) {
-        EditorialScreentoneSurface(
-            shape = shape,
-            onClick = onClick,
-            onLongClick = onLongClick,
-            elevation = 6.dp,
-            pressedScale = 0.94f,
-            modifier = Modifier.size(FloatingControlHeight)
+        Box(
+            modifier = Modifier
+                .size(FloatingControlHeight)
+                .onGloballyPositioned { coords ->
+                    if (onLongClickWithBounds != null) {
+                        outerCoordsRef = coords
+                    }
+                }
+                .graphicsLayer {
+                    alpha = if (hiddenForOverlay) 0f else 1f
+                }
         ) {
-            Icon(
-                painter = painterResource(iconRes),
-                contentDescription = contentDescription,
-                tint = fluent.onAccent,
-                modifier = Modifier.size(24.dp)
-            )
+            EditorialScreentoneSurface(
+                shape = shape,
+                onClick = onClick,
+                onLongClick = effectiveLongClick,
+                elevation = 6.dp,
+                pressedScale = 0.94f,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = contentDescription,
+                    tint = fluent.onAccent,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
         }
     }
 }

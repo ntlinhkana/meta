@@ -70,7 +70,6 @@ import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
-import com.kana.meta.ui.components.contextualBlurIfActive
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -85,7 +84,8 @@ fun HomeTab(
     onOpenGallery: (GallerySummary) -> Unit,
     onOpenReaderDirect: (galleryId: Int, page: Int, localPath: String?) -> Unit,
     onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
-    onSearchOnlineQuery: ((String) -> Unit)? = null
+    onSearchOnlineQuery: ((String) -> Unit)? = null,
+    onCardPeekActiveChanged: (Boolean) -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
@@ -98,6 +98,12 @@ fun HomeTab(
         viewModel.favoriteIdsSet.value
     }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    LaunchedEffect(contextMenuTarget != null) {
+        onCardPeekActiveChanged(contextMenuTarget != null)
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onCardPeekActiveChanged(false) }
+    }
     val localCovers = if (isTabActive) {
         viewModel.container.localLibraryIndex.coverPathsById.collectAsState().value
     } else {
@@ -214,7 +220,6 @@ fun HomeTab(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
-            .contextualBlurIfActive(contextMenuTarget != null)
     ) {
         Column(
             modifier = Modifier
@@ -441,15 +446,17 @@ fun HomeTab(
                                     val hasAvoided = avoidedIds.isNotEmpty() && gallery.tags.hasAnyId(avoidedIds)
                                     val localCover = localCovers[gallery.id]
                                     val savedResume = resumeById[gallery.id] ?: 0
+                                    val avoidedRevealed = gallery.id in revealedIds
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         showTitles = settings.showTitles,
                                         isAvoided = hasAvoided,
-                                        avoidedRevealed = gallery.id in revealedIds,
+                                        avoidedRevealed = avoidedRevealed,
                                         onRevealAvoided = { viewModel.revealAvoidedGallery(gallery.id) },
                                         isDownloaded = localCover != null,
                                         localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                         resumePage = savedResume,
+                                        isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id) == true,
                                         onResumeClick = {
                                             val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
                                                 ?: gallery.localFolderPath
@@ -466,7 +473,10 @@ fun HomeTab(
                                                 isDownloaded = localCover != null,
                                                 localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                                 isFavorite = gallery.id in favIdsSet,
-                                                resumePage = savedResume
+                                                resumePage = savedResume,
+                                                showTitles = settings.showTitles,
+                                                isAvoided = hasAvoided,
+                                                avoidedRevealed = avoidedRevealed
                                             )
                                         },
                                         onClick = { onOpenGallery(gallery) }

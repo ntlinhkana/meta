@@ -400,14 +400,17 @@ fun RelatedGalleriesScreen(
                             } else {
                                 archiveResumeByPath[gallery.localFolderPath.orEmpty()] ?: 0
                             }
+                            val isAvoidedCard = entry.isAvoided && !settings.removeAvoidedGalleries
+                            val badgeLabel = entry.relationBadge ?: "Series"
                             FluentGalleryCard(
                                 gallery = gallery,
                                 showTitles = settings.showTitles,
-                                isAvoided = entry.isAvoided && !settings.removeAvoidedGalleries,
+                                isAvoided = isAvoidedCard,
                                 isDownloaded = true,
                                 localCoverPath = gallery.thumbnailUrl,
                                 resumePage = savedResume,
-                                relationBadge = entry.relationBadge ?: "Series",
+                                relationBadge = badgeLabel,
+                                isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     { onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), gallery.localFolderPath) }
                                 } else null,
@@ -420,7 +423,10 @@ fun RelatedGalleriesScreen(
                                         isDownloaded = true,
                                         localCoverPath = gallery.thumbnailUrl,
                                         isFavorite = gallery.id > 0 && gallery.id in favIdsSnapshot,
-                                        resumePage = savedResume
+                                        resumePage = savedResume,
+                                        showTitles = settings.showTitles,
+                                        relationBadge = badgeLabel,
+                                        isAvoided = isAvoidedCard
                                     )
                                 },
                                 onClick = { onOpenGallery(gallery) }
@@ -449,14 +455,16 @@ fun RelatedGalleriesScreen(
                             } else {
                                 archiveResumeByPath[gallery.localFolderPath.orEmpty()] ?: 0
                             }
+                            val isAvoidedCard = entry.isAvoided && !settings.removeAvoidedGalleries
                             FluentGalleryCard(
                                 gallery = gallery,
                                 showTitles = settings.showTitles,
-                                isAvoided = entry.isAvoided && !settings.removeAvoidedGalleries,
+                                isAvoided = isAvoidedCard,
                                 isDownloaded = true,
                                 localCoverPath = gallery.thumbnailUrl,
                                 resumePage = savedResume,
                                 relationBadge = entry.relationBadge,
+                                isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     { onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), gallery.localFolderPath) }
                                 } else null,
@@ -469,7 +477,10 @@ fun RelatedGalleriesScreen(
                                         isDownloaded = true,
                                         localCoverPath = gallery.thumbnailUrl,
                                         isFavorite = gallery.id > 0 && gallery.id in favIdsSnapshot,
-                                        resumePage = savedResume
+                                        resumePage = savedResume,
+                                        showTitles = settings.showTitles,
+                                        relationBadge = entry.relationBadge,
+                                        isAvoided = isAvoidedCard
                                     )
                                 },
                                 onClick = { onOpenGallery(gallery) }
@@ -559,14 +570,16 @@ fun RelatedGalleriesScreen(
                             } else {
                                 archiveResumeByPath[gallery.localFolderPath.orEmpty()] ?: 0
                             }
+                            val isAvoidedCard = entry.isAvoided && !settings.removeAvoidedGalleries
                             FluentGalleryCard(
                                 gallery = gallery,
                                 showTitles = settings.showTitles,
-                                isAvoided = entry.isAvoided && !settings.removeAvoidedGalleries,
+                                isAvoided = isAvoidedCard,
                                 isDownloaded = isSavedLocal,
                                 localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                 resumePage = savedResume,
                                 relationBadge = entry.relationBadge,
+                                isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     {
                                         val lp = gallery.localFolderPath
@@ -585,7 +598,10 @@ fun RelatedGalleriesScreen(
                                         isDownloaded = isSavedLocal,
                                         localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                         isFavorite = gallery.id > 0 && gallery.id in favIdsSnapshot,
-                                        resumePage = savedResume
+                                        resumePage = savedResume,
+                                        showTitles = settings.showTitles,
+                                        relationBadge = entry.relationBadge,
+                                        isAvoided = isAvoidedCard
                                     )
                                 },
                                 onClick = { onOpenGallery(gallery) }

@@ -17,7 +17,6 @@ import androidx.compose.ui.text.font.FontWeight
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
-import com.kana.meta.ui.components.contextualBlurIfActive
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -92,13 +91,20 @@ fun FavoriteTab(
     onOpenReaderDirect: (galleryId: Int, page: Int, localPath: String?) -> Unit,
     onSearchOnlineQuery: (String) -> Unit,
     onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
-    searchFocusNonce: Int = 0
+    searchFocusNonce: Int = 0,
+    onCardPeekActiveChanged: (Boolean) -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
     val isTabActive = LocalTabActive.current
     val state by viewModel.favoriteState.collectAsState()
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    LaunchedEffect(contextMenuTarget != null) {
+        onCardPeekActiveChanged(contextMenuTarget != null)
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onCardPeekActiveChanged(false) }
+    }
     var showRemoveSelectedConfirm by remember { mutableStateOf(false) }
     var showDownloadAllConfirm by remember { mutableStateOf(false) }
     val settings by viewModel.container.settingsStore.state.collectAsState()
@@ -265,7 +271,6 @@ fun FavoriteTab(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
-            .contextualBlurIfActive(contextMenuTarget != null)
     ) {
         Column(
             modifier = Modifier
@@ -529,6 +534,7 @@ fun FavoriteTab(
                                     isDownloaded = localCover != null,
                                     localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                     resumePage = savedResume,
+                                    isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id) == true,
                                     onResumeClick = {
                                         val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
                                             ?: gallery.localFolderPath
@@ -548,7 +554,8 @@ fun FavoriteTab(
                                                 isFavorite = true,
                                                 resumePage = savedResume,
                                                 canSelectMultiple = true,
-                                                onSelectMultiple = { viewModel.toggleFavoriteSelection(gallery.id) }
+                                                onSelectMultiple = { viewModel.toggleFavoriteSelection(gallery.id) },
+                                                showTitles = settings.showTitles
                                             )
                                         }
                                     } else null,

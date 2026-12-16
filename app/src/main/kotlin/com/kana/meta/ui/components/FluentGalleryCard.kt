@@ -44,8 +44,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -95,7 +96,8 @@ fun FluentGalleryCard(
     onResumeClick: (() -> Unit)? = null,
     displayMode: LibraryDisplayMode = LibraryDisplayMode.COMFORTABLE,
     subtitleMeta: String? = null,
-    relationBadge: String? = null
+    relationBadge: String? = null,
+    isHiddenForPeek: Boolean = false
 ) {
     if (displayMode == LibraryDisplayMode.DETAILED_LIST) {
         FluentGalleryDetailedRow(
@@ -115,7 +117,8 @@ fun FluentGalleryCard(
             localCoverPath = localCoverPath,
             resumePage = resumePage,
             onResumeClick = onResumeClick,
-            subtitleMeta = subtitleMeta
+            subtitleMeta = subtitleMeta,
+            isHiddenForPeek = isHiddenForPeek
         )
         return
     }
@@ -144,9 +147,21 @@ fun FluentGalleryCard(
         }
     }
     val showResumePill = resumePage > 1 && !maskedByAvoid && !selectionMode && onResumeClick != null
-    var cardBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+    var layoutCoordsRef by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val effectiveLongClick: (() -> Unit)? = when {
-        onLongClickWithBounds != null -> { { onLongClickWithBounds(cardBoundsInRoot) } }
+        onLongClickWithBounds != null -> {
+            {
+                val coords = layoutCoordsRef
+                val bounds = if (coords != null && coords.isAttached) {
+                    val pos = coords.positionInWindow()
+                    val sz = coords.size
+                    Rect(pos.x, pos.y, pos.x + sz.width, pos.y + sz.height)
+                } else {
+                    Rect.Zero
+                }
+                onLongClickWithBounds(bounds)
+            }
+        }
         onLongClick != null -> onLongClick
         else -> null
     }
@@ -155,10 +170,11 @@ fun FluentGalleryCard(
         modifier = modifier
             .fillMaxWidth()
             .onGloballyPositioned { coords ->
-                if (onLongClickWithBounds != null && coords.isAttached) {
-                    cardBoundsInRoot = coords.boundsInRoot()
+                if (onLongClickWithBounds != null) {
+                    layoutCoordsRef = coords
                 }
             }
+            .graphicsLayer { alpha = if (isHiddenForPeek) 0f else 1f }
             .clip(CardShape)
             .background(fluent.surface)
             .border(BorderStroke(borderWidth, borderColor), CardShape)
@@ -505,7 +521,8 @@ fun FluentGalleryDetailedRow(
     localCoverPath: String? = null,
     resumePage: Int = 0,
     onResumeClick: (() -> Unit)? = null,
-    subtitleMeta: String? = null
+    subtitleMeta: String? = null,
+    isHiddenForPeek: Boolean = false
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -526,9 +543,21 @@ fun FluentGalleryDetailedRow(
         }
     }
 
-    var rowBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+    var rowCoordsRef by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val effectiveRowLongClick: (() -> Unit)? = when {
-        onLongClickWithBounds != null -> { { onLongClickWithBounds(rowBoundsInRoot) } }
+        onLongClickWithBounds != null -> {
+            {
+                val coords = rowCoordsRef
+                val bounds = if (coords != null && coords.isAttached) {
+                    val pos = coords.positionInWindow()
+                    val sz = coords.size
+                    Rect(pos.x, pos.y, pos.x + sz.width, pos.y + sz.height)
+                } else {
+                    Rect.Zero
+                }
+                onLongClickWithBounds(bounds)
+            }
+        }
         onLongClick != null -> onLongClick
         else -> null
     }
@@ -537,10 +566,11 @@ fun FluentGalleryDetailedRow(
         modifier = modifier
             .fillMaxWidth()
             .onGloballyPositioned { coords ->
-                if (onLongClickWithBounds != null && coords.isAttached) {
-                    rowBoundsInRoot = coords.boundsInRoot()
+                if (onLongClickWithBounds != null) {
+                    rowCoordsRef = coords
                 }
             }
+            .graphicsLayer { alpha = if (isHiddenForPeek) 0f else 1f }
             .clip(CardShape)
             .background(fluent.surface)
             .border(BorderStroke(borderWidth, borderColor), CardShape)

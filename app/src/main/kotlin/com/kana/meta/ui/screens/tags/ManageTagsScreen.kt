@@ -94,7 +94,6 @@ import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
 import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
-import com.kana.meta.ui.components.contextualBlurIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -432,6 +431,7 @@ fun ManageTagsScreen(
     var localRevision by remember { mutableIntStateOf(0) }
     var showQuickFabMenu by remember { mutableStateOf(false) }
     var quickFabClipboardCode by remember { mutableStateOf<Int?>(null) }
+    var quickFabBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     var showJumpCodeDialog by remember { mutableStateOf(false) }
     val offlineCount = container.localLibraryIndex.items.collectAsState().value.size
 
@@ -649,11 +649,13 @@ fun ManageTagsScreen(
                         searchFocusNonce++
                     }
                 },
-                onLongClick = {
+                onLongClickWithBounds = { fabBounds ->
                     haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                     quickFabClipboardCode = readSafeClipboardGalleryCode(context)
+                    quickFabBounds = fabBounds
                     showQuickFabMenu = true
-                }
+                },
+                hiddenForOverlay = showQuickFabMenu
             )
         }
     }
@@ -680,6 +682,7 @@ fun ManageTagsScreen(
         },
         onOpenCodeDialog = { showJumpCodeDialog = true },
         onOpenClipboardCode = { code -> onOpenGalleryById?.invoke(code) },
+        fabBoundsInWindow = quickFabBounds,
         extraAction = QuickFabExtraAction(
             label = "Filter Tags Inline",
             iconRes = R.drawable.ic_search,

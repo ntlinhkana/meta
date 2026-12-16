@@ -724,6 +724,7 @@ fun HistoryScreen(
                                         localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                         resumePage = savedResume,
                                         subtitleMeta = relBadge,
+                                        isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id) == true,
                                         onResumeClick = if (onOpenReaderDirect != null) {
                                             {
                                                 val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
@@ -752,7 +753,9 @@ fun HistoryScreen(
                                                     isFavorite = gallery.id in favIdsSnapshot,
                                                     resumePage = savedResume,
                                                     canSelectMultiple = true,
-                                                    onSelectMultiple = { toggleSelection(gallery.id) }
+                                                    onSelectMultiple = { toggleSelection(gallery.id) },
+                                                    showTitles = settings.showTitles,
+                                                    subtitleMeta = relBadge
                                                 )
                                             }
                                         } else null,

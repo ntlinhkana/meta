@@ -656,6 +656,7 @@ fun FeedSubScreen(
     var revealedAvoidedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var showQuickSearchMenu by remember { mutableStateOf(false) }
     var quickClipboardCode by remember { mutableStateOf<Int?>(null) }
+    var quickFabBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     var showJumpCodeDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -807,7 +808,7 @@ fun FeedSubScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
-            .contextualBlurIfActive(contextMenuTarget != null || showQuickSearchMenu)
+            .contextualBlurIfActive(contextMenuTarget != null)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             Column(
@@ -1303,15 +1304,17 @@ fun FeedSubScreen(
                                     val isAvoidedDimmed = !settings.removeAvoidedGalleries &&
                                         state.effectiveAvoidedTagIds.isNotEmpty() &&
                                         gallery.tags.hasAnyId(state.effectiveAvoidedTagIds)
+                                    val avoidedRevealed = gallery.id in revealedAvoidedIds
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         showTitles = settings.showTitles,
                                         isAvoided = isAvoidedDimmed,
-                                        avoidedRevealed = gallery.id in revealedAvoidedIds,
+                                        avoidedRevealed = avoidedRevealed,
                                         onRevealAvoided = { revealedAvoidedIds = revealedAvoidedIds + gallery.id },
                                         isDownloaded = localCover != null,
                                         localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                         resumePage = savedResume,
+                                        isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id) == true,
                                         onResumeClick = if (onOpenReaderDirect != null) {
                                             {
                                                 val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
@@ -1330,7 +1333,10 @@ fun FeedSubScreen(
                                                 isDownloaded = localCover != null,
                                                 localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                                 isFavorite = gallery.id in favIdsSnapshot,
-                                                resumePage = savedResume
+                                                resumePage = savedResume,
+                                                showTitles = settings.showTitles,
+                                                isAvoided = isAvoidedDimmed,
+                                                avoidedRevealed = avoidedRevealed
                                             )
                                         },
                                         onClick = { onOpenGallery(gallery) }
@@ -1424,11 +1430,13 @@ fun FeedSubScreen(
                 contentDescription = "Refine search",
                 modifier = Modifier.animateEndFabSlide(),
                 onClick = { onRefineSearch(activeQuery, sort) },
-                onLongClick = {
+                onLongClickWithBounds = { fabBounds ->
                     haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                     quickClipboardCode = readSafeClipboardGalleryCode(context)
+                    quickFabBounds = fabBounds
                     showQuickSearchMenu = true
-                }
+                },
+                hiddenForOverlay = showQuickSearchMenu
             )
         }
     }
@@ -1476,6 +1484,7 @@ fun FeedSubScreen(
         },
         onOpenCodeDialog = { showJumpCodeDialog = true },
         onOpenClipboardCode = { code -> onOpenGalleryById?.invoke(code) },
+        fabBoundsInWindow = quickFabBounds,
         extraAction = if (onOpenRandomGallery != null) {
             QuickFabExtraAction(
                 label = "Random Gallery",

@@ -227,6 +227,7 @@ fun StatusViewerScreen(
                             isDownloaded = localCover != null,
                             localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                             resumePage = savedResume,
+                            isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id) == true,
                             onResumeClick = if (onOpenReaderDirect != null) {
                                 {
                                     val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
@@ -245,7 +246,8 @@ fun StatusViewerScreen(
                                     isDownloaded = localCover != null,
                                     localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                     isFavorite = gallery.id in favIdsSnapshot,
-                                    resumePage = savedResume
+                                    resumePage = savedResume,
+                                    showTitles = settings.showTitles
                                 )
                             },
                             onClick = { onOpenGallery(gallery) }
