@@ -65,7 +65,9 @@ import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
-import com.kana.meta.ui.components.contextualBlurIfActive
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -351,44 +353,69 @@ fun RelatedGalleriesScreen(
         }
     }
 
+    val backdropState = rememberContentBackdropState()
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
             .navigationBarsPadding()
-            .contextualBlurIfActive(contextMenuTarget != null)
     ) {
-        FluentTopBar(
-            title = "Related Galleries",
-            subtitle = seedTitle.ifBlank { "#$seedGalleryId" },
-            onBack = onBack
-        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .chromeTapToDismissIfActive(
+                    active = contextMenuTarget != null,
+                    onDismiss = { contextMenuTarget = null }
+                )
+        ) {
+            FluentTopBar(
+                title = "Related Galleries",
+                subtitle = seedTitle.ifBlank { "#$seedGalleryId" },
+                onBack = onBack
+            )
 
-        if (offlineItems.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FluentChip(
-                    label = "All Blended",
-                    selected = filterMode == 0,
-                    onClick = { filterMode = 0 }
-                )
-                FluentChip(
-                    label = "In Library ($totalOfflineMatches)",
-                    selected = filterMode == 1,
-                    onClick = { filterMode = 1 }
-                )
-                FluentChip(
-                    label = "Online Only",
-                    selected = filterMode == 2,
-                    onClick = { filterMode = 2 }
-                )
+            if (offlineItems.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FluentChip(
+                        label = "All Blended",
+                        selected = filterMode == 0,
+                        onClick = { filterMode = 0 }
+                    )
+                    FluentChip(
+                        label = "In Library ($totalOfflineMatches)",
+                        selected = filterMode == 1,
+                        onClick = { filterMode = 1 }
+                    )
+                    FluentChip(
+                        label = "Online Only",
+                        selected = filterMode == 2,
+                        onClick = { filterMode = 2 }
+                    )
+                }
             }
         }
 
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .recordAndSoftenContentBackdrop(
+                    backdropState = backdropState,
+                    active = contextMenuTarget != null,
+                    blurRadius = 6.dp,
+                    canvasColor = fluent.canvas
+                )
+        ) {
         if (filterMode == 1) {
             if (totalOfflineMatches == 0) {
                 FluentEmptyState(
@@ -858,20 +885,22 @@ fun RelatedGalleriesScreen(
                 }
             }
         }
-    }
-
-    GalleryContextMenuOverlay(
-        target = contextMenuTarget,
-        container = container,
-        onDismiss = { contextMenuTarget = null },
-        onReadNow = { gId, page, lp -> onOpenReaderDirect?.invoke(gId, page, lp) },
-        onOpenDetail = { g -> onOpenGallery(g) },
-        onFindSimilar = onOpenRelated,
-        onSearchArtist = if (onSearchOnlineQuery != null) {
-            { q, _ -> onSearchOnlineQuery(q) }
-        } else null,
-        onFavoriteChanged = { gId, nowFav ->
-            favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
         }
-    )
+        GalleryContextMenuOverlay(
+            target = contextMenuTarget,
+            backdropState = backdropState,
+            container = container,
+            onDismiss = { contextMenuTarget = null },
+            onReadNow = { gId, page, lp -> onOpenReaderDirect?.invoke(gId, page, lp) },
+            onOpenDetail = { g -> onOpenGallery(g) },
+            onFindSimilar = onOpenRelated,
+            onSearchArtist = if (onSearchOnlineQuery != null) {
+                { q, _ -> onSearchOnlineQuery(q) }
+            } else null,
+            onFavoriteChanged = { gId, nowFav ->
+                favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
+            }
+        )
+        }
+    }
 }

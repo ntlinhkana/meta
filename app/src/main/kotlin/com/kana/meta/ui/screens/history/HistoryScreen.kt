@@ -81,8 +81,10 @@ import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
-import com.kana.meta.ui.components.contextualBlurIfActive
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -417,13 +419,22 @@ fun HistoryScreen(
         }
     }
 
+    val backdropState = rememberContentBackdropState()
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
             .navigationBarsPadding()
-            .contextualBlurIfActive(contextMenuTarget != null)
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .chromeTapToDismissIfActive(
+                    active = contextMenuTarget != null,
+                    onDismiss = { contextMenuTarget = null }
+                )
+        ) {
         if (selectionMode) {
             FluentTopBar(
                 title = "${selectedIds.size} selected",
@@ -594,7 +605,13 @@ fun HistoryScreen(
                 }
             }
         }
+        }
 
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
         AnimatedContent(
             targetState = viewMode,
             transitionSpec = {
@@ -602,7 +619,13 @@ fun HistoryScreen(
             },
             label = "historyModeContent",
             modifier = Modifier
-                .weight(1f)
+                .fillMaxSize()
+                .recordAndSoftenContentBackdrop(
+                    backdropState = backdropState,
+                    active = contextMenuTarget != null,
+                    blurRadius = 6.dp,
+                    canvasColor = fluent.canvas
+                )
                 .inlineSearchContentDismiss(
                     searchOpen = searchOpen && !selectionMode,
                     queryIsBlank = searchQuery.isBlank(),
@@ -781,6 +804,24 @@ fun HistoryScreen(
                 }
             }
         }
+        GalleryContextMenuOverlay(
+            target = contextMenuTarget,
+            backdropState = backdropState,
+            container = container,
+            onDismiss = { contextMenuTarget = null },
+            onReadNow = { gId, page, lp ->
+                onOpenReaderDirect?.invoke(gId, page, lp)
+            },
+            onOpenDetail = { g -> onOpenGallery(g) },
+            onFindSimilar = onOpenRelated,
+            onSearchArtist = if (onSearchOnlineQuery != null) {
+                { q, _ -> onSearchOnlineQuery(q) }
+            } else null,
+            onFavoriteChanged = { gId, nowFav ->
+                favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
+            }
+        )
+        }
     }
 
     if (showBatchDeleteConfirm && selectedIds.isNotEmpty()) {
@@ -834,21 +875,4 @@ fun HistoryScreen(
             }
         )
     }
-
-    GalleryContextMenuOverlay(
-        target = contextMenuTarget,
-        container = container,
-        onDismiss = { contextMenuTarget = null },
-        onReadNow = { gId, page, lp ->
-            onOpenReaderDirect?.invoke(gId, page, lp)
-        },
-        onOpenDetail = { g -> onOpenGallery(g) },
-        onFindSimilar = onOpenRelated,
-        onSearchArtist = if (onSearchOnlineQuery != null) {
-            { q, _ -> onSearchOnlineQuery(q) }
-        } else null,
-        onFavoriteChanged = { gId, nowFav ->
-            favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
-        }
-    )
 }

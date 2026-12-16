@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -51,6 +53,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
@@ -68,16 +71,19 @@ import com.kana.meta.ui.components.FloatingOverlayHorizontalMargin
 import com.kana.meta.ui.components.FluentBottomBarContentClearance
 import com.kana.meta.ui.components.FluentBottomNavBar
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
+import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.RandomHistorySheet
 import com.kana.meta.ui.components.RandomWaveOverlay
+import com.kana.meta.ui.components.ShellOverlayBridge
 import com.kana.meta.ui.components.SmoothOutEasing
 import com.kana.meta.ui.components.animateBottomChromeSlide
 import com.kana.meta.ui.components.animateEndFabSlide
-import com.kana.meta.ui.components.contextualBlurIfActive
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -85,6 +91,7 @@ import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 private class OffsetRef(var value: Offset = Offset.Zero)
 
@@ -149,6 +156,16 @@ fun MainShellScreen(
     var lastSelectedTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
     val randomButtonCenterRef = remember { OffsetRef() }
     var randomWaveNonce by remember { mutableIntStateOf(0) }
+    val shellSearchBackdropState = rememberContentBackdropState()
+    val shellOverlayBridge = remember(shellSearchBackdropState) {
+        ShellOverlayBridge(
+            searchFabBackdropState = shellSearchBackdropState,
+            onDismissSearchFabMenu = { showQuickSearchMenu = false }
+        )
+    }
+    shellOverlayBridge.searchFabMenuActive = showQuickSearchMenu
+    shellOverlayBridge.cardPeekActive = cardPeekActive
+    val stableShellNavInset = rememberMainShellNavBarInset()
 
     val mountedTabs = remember {
         mutableStateMapOf<MainShellTab, Boolean>(activeTab to true)
@@ -207,7 +224,6 @@ fun MainShellScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
-            .contextualBlurIfActive(cardPeekActive || showQuickSearchMenu)
     ) {
         val slideDistancePx = with(density) { 28.dp.toPx() }
         val moveDirection = if (activeTab.ordinal >= previousTabIndex) 1f else -1f
@@ -252,7 +268,10 @@ fun MainShellScreen(
                             }
                         }
                 }
-                CompositionLocalProvider(LocalTabActive provides isSelected) {
+                CompositionLocalProvider(
+                    LocalTabActive provides isSelected,
+                    LocalShellOverlayBridge provides shellOverlayBridge
+                ) {
                     Box(modifier = gatedModifier) {
                         when (tab) {
                             MainShellTab.HOME -> HomeTab(
@@ -316,6 +335,7 @@ fun MainShellScreen(
             activeTab = activeTab,
             activeInlineSearchOpen = activeInlineSearchOpen,
             anySelectionMode = downloadedSelectionMode || favoriteSelectionMode,
+            hideAllForCardPeek = cardPeekActive,
             hideSearchFabForOverlay = showQuickSearchMenu,
             onSearchFabLongClick = { fabBounds ->
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -360,6 +380,64 @@ fun MainShellScreen(
             }
         )
 
+        val activeStageBounds = shellOverlayBridge.activeTabContentBoundsInRoot
+        if (showQuickSearchMenu && activeStageBounds.width > 1f && activeStageBounds.height > 1f) {
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            activeStageBounds.left.roundToInt(),
+                            activeStageBounds.top.roundToInt()
+                        )
+                    }
+                    .size(
+                        width = with(density) { activeStageBounds.width.toDp() },
+                        height = with(density) { activeStageBounds.height.toDp() }
+                    )
+                    .zIndex(2.5f)
+                    .renderAboveSharedCoverOverlay(zIndex = 2.5f)
+            ) {
+                QuickSearchFabMenuOverlay(
+                    visible = true,
+                    backdropState = shellSearchBackdropState,
+                    clipboardCode = quickMenuClipboardCode,
+                    offlineCount = offlineCount,
+                    onDismiss = { showQuickSearchMenu = false },
+                    onSearchOffline = { onOpenSearchOfflineScope() },
+                    onOpenCodeDialog = { showJumpToCodeDialog = true },
+                    onOpenClipboardCode = { code -> onOpenGalleryById(code) },
+                    onRandom = {
+                        if (activeTab == MainShellTab.FAVORITE) {
+                            scope.launch {
+                                val id = viewModel.pickRandomFavoriteId()
+                                if (id != null) {
+                                    onOpenRandomFavorite(id)
+                                } else {
+                                    viewModel.showToast("No favorites yet")
+                                }
+                            }
+                        } else {
+                            viewModel.container.randomGalleryPool.warmUp()
+                            randomWaveNonce++
+                        }
+                    },
+                    randomLabel = if (activeTab == MainShellTab.FAVORITE) "Random Favorite" else "Random",
+                    extraAction = if (activeTab == MainShellTab.DOWNLOADED) {
+                        QuickFabExtraAction(
+                            label = "Filter & Sort",
+                            iconRes = R.drawable.ic_sort,
+                            onClick = { downOpenStudioNonce++ }
+                        )
+                    } else {
+                        null
+                    },
+                    fabBoundsInRoot = quickMenuFabBounds,
+                    bottomSafeInset = FluentBottomBarContentClearance + stableShellNavInset,
+                    isSessionLocked = isSessionLocked
+                )
+            }
+        }
+
         FluentBottomNavBar(
             activeTab = activeTab,
             onSelectTab = { viewModel.onTabSelectedOrReselected(it) },
@@ -395,6 +473,13 @@ fun MainShellScreen(
                 .zIndex(3f)
                 .renderAboveSharedCoverOverlay(zIndex = 3f)
                 .animateBottomChromeSlide()
+                .chromeTapToDismissIfActive(
+                    active = cardPeekActive || showQuickSearchMenu,
+                    onDismiss = {
+                        showQuickSearchMenu = false
+                        shellOverlayBridge.dismissActiveCardPeek?.invoke()
+                    }
+                )
         )
 
         Box(
@@ -418,44 +503,6 @@ fun MainShellScreen(
                 .zIndex(10f)
         )
     }
-
-    QuickSearchFabMenuOverlay(
-        visible = showQuickSearchMenu,
-        clipboardCode = quickMenuClipboardCode,
-        offlineCount = offlineCount,
-        onDismiss = { showQuickSearchMenu = false },
-        onSearchOffline = { onOpenSearchOfflineScope() },
-        onOpenCodeDialog = { showJumpToCodeDialog = true },
-        onOpenClipboardCode = { code -> onOpenGalleryById(code) },
-        onRandom = {
-            if (activeTab == MainShellTab.FAVORITE) {
-                scope.launch {
-                    val id = viewModel.pickRandomFavoriteId()
-                    if (id != null) {
-                        onOpenRandomFavorite(id)
-                    } else {
-                        viewModel.showToast("No favorites yet")
-                    }
-                }
-            } else {
-                viewModel.container.randomGalleryPool.warmUp()
-                randomWaveNonce++
-            }
-        },
-        randomLabel = if (activeTab == MainShellTab.FAVORITE) "Random Favorite" else "Random",
-        extraAction = if (activeTab == MainShellTab.DOWNLOADED) {
-            QuickFabExtraAction(
-                label = "Filter & Sort",
-                iconRes = R.drawable.ic_sort,
-                onClick = { downOpenStudioNonce++ }
-            )
-        } else {
-            null
-        },
-        fabBoundsInWindow = quickMenuFabBounds,
-        bottomNavBarHeight = FluentBottomBarContentClearance,
-        isSessionLocked = isSessionLocked
-    )
 
     JumpToGalleryCodeDialog(
         visible = showJumpToCodeDialog,
@@ -492,6 +539,7 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
     activeTab: MainShellTab,
     activeInlineSearchOpen: Boolean,
     anySelectionMode: Boolean,
+    hideAllForCardPeek: Boolean,
     hideSearchFabForOverlay: Boolean,
     onSearchFabLongClick: (Rect) -> Unit,
     onSearchFabClick: () -> Unit
@@ -520,13 +568,14 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
         favoriteState.totalPages > 1 &&
         favoriteState.galleries.isNotEmpty() &&
         searchFabVisible
-    val showHostPager = showHomePager || showFavPager
-    val showCompactInfinitePill = !showHostPager && (showInfiniteHomePill || showInfiniteFavPill)
+    val showHostPager = (showHomePager || showFavPager) && !hideAllForCardPeek && !hideSearchFabForOverlay
+    val showCompactInfinitePill = !showHostPager && (showInfiniteHomePill || showInfiniteFavPill) && !hideAllForCardPeek && !hideSearchFabForOverlay
     val isFavContext = showFavPager || showInfiniteFavPill
     val hostPagerPage = if (isFavContext) favoriteState.page else homeState.page
     val hostPagerTotal = if (isFavContext) favoriteState.totalPages else homeState.totalPages
     val showSearchFab = (activeTab == MainShellTab.HOME || searchFabVisible || activeInlineSearchOpen) &&
-        !anySelectionMode
+        !anySelectionMode &&
+        !hideAllForCardPeek
 
     val stableNavBarInset = rememberMainShellNavBarInset()
 

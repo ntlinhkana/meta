@@ -18,6 +18,11 @@ import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.FluentBottomBarContentClearance
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.LocalShellOverlayBridge
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -99,16 +104,26 @@ fun FavoriteTab(
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
     val isTabActive = LocalTabActive.current
+    val shellBridge = LocalShellOverlayBridge.current
+    val cardBackdropState = rememberContentBackdropState()
     val state by viewModel.favoriteState.collectAsState()
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    val shellFabMenuOnThisTab = isTabActive && shellBridge?.searchFabMenuActive == true
+    val anyOverlayActive = contextMenuTarget != null || shellFabMenuOnThisTab
     LaunchedEffect(isTabActive) {
         if (!isTabActive) contextMenuTarget = null
     }
-    LaunchedEffect(contextMenuTarget != null) {
+    LaunchedEffect(contextMenuTarget != null, isTabActive) {
         onCardPeekActiveChanged(contextMenuTarget != null)
+        if (isTabActive && contextMenuTarget != null) {
+            shellBridge?.dismissActiveCardPeek = { contextMenuTarget = null }
+        }
     }
     androidx.compose.runtime.DisposableEffect(Unit) {
-        onDispose { onCardPeekActiveChanged(false) }
+        onDispose {
+            onCardPeekActiveChanged(false)
+            shellBridge?.dismissActiveCardPeek = null
+        }
     }
     var showRemoveSelectedConfirm by remember { mutableStateOf(false) }
     var showDownloadAllConfirm by remember { mutableStateOf(false) }
@@ -274,6 +289,13 @@ fun FavoriteTab(
                 .fillMaxWidth()
                 .renderTopChromeAboveSharedCover(enabled = isTabActive, zIndex = 2f)
                 .background(fluent.canvas)
+                .chromeTapToDismissIfActive(
+                    active = anyOverlayActive,
+                    onDismiss = {
+                        contextMenuTarget = null
+                        shellBridge?.onDismissSearchFabMenu?.invoke()
+                    }
+                )
         ) {
             Column(
                 modifier = Modifier
@@ -391,7 +413,14 @@ fun FavoriteTab(
         AnimatedVisibility(
             visible = syncState.running || syncStatusText.isNotBlank(),
             enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
+            exit = fadeOut() + shrinkVertically(),
+            modifier = Modifier.chromeTapToDismissIfActive(
+                active = anyOverlayActive,
+                onDismiss = {
+                    contextMenuTarget = null
+                    shellBridge?.onDismissSearchFabMenu?.invoke()
+                }
+            )
         ) {
             FluentCard(
                 modifier = Modifier
@@ -434,10 +463,33 @@ fun FavoriteTab(
             }
         }
 
+        val activeBackdropState = if (shellFabMenuOnThisTab) {
+            shellBridge?.searchFabBackdropState ?: cardBackdropState
+        } else {
+            cardBackdropState
+        }
+        val contentBlurRadius = if (contextMenuTarget != null) 6.dp else 5.dp
+        val navBarInset = rememberMainShellNavBarInset()
+
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+        ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .recordAndSoftenContentBackdrop(
+                    backdropState = activeBackdropState,
+                    active = anyOverlayActive,
+                    blurRadius = contentBlurRadius,
+                    canvasColor = fluent.canvas,
+                    onBoundsInRootChanged = { rect ->
+                        if (isTabActive) {
+                            shellBridge?.activeTabContentBoundsInRoot = rect
+                        }
+                    }
+                )
                 .inlineSearchContentDismiss(
                     searchOpen = searchOpen,
                     queryIsBlank = filterText.isBlank(),
@@ -608,6 +660,22 @@ fun FavoriteTab(
             }
         }
         }
+        GalleryContextMenuOverlay(
+            target = contextMenuTarget,
+            backdropState = cardBackdropState,
+            container = viewModel.container,
+            onDismiss = { contextMenuTarget = null },
+            onReadNow = { gId, page, lp -> onOpenReaderDirect(gId, page, lp) },
+            onOpenDetail = { g -> onOpenGallery(g) },
+            onFindSimilar = onOpenRelated,
+            onSearchArtist = { q, _ -> onSearchOnlineQuery(q) },
+            onFavoriteChanged = { _, _ ->
+                viewModel.refreshFavoriteIdsSet()
+                viewModel.loadFavorites(page = state.page, query = state.query, scrollToTop = false)
+            },
+            bottomSafeInset = FluentBottomBarContentClearance + navBarInset
+        )
+        }
     }
 
     if (showSyncSheet) {
@@ -651,19 +719,4 @@ fun FavoriteTab(
             }
         )
     }
-
-    GalleryContextMenuOverlay(
-        target = contextMenuTarget,
-        container = viewModel.container,
-        onDismiss = { contextMenuTarget = null },
-        onReadNow = { gId, page, lp -> onOpenReaderDirect(gId, page, lp) },
-        onOpenDetail = { g -> onOpenGallery(g) },
-        onFindSimilar = onOpenRelated,
-        onSearchArtist = { q, _ -> onSearchOnlineQuery(q) },
-        onFavoriteChanged = { _, _ ->
-            viewModel.refreshFavoriteIdsSet()
-            viewModel.loadFavorites(page = state.page, query = state.query, scrollToTop = false)
-        },
-        bottomNavBarHeight = FluentBottomBarContentClearance
-    )
 }

@@ -45,13 +45,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.kana.meta.R
@@ -99,8 +98,7 @@ fun FluentGalleryCard(
     subtitleMeta: String? = null,
     relationBadge: String? = null,
     isHiddenForPeek: Boolean = false,
-    isPeekClone: Boolean = false,
-    peekCoverMaxHeight: Dp = Dp.Unspecified
+    isPeekClone: Boolean = false
 ) {
     if (displayMode == LibraryDisplayMode.DETAILED_LIST) {
         FluentGalleryDetailedRow(
@@ -159,14 +157,13 @@ fun FluentGalleryCard(
         }
     }
     val showResumePill = resumePage > 1 && !maskedByAvoid && !selectionMode && onResumeClick != null
-    val hostView = LocalView.current
     val layoutCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val effectiveLongClick: (() -> Unit)? = when {
         onLongClickWithBounds != null -> {
             {
                 val coords = layoutCoordsRef[0]
                 val bounds = if (coords != null && coords.isAttached) {
-                    computeScreenBounds(hostView, coords)
+                    coords.boundsInRoot()
                 } else {
                     Rect.Zero
                 }
@@ -200,19 +197,11 @@ fun FluentGalleryCard(
                 onLongClick = effectiveLongClick
             )
     ) {
-        val coverSizeMod = if (peekCoverMaxHeight != Dp.Unspecified) {
-            Modifier
-                .fillMaxWidth()
-                .height(peekCoverMaxHeight)
-        } else {
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(100f / 140f)
-        }
         Box(
             modifier = coverModifier
                 .metaSharedGalleryCover(gallery.id, enabled = enableSharedCover)
-                .then(coverSizeMod)
+                .fillMaxWidth()
+                .aspectRatio(100f / 140f)
                 .clip(SharedGalleryCoverShape)
                 .background(fluent.sunken)
         ) {
@@ -220,7 +209,7 @@ fun FluentGalleryCard(
                 AsyncImage(
                     model = imageRequest,
                     contentDescription = gallery.title,
-                    contentScale = if (displayMode == LibraryDisplayMode.COVER_POSTER) ContentScale.Crop else ContentScale.Fit,
+                    contentScale = if (isPeekClone || displayMode == LibraryDisplayMode.COVER_POSTER) ContentScale.Crop else ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(SharedGalleryCoverShape)
@@ -572,14 +561,13 @@ fun FluentGalleryDetailedRow(
         }
     }
 
-    val hostView = LocalView.current
     val rowCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val effectiveRowLongClick: (() -> Unit)? = when {
         onLongClickWithBounds != null -> {
             {
                 val coords = rowCoordsRef[0]
                 val bounds = if (coords != null && coords.isAttached) {
-                    computeScreenBounds(hostView, coords)
+                    coords.boundsInRoot()
                 } else {
                     Rect.Zero
                 }

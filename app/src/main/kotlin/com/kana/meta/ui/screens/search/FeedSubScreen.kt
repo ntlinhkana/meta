@@ -112,8 +112,11 @@ import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateBottomChromeSlide
 import com.kana.meta.ui.components.animateEndFabSlide
 import com.kana.meta.ui.components.animateTopChromeFade
-import com.kana.meta.ui.components.contextualBlurIfActive
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -805,11 +808,15 @@ fun FeedSubScreen(
     val refreshing = state.refreshing
     val errorMessage = state.errorMessage
 
+    val backdropState = rememberContentBackdropState()
+    val isSessionLocked by container.isSessionLocked.collectAsState()
+    val anyOverlayActive = contextMenuTarget != null || showQuickSearchMenu
+    val navBarInset = rememberMainShellNavBarInset()
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
-            .contextualBlurIfActive(contextMenuTarget != null || showQuickSearchMenu)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             Column(
@@ -817,6 +824,13 @@ fun FeedSubScreen(
                     .fillMaxWidth()
                     .renderTopChromeAboveSharedCover(zIndex = 2f)
                     .background(fluent.canvas)
+                    .chromeTapToDismissIfActive(
+                        active = anyOverlayActive,
+                        onDismiss = {
+                            contextMenuTarget = null
+                            showQuickSearchMenu = false
+                        }
+                    )
             ) {
                 Column(
                     modifier = Modifier
@@ -1006,11 +1020,26 @@ fun FeedSubScreen(
                 "${activeQuery}_${sort.prefValue}_${state.loadedPage}"
             }
 
-            PullToRefreshBox(
-                isRefreshing = refreshing,
-                onRefresh = { viewModel.fetchPage(1, sort, forceNetwork = true, isPull = true) },
-                modifier = Modifier.weight(1f)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
             ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .recordAndSoftenContentBackdrop(
+                            backdropState = backdropState,
+                            active = anyOverlayActive,
+                            blurRadius = if (contextMenuTarget != null) 6.dp else 5.dp,
+                            canvasColor = fluent.canvas
+                        )
+                ) {
+                    PullToRefreshBox(
+                        isRefreshing = refreshing,
+                        onRefresh = { viewModel.fetchPage(1, sort, forceNetwork = true, isPull = true) },
+                        modifier = Modifier.fillMaxSize()
+                    ) {
                 BookPageTurnStage(
                     pageKey = settledKey,
                     pageDirection = pageDirection,
@@ -1405,75 +1434,119 @@ fun FeedSubScreen(
                     }
                 }
             }
-        }
 
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .renderAboveSharedCoverOverlay(zIndex = 2f)
-                .navigationBarsPadding()
-                .padding(
-                    start = FloatingOverlayHorizontalMargin,
-                    end = FloatingOverlayHorizontalMargin,
-                    bottom = FloatingChildOverlayBottomOffset
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(FloatingOverlayClusterGap)
-        ) {
-            val showFullPager = !settings.infiniteScrollHome && totalPages > 1 && (galleries.isNotEmpty() || turningPage)
-            val showCompactInfinitePill = settings.infiniteScrollHome && totalPages > 1 && galleries.isNotEmpty() && fabVisible
-            Box(
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .animateBottomChromeSlide(),
-                contentAlignment = if (showCompactInfinitePill) Alignment.CenterEnd else Alignment.CenterStart
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .renderAboveSharedCoverOverlay(zIndex = 2f)
+                    .navigationBarsPadding()
+                    .padding(
+                        start = FloatingOverlayHorizontalMargin,
+                        end = FloatingOverlayHorizontalMargin,
+                        bottom = FloatingChildOverlayBottomOffset
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(FloatingOverlayClusterGap)
             ) {
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showFullPager,
-                    enter = fadeIn(tween(240, easing = SmoothOutEasing)) +
-                        slideInVertically(tween(320, easing = SmoothOutEasing)) { it },
-                    exit = fadeOut(tween(200, easing = SmoothOutEasing)) +
-                        slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
+                val showFullPager = !settings.infiniteScrollHome && totalPages > 1 && (galleries.isNotEmpty() || turningPage) && !anyOverlayActive
+                val showCompactInfinitePill = settings.infiniteScrollHome && totalPages > 1 && galleries.isNotEmpty() && fabVisible && !anyOverlayActive
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .animateBottomChromeSlide(),
+                    contentAlignment = if (showCompactInfinitePill) Alignment.CenterEnd else Alignment.CenterStart
                 ) {
-                    ErgonomicPageSwitcher(
-                        currentPage = page,
-                        totalPages = totalPages,
-                        onSelectPage = { p -> viewModel.fetchPage(p, sort) },
-                        onOpenJumpSheet = { showJumpSheet = true },
-                        compactForHostFab = true,
-                        fillCapsuleWidth = true
-                    )
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showFullPager,
+                        enter = fadeIn(tween(240, easing = SmoothOutEasing)) +
+                            slideInVertically(tween(320, easing = SmoothOutEasing)) { it },
+                        exit = fadeOut(tween(200, easing = SmoothOutEasing)) +
+                            slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
+                    ) {
+                        ErgonomicPageSwitcher(
+                            currentPage = page,
+                            totalPages = totalPages,
+                            onSelectPage = { p -> viewModel.fetchPage(p, sort) },
+                            onOpenJumpSheet = { showJumpSheet = true },
+                            compactForHostFab = true,
+                            fillCapsuleWidth = true
+                        )
+                    }
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showCompactInfinitePill,
+                        enter = fadeIn(tween(200, easing = SmoothOutEasing)) +
+                            slideInVertically(tween(240, easing = SmoothOutEasing)) { it },
+                        exit = fadeOut(tween(160, easing = SmoothOutEasing)) +
+                            slideOutVertically(tween(200, easing = SmoothOutEasing)) { it }
+                    ) {
+                        com.kana.meta.ui.components.CompactInfinitePageIndicatorPill(
+                            currentPage = page,
+                            totalPages = totalPages,
+                            onClick = { showJumpSheet = true }
+                        )
+                    }
                 }
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showCompactInfinitePill,
-                    enter = fadeIn(tween(200, easing = SmoothOutEasing)) +
-                        slideInVertically(tween(240, easing = SmoothOutEasing)) { it },
-                    exit = fadeOut(tween(160, easing = SmoothOutEasing)) +
-                        slideOutVertically(tween(200, easing = SmoothOutEasing)) { it }
-                ) {
-                    com.kana.meta.ui.components.CompactInfinitePageIndicatorPill(
-                        currentPage = page,
-                        totalPages = totalPages,
-                        onClick = { showJumpSheet = true }
-                    )
-                }
-            }
 
-            FloatingMonetActionButton(
-                visible = fabVisible,
-                iconRes = R.drawable.ic_search,
-                contentDescription = "Refine search",
-                modifier = Modifier.animateEndFabSlide(),
-                onClick = { onRefineSearch(activeQuery, sort) },
-                onLongClickWithBounds = { fabBounds ->
-                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                    quickClipboardCode = readSafeClipboardGalleryCode(context)
-                    quickFabBounds = fabBounds
-                    showQuickSearchMenu = true
-                },
-                hiddenForOverlay = showQuickSearchMenu
-            )
+                FloatingMonetActionButton(
+                    visible = fabVisible,
+                    iconRes = R.drawable.ic_search,
+                    contentDescription = "Refine search",
+                    modifier = Modifier.animateEndFabSlide(),
+                    onClick = { onRefineSearch(activeQuery, sort) },
+                    onLongClickWithBounds = { fabBounds ->
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        quickClipboardCode = readSafeClipboardGalleryCode(context)
+                        quickFabBounds = fabBounds
+                        showQuickSearchMenu = true
+                    },
+                    hiddenForOverlay = anyOverlayActive
+                )
+            }
+                }
+
+                GalleryContextMenuOverlay(
+                    target = contextMenuTarget,
+                    backdropState = backdropState,
+                    container = container,
+                    onDismiss = { contextMenuTarget = null },
+                    onReadNow = { gId, p, lp ->
+                        if (onOpenReaderDirect != null) {
+                            onOpenReaderDirect(gId, p, lp)
+                        }
+                    },
+                    onOpenDetail = { g -> onOpenGallery(g) },
+                    onFindSimilar = onOpenRelated,
+                    onSearchArtist = { artistQuery, artistName ->
+                        viewModel.replaceQueryAndFetch(artistQuery, artistName)
+                    },
+                    onFavoriteChanged = { gId, nowFav ->
+                        favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
+                    },
+                    bottomSafeInset = navBarInset
+                )
+
+                QuickSearchFabMenuOverlay(
+                    visible = showQuickSearchMenu,
+                    backdropState = backdropState,
+                    clipboardCode = quickClipboardCode,
+                    offlineCount = offlineCount,
+                    onDismiss = { showQuickSearchMenu = false },
+                    onSearchOffline = {
+                        if (onOpenSearchOfflineScope != null) {
+                            onOpenSearchOfflineScope()
+                        } else if (onOpenOfflineLibrary != null) {
+                            onOpenOfflineLibrary()
+                        }
+                    },
+                    onOpenCodeDialog = { showJumpCodeDialog = true },
+                    onOpenClipboardCode = { code -> onOpenGalleryById?.invoke(code) },
+                    onRandom = onOpenRandomGallery,
+                    fabBoundsInRoot = quickFabBounds,
+                    bottomSafeInset = navBarInset,
+                    isSessionLocked = isSessionLocked
+                )
+            }
         }
     }
 
@@ -1485,46 +1558,6 @@ fun FeedSubScreen(
             onJumpToPage = { p -> viewModel.fetchPage(p, sort) }
         )
     }
-
-    GalleryContextMenuOverlay(
-        target = contextMenuTarget,
-        container = container,
-        onDismiss = { contextMenuTarget = null },
-        onReadNow = { gId, p, lp ->
-            if (onOpenReaderDirect != null) {
-                onOpenReaderDirect(gId, p, lp)
-            }
-        },
-        onOpenDetail = { g -> onOpenGallery(g) },
-        onFindSimilar = onOpenRelated,
-        onSearchArtist = { artistQuery, artistName ->
-            viewModel.replaceQueryAndFetch(artistQuery, artistName)
-        },
-        onFavoriteChanged = { gId, nowFav ->
-            favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
-        }
-    )
-
-    val isSessionLocked = container.isSessionLocked.collectAsState().value
-
-    QuickSearchFabMenuOverlay(
-        visible = showQuickSearchMenu,
-        clipboardCode = quickClipboardCode,
-        offlineCount = offlineCount,
-        onDismiss = { showQuickSearchMenu = false },
-        onSearchOffline = {
-            if (onOpenSearchOfflineScope != null) {
-                onOpenSearchOfflineScope()
-            } else if (onOpenOfflineLibrary != null) {
-                onOpenOfflineLibrary()
-            }
-        },
-        onOpenCodeDialog = { showJumpCodeDialog = true },
-        onOpenClipboardCode = { code -> onOpenGalleryById?.invoke(code) },
-        onRandom = onOpenRandomGallery,
-        fabBoundsInWindow = quickFabBounds,
-        isSessionLocked = isSessionLocked
-    )
 
     if (onOpenGalleryById != null) {
         JumpToGalleryCodeDialog(

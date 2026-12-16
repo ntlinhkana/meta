@@ -92,10 +92,15 @@ import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.LibraryFilterGroupDisplaySheet
+import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
+import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.collectAsStateWhenActive
@@ -122,17 +127,27 @@ fun DownloadedTab(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val tabOverlayActive = LocalTabActive.current && isActiveTab
+    val shellBridge = LocalShellOverlayBridge.current
+    val cardBackdropState = rememberContentBackdropState()
     val state by viewModel.downloadedState.collectAsState()
     val favIdsSet = viewModel.favoriteIdsSet.collectAsStateWhenActive(isActiveTab)
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    val shellFabMenuOnThisTab = tabOverlayActive && shellBridge?.searchFabMenuActive == true
+    val anyOverlayActive = contextMenuTarget != null || shellFabMenuOnThisTab
     LaunchedEffect(tabOverlayActive) {
         if (!tabOverlayActive) contextMenuTarget = null
     }
-    LaunchedEffect(contextMenuTarget != null) {
+    LaunchedEffect(contextMenuTarget != null, tabOverlayActive) {
         onCardPeekActiveChanged(contextMenuTarget != null)
+        if (tabOverlayActive && contextMenuTarget != null) {
+            shellBridge?.dismissActiveCardPeek = { contextMenuTarget = null }
+        }
     }
     androidx.compose.runtime.DisposableEffect(Unit) {
-        onDispose { onCardPeekActiveChanged(false) }
+        onDispose {
+            onCardPeekActiveChanged(false)
+            shellBridge?.dismissActiveCardPeek = null
+        }
     }
     val diagnostics by viewModel.container.localLibraryIndex.diagnostics.collectAsState()
     val activeDownloadsMap = if (isActiveTab) {
@@ -300,6 +315,13 @@ fun DownloadedTab(
                 .fillMaxWidth()
                 .renderTopChromeAboveSharedCover(enabled = tabOverlayActive, zIndex = 2f)
                 .background(fluent.canvas)
+                .chromeTapToDismissIfActive(
+                    active = anyOverlayActive,
+                    onDismiss = {
+                        contextMenuTarget = null
+                        shellBridge?.onDismissSearchFabMenu?.invoke()
+                    }
+                )
         ) {
             Column(
                 modifier = Modifier
@@ -514,10 +536,33 @@ fun DownloadedTab(
             }
         }
 
+        val activeBackdropState = if (shellFabMenuOnThisTab) {
+            shellBridge?.searchFabBackdropState ?: cardBackdropState
+        } else {
+            cardBackdropState
+        }
+        val contentBlurRadius = if (contextMenuTarget != null) 6.dp else 5.dp
+        val navBarInset = rememberMainShellNavBarInset()
+
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+        ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .recordAndSoftenContentBackdrop(
+                    backdropState = activeBackdropState,
+                    active = anyOverlayActive,
+                    blurRadius = contentBlurRadius,
+                    canvasColor = fluent.canvas,
+                    onBoundsInRootChanged = { rect ->
+                        if (tabOverlayActive) {
+                            shellBridge?.activeTabContentBoundsInRoot = rect
+                        }
+                    }
+                )
                 .inlineSearchContentDismiss(
                     searchOpen = searchOpen && !state.selectionMode,
                     queryIsBlank = filterText.isBlank(),
@@ -844,6 +889,29 @@ fun DownloadedTab(
                 }
             }
         }
+        GalleryContextMenuOverlay(
+            target = contextMenuTarget,
+            backdropState = cardBackdropState,
+            container = viewModel.container,
+            onDismiss = { contextMenuTarget = null },
+            onReadNow = { gId, page, lp -> onOpenReaderDirect(gId, page, lp) },
+            onOpenDetail = { g ->
+                val found = state.items.firstOrNull {
+                    (!g.localFolderPath.isNullOrBlank() && it.folderPath == g.localFolderPath) ||
+                        (g.id > 0 && it.id == g.id)
+                }
+                if (found != null) {
+                    onOpenLocalGallery(found)
+                } else if (g.id > 0) {
+                    onOpenOriginalGallery(g.id)
+                }
+            },
+            onFindSimilar = onOpenRelated,
+            onSearchArtist = { q, _ -> onSearchOnlineQuery(q) },
+            onFavoriteChanged = { _, _ -> viewModel.refreshFavoriteIdsSet() },
+            bottomSafeInset = FluentBottomBarContentClearance + navBarInset
+        )
+        }
     }
 
     if (showShelfStudioSheet) {
@@ -886,28 +954,6 @@ fun DownloadedTab(
             onConfirm = { viewModel.deleteSelectedDownloaded() }
         )
     }
-
-    GalleryContextMenuOverlay(
-        target = contextMenuTarget,
-        container = viewModel.container,
-        onDismiss = { contextMenuTarget = null },
-        onReadNow = { gId, page, lp -> onOpenReaderDirect(gId, page, lp) },
-        onOpenDetail = { g ->
-            val found = state.items.firstOrNull {
-                (!g.localFolderPath.isNullOrBlank() && it.folderPath == g.localFolderPath) ||
-                    (g.id > 0 && it.id == g.id)
-            }
-            if (found != null) {
-                onOpenLocalGallery(found)
-            } else if (g.id > 0) {
-                onOpenOriginalGallery(g.id)
-            }
-        },
-        onFindSimilar = onOpenRelated,
-        onSearchArtist = { q, _ -> onSearchOnlineQuery(q) },
-        onFavoriteChanged = { _, _ -> viewModel.refreshFavoriteIdsSet() },
-        bottomNavBarHeight = FluentBottomBarContentClearance
-    )
 }
 
 @Composable

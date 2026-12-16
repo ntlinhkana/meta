@@ -127,15 +127,20 @@ import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentSwitch
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.LiveTypographyPreviewCard
+import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.MiniMangaVisualPreviewCard
 import com.kana.meta.data.storage.BackupDiffPreview
 import com.kana.meta.data.storage.BackupManager
 import com.kana.meta.data.storage.BackupRestoreMode
 import com.kana.meta.data.storage.LocalBackupEntry
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -362,21 +367,35 @@ fun SettingsTab(
         container.storageTree.getUsableStorageRoots().map { it.absolutePath }
     }
 
+    val isTabActive = LocalTabActive.current
+    val shellBridge = LocalShellOverlayBridge.current
+    val fallbackBackdropState = rememberContentBackdropState()
+    val shellFabMenuOnThisTab = isTabActive && shellBridge?.searchFabMenuActive == true
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
     ) {
-        FluentTopBar(title = "Settings")
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .chromeTapToDismissIfActive(
+                    active = shellFabMenuOnThisTab,
+                    onDismiss = { shellBridge?.onDismissSearchFabMenu?.invoke() }
+                )
+        ) {
+            FluentTopBar(title = "Settings")
 
-        FluentInlineSearchBar(
-            visible = searchOpen,
-            query = searchQuery,
-            onQueryChange = { searchQuery = it },
-            placeholder = "Search settings (theme, sort, backup, zoom...)",
-            onClose = onCloseSearch,
-            focusRequestNonce = searchFocusNonce
-        )
+            FluentInlineSearchBar(
+                visible = searchOpen,
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                placeholder = "Search settings (theme, sort, backup, zoom...)",
+                onClose = onCloseSearch,
+                focusRequestNonce = searchFocusNonce
+            )
+        }
 
         val bottomPadding = rememberMainShellBottomPadding(extra = 12.dp)
         val settingsListState = rememberLazyListState(
@@ -407,6 +426,18 @@ fun SettingsTab(
             state = settingsListState,
             modifier = Modifier
                 .weight(1f)
+                .fillMaxWidth()
+                .recordAndSoftenContentBackdrop(
+                    backdropState = shellBridge?.searchFabBackdropState ?: fallbackBackdropState,
+                    active = shellFabMenuOnThisTab,
+                    blurRadius = 5.dp,
+                    canvasColor = fluent.canvas,
+                    onBoundsInRootChanged = { rect ->
+                        if (isTabActive) {
+                            shellBridge?.activeTabContentBoundsInRoot = rect
+                        }
+                    }
+                )
                 .inlineSearchContentDismiss(
                     searchOpen = searchOpen,
                     queryIsBlank = searchQuery.isBlank(),

@@ -3,34 +3,36 @@ package com.kana.meta.ui.components
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
-import android.view.View
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -38,56 +40,65 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kana.meta.R
@@ -103,30 +114,200 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-fun computeScreenBounds(view: View, coords: LayoutCoordinates): Rect {
-    if (!coords.isAttached) return Rect.Zero
-    val loc = IntArray(2)
-    view.getLocationOnScreen(loc)
-    val pos = coords.positionInWindow()
-    val sz = coords.size
-    val left = loc[0].toFloat() + pos.x
-    val top = loc[1].toFloat() + pos.y
-    return Rect(left, top, left + sz.width.toFloat(), top + sz.height.toFloat())
+@Stable
+class ContentBackdropState internal constructor(
+    val graphicsLayer: GraphicsLayer
+) {
+    internal var stageOriginInRoot by mutableStateOf(Offset.Zero)
+    internal var stageSize by mutableStateOf(IntSize.Zero)
 }
 
-fun computeScreenOrigin(view: View, coords: LayoutCoordinates): Offset {
-    if (!coords.isAttached) return Offset.Zero
-    val loc = IntArray(2)
-    view.getLocationOnScreen(loc)
-    val pos = coords.positionInWindow()
-    return Offset(loc[0].toFloat() + pos.x, loc[1].toFloat() + pos.y)
+@Composable
+fun rememberContentBackdropState(): ContentBackdropState {
+    val layer = rememberGraphicsLayer()
+    return remember(layer) { ContentBackdropState(layer) }
 }
 
-fun Modifier.contextualBlurIfActive(active: Boolean, radius: Dp = 9.dp): Modifier {
-    return if (active && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        this.blur(radius)
+@Stable
+class ShellOverlayBridge(
+    val searchFabBackdropState: ContentBackdropState,
+    val onDismissSearchFabMenu: () -> Unit
+) {
+    var searchFabMenuActive by mutableStateOf(false)
+    var cardPeekActive by mutableStateOf(false)
+    var activeTabContentBoundsInRoot by mutableStateOf(Rect.Zero)
+    var dismissActiveCardPeek: (() -> Unit)? = null
+}
+
+val LocalShellOverlayBridge = staticCompositionLocalOf<ShellOverlayBridge?> { null }
+
+fun Modifier.recordAndSoftenContentBackdrop(
+    backdropState: ContentBackdropState,
+    active: Boolean,
+    blurRadius: Dp,
+    canvasColor: Color,
+    onBoundsInRootChanged: ((Rect) -> Unit)? = null
+): Modifier {
+    val positioned = this.onGloballyPositioned { coords ->
+        if (coords.isAttached) {
+            val origin = coords.positionInRoot()
+            backdropState.stageOriginInRoot = origin
+            backdropState.stageSize = coords.size
+            onBoundsInRootChanged?.invoke(
+                Rect(
+                    left = origin.x,
+                    top = origin.y,
+                    right = origin.x + coords.size.width.toFloat(),
+                    bottom = origin.y + coords.size.height.toFloat()
+                )
+            )
+        }
+    }
+    if (!active) return positioned
+    val softened = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        positioned
+            .clipToBounds()
+            .blur(blurRadius, BlurredEdgeTreatment.Rectangle)
     } else {
-        this
+        positioned.clipToBounds()
+    }
+    return softened.drawWithContent {
+        backdropState.graphicsLayer.record {
+            drawRect(canvasColor)
+            this@drawWithContent.drawContent()
+        }
+        this@drawWithContent.drawContent()
+    }
+}
+
+fun Modifier.chromeTapToDismissIfActive(
+    active: Boolean,
+    onDismiss: () -> Unit
+): Modifier {
+    if (!active) return this
+    return this.pointerInput(onDismiss) {
+        awaitEachGesture {
+            val down = awaitFirstDown(
+                requireUnconsumed = false,
+                pass = PointerEventPass.Initial
+            )
+            down.consume()
+            var released = false
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                event.changes.forEach { it.consume() }
+                if (event.changes.none { it.pressed }) {
+                    released = true
+                    break
+                }
+            }
+            if (released) {
+                onDismiss()
+            }
+        }
+    }
+}
+
+@Composable
+fun FluentAcrylicBackdropSurface(
+    shape: Shape,
+    backdropState: ContentBackdropState,
+    modifier: Modifier = Modifier,
+    elevation: Dp = 14.dp,
+    accentTinted: Boolean = false,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val density = LocalDensity.current
+    val isLightTheme = fluent.canvas.luminance() > 0.5f
+    var surfaceOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    val haloPx = with(density) { 28.dp.roundToPx() }
+
+    val specularBrush = remember(isLightTheme, accentTinted, fluent.accent, fluent.textPrimary) {
+        when {
+            accentTinted -> Brush.verticalGradient(
+                colors = listOf(
+                    fluent.accent.copy(alpha = 0.45f),
+                    fluent.accent.copy(alpha = 0.14f)
+                )
+            )
+            isLightTheme -> Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.72f),
+                    fluent.textPrimary.copy(alpha = 0.10f)
+                )
+            )
+            else -> Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.16f),
+                    Color.White.copy(alpha = 0.04f)
+                )
+            )
+        }
+    }
+
+    val useRealBackdrop = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val baseTint = when {
+        useRealBackdrop && accentTinted -> fluent.surfaceElevated.copy(alpha = if (isLightTheme) 0.62f else 0.48f)
+        useRealBackdrop -> fluent.surfaceElevated.copy(alpha = if (isLightTheme) 0.70f else 0.56f)
+        accentTinted -> fluent.accentContainer.copy(alpha = 0.90f)
+        else -> fluent.surfaceElevated.copy(alpha = 0.88f)
+    }
+
+    Box(
+        modifier = modifier
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    surfaceOriginInRoot = coords.positionInRoot()
+                }
+            }
+            .shadow(elevation, shape, clip = false)
+            .clip(shape)
+            .border(BorderStroke(0.5.dp, specularBrush), shape)
+    ) {
+        if (useRealBackdrop) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(shape)
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .layout { measurable, constraints ->
+                            val w = (constraints.maxWidth + haloPx * 2).coerceAtLeast(1)
+                            val h = (constraints.maxHeight + haloPx * 2).coerceAtLeast(1)
+                            val placeable = measurable.measure(Constraints.fixed(w, h))
+                            layout(constraints.maxWidth, constraints.maxHeight) {
+                                placeable.place(-haloPx, -haloPx)
+                            }
+                        }
+                        .blur(24.dp, BlurredEdgeTreatment.Unbounded)
+                ) {
+                    val localOffset = surfaceOriginInRoot - backdropState.stageOriginInRoot
+                    drawRect(color = fluent.canvas)
+                    translate(
+                        left = -localOffset.x + haloPx.toFloat(),
+                        top = -localOffset.y + haloPx.toFloat()
+                    ) {
+                        drawLayer(backdropState.graphicsLayer)
+                    }
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(baseTint)
+        )
+        if (useRealBackdrop && accentTinted) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(fluent.accentContainer.copy(alpha = if (isLightTheme) 0.50f else 0.42f))
+            )
+        }
+        content()
     }
 }
 
@@ -190,6 +371,7 @@ fun readSafeClipboardGalleryCode(context: Context): Int? {
 @Composable
 fun GalleryContextMenuOverlay(
     target: GalleryContextMenuTarget?,
+    backdropState: ContentBackdropState,
     container: MetaContainer,
     onDismiss: () -> Unit,
     onReadNow: (galleryId: Int, page: Int, localPath: String?) -> Unit,
@@ -197,7 +379,7 @@ fun GalleryContextMenuOverlay(
     onFindSimilar: ((galleryId: Int, title: String) -> Unit)? = null,
     onSearchArtist: ((artistQuery: String, artistName: String) -> Unit)? = null,
     onFavoriteChanged: ((galleryId: Int, isFavorite: Boolean) -> Unit)? = null,
-    bottomNavBarHeight: Dp = 0.dp
+    bottomSafeInset: Dp = 0.dp
 ) {
     if (target == null) return
     val fluent = LocalFluentColors.current
@@ -208,9 +390,10 @@ fun GalleryContextMenuOverlay(
     val configuration = LocalConfiguration.current
     val containerSize = LocalWindowInfo.current.containerSize
     val isSessionLocked by container.isSessionLocked.collectAsState()
-    val hostStatusTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
-    val hostNavBottomPx = with(density) { rememberMainShellNavBarInset().toPx() }
 
+    BackHandler {
+        onDismiss()
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         onDismiss()
     }
@@ -270,387 +453,367 @@ fun GalleryContextMenuOverlay(
     }
 
     val horizontalMarginPx = with(density) { 12.dp.toPx() }
-    val verticalSafePadPx = with(density) { 14.dp.toPx() }
-    val bottomBarClearancePx = with(density) { bottomNavBarHeight.toPx() }
-    val gapPx = with(density) { 10.dp.toPx() }
-    var measuredMenuHeightPx by remember(target.gallery.id, target.localPath) {
-        mutableIntStateOf(with(density) { (66 + estimatedActionRows * 44).dp.roundToPx() })
+    val safeTopPx = with(density) { 8.dp.toPx() }
+    val gapCardToCapsulePx = with(density) { 10.dp.toPx() }
+    val gapCapsuleToGroupPx = with(density) { 6.dp.toPx() }
+    var measuredCapsuleHeightPx by remember(target.gallery.id, target.localPath) {
+        mutableIntStateOf(with(density) { 48.dp.roundToPx() })
     }
-    var hasMeasuredMenu by remember(target.gallery.id, target.localPath) { mutableStateOf(false) }
-    var measuredCardHeightPx by remember(target.gallery.id, target.localPath) { mutableIntStateOf(0) }
-    var popupOriginOnScreen by remember { mutableStateOf(Offset.Zero) }
-    var hasPopupOrigin by remember(target.gallery.id, target.localPath) { mutableStateOf(false) }
+    var measuredGroupHeightPx by remember(target.gallery.id, target.localPath) {
+        mutableIntStateOf(with(density) { (estimatedActionRows * 42 + 8).dp.roundToPx() })
+    }
 
-    val baseScrimAlpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.40f else 0.64f
+    val clampedProgress = enterProgress.value.coerceIn(0f, 1f)
 
-    Popup(
-        alignment = Alignment.TopStart,
-        onDismissRequest = onDismiss,
-        properties = PopupProperties(
-            focusable = true,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = false,
-            clippingEnabled = false
-        )
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.35f * clampedProgress))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { if (interactionsArmed) onDismiss() }
+            )
     ) {
-        val popupView = LocalView.current
-        val popupStatusTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
-        val popupNavBottomPx = with(density) { WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx() }
-        val statusTopPx = maxOf(hostStatusTopPx, popupStatusTopPx)
-        val navBottomPx = maxOf(hostNavBottomPx, popupNavBottomPx)
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .onGloballyPositioned { coords ->
-                    if (coords.isAttached) {
-                        popupOriginOnScreen = computeScreenOrigin(popupView, coords)
-                        hasPopupOrigin = true
+        val rootWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val rootHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val safeBottomPx = (rootHeightPx - with(density) { (bottomSafeInset + 10.dp).toPx() })
+            .coerceAtLeast(safeTopPx + with(density) { 160.dp.toPx() })
+        val safeHeightPx = (safeBottomPx - safeTopPx)
+            .coerceAtLeast(with(density) { 160.dp.toPx() })
+
+        val localBounds = target.anchorBoundsInRoot.translate(
+            -backdropState.stageOriginInRoot.x,
+            -backdropState.stageOriginInRoot.y
+        )
+        val hasValidBounds = localBounds.width > 20f && localBounds.height > 20f
+
+        val maxAvailPiecesWidthDp = with(density) {
+            (rootWidthPx - 2f * horizontalMarginPx).coerceAtLeast(168f).toDp()
+        }
+        val piecesWidthDp = 232.dp.coerceAtMost(maxAvailPiecesWidthDp)
+        val piecesWidthPx = with(density) { piecesWidthDp.toPx() }
+
+        val maxGroupHeightPx = (safeHeightPx * 0.50f).coerceAtLeast(with(density) { 108.dp.toPx() })
+        val maxGroupHeightDp = with(density) { maxGroupHeightPx.toDp() }
+        val effectiveCapsuleHeightPx = measuredCapsuleHeightPx.toFloat().coerceAtLeast(with(density) { 44.dp.toPx() })
+        val effectiveGroupHeightPx = measuredGroupHeightPx.toFloat().coerceAtMost(maxGroupHeightPx)
+        val actionsClusterHeightPx = effectiveCapsuleHeightPx + gapCapsuleToGroupPx + effectiveGroupHeightPx
+
+        val rawCardW = if (hasValidBounds) {
+            localBounds.width.coerceIn(
+                with(density) { 96.dp.toPx() },
+                (rootWidthPx - 2f * horizontalMarginPx).coerceAtLeast(120f)
+            )
+        } else {
+            with(density) { 168.dp.toPx() }
+        }
+        val rawCardH = if (hasValidBounds) {
+            localBounds.height.coerceAtLeast(with(density) { 64.dp.toPx() })
+        } else {
+            with(density) { 235.dp.toPx() }
+        }
+
+        val maxAllowedCardH = minOf(
+            (safeHeightPx - gapCardToCapsulePx - actionsClusterHeightPx)
+                .coerceAtLeast(with(density) { 84.dp.toPx() }),
+            safeHeightPx * 0.56f
+        )
+        val uniformFitScale = if (rawCardH > maxAllowedCardH) {
+            (maxAllowedCardH / rawCardH).coerceIn(0.45f, 1f)
+        } else {
+            1f
+        }
+
+        val isSingleColOrDetailed = target.displayMode == LibraryDisplayMode.DETAILED_LIST ||
+            (hasValidBounds && rawCardW > rootWidthPx * 0.62f)
+        val rawCardLeftPx = if (hasValidBounds) {
+            localBounds.left.coerceIn(
+                horizontalMarginPx,
+                (rootWidthPx - rawCardW - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
+            )
+        } else {
+            (rootWidthPx - rawCardW) * 0.5f
+        }
+        val alignFlushLeft = !isSingleColOrDetailed && (rawCardLeftPx + rawCardW * 0.5f) <= rootWidthPx * 0.505f
+        val cardPivotX = if (alignFlushLeft) 0f else 1f
+        val visualCardW = rawCardW * uniformFitScale
+        val visualCardH = rawCardH * uniformFitScale
+        val visualCardLeftPx = if (alignFlushLeft) rawCardLeftPx else (rawCardLeftPx + rawCardW - visualCardW)
+        val visualCardRightPx = visualCardLeftPx + visualCardW
+
+        val totalStageH = visualCardH + gapCardToCapsulePx + actionsClusterHeightPx
+        val maxCardTopPx = (safeBottomPx - totalStageH).coerceAtLeast(safeTopPx)
+        val targetCardTopPx = if (hasValidBounds) {
+            localBounds.top.coerceIn(safeTopPx, maxCardTopPx)
+        } else {
+            safeTopPx
+        }
+        val startCardTopPx = if (hasValidBounds) {
+            localBounds.top.coerceIn(safeTopPx, (safeBottomPx - visualCardH).coerceAtLeast(safeTopPx))
+        } else {
+            safeTopPx
+        }
+        val animatedCardTopPx = startCardTopPx + (targetCardTopPx - startCardTopPx) * clampedProgress
+        val capsuleTopPx = (targetCardTopPx + visualCardH + gapCardToCapsulePx)
+            .coerceIn(safeTopPx, (safeBottomPx - actionsClusterHeightPx).coerceAtLeast(safeTopPx))
+        val groupTopPx = (capsuleTopPx + effectiveCapsuleHeightPx + gapCapsuleToGroupPx)
+            .coerceIn(safeTopPx, (safeBottomPx - effectiveGroupHeightPx).coerceAtLeast(safeTopPx))
+
+        val maxPiecesLeftPx = (rootWidthPx - piecesWidthPx - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
+        val piecesLeftPx = if (alignFlushLeft) {
+            visualCardLeftPx.coerceIn(horizontalMarginPx, maxPiecesLeftPx)
+        } else {
+            (visualCardRightPx - piecesWidthPx).coerceIn(horizontalMarginPx, maxPiecesLeftPx)
+        }
+
+        if (hasValidBounds) {
+            val popProgress = if (reduceMotion) clampedProgress else enterProgress.value.coerceIn(0f, 1.03f)
+            val popFactor = 0.97f + 0.03f * popProgress
+            val currentCardScale = (1f + (uniformFitScale - 1f) * clampedProgress) * popFactor
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(rawCardLeftPx.roundToInt(), animatedCardTopPx.roundToInt()) }
+                    .width(with(density) { rawCardW.toDp() })
+                    .graphicsLayer {
+                        scaleX = currentCardScale
+                        scaleY = currentCardScale
+                        transformOrigin = TransformOrigin(cardPivotX, 0f)
                     }
+                    .shadow(16.dp, RoundedCornerShape(14.dp), clip = false)
+            ) {
+                FluentGalleryCard(
+                    gallery = target.gallery,
+                    onClick = {
+                        if (!interactionsArmed) return@FluentGalleryCard
+                        onDismiss()
+                        onOpenDetail(target.gallery)
+                    },
+                    enableSharedCover = false,
+                    showTitles = target.showTitles,
+                    isAvoided = target.isAvoided,
+                    avoidedRevealed = target.avoidedRevealed,
+                    isDownloaded = target.isDownloaded,
+                    localCoverPath = target.localCoverPath,
+                    resumePage = target.resumePage,
+                    displayMode = target.displayMode,
+                    subtitleMeta = target.subtitleMeta,
+                    relationBadge = target.relationBadge,
+                    isPeekClone = true
+                )
+            }
+        }
+
+        val menuProgress = if (reduceMotion) clampedProgress else enterProgress.value.coerceIn(0f, 1.04f)
+        val capsuleScale = 0.92f + 0.08f * menuProgress
+        val capsuleSlidePx = with(density) { 8.dp.toPx() }
+        FluentAcrylicBackdropSurface(
+            shape = CircleShape,
+            backdropState = backdropState,
+            elevation = 14.dp,
+            modifier = Modifier
+                .offset { IntOffset(piecesLeftPx.roundToInt(), capsuleTopPx.roundToInt()) }
+                .width(piecesWidthDp)
+                .onSizeChanged { measuredCapsuleHeightPx = it.height }
+                .graphicsLayer {
+                    scaleX = capsuleScale
+                    scaleY = capsuleScale
+                    translationY = (1f - clampedProgress) * capsuleSlidePx
+                    alpha = (menuProgress * 1.4f).coerceIn(0f, 1f)
+                    transformOrigin = TransformOrigin(
+                        pivotFractionX = if (alignFlushLeft) 0f else 1f,
+                        pivotFractionY = 0f
+                    )
                 }
-                .background(Color.Black.copy(alpha = baseScrimAlpha * enterProgress.value.coerceIn(0f, 1f)))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = { if (interactionsArmed) onDismiss() }
+                    onClick = {}
                 )
         ) {
-            val rootWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-            val rootHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-            val safeTopPx = statusTopPx + verticalSafePadPx
-            val safeBottomPx = (rootHeightPx - navBottomPx - bottomBarClearancePx - verticalSafePadPx)
-                .coerceAtLeast(safeTopPx + with(density) { 160.dp.toPx() })
-            val safeHeightPx = (safeBottomPx - safeTopPx)
-                .coerceAtLeast(with(density) { 160.dp.toPx() })
-
-            val rawBounds = target.anchorBoundsInRoot
-            val hasValidBounds = rawBounds.width > 20f && rawBounds.height > 20f
-            val localLeft = rawBounds.left - popupOriginOnScreen.x
-            val localTop = rawBounds.top - popupOriginOnScreen.y
-            val localWidth = rawBounds.width
-            val localHeight = rawBounds.height
-
-            val cardWidthPx = if (hasValidBounds) {
-                localWidth.coerceIn(
-                    with(density) { 96.dp.toPx() },
-                    (rootWidthPx - 2f * horizontalMarginPx).coerceAtLeast(120f)
-                )
-            } else {
-                with(density) { 168.dp.toPx() }
-            }
-            val isSingleColOrDetailed = target.displayMode == LibraryDisplayMode.DETAILED_LIST ||
-                (hasValidBounds && cardWidthPx > rootWidthPx * 0.62f)
-            val maxAvailMenuWidthDp = with(density) {
-                (rootWidthPx - 2f * horizontalMarginPx).coerceAtLeast(160f).toDp()
-            }
-            val compactMenuWidthDp = (
-                if (isSingleColOrDetailed) {
-                    220.dp
-                } else {
-                    with(density) { cardWidthPx.toDp() }.coerceIn(184.dp, 232.dp)
-                }
-            ).coerceAtMost(maxAvailMenuWidthDp)
-            val menuWidthPx = with(density) { compactMenuWidthDp.toPx() }
-
-            val maxMenuHeightPx = (safeHeightPx - with(density) { 96.dp.toPx() } - gapPx)
-                .coerceAtLeast(with(density) { 132.dp.toPx() })
-            val maxMenuHeightDp = with(density) { maxMenuHeightPx.toDp() }
-            val effectiveMenuHeightPx = measuredMenuHeightPx.toFloat().coerceAtMost(maxMenuHeightPx)
-
-            val maxCardDisplayHeightPx = minOf(
-                safeHeightPx * 0.42f,
-                (safeHeightPx - effectiveMenuHeightPx - gapPx).coerceAtLeast(with(density) { 88.dp.toPx() })
-            )
-            val peekCoverMaxHeightDp = if (
-                hasValidBounds &&
-                target.displayMode != LibraryDisplayMode.DETAILED_LIST &&
-                localHeight > maxCardDisplayHeightPx
+            val hasResume = target.resumePage > 1
+            val readWeight = if (hasResume) 1.26f else 1f
+            val sideWeight = if (hasResume) 0.87f else 1f
+            val readLabel = if (hasResume) "Continue P.${target.resumePage}" else "Read"
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                val naturalCoverPx = cardWidthPx * 1.4f
-                val footerPx = (localHeight - naturalCoverPx).coerceIn(0f, maxCardDisplayHeightPx * 0.48f)
-                val cappedCoverPx = (maxCardDisplayHeightPx - footerPx)
-                    .coerceAtLeast(with(density) { 64.dp.toPx() })
-                with(density) { cappedCoverPx.toDp() }
-            } else {
-                Dp.Unspecified
-            }
-
-            val plannedCardHeightPx = if (hasValidBounds) {
-                localHeight.coerceIn(with(density) { 64.dp.toPx() }, maxCardDisplayHeightPx)
-            } else {
-                with(density) { 210.dp.toPx() }
-            }
-            val effectiveCardHeightPx = if (measuredCardHeightPx > 0) {
-                measuredCardHeightPx.toFloat().coerceAtMost(maxCardDisplayHeightPx + 4f)
-            } else {
-                plannedCardHeightPx
-            }
-
-            val cardLeftPx = if (hasValidBounds) {
-                localLeft.coerceIn(
-                    horizontalMarginPx,
-                    (rootWidthPx - cardWidthPx - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
+                CapsuleQuickActionSlot(
+                    iconRes = R.drawable.ic_play,
+                    label = readLabel,
+                    tint = fluent.accent,
+                    containerColor = fluent.accent.copy(alpha = 0.18f),
+                    onClick = {
+                        if (!interactionsArmed) return@CapsuleQuickActionSlot
+                        onDismiss()
+                        onReadNow(
+                            target.gallery.id.coerceAtLeast(0),
+                            target.resumePage.coerceAtLeast(1),
+                            resolvedLocalPath
+                        )
+                    },
+                    modifier = Modifier.weight(readWeight)
                 )
-            } else {
-                (rootWidthPx - cardWidthPx) * 0.5f
-            }
-
-            val totalStageHeightPx = effectiveCardHeightPx + gapPx + effectiveMenuHeightPx
-            val maxCardTopPx = (safeBottomPx - totalStageHeightPx).coerceAtLeast(safeTopPx)
-            val targetCardTopPx = if (hasValidBounds) {
-                localTop.coerceIn(safeTopPx, maxCardTopPx)
-            } else {
-                safeTopPx
-            }
-            val startCardTopPx = if (hasValidBounds) {
-                localTop.coerceIn(safeTopPx, (safeBottomPx - effectiveCardHeightPx).coerceAtLeast(safeTopPx))
-            } else {
-                safeTopPx
-            }
-            val clampedProgress = enterProgress.value.coerceIn(0f, 1f)
-            val animatedCardTop = startCardTopPx + (targetCardTopPx - startCardTopPx) * clampedProgress
-            val menuTopPx = (targetCardTopPx + effectiveCardHeightPx + gapPx)
-                .coerceIn(safeTopPx, (safeBottomPx - effectiveMenuHeightPx).coerceAtLeast(safeTopPx))
-
-            val maxMenuLeftPx = (rootWidthPx - menuWidthPx - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
-            val alignFlushLeft = !isSingleColOrDetailed && (cardLeftPx + cardWidthPx * 0.5f) <= rootWidthPx * 0.505f
-            val menuLeftPx = if (alignFlushLeft) {
-                cardLeftPx.coerceIn(horizontalMarginPx, maxMenuLeftPx)
-            } else {
-                (cardLeftPx + cardWidthPx - menuWidthPx).coerceIn(horizontalMarginPx, maxMenuLeftPx)
-            }
-
-            if (hasValidBounds) {
-                val p = if (reduceMotion) clampedProgress else enterProgress.value.coerceIn(0f, 1.03f)
-                val liftScale = 0.97f + 0.03f * p
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(cardLeftPx.roundToInt(), animatedCardTop.roundToInt()) }
-                        .width(with(density) { cardWidthPx.toDp() })
-                        .heightIn(max = with(density) { (maxCardDisplayHeightPx + 4f).toDp() })
-                        .onSizeChanged { measuredCardHeightPx = it.height }
-                        .graphicsLayer {
-                            scaleX = liftScale
-                            scaleY = liftScale
-                            alpha = if (hasPopupOrigin) 1f else 0f
-                        }
-                        .shadow(16.dp, RoundedCornerShape(14.dp), clip = false)
-                ) {
-                    FluentGalleryCard(
-                        gallery = target.gallery,
+                if (target.isDownloaded) {
+                    CapsuleQuickActionSlot(
+                        iconRes = R.drawable.ic_check_circle,
+                        label = "Saved",
+                        tint = fluent.success,
+                        containerColor = Color.Transparent,
                         onClick = {
-                            if (!interactionsArmed) return@FluentGalleryCard
+                            if (!interactionsArmed) return@CapsuleQuickActionSlot
                             onDismiss()
                             onOpenDetail(target.gallery)
                         },
-                        enableSharedCover = false,
-                        showTitles = target.showTitles,
-                        isAvoided = target.isAvoided,
-                        avoidedRevealed = target.avoidedRevealed,
-                        isDownloaded = target.isDownloaded,
-                        localCoverPath = target.localCoverPath,
-                        resumePage = target.resumePage,
-                        displayMode = target.displayMode,
-                        subtitleMeta = target.subtitleMeta,
-                        relationBadge = target.relationBadge,
-                        isPeekClone = true,
-                        peekCoverMaxHeight = peekCoverMaxHeightDp
+                        modifier = Modifier.weight(sideWeight)
+                    )
+                } else if (target.gallery.id > 0) {
+                    CapsuleQuickActionSlot(
+                        iconRes = R.drawable.ic_meta_download,
+                        label = "Save",
+                        tint = fluent.textPrimary,
+                        containerColor = Color.Transparent,
+                        onClick = {
+                            if (!interactionsArmed) return@CapsuleQuickActionSlot
+                            onDismiss()
+                            container.downloadRepository.enqueueById(target.gallery.id)
+                            container.statusFeedback.show("Queued #${target.gallery.id} for download")
+                        },
+                        modifier = Modifier.weight(sideWeight)
+                    )
+                }
+                if (target.gallery.id > 0) {
+                    CapsuleQuickActionSlot(
+                        iconRes = if (target.isFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border,
+                        label = if (target.isFavorite) "Favorited" else "Fav",
+                        tint = if (target.isFavorite) fluent.danger else fluent.textPrimary,
+                        containerColor = Color.Transparent,
+                        onClick = {
+                            if (!interactionsArmed) return@CapsuleQuickActionSlot
+                            val gId = target.gallery.id
+                            val nextFav = !target.isFavorite
+                            onDismiss()
+                            container.toggleFavoriteFromOverlay(
+                                galleryId = gId,
+                                nextFavorite = nextFav,
+                                onCompleted = { nowFav ->
+                                    onFavoriteChanged?.invoke(gId, nowFav)
+                                }
+                            )
+                        },
+                        modifier = Modifier.weight(sideWeight)
                     )
                 }
             }
+        }
 
-            val menuProgress = if (reduceMotion) clampedProgress else enterProgress.value.coerceIn(0f, 1.04f)
-            val menuScale = 0.92f + 0.08f * menuProgress
-            val menuSlidePx = with(density) { 8.dp.toPx() }
-            Surface(
-                modifier = Modifier
-                    .offset { IntOffset(menuLeftPx.roundToInt(), menuTopPx.roundToInt()) }
-                    .width(compactMenuWidthDp)
-                    .heightIn(max = maxMenuHeightDp)
-                    .onSizeChanged {
-                        measuredMenuHeightPx = it.height
-                        hasMeasuredMenu = true
-                    }
-                    .graphicsLayer {
-                        scaleX = menuScale
-                        scaleY = menuScale
-                        translationY = (1f - clampedProgress) * menuSlidePx
-                        alpha = if (hasMeasuredMenu && hasPopupOrigin) (menuProgress * 1.4f).coerceIn(0f, 1f) else 0f
-                        transformOrigin = TransformOrigin(
-                            pivotFractionX = if (alignFlushLeft) 0f else 1f,
-                            pivotFractionY = 0f
-                        )
-                    }
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {}
-                    ),
-                shape = RoundedCornerShape(20.dp),
-                color = fluent.surfaceElevated.copy(alpha = 0.96f),
-                shadowElevation = 16.dp,
-                border = BorderStroke(0.5.dp, fluent.textPrimary.copy(alpha = 0.10f))
-            ) {
-                Column(
-                    modifier = Modifier
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        val readShortLabel = when {
-                            target.resumePage <= 1 -> "Read"
-                            compactMenuWidthDp >= 216.dp && target.resumePage < 100 -> "Continue P.${target.resumePage}"
-                            else -> "P.${target.resumePage}"
-                        }
-                        PeekQuickActionTile(
-                            iconRes = R.drawable.ic_play,
-                            label = readShortLabel,
-                            tint = fluent.accent,
-                            containerColor = fluent.accentContainer.copy(alpha = 0.62f),
-                            onClick = {
-                                if (!interactionsArmed) return@PeekQuickActionTile
-                                onDismiss()
-                                onReadNow(
-                                    target.gallery.id.coerceAtLeast(0),
-                                    target.resumePage.coerceAtLeast(1),
-                                    resolvedLocalPath
-                                )
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (target.isDownloaded) {
-                            PeekQuickActionTile(
-                                iconRes = R.drawable.ic_check_circle,
-                                label = "Saved",
-                                tint = fluent.success,
-                                containerColor = Color.Transparent,
-                                onClick = {
-                                    if (!interactionsArmed) return@PeekQuickActionTile
-                                    onDismiss()
-                                    onOpenDetail(target.gallery)
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        } else if (target.gallery.id > 0) {
-                            PeekQuickActionTile(
-                                iconRes = R.drawable.ic_meta_download,
-                                label = "Save",
-                                tint = fluent.textPrimary,
-                                containerColor = Color.Transparent,
-                                onClick = {
-                                    if (!interactionsArmed) return@PeekQuickActionTile
-                                    onDismiss()
-                                    container.downloadRepository.enqueueById(target.gallery.id)
-                                    container.statusFeedback.show("Queued #${target.gallery.id} for download")
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        if (target.gallery.id > 0) {
-                            PeekQuickActionTile(
-                                iconRes = if (target.isFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border,
-                                label = if (target.isFavorite) "Favorited" else "Fav",
-                                tint = if (target.isFavorite) fluent.danger else fluent.textPrimary,
-                                containerColor = Color.Transparent,
-                                onClick = {
-                                    if (!interactionsArmed) return@PeekQuickActionTile
-                                    val gId = target.gallery.id
-                                    val nextFav = !target.isFavorite
-                                    onDismiss()
-                                    container.toggleFavoriteFromOverlay(
-                                        galleryId = gId,
-                                        nextFavorite = nextFav,
-                                        onCompleted = { nowFav ->
-                                            onFavoriteChanged?.invoke(gId, nowFav)
-                                        }
-                                    )
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = fluent.textPrimary.copy(alpha = 0.08f),
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+        val groupSlidePx = with(density) { 12.dp.toPx() }
+        FluentAcrylicBackdropSurface(
+            shape = RoundedCornerShape(18.dp),
+            backdropState = backdropState,
+            elevation = 14.dp,
+            modifier = Modifier
+                .offset { IntOffset(piecesLeftPx.roundToInt(), groupTopPx.roundToInt()) }
+                .width(piecesWidthDp)
+                .heightIn(max = maxGroupHeightDp)
+                .onSizeChanged { measuredGroupHeightPx = it.height }
+                .graphicsLayer {
+                    scaleX = capsuleScale
+                    scaleY = capsuleScale
+                    translationY = (1f - clampedProgress) * groupSlidePx
+                    alpha = (menuProgress * 1.35f).coerceIn(0f, 1f)
+                    transformOrigin = TransformOrigin(
+                        pivotFractionX = if (alignFlushLeft) 0f else 1f,
+                        pivotFractionY = 0f
                     )
+                }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 4.dp)
+            ) {
+                if (target.gallery.id > 0 && onFindSimilar != null) {
+                    ContextMenuActionRow(
+                        iconRes = R.drawable.ic_search,
+                        label = "Find Similar",
+                        onClick = {
+                            if (!interactionsArmed) return@ContextMenuActionRow
+                            onDismiss()
+                            onFindSimilar(target.gallery.id, target.gallery.title)
+                        }
+                    )
+                }
 
-                    if (target.gallery.id > 0 && onFindSimilar != null) {
-                        ContextMenuActionRow(
-                            iconRes = R.drawable.ic_search,
-                            label = "Find Similar",
-                            onClick = {
-                                if (!interactionsArmed) return@ContextMenuActionRow
-                                onDismiss()
-                                onFindSimilar(target.gallery.id, target.gallery.title)
-                            }
-                        )
-                    }
+                if (primaryCreatorTag != null && onSearchArtist != null) {
+                    ContextMenuActionRow(
+                        iconRes = R.drawable.ic_person,
+                        label = "More by ${primaryCreatorTag.name}",
+                        onClick = {
+                            if (!interactionsArmed) return@ContextMenuActionRow
+                            onDismiss()
+                            onSearchArtist(primaryCreatorTag.toQueryTag(TagStatus.ACCEPTED), primaryCreatorTag.name)
+                        }
+                    )
+                }
 
-                    if (primaryCreatorTag != null && onSearchArtist != null) {
-                        ContextMenuActionRow(
-                            iconRes = R.drawable.ic_person,
-                            label = "More by ${primaryCreatorTag.name}",
-                            onClick = {
-                                if (!interactionsArmed) return@ContextMenuActionRow
-                                onDismiss()
-                                onSearchArtist(primaryCreatorTag.toQueryTag(TagStatus.ACCEPTED), primaryCreatorTag.name)
-                            }
-                        )
-                    }
+                if (target.gallery.id > 0) {
+                    ContextMenuActionRow(
+                        iconRes = R.drawable.ic_hashtag,
+                        label = "Copy #${target.gallery.id}",
+                        onClick = {
+                            if (!interactionsArmed) return@ContextMenuActionRow
+                            onDismiss()
+                            ClipboardFeedbackHelper.copyWithFeedback(
+                                context = context,
+                                haptic = haptic,
+                                statusFeedback = container.statusFeedback,
+                                label = "Gallery ID",
+                                rawValue = target.gallery.id.toString(),
+                                stripCountSuffix = false
+                            )
+                        }
+                    )
+                } else {
+                    ContextMenuActionRow(
+                        iconRes = R.drawable.ic_content_copy,
+                        label = "Copy Title",
+                        onClick = {
+                            if (!interactionsArmed) return@ContextMenuActionRow
+                            onDismiss()
+                            ClipboardFeedbackHelper.copyWithFeedback(
+                                context = context,
+                                haptic = haptic,
+                                statusFeedback = container.statusFeedback,
+                                label = "Title",
+                                rawValue = target.gallery.title,
+                                stripCountSuffix = false
+                            )
+                        }
+                    )
+                }
 
-                    if (target.gallery.id > 0) {
-                        ContextMenuActionRow(
-                            iconRes = R.drawable.ic_hashtag,
-                            label = "Copy #${target.gallery.id}",
-                            onClick = {
-                                if (!interactionsArmed) return@ContextMenuActionRow
-                                onDismiss()
-                                ClipboardFeedbackHelper.copyWithFeedback(
-                                    context = context,
-                                    haptic = haptic,
-                                    statusFeedback = container.statusFeedback,
-                                    label = "Gallery ID",
-                                    rawValue = target.gallery.id.toString(),
-                                    stripCountSuffix = false
-                                )
-                            }
-                        )
-                    } else {
-                        ContextMenuActionRow(
-                            iconRes = R.drawable.ic_content_copy,
-                            label = "Copy Title",
-                            onClick = {
-                                if (!interactionsArmed) return@ContextMenuActionRow
-                                onDismiss()
-                                ClipboardFeedbackHelper.copyWithFeedback(
-                                    context = context,
-                                    haptic = haptic,
-                                    statusFeedback = container.statusFeedback,
-                                    label = "Title",
-                                    rawValue = target.gallery.title,
-                                    stripCountSuffix = false
-                                )
-                            }
-                        )
-                    }
-
-                    if (target.canSelectMultiple && target.onSelectMultiple != null) {
-                        ContextMenuActionRow(
-                            iconRes = R.drawable.ic_select_all,
-                            label = "Select Multiple",
-                            onClick = {
-                                if (!interactionsArmed) return@ContextMenuActionRow
-                                onDismiss()
-                                target.onSelectMultiple.invoke()
-                            }
-                        )
-                    }
+                if (target.canSelectMultiple && target.onSelectMultiple != null) {
+                    ContextMenuActionRow(
+                        iconRes = R.drawable.ic_select_all,
+                        label = "Select Multiple",
+                        onClick = {
+                            if (!interactionsArmed) return@ContextMenuActionRow
+                            onDismiss()
+                            target.onSelectMultiple.invoke()
+                        }
+                    )
                 }
             }
         }
@@ -658,7 +821,7 @@ fun GalleryContextMenuOverlay(
 }
 
 @Composable
-private fun PeekQuickActionTile(
+private fun CapsuleQuickActionSlot(
     @DrawableRes iconRes: Int,
     label: String,
     tint: Color,
@@ -666,34 +829,30 @@ private fun PeekQuickActionTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
+    Column(
         modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
-        color = containerColor
+            .heightIn(min = 40.dp)
+            .clip(CircleShape)
+            .background(containerColor)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically)
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Icon(
-                painter = painterResource(iconRes),
-                contentDescription = label,
-                tint = tint,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = tint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -707,9 +866,9 @@ private fun ContextMenuActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 42.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -734,6 +893,7 @@ private fun ContextMenuActionRow(
 @Composable
 fun QuickSearchFabMenuOverlay(
     visible: Boolean,
+    backdropState: ContentBackdropState,
     clipboardCode: Int?,
     offlineCount: Int,
     onDismiss: () -> Unit,
@@ -743,8 +903,8 @@ fun QuickSearchFabMenuOverlay(
     onRandom: (() -> Unit)? = null,
     randomLabel: String = "Random",
     extraAction: QuickFabExtraAction? = null,
-    fabBoundsInWindow: Rect = Rect.Zero,
-    bottomNavBarHeight: Dp = 0.dp,
+    fabBoundsInRoot: Rect = Rect.Zero,
+    bottomSafeInset: Dp = 0.dp,
     fabShape: Shape = RoundedCornerShape(16.dp),
     isSessionLocked: Boolean = false
 ) {
@@ -754,9 +914,10 @@ fun QuickSearchFabMenuOverlay(
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val containerSize = LocalWindowInfo.current.containerSize
-    val hostNavBottomPx = with(density) { rememberMainShellNavBarInset().toPx() }
-    val hostStatusTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
 
+    BackHandler {
+        onDismiss()
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         onDismiss()
     }
@@ -781,13 +942,11 @@ fun QuickSearchFabMenuOverlay(
 
     val scrimAnim = remember { Animatable(0f) }
     val fabMorphAnim = remember { Animatable(0f) }
-    var popupOriginOnScreen by remember { mutableStateOf(Offset.Zero) }
-    var hasPopupOrigin by remember { mutableStateOf(false) }
     var dialColumnSize by remember { mutableStateOf(IntSize.Zero) }
 
     LaunchedEffect(reduceMotion) {
         launch {
-            scrimAnim.animateTo(1f, tween(durationMillis = if (reduceMotion) 100 else 160))
+            scrimAnim.animateTo(1f, tween(durationMillis = if (reduceMotion) 100 else 150))
         }
         launch {
             if (reduceMotion) {
@@ -876,126 +1035,104 @@ fun QuickSearchFabMenuOverlay(
         }
     }
 
-    val baseScrimAlpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.38f else 0.62f
-    val bottomBarClearancePx = with(density) { bottomNavBarHeight.toPx() }
-    val verticalSafePadPx = with(density) { 14.dp.toPx() }
-
-    Popup(
-        alignment = Alignment.TopStart,
-        onDismissRequest = onDismiss,
-        properties = PopupProperties(
-            focusable = true,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = false,
-            clippingEnabled = false
-        )
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.35f * scrimAnim.value))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { if (interactionsArmed) onDismiss() }
+            )
     ) {
-        val popupView = LocalView.current
-        val popupNavBottomPx = with(density) { WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx() }
-        val popupStatusTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
-        val navBottomPx = maxOf(hostNavBottomPx, popupNavBottomPx)
-        val statusTopPx = maxOf(hostStatusTopPx, popupStatusTopPx)
-        BoxWithConstraints(
+        val rootW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val rootH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val defaultFabSizePx = with(density) { FloatingControlHeight.toPx() }
+        val edgeMarginPx = with(density) { 12.dp.toPx() }
+        val dialGapPx = with(density) { 10.dp.toPx() }
+        val safeTopPx = with(density) { 8.dp.toPx() }
+        val safeBottomPx = (rootH - with(density) { (bottomSafeInset + 10.dp).toPx() })
+            .coerceAtLeast(safeTopPx + defaultFabSizePx)
+
+        val localFab = fabBoundsInRoot.translate(
+            -backdropState.stageOriginInRoot.x,
+            -backdropState.stageOriginInRoot.y
+        )
+        val hasFabBounds = localFab.width > 16f && localFab.height > 16f
+        val fabW = if (hasFabBounds) localFab.width else defaultFabSizePx
+        val fabH = if (hasFabBounds) localFab.height else defaultFabSizePx
+        val fabLeftPx = if (hasFabBounds) {
+            localFab.left.coerceIn(
+                edgeMarginPx,
+                (rootW - fabW - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+            )
+        } else {
+            rootW - fabW - edgeMarginPx
+        }
+        val fabTopPx = if (hasFabBounds) {
+            localFab.top.coerceIn(
+                safeTopPx,
+                (safeBottomPx - fabH).coerceAtLeast(safeTopPx)
+            )
+        } else {
+            (safeBottomPx - fabH).coerceAtLeast(safeTopPx)
+        }
+        val fabRightPx = fabLeftPx + fabW
+
+        val columnLeftPx = (fabRightPx - dialColumnSize.width)
+            .coerceIn(edgeMarginPx, (rootW - dialColumnSize.width - edgeMarginPx).coerceAtLeast(edgeMarginPx))
+        val columnTopPx = (fabTopPx - dialGapPx - dialColumnSize.height)
+            .coerceAtLeast(safeTopPx)
+
+        Column(
             modifier = Modifier
-                .fillMaxSize()
-                .onGloballyPositioned { coords ->
-                    if (coords.isAttached) {
-                        popupOriginOnScreen = computeScreenOrigin(popupView, coords)
-                        hasPopupOrigin = true
-                    }
-                }
-                .background(Color.Black.copy(alpha = baseScrimAlpha * scrimAnim.value))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { if (interactionsArmed) onDismiss() }
+                .offset { IntOffset(columnLeftPx.roundToInt(), columnTopPx.roundToInt()) }
+                .onSizeChanged { dialColumnSize = it }
+                .graphicsLayer { alpha = if (dialColumnSize.width > 0) 1f else 0f }
+                .widthIn(max = 264.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            actions.forEachIndexed { idx, item ->
+                val reverseIdx = (actions.lastIndex - idx).coerceAtLeast(0)
+                SpeedDialActionPill(
+                    item = item,
+                    backdropState = backdropState,
+                    staggerDelayMs = if (reduceMotion) 0L else reverseIdx * 22L,
+                    reduceMotion = reduceMotion
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(fabLeftPx.roundToInt(), fabTopPx.roundToInt()) }
+                .size(
+                    width = with(density) { fabW.toDp() },
+                    height = with(density) { fabH.toDp() }
                 )
         ) {
-            val rootW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-            val rootH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-            val defaultFabSizePx = with(density) { FloatingControlHeight.toPx() }
-            val edgeMarginPx = with(density) { 12.dp.toPx() }
-            val dialGapPx = with(density) { 12.dp.toPx() }
-            val safeTopPx = statusTopPx + verticalSafePadPx
-            val safeBottomPx = (rootH - navBottomPx - bottomBarClearancePx - verticalSafePadPx)
-                .coerceAtLeast(safeTopPx + defaultFabSizePx)
-
-            val hasFabBounds = fabBoundsInWindow.width > 16f && fabBoundsInWindow.height > 16f
-            val fabW = if (hasFabBounds) fabBoundsInWindow.width else defaultFabSizePx
-            val fabH = if (hasFabBounds) fabBoundsInWindow.height else defaultFabSizePx
-            val fabLeftPx = if (hasFabBounds) {
-                (fabBoundsInWindow.left - popupOriginOnScreen.x).coerceIn(
-                    edgeMarginPx,
-                    (rootW - fabW - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-                )
-            } else {
-                rootW - fabW - edgeMarginPx
-            }
-            val fabTopPx = if (hasFabBounds) {
-                (fabBoundsInWindow.top - popupOriginOnScreen.y).coerceIn(
-                    safeTopPx,
-                    (safeBottomPx - fabH).coerceAtLeast(safeTopPx)
-                )
-            } else {
-                (safeBottomPx - fabH).coerceAtLeast(safeTopPx)
-            }
-            val fabRightPx = fabLeftPx + fabW
-
-            val columnLeftPx = (fabRightPx - dialColumnSize.width)
-                .coerceIn(edgeMarginPx, (rootW - dialColumnSize.width - edgeMarginPx).coerceAtLeast(edgeMarginPx))
-            val columnTopPx = (fabTopPx - dialGapPx - dialColumnSize.height)
-                .coerceAtLeast(safeTopPx)
-
-            Column(
-                modifier = Modifier
-                    .offset { IntOffset(columnLeftPx.roundToInt(), columnTopPx.roundToInt()) }
-                    .onSizeChanged { dialColumnSize = it }
-                    .graphicsLayer { alpha = if (dialColumnSize.width > 0 && hasPopupOrigin) 1f else 0f }
-                    .widthIn(max = 264.dp),
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            EditorialScreentoneSurface(
+                shape = fabShape,
+                onClick = { if (interactionsArmed) onDismiss() },
+                elevation = 10.dp,
+                pressedScale = 0.94f,
+                modifier = Modifier.fillMaxSize()
             ) {
-                actions.forEachIndexed { idx, item ->
-                    val reverseIdx = (actions.lastIndex - idx).coerceAtLeast(0)
-                    SpeedDialActionPill(
-                        item = item,
-                        staggerDelayMs = if (reduceMotion) 0L else reverseIdx * 24L,
-                        reduceMotion = reduceMotion
-                    )
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .offset { IntOffset(fabLeftPx.roundToInt(), fabTopPx.roundToInt()) }
-                    .graphicsLayer { alpha = if (hasPopupOrigin) 1f else 0f }
-                    .size(
-                        width = with(density) { fabW.toDp() },
-                        height = with(density) { fabH.toDp() }
-                    )
-            ) {
-                EditorialScreentoneSurface(
-                    shape = fabShape,
-                    onClick = { if (interactionsArmed) onDismiss() },
-                    elevation = 10.dp,
-                    pressedScale = 0.94f,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_close),
-                        contentDescription = "Close quick actions",
-                        tint = fluent.onAccent,
-                        modifier = Modifier
-                            .size(24.dp)
-                            .graphicsLayer {
-                                val mv = if (reduceMotion) fabMorphAnim.value.coerceIn(0f, 1f) else fabMorphAnim.value
-                                rotationZ = -45f + 45f * mv
-                                val s = 0.85f + 0.15f * mv
-                                scaleX = s
-                                scaleY = s
-                            }
-                    )
-                }
+                Icon(
+                    painter = painterResource(R.drawable.ic_close),
+                    contentDescription = "Close quick actions",
+                    tint = fluent.onAccent,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .graphicsLayer {
+                            val mv = if (reduceMotion) fabMorphAnim.value.coerceIn(0f, 1f) else fabMorphAnim.value
+                            rotationZ = -45f + 45f * mv
+                            val s = 0.85f + 0.15f * mv
+                            scaleX = s
+                            scaleY = s
+                        }
+                )
             }
         }
     }
@@ -1004,6 +1141,7 @@ fun QuickSearchFabMenuOverlay(
 @Composable
 private fun SpeedDialActionPill(
     item: SpeedDialItem,
+    backdropState: ContentBackdropState,
     staggerDelayMs: Long,
     reduceMotion: Boolean
 ) {
@@ -1028,8 +1166,12 @@ private fun SpeedDialActionPill(
         }
     }
 
-    val slidePx = with(density) { 16.dp.toPx() }
-    Surface(
+    val slidePx = with(density) { 14.dp.toPx() }
+    FluentAcrylicBackdropSurface(
+        shape = CircleShape,
+        backdropState = backdropState,
+        elevation = 10.dp,
+        accentTinted = item.accent,
         modifier = Modifier
             .graphicsLayer {
                 val v = if (reduceMotion) anim.value.coerceIn(0f, 1f) else anim.value
@@ -1040,19 +1182,12 @@ private fun SpeedDialActionPill(
                 scaleY = s
                 transformOrigin = TransformOrigin(1f, 0.5f)
             }
-            .heightIn(min = 42.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = item.onClick),
-        shape = RoundedCornerShape(16.dp),
-        color = if (item.accent) fluent.accentContainer.copy(alpha = 0.96f) else fluent.surfaceElevated.copy(alpha = 0.96f),
-        shadowElevation = 12.dp,
-        border = BorderStroke(
-            0.5.dp,
-            if (item.accent) fluent.accent.copy(alpha = 0.35f) else fluent.textPrimary.copy(alpha = 0.10f)
-        )
+            .heightIn(min = 40.dp)
+            .clip(CircleShape)
+            .clickable(onClick = item.onClick)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp)
         ) {

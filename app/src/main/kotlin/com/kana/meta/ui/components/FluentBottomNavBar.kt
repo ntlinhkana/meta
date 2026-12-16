@@ -59,10 +59,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
@@ -353,7 +353,6 @@ fun FloatingMonetActionButton(
     shape: Shape = RoundedCornerShape(16.dp)
 ) {
     val fluent = LocalFluentColors.current
-    val hostView = LocalView.current
     val easing = SmoothOutEasing
     var outerCoordsRef by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
@@ -363,7 +362,7 @@ fun FloatingMonetActionButton(
             {
                 val coords = outerCoordsRef
                 val bounds = if (coords != null && coords.isAttached) {
-                    computeScreenBounds(hostView, coords)
+                    coords.boundsInRoot()
                 } else {
                     Rect.Zero
                 }

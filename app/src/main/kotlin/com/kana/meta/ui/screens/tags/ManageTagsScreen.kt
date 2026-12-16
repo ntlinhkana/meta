@@ -94,9 +94,11 @@ import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
 import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
-import com.kana.meta.ui.components.contextualBlurIfActive
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -467,15 +469,25 @@ fun ManageTagsScreen(
         }
     }
 
+    val backdropState = rememberContentBackdropState()
+    val isSessionLocked by container.isSessionLocked.collectAsState()
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
-            .contextualBlurIfActive(showQuickFabMenu)
             .navigationBarsPadding()
             .imePadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .chromeTapToDismissIfActive(
+                        active = showQuickFabMenu,
+                        onDismiss = { showQuickFabMenu = false }
+                    )
+            ) {
             FluentTopBar(
                 title = "Manage Tags",
                 subtitle = "${counts.first} included · ${counts.second} avoided",
@@ -551,21 +563,37 @@ fun ManageTagsScreen(
                 },
                 focusRequestNonce = searchFocusNonce
             )
+            }
 
-            HorizontalPager(
-                state = pagerState,
-                beyondViewportPageCount = 1,
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .inlineSearchContentDismiss(
-                        searchOpen = searchOpen,
-                        queryIsBlank = searchQuery.isBlank(),
-                        onCollapseBlankSearch = {
-                            searchQuery = ""
-                            searchOpen = false
-                        }
-                    )
-            ) { pageIndex ->
+                    .fillMaxWidth()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .recordAndSoftenContentBackdrop(
+                            backdropState = backdropState,
+                            active = showQuickFabMenu,
+                            blurRadius = 5.dp,
+                            canvasColor = fluent.canvas
+                        )
+                ) {
+                    HorizontalPager(
+                        state = pagerState,
+                        beyondViewportPageCount = 1,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .inlineSearchContentDismiss(
+                                searchOpen = searchOpen,
+                                queryIsBlank = searchQuery.isBlank(),
+                                onCollapseBlankSearch = {
+                                    searchQuery = ""
+                                    searchOpen = false
+                                }
+                            )
+                    ) { pageIndex ->
                 val pageTab = tabs[pageIndex]
                 val chunkStateFlow = remember(viewModel, pageTab.scopeId) {
                     viewModel.stateForScope(pageTab.scopeId)
@@ -610,88 +638,89 @@ fun ManageTagsScreen(
                     }
                 )
             }
-        }
 
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(
+            Column(
                 modifier = Modifier
-                    .size(46.dp)
-                    .clip(HomeFabShape)
-                    .background(fluent.surfaceElevated)
-                    .border(BorderStroke(1.dp, fluent.accent), HomeFabShape)
-                    .clickable {
-                        dismissTagSearchKeyboard()
-                        onGoHome()
-                    },
-                contentAlignment = Alignment.Center
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Home,
-                    contentDescription = "Return to Home",
-                    tint = fluent.accent,
-                    modifier = Modifier.size(22.dp)
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(HomeFabShape)
+                        .background(fluent.surfaceElevated)
+                        .border(BorderStroke(1.dp, fluent.accent), HomeFabShape)
+                        .clickable {
+                            dismissTagSearchKeyboard()
+                            onGoHome()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Home,
+                        contentDescription = "Return to Home",
+                        tint = fluent.accent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                FloatingMonetActionButton(
+                    visible = true,
+                    iconRes = if (searchOpen) R.drawable.ic_close else R.drawable.ic_search,
+                    contentDescription = if (searchOpen) "Close tag search" else "Search tags",
+                    onClick = {
+                        if (searchOpen) {
+                            searchQuery = ""
+                            searchOpen = false
+                        } else {
+                            searchOpen = true
+                            searchFocusNonce++
+                        }
+                    },
+                    onLongClickWithBounds = { fabBounds ->
+                        dismissTagSearchKeyboard()
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        quickFabClipboardCode = readSafeClipboardGalleryCode(context)
+                        quickFabBounds = fabBounds
+                        showQuickFabMenu = true
+                    },
+                    hiddenForOverlay = showQuickFabMenu
                 )
             }
+                }
 
-            FloatingMonetActionButton(
-                visible = true,
-                iconRes = if (searchOpen) R.drawable.ic_close else R.drawable.ic_search,
-                contentDescription = if (searchOpen) "Close tag search" else "Search tags",
-                onClick = {
-                    if (searchOpen) {
-                        searchQuery = ""
-                        searchOpen = false
-                    } else {
-                        searchOpen = true
-                        searchFocusNonce++
-                    }
-                },
-                onLongClickWithBounds = { fabBounds ->
-                    dismissTagSearchKeyboard()
-                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                    quickFabClipboardCode = readSafeClipboardGalleryCode(context)
-                    quickFabBounds = fabBounds
-                    showQuickFabMenu = true
-                },
-                hiddenForOverlay = showQuickFabMenu
-            )
+                QuickSearchFabMenuOverlay(
+                    visible = showQuickFabMenu,
+                    backdropState = backdropState,
+                    clipboardCode = quickFabClipboardCode,
+                    offlineCount = offlineCount,
+                    onDismiss = { showQuickFabMenu = false },
+                    onSearchOffline = {
+                        if (onOpenSearchOfflineScope != null) {
+                            onOpenSearchOfflineScope()
+                        } else {
+                            onGoHome()
+                        }
+                    },
+                    onOpenCodeDialog = { showJumpCodeDialog = true },
+                    onOpenClipboardCode = { code -> onOpenGalleryById?.invoke(code) },
+                    onRandom = onOpenRandomGallery,
+                    fabBoundsInRoot = quickFabBounds,
+                    isSessionLocked = isSessionLocked,
+                    extraAction = QuickFabExtraAction(
+                        label = "Filter Tags",
+                        iconRes = R.drawable.ic_search,
+                        onClick = {
+                            searchOpen = true
+                            searchFocusNonce++
+                        }
+                    )
+                )
+            }
         }
     }
-
-    val isSessionLocked = container.isSessionLocked.collectAsState().value
-
-    QuickSearchFabMenuOverlay(
-        visible = showQuickFabMenu,
-        clipboardCode = quickFabClipboardCode,
-        offlineCount = offlineCount,
-        onDismiss = { showQuickFabMenu = false },
-        onSearchOffline = {
-            if (onOpenSearchOfflineScope != null) {
-                onOpenSearchOfflineScope()
-            } else {
-                onGoHome()
-            }
-        },
-        onOpenCodeDialog = { showJumpCodeDialog = true },
-        onOpenClipboardCode = { code -> onOpenGalleryById?.invoke(code) },
-        onRandom = onOpenRandomGallery,
-        fabBoundsInWindow = quickFabBounds,
-        isSessionLocked = isSessionLocked,
-        extraAction = QuickFabExtraAction(
-            label = "Filter Tags",
-            iconRes = R.drawable.ic_search,
-            onClick = {
-                searchOpen = true
-                searchFocusNonce++
-            }
-        )
-    )
 
     if (onOpenGalleryById != null) {
         JumpToGalleryCodeDialog(

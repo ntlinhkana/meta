@@ -67,11 +67,16 @@ import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.InlineThemeModeBadge
+import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
+import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.collectAsStateWhenActive
@@ -94,16 +99,26 @@ fun HomeTab(
     val state by viewModel.homeState.collectAsState()
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val isTabActive = LocalTabActive.current
+    val shellBridge = LocalShellOverlayBridge.current
+    val cardBackdropState = rememberContentBackdropState()
     val favIdsSet = viewModel.favoriteIdsSet.collectAsStateWhenActive(isTabActive)
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    val shellFabMenuOnThisTab = isTabActive && shellBridge?.searchFabMenuActive == true
+    val anyOverlayActive = contextMenuTarget != null || shellFabMenuOnThisTab
     LaunchedEffect(isTabActive) {
         if (!isTabActive) contextMenuTarget = null
     }
-    LaunchedEffect(contextMenuTarget != null) {
+    LaunchedEffect(contextMenuTarget != null, isTabActive) {
         onCardPeekActiveChanged(contextMenuTarget != null)
+        if (isTabActive && contextMenuTarget != null) {
+            shellBridge?.dismissActiveCardPeek = { contextMenuTarget = null }
+        }
     }
     androidx.compose.runtime.DisposableEffect(Unit) {
-        onDispose { onCardPeekActiveChanged(false) }
+        onDispose {
+            onCardPeekActiveChanged(false)
+            shellBridge?.dismissActiveCardPeek = null
+        }
     }
     val localCovers = viewModel.container.localLibraryIndex.coverPathsById.collectAsStateWhenActive(isTabActive)
     val offlineCount = viewModel.container.localLibraryIndex.itemCount.collectAsStateWhenActive(isTabActive)
@@ -217,6 +232,13 @@ fun HomeTab(
                 .fillMaxWidth()
                 .renderTopChromeAboveSharedCover(enabled = isTabActive, zIndex = 2f)
                 .background(fluent.canvas)
+                .chromeTapToDismissIfActive(
+                    active = anyOverlayActive,
+                    onDismiss = {
+                        contextMenuTarget = null
+                        shellBridge?.onDismissSearchFabMenu?.invoke()
+                    }
+                )
         ) {
             Column(
                 modifier = Modifier
@@ -377,11 +399,31 @@ fun HomeTab(
             "${state.sort.prefValue}_${state.loadedPage}"
         }
 
+        val activeBackdropState = if (shellFabMenuOnThisTab) {
+            shellBridge?.searchFabBackdropState ?: cardBackdropState
+        } else {
+            cardBackdropState
+        }
+        val contentBlurRadius = if (contextMenuTarget != null) 6.dp else 5.dp
+        val navBarInset = rememberMainShellNavBarInset()
+
         Box(modifier = Modifier.weight(1f)) {
             PullToRefreshBox(
                 isRefreshing = state.refreshing,
                 onRefresh = { viewModel.loadHome(page = 1, forceNetwork = true, isPullRefresh = true) },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .recordAndSoftenContentBackdrop(
+                        backdropState = activeBackdropState,
+                        active = anyOverlayActive,
+                        blurRadius = contentBlurRadius,
+                        canvasColor = fluent.canvas,
+                        onBoundsInRootChanged = { rect ->
+                            if (isTabActive) {
+                                shellBridge?.activeTabContentBoundsInRoot = rect
+                            }
+                        }
+                    )
             ) {
                 BookPageTurnStage(
                     pageKey = settledPageKey,
@@ -515,20 +557,21 @@ fun HomeTab(
                     }
                 }
             }
+
+            GalleryContextMenuOverlay(
+                target = contextMenuTarget,
+                backdropState = cardBackdropState,
+                container = viewModel.container,
+                onDismiss = { contextMenuTarget = null },
+                onReadNow = { gId, page, lp -> onOpenReaderDirect(gId, page, lp) },
+                onOpenDetail = { g -> onOpenGallery(g) },
+                onFindSimilar = onOpenRelated,
+                onSearchArtist = if (onSearchOnlineQuery != null) {
+                    { q, _ -> onSearchOnlineQuery(q) }
+                } else null,
+                onFavoriteChanged = { _, _ -> viewModel.refreshFavoriteIdsSet() },
+                bottomSafeInset = FluentBottomBarContentClearance + navBarInset
+            )
         }
     }
-
-    GalleryContextMenuOverlay(
-        target = contextMenuTarget,
-        container = viewModel.container,
-        onDismiss = { contextMenuTarget = null },
-        onReadNow = { gId, page, lp -> onOpenReaderDirect(gId, page, lp) },
-        onOpenDetail = { g -> onOpenGallery(g) },
-        onFindSimilar = onOpenRelated,
-        onSearchArtist = if (onSearchOnlineQuery != null) {
-            { q, _ -> onSearchOnlineQuery(q) }
-        } else null,
-        onFavoriteChanged = { _, _ -> viewModel.refreshFavoriteIdsSet() },
-        bottomNavBarHeight = FluentBottomBarContentClearance
-    )
 }

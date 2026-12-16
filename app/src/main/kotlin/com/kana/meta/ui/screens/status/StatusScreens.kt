@@ -59,7 +59,9 @@ import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.ReadingStatusSheet
-import com.kana.meta.ui.components.contextualBlurIfActive
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -126,67 +128,92 @@ fun StatusViewerScreen(
         loadedOnce = true
     }
 
+    val backdropState = rememberContentBackdropState()
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
             .navigationBarsPadding()
-            .contextualBlurIfActive(contextMenuTarget != null)
     ) {
-        FluentTopBar(
-            title = "Status Viewer",
-            subtitle = activeStatus.ifBlank { null },
-            onBack = onBack,
-            actions = {
-                FluentIconButton(
-                    iconRes = R.drawable.ic_mode_edit,
-                    contentDescription = "Manage statuses",
-                    onClick = onOpenStatusManager
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .chromeTapToDismissIfActive(
+                    active = contextMenuTarget != null,
+                    onDismiss = { contextMenuTarget = null }
                 )
-            }
-        )
+        ) {
+            FluentTopBar(
+                title = "Status Viewer",
+                subtitle = activeStatus.ifBlank { null },
+                onBack = onBack,
+                actions = {
+                    FluentIconButton(
+                        iconRes = R.drawable.ic_mode_edit,
+                        contentDescription = "Manage statuses",
+                        onClick = onOpenStatusManager
+                    )
+                }
+            )
 
-        if (statuses.isNotEmpty()) {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(statuses, key = { it.name }, contentType = { "status_chip" }) { st ->
-                    val selected = activeStatus.equals(st.name, ignoreCase = true)
-                    val stColor = Color(st.colorArgb)
-                    val stCount = statusCounts[st.name] ?: 0
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { activeStatus = st.name },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selected) stColor.copy(alpha = 0.20f) else fluent.surface,
-                        border = BorderStroke(1.dp, if (selected) stColor else fluent.border)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            if (statuses.isNotEmpty()) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(statuses, key = { it.name }, contentType = { "status_chip" }) { st ->
+                        val selected = activeStatus.equals(st.name, ignoreCase = true)
+                        val stColor = Color(st.colorArgb)
+                        val stCount = statusCounts[st.name] ?: 0
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { activeStatus = st.name },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) stColor.copy(alpha = 0.20f) else fluent.surface,
+                            border = BorderStroke(1.dp, if (selected) stColor else fluent.border)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(stColor)
-                            )
-                            Text(
-                                text = "$st.name".let { "${st.name} ($stCount)" },
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = fluent.textPrimary
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(stColor)
+                                )
+                                Text(
+                                    text = "$st.name".let { "${st.name} ($stCount)" },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = fluent.textPrimary
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .recordAndSoftenContentBackdrop(
+                    backdropState = backdropState,
+                    active = contextMenuTarget != null,
+                    blurRadius = 6.dp,
+                    canvasColor = fluent.canvas
+                )
+        ) {
         when {
             !loadedOnce && showColdLoader -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -256,22 +283,24 @@ fun StatusViewerScreen(
                 }
             }
         }
-    }
-
-    GalleryContextMenuOverlay(
-        target = contextMenuTarget,
-        container = container,
-        onDismiss = { contextMenuTarget = null },
-        onReadNow = { gId, page, lp -> onOpenReaderDirect?.invoke(gId, page, lp) },
-        onOpenDetail = { g -> onOpenGallery(g) },
-        onFindSimilar = onOpenRelated,
-        onSearchArtist = if (onSearchOnlineQuery != null) {
-            { q, _ -> onSearchOnlineQuery(q) }
-        } else null,
-        onFavoriteChanged = { gId, nowFav ->
-            favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
         }
-    )
+        GalleryContextMenuOverlay(
+            target = contextMenuTarget,
+            backdropState = backdropState,
+            container = container,
+            onDismiss = { contextMenuTarget = null },
+            onReadNow = { gId, page, lp -> onOpenReaderDirect?.invoke(gId, page, lp) },
+            onOpenDetail = { g -> onOpenGallery(g) },
+            onFindSimilar = onOpenRelated,
+            onSearchArtist = if (onSearchOnlineQuery != null) {
+                { q, _ -> onSearchOnlineQuery(q) }
+            } else null,
+            onFavoriteChanged = { gId, nowFav ->
+                favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
+            }
+        )
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
