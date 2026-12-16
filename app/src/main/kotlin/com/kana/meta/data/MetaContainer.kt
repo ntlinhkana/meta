@@ -9,7 +9,9 @@ import com.kana.meta.BuildConfig
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.policy.HistoryPruningPolicy
+import com.kana.meta.core.policy.NhentaiRateLimitInterceptor
 import com.kana.meta.core.policy.OnboardingDefaults
+import com.kana.meta.core.util.MetaLog
 import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.archive.ArchiveResumeStore
 import com.kana.meta.data.auth.DefaultPoWSolver
@@ -46,6 +48,7 @@ import com.kana.meta.data.storage.LocalLibraryScanner
 import com.kana.meta.data.storage.LocalLibrarySnapshotStore
 import com.kana.meta.data.storage.PageImageSaver
 import com.kana.meta.data.storage.StorageTree
+import com.kana.meta.data.sync.ArtistCatalogRepository
 import com.kana.meta.data.sync.FavoriteSyncEngine
 import com.kana.meta.data.sync.LoginManager
 import com.kana.meta.data.sync.OtherVersionsRepository
@@ -70,6 +73,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class MetaContainer private constructor(val appContext: Context) {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -222,6 +226,9 @@ class MetaContainer private constructor(val appContext: Context) {
         if (otherVersionsRepositoryLazy.isInitialized()) {
             otherVersionsRepositoryLazy.value.clearMemory()
         }
+        if (artistCatalogRepositoryLazy.isInitialized()) {
+            artistCatalogRepositoryLazy.value.clearMemory()
+        }
         appScope.launch {
             runSuspendCatching { apiCache.invalidateAllFeeds() }
             runSuspendCatching { apiCache.invalidateAllRelated() }
@@ -323,6 +330,31 @@ class MetaContainer private constructor(val appContext: Context) {
     }
     val loginManager: LoginManager by loginManagerLazy
 
+    private val rateLimitInterceptorRef = AtomicReference<NhentaiRateLimitInterceptor?>(null)
+    val rateLimitInterceptor: NhentaiRateLimitInterceptor = NhentaiRateLimitInterceptor(
+        onRateLimited429 = { _, _, _ ->
+            val hasCf = if (httpProviderLazy.isInitialized()) {
+                httpProviderLazy.value.hasCfClearanceCookie()
+            } else {
+                false
+            }
+            val customProxyActive = dpiBypassManager.isCustomProxyEffectivelyActive()
+            val flipped = dpiBypassManager.dohDns.flipPreferredIpFamilyOn429(
+                hasCfClearance = hasCf,
+                hasGlobalIpv6 = networkMonitor.hasGlobalUnicastIpv6(),
+                customProxyActive = customProxyActive
+            )
+            if (flipped) {
+                rateLimitInterceptorRef.get()?.clearCooldownsForHostSwitch()
+                dpiBypassManager.closeActiveTunnels()
+                if (httpProviderLazy.isInitialized()) {
+                    httpProviderLazy.value.evictAllConnections()
+                }
+                MetaLog.i("Dual-stack 429 failover flipped preferred IP family (preferIpv6=${dpiBypassManager.dohDns.isPreferringIpv6})")
+            }
+        }
+    ).also { rateLimitInterceptorRef.set(it) }
+
     private val httpProviderLazy = lazy {
         HttpClientProvider(
             appContext = appContext,
@@ -330,6 +362,7 @@ class MetaContainer private constructor(val appContext: Context) {
             challengeBridge = cloudflareBridge,
             customDns = dpiBypassManager.dohDns,
             customProxySelector = dpiBypassManager.okHttpProxySelector,
+            rateLimitInterceptor = rateLimitInterceptor,
             onProtectedTransportSuccess = { host ->
                 dpiBypassManager.onProtectedTransportSuccess(host)
             },
@@ -352,6 +385,7 @@ class MetaContainer private constructor(val appContext: Context) {
         settingsStore = settingsStore,
         isOnlineSupplier = { networkMonitor.isOnline },
         isVpnActiveSupplier = { networkMonitor.isVpnActive.value },
+        hasGlobalIpv6Supplier = { networkMonitor.hasGlobalUnicastIpv6() },
         initialIsCellular = networkMonitor.transport.value == TransportKind.CELLULAR,
         onRoutingChanged = {
             if (httpProviderLazy.isInitialized()) {
@@ -374,7 +408,8 @@ class MetaContainer private constructor(val appContext: Context) {
         NhentaiApi(
             client = httpProvider.apiClient,
             tagResolver = { ids -> database.getTagsByIds(ids) },
-            authClient = httpProvider.authRefreshClient
+            authClient = httpProvider.authRefreshClient,
+            exactTagIdLookup = { type, name -> tagSearchIndex.resolveExactTagId(type, name) }
         )
     }
     val localScanner: LocalLibraryScanner = LocalLibraryScanner(
@@ -470,6 +505,16 @@ class MetaContainer private constructor(val appContext: Context) {
             localLibraryIndex = localLibraryIndex
         )
     }
+    private val artistCatalogRepositoryLazy = lazy {
+        ArtistCatalogRepository(
+            api = api,
+            apiCache = apiCache,
+            tagSearchIndex = tagSearchIndex,
+            networkMonitor = networkMonitor
+        )
+    }
+    val artistCatalogRepository: ArtistCatalogRepository by artistCatalogRepositoryLazy
+
     private val relatedBlendedRepositoryLazy = lazy {
         RelatedBlendedRepository(
             api = api,
@@ -478,6 +523,7 @@ class MetaContainer private constructor(val appContext: Context) {
             tagSearchIndex = tagSearchIndex,
             gallerySearchIndex = gallerySearchIndex,
             networkMonitor = networkMonitor,
+            artistCatalogRepository = artistCatalogRepository,
             onSeedOtherVersions = { anchor, pool ->
                 otherVersionsRepository.seedPassiveCandidates(anchor, pool)
             }
@@ -490,7 +536,8 @@ class MetaContainer private constructor(val appContext: Context) {
             api = api,
             localLibraryIndex = localLibraryIndex,
             tagSearchIndex = tagSearchIndex,
-            networkMonitor = networkMonitor
+            networkMonitor = networkMonitor,
+            artistCatalogRepository = artistCatalogRepository
         )
     }
     val otherVersionsRepository: OtherVersionsRepository by otherVersionsRepositoryLazy
@@ -624,6 +671,9 @@ class MetaContainer private constructor(val appContext: Context) {
         if (otherVersionsRepositoryLazy.isInitialized()) {
             otherVersionsRepositoryLazy.value.clearMemory()
         }
+        if (artistCatalogRepositoryLazy.isInitialized()) {
+            artistCatalogRepositoryLazy.value.clearMemory()
+        }
         appScope.launch {
             runSuspendCatching { apiCache.clearAll() }
             onDone?.invoke()
@@ -637,6 +687,9 @@ class MetaContainer private constructor(val appContext: Context) {
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         ) {
             apiCache.clearMemoryOnly()
+            if (artistCatalogRepositoryLazy.isInitialized()) {
+                artistCatalogRepositoryLazy.value.clearMemory()
+            }
             galleryDetailCache.clear()
             readerCropRepository.clearCache()
             ArchiveDocumentEngine.closeAllPdfSessions()

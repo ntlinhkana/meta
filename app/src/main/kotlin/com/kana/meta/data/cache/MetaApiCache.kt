@@ -854,6 +854,7 @@ class MetaApiCache(
             put("lang", d.language.name)
             put("related", relArr)
             put("onlineFav", d.onlineFavorite)
+            if (d.commentCount >= 0) put("commentCount", d.commentCount)
             put("isLocal", d.isLocal)
             if (d.localFolderPath != null) put("localPath", d.localFolderPath)
             put("maxW", d.maxSize.width)
@@ -906,6 +907,7 @@ class MetaApiCache(
             language = lang,
             related = related,
             onlineFavorite = obj.optBoolean("onlineFav", false),
+            commentCount = obj.optInt("commentCount", -1),
             isLocal = obj.optBoolean("isLocal", false),
             localFolderPath = if (obj.has("localPath") && !obj.isNull("localPath")) {
                 obj.optString("localPath").takeIf { it.isNotBlank() }

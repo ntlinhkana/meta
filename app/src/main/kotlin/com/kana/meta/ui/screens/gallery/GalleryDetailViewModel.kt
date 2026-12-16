@@ -106,7 +106,7 @@ class GalleryDetailViewModel(
                 loading = false,
                 isFavorite = cached.isFavorite,
                 resumePage = cached.resumePage,
-                commentCount = cached.commentCount,
+                commentCount = if (cached.commentCount >= 0) cached.commentCount else cached.detail.commentCount,
                 currentStatus = cached.readingStatus,
                 hasPendingDbDownload = cached.hasPendingDbDownload,
                 onDiskPageCount = cached.onDiskPageCount
@@ -117,6 +117,7 @@ class GalleryDetailViewModel(
                 detail = immediateLocalDetail,
                 related = immediateLocalDetail.related.toImmutableList(),
                 loading = false,
+                commentCount = immediateLocalDetail.commentCount,
                 onDiskPageCount = knownLocal.downloadedPageCount
             )
             else -> GalleryDetailUiState(
@@ -173,6 +174,7 @@ class GalleryDetailViewModel(
             val statuses = badges.allStatuses
             val pendingDl = badges.isPendingDownload
             val diskCount = record.downloadedPageCount
+            val seededCommentCount = merged.commentCount.takeIf { it >= 0 } ?: _uiState.value.commentCount
 
             container.galleryDetailCache.put(
                 CachedGallerySnapshot(
@@ -180,7 +182,7 @@ class GalleryDetailViewModel(
                     isFavorite = isFav,
                     readingStatus = status,
                     resumePage = resume,
-                    commentCount = -1,
+                    commentCount = seededCommentCount,
                     onDiskPageCount = diskCount,
                     hasPendingDbDownload = pendingDl
                 )
@@ -194,6 +196,7 @@ class GalleryDetailViewModel(
                     loading = false,
                     isFavorite = isFav,
                     resumePage = resume,
+                    commentCount = if (prev.commentCount >= 0) prev.commentCount else merged.commentCount,
                     currentStatus = status,
                     allStatuses = statuses.toImmutableList(),
                     hasPendingDbDownload = pendingDl,
@@ -245,7 +248,7 @@ class GalleryDetailViewModel(
                     deadUpstream404 = false,
                     isFavorite = cached.isFavorite,
                     resumePage = cached.resumePage,
-                    commentCount = cached.commentCount,
+                    commentCount = if (cached.commentCount >= 0) cached.commentCount else cached.detail.commentCount,
                     currentStatus = cached.readingStatus,
                     hasPendingDbDownload = cached.hasPendingDbDownload,
                     onDiskPageCount = cached.onDiskPageCount
@@ -411,6 +414,7 @@ class GalleryDetailViewModel(
                     container.localLibraryIndex.getRecord(loaded.id)
                 }
                 val diskCount = activeLocalRecord?.downloadedPageCount ?: resolveDiskPageCount(loaded)
+                val seededCommentCount = loaded.commentCount
 
                 if (loaded.id > 0) {
                     container.galleryDetailCache.put(
@@ -419,7 +423,7 @@ class GalleryDetailViewModel(
                             isFavorite = isFav,
                             readingStatus = status,
                             resumePage = resume,
-                            commentCount = -1,
+                            commentCount = seededCommentCount,
                             onDiskPageCount = diskCount,
                             hasPendingDbDownload = pendingDl
                         )
@@ -436,7 +440,7 @@ class GalleryDetailViewModel(
                         errorMessage = null,
                         isFavorite = isFav,
                         resumePage = resume,
-                        commentCount = -1,
+                        commentCount = seededCommentCount,
                         currentStatus = status,
                         allStatuses = statuses.toImmutableList(),
                         hasPendingDbDownload = pendingDl,
@@ -531,13 +535,19 @@ class GalleryDetailViewModel(
                 loaded
             }
 
+            val effectiveCommentCount = if (_uiState.value.commentCount >= 0) {
+                _uiState.value.commentCount
+            } else {
+                effectiveDetail.commentCount
+            }
+
             container.galleryDetailCache.put(
                 CachedGallerySnapshot(
                     detail = effectiveDetail,
                     isFavorite = isFav,
                     readingStatus = status,
                     resumePage = resume,
-                    commentCount = _uiState.value.commentCount,
+                    commentCount = effectiveCommentCount,
                     onDiskPageCount = diskCount,
                     hasPendingDbDownload = pendingDl
                 )
@@ -549,13 +559,14 @@ class GalleryDetailViewModel(
                     activeLocalPath = effectiveDetail.localFolderPath ?: prev.activeLocalPath,
                     isFavorite = isFav,
                     resumePage = resume,
+                    commentCount = if (prev.commentCount >= 0) prev.commentCount else effectiveDetail.commentCount,
                     currentStatus = status,
                     allStatuses = statuses.toImmutableList(),
                     hasPendingDbDownload = pendingDl,
                     onDiskPageCount = diskCount
                 )
             }
-            if (_uiState.value.commentCount < 0) {
+            if (effectiveCommentCount < 0) {
                 fetchBackgroundMeta(effectiveDetail)
             }
         }
@@ -563,24 +574,26 @@ class GalleryDetailViewModel(
 
     private fun fetchBackgroundMeta(loaded: GalleryDetail) {
         if (loaded.id <= 0) return
-        viewModelScope.launch {
-            try {
-                val count = container.api.fetchCommentCount(loaded.id)
-                container.galleryDetailCache.updateBadges(galleryId = loaded.id, commentCount = count)
-                _uiState.update { prev ->
-                    if (prev.detail?.id == loaded.id) prev.copy(commentCount = count) else prev
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (err: Throwable) {
-                val code = when (err) {
-                    is MetaApiException -> err.statusCode
-                    is NhentaiApi.HttpStatusException -> err.code
-                    else -> 0
-                }
-                if (code == 404 || code == 410) {
+        if (loaded.commentCount < 0 && _uiState.value.commentCount < 0) {
+            viewModelScope.launch {
+                try {
+                    val count = container.api.fetchCommentCount(loaded.id)
+                    container.galleryDetailCache.updateBadges(galleryId = loaded.id, commentCount = count)
                     _uiState.update { prev ->
-                        if (prev.detail?.id == loaded.id) prev.copy(deadUpstream404 = true) else prev
+                        if (prev.detail?.id == loaded.id) prev.copy(commentCount = count) else prev
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    val code = when (err) {
+                        is MetaApiException -> err.statusCode
+                        is NhentaiApi.HttpStatusException -> err.code
+                        else -> 0
+                    }
+                    if (code == 404 || code == 410) {
+                        _uiState.update { prev ->
+                            if (prev.detail?.id == loaded.id) prev.copy(deadUpstream404 = true) else prev
+                        }
                     }
                 }
             }

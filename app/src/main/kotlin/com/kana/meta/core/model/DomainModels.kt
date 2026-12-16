@@ -243,6 +243,7 @@ data class GalleryDetail(
     val language: Language,
     val related: List<GallerySummary> = emptyList(),
     val onlineFavorite: Boolean = false,
+    val commentCount: Int = -1,
     val isLocal: Boolean = false,
     val localFolderPath: String? = null,
     val maxSize: Size = Size(),

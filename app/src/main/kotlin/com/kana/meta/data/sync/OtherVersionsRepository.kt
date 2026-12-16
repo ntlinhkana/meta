@@ -5,6 +5,7 @@ import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.LocalGalleryItem
+import com.kana.meta.core.model.MetaApiException
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
@@ -18,13 +19,10 @@ import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.tags.PascalTagSearchIndex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -53,7 +51,8 @@ class OtherVersionsRepository(
     private val api: NhentaiApi,
     private val localLibraryIndex: LocalLibraryIndex,
     private val tagSearchIndex: PascalTagSearchIndex,
-    private val networkMonitor: NetworkMonitor
+    private val networkMonitor: NetworkMonitor,
+    private val artistCatalogRepository: ArtistCatalogRepository
 ) {
     private val sessionCache = ConcurrentHashMap<String, List<VerifiedOtherVersion>>()
     private val passivePoolByAnchor = ConcurrentHashMap<String, List<GallerySummary>>()
@@ -174,77 +173,101 @@ class OtherVersionsRepository(
         if (!onlinePossible) return@flow
 
         runSuspendCatching { tagSearchIndex.ensureLoaded() }
-        val queries = buildDualAnchorQueries(anchor, tagSearchIndex::lookupGlobalCount)
-        if (queries.isEmpty()) {
-            sessionCache[cacheKey] = offlineVerified
-            emit(
-                OtherVersionsResult(
-                    anchorId = anchor.id,
-                    versions = offlineVerified,
-                    loadingOnline = false,
-                    fallbackQuery = fallbackQuery,
-                    fallbackLabel = fallbackLabel
-                )
-            )
-            return@flow
-        }
+        var errorMsg: String? = null
+        var hitRateLimit = false
+        val onlinePool = ArrayList<GallerySummary>(104)
 
-        val errorMsgRef = AtomicReference<String?>(null)
-        val onlinePool = ArrayList<GallerySummary>(48)
-        try {
-            coroutineScope {
-                val jobs = queries.map { q ->
-                    async(Dispatchers.IO) {
-                        try {
-                            api.searchGalleries(
-                                rawQuery = q,
-                                page = 1,
-                                sort = SortType.RECENT_ALL_TIME,
-                                titleType = titleType,
-                                allowInteractiveChallenge = true
-                            ).galleries
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (t: Throwable) {
-                            errorMsgRef.compareAndSet(
-                                null,
-                                NhentaiApi.friendlyErrorMessage(t, "Unable to query nhentai right now")
-                            )
-                            emptyList()
-                        }
-                    }
-                }
-                for (j in jobs) {
-                    onlinePool.addAll(j.await())
-                }
-            }
+        val catalogItems = try {
+            artistCatalogRepository.fetchForAnchor(
+                anchor = anchor,
+                titleType = titleType,
+                forceForOtherVersions = true,
+                allowInteractiveChallenge = true
+            )
         } catch (ce: CancellationException) {
             throw ce
+        } catch (t: Throwable) {
+            val code = when (t) {
+                is MetaApiException -> t.statusCode
+                is NhentaiApi.HttpStatusException -> t.code
+                else -> 0
+            }
+            if (code == 429) hitRateLimit = true
+            errorMsg = NhentaiApi.friendlyErrorMessage(t, "Unable to query nhentai right now")
+            emptyList()
+        }
+        if (catalogItems.isNotEmpty()) {
+            onlinePool.addAll(catalogItems)
         }
 
-        val mergedRaw = ArrayList<GallerySummary>(offlineCandidates.size + onlinePool.size)
-        mergedRaw.addAll(offlineCandidates)
-        mergedRaw.addAll(onlinePool)
-
-        val verified = verifyAndRankCandidates(
+        val postCatalogRaw = ArrayList<GallerySummary>(offlineCandidates.size + onlinePool.size)
+        postCatalogRaw.addAll(offlineCandidates)
+        postCatalogRaw.addAll(onlinePool)
+        val postCatalogVerified = verifyAndRankCandidates(
             anchor = anchor,
-            candidates = mergedRaw,
+            candidates = postCatalogRaw,
             localById = localById,
             titleType = titleType
         )
-        val errorMsg = errorMsgRef.get()
+        val hasOnlineEditionAlready = postCatalogVerified.any { ver ->
+            !ver.isInLocalLibrary ||
+                anchor.related.any { it.id == ver.summary.id } ||
+                passiveSeeded.any { it.id == ver.summary.id } ||
+                catalogItems.any { it.id == ver.summary.id }
+        }
+
+        val finalVerified = if (hasOnlineEditionAlready || hitRateLimit) {
+            postCatalogVerified
+        } else {
+            val primarySearchQuery = buildDualAnchorQueries(anchor, tagSearchIndex::lookupGlobalCount).firstOrNull()
+            if (primarySearchQuery != null) {
+                val searchItems = try {
+                    api.searchGalleries(
+                        rawQuery = primarySearchQuery,
+                        page = 1,
+                        sort = SortType.RECENT_ALL_TIME,
+                        titleType = titleType,
+                        allowInteractiveChallenge = true
+                    ).galleries
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    if (errorMsg == null) {
+                        errorMsg = NhentaiApi.friendlyErrorMessage(t, "Unable to query nhentai right now")
+                    }
+                    emptyList()
+                }
+                if (searchItems.isNotEmpty()) {
+                    onlinePool.addAll(searchItems)
+                    val mergedRaw = ArrayList<GallerySummary>(offlineCandidates.size + onlinePool.size)
+                    mergedRaw.addAll(offlineCandidates)
+                    mergedRaw.addAll(onlinePool)
+                    verifyAndRankCandidates(
+                        anchor = anchor,
+                        candidates = mergedRaw,
+                        localById = localById,
+                        titleType = titleType
+                    )
+                } else {
+                    postCatalogVerified
+                }
+            } else {
+                postCatalogVerified
+            }
+        }
+
         if (errorMsg == null) {
-            sessionCache[cacheKey] = verified
+            sessionCache[cacheKey] = finalVerified
         }
         val surfacedError = when {
             errorMsg == null -> null
-            verified.isNotEmpty() -> "Offline or unreachable · Showing saved versions"
+            finalVerified.isNotEmpty() -> "Offline or unreachable · Showing saved versions"
             else -> errorMsg
         }
         emit(
             OtherVersionsResult(
                 anchorId = anchor.id,
-                versions = verified,
+                versions = finalVerified,
                 loadingOnline = false,
                 onlineError = surfacedError,
                 fallbackQuery = fallbackQuery,

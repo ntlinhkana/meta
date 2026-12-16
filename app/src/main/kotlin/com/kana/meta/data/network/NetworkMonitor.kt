@@ -10,6 +10,7 @@ import com.kana.meta.data.prefs.SettingsStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.net.Inet6Address
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -33,6 +34,20 @@ class NetworkMonitor(
 
     val isOnline: Boolean
         get() = readCurrentTransport() != TransportKind.OFFLINE
+
+    fun hasGlobalUnicastIpv6(): Boolean {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val active = cm.activeNetwork ?: return false
+        val lp = runCatching { cm.getLinkProperties(active) }.getOrNull() ?: return false
+        val hasGlobalAddr = lp.linkAddresses.any { linkAddr ->
+            val addr = linkAddr.address
+            addr is Inet6Address && isGlobalUnicastIpv6(addr)
+        }
+        if (!hasGlobalAddr) return false
+        return lp.routes.any { route ->
+            route.isDefaultRoute && route.destination.address is Inet6Address
+        }
+    }
 
     fun currentDataUsagePolicy(): DataUsageType {
         val snap = settingsStore.current
@@ -172,6 +187,24 @@ class NetworkMonitor(
                 }
             }
             else -> TransportKind.WIFI
+        }
+    }
+
+    companion object {
+        fun isGlobalUnicastIpv6(addr: Inet6Address): Boolean {
+            if (addr.isAnyLocalAddress ||
+                addr.isLoopbackAddress ||
+                addr.isLinkLocalAddress ||
+                addr.isMulticastAddress ||
+                addr.isSiteLocalAddress
+            ) {
+                return false
+            }
+            val bytes = addr.address
+            if (bytes.size != 16) return false
+            val first = bytes[0].toInt() and 0xFF
+            if ((first and 0xFE) == 0xFC) return false
+            return (first and 0xE0) == 0x20
         }
     }
 }

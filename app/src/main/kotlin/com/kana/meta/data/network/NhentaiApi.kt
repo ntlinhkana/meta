@@ -26,9 +26,16 @@ import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.model.UserProfileData
 import com.kana.meta.core.policy.ApiErrorParser
+import com.kana.meta.core.policy.OnlineQueryCompiler
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.UrlUtils
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -42,6 +49,8 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -68,8 +77,20 @@ data class FavoriteWriteResult(
 class NhentaiApi(
     private val client: OkHttpClient,
     private val tagResolver: (suspend (Collection<Int>) -> Map<Int, Tag>)? = null,
-    private val authClient: OkHttpClient = client
+    private val authClient: OkHttpClient = client,
+    private val exactTagIdLookup: (suspend (TagType, String) -> Int)? = null
 ) {
+    private class InFlightGet(
+        val deferred: CompletableDeferred<String>,
+        val waiters: AtomicInteger = AtomicInteger(1)
+    ) {
+        @Volatile
+        var job: Job? = null
+    }
+
+    private val singleFlightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightStringGets = ConcurrentHashMap<String, InFlightGet>()
+
     suspend fun fetchHomeFeed(
         page: Int,
         sort: SortType,
@@ -77,18 +98,55 @@ class NhentaiApi(
         globalTags: List<Tag>,
         titleType: TitleType
     ): FeedPage {
+        if (globalTags.isEmpty()) {
+            val langTagId = when (feedLanguage) {
+                Language.ENGLISH -> SpecialTagIds.LANGUAGE_ENGLISH
+                Language.JAPANESE -> SpecialTagIds.LANGUAGE_JAPANESE
+                Language.CHINESE -> SpecialTagIds.LANGUAGE_CHINESE
+                Language.ALL, Language.UNKNOWN -> 0
+            }
+            if (langTagId > 0) {
+                return fetchTaggedGalleries(
+                    tagId = langTagId,
+                    sort = sort,
+                    page = page,
+                    perPage = 25,
+                    titleType = titleType
+                )
+            }
+            if (sort == SortType.RECENT_ALL_TIME) {
+                val url = "${UrlUtils.apiBaseUrl()}galleries".toHttpUrl().newBuilder()
+                    .addQueryParameter("page", page.coerceAtLeast(1).toString())
+                    .build()
+                return fetchGalleryList(url.toString(), page, titleType)
+            }
+        }
         val clauses = mutableListOf<String>()
         feedLanguage.queryTag?.let(clauses::add)
         for (t in globalTags) clauses.add(t.toQueryTag())
-
-        if (sort == SortType.RECENT_ALL_TIME && clauses.isEmpty()) {
-            val url = "${UrlUtils.apiBaseUrl()}galleries".toHttpUrl().newBuilder()
-                .addQueryParameter("page", page.coerceAtLeast(1).toString())
-                .build()
-            return fetchGalleryList(url.toString(), page, titleType)
-        }
         val query = if (clauses.isEmpty()) "-nclientv3" else clauses.joinToString(" ")
         return searchGalleries(query, page, sort, titleType)
+    }
+
+    suspend fun fetchTaggedGalleries(
+        tagId: Int,
+        sort: SortType,
+        page: Int,
+        perPage: Int = 25,
+        titleType: TitleType,
+        allowInteractiveChallenge: Boolean = true
+    ): FeedPage {
+        val urlBuilder = "${UrlUtils.apiBaseUrl()}galleries/tagged".toHttpUrl().newBuilder()
+            .addQueryParameter("tag_id", tagId.toString())
+            .addQueryParameter("page", page.coerceAtLeast(1).toString())
+            .addQueryParameter("per_page", perPage.coerceIn(1, 100).toString())
+            .addQueryParameter("sort", sort.urlAddition ?: "date")
+        return fetchGalleryList(
+            url = urlBuilder.build().toString(),
+            page = page,
+            titleType = titleType,
+            allowInteractiveChallenge = allowInteractiveChallenge
+        )
     }
 
     suspend fun searchGalleries(
@@ -100,8 +158,32 @@ class NhentaiApi(
         ranges: Ranges? = null,
         allowInteractiveChallenge: Boolean = true
     ): FeedPage {
-        val parts = mutableListOf<String>()
         val trimmed = FormattingUtils.cleanLegacySearchHistoryEntry(rawQuery)
+        val singleClause = OnlineQueryCompiler.extractSinglePositiveTagClause(
+            rawQuery = trimmed,
+            extraTags = extraTags,
+            ranges = ranges
+        )
+        if (singleClause != null) {
+            val (tagType, tagName) = singleClause
+            val resolvedTagId = if (tagType == TagType.LANGUAGE) {
+                val known = OnlineQueryCompiler.resolveKnownLanguageTagId(tagName)
+                if (known > 0) known else (exactTagIdLookup?.invoke(tagType, tagName) ?: 0)
+            } else {
+                exactTagIdLookup?.invoke(tagType, tagName) ?: 0
+            }
+            if (resolvedTagId > 0) {
+                return fetchTaggedGalleries(
+                    tagId = resolvedTagId,
+                    sort = sort,
+                    page = page,
+                    perPage = 25,
+                    titleType = titleType,
+                    allowInteractiveChallenge = allowInteractiveChallenge
+                )
+            }
+        }
+        val parts = mutableListOf<String>()
         if (trimmed.isNotEmpty()) parts.add(trimmed)
         for (t in extraTags) parts.add(t.toQueryTag())
         ranges?.takeIf { !it.isDefault }?.toQuery()?.takeIf { it.isNotBlank() }?.let(parts::add)
@@ -127,7 +209,7 @@ class NhentaiApi(
         withContext(Dispatchers.IO) {
             val urlBuilder = "${UrlUtils.apiBaseUrl()}galleries/$id".toHttpUrl().newBuilder()
             if (includeRelatedAndFav) {
-                urlBuilder.addQueryParameter("include", "related,favorite")
+                urlBuilder.addQueryParameter("include", "comments,related,favorite")
             }
             val body = executeStringGet(
                 url = urlBuilder.build().toString(),
@@ -838,6 +920,20 @@ class NhentaiApi(
             emptyList()
         }
         val numPages = obj.optInt("num_pages", pages.size).coerceAtLeast(pages.size)
+        val isOnlineFav = if (obj.has("is_favorited") && !obj.isNull("is_favorited")) {
+            obj.optBoolean("is_favorited", false)
+        } else {
+            obj.optBoolean("favorited", false)
+        }
+        val parsedCommentCount = when {
+            obj.has("comment_count") && !obj.isNull("comment_count") -> {
+                obj.optInt("comment_count", -1).coerceAtLeast(0)
+            }
+            obj.optJSONArray("comments") != null -> {
+                obj.optJSONArray("comments")!!.length()
+            }
+            else -> -1
+        }
         return GalleryDetail(
             id = id,
             mediaId = mediaId,
@@ -853,7 +949,8 @@ class NhentaiApi(
             tags = tagList,
             language = tagList.language(),
             related = related,
-            onlineFavorite = obj.optBoolean("favorited", false),
+            onlineFavorite = isOnlineFav,
+            commentCount = parsedCommentCount,
             maxSize = Size(maxW, maxH),
             minSize = Size(if (minW == Int.MAX_VALUE) 0 else minW, if (minH == Int.MAX_VALUE) 0 else minH)
         )
@@ -937,21 +1034,101 @@ class NhentaiApi(
         else -> Language.UNKNOWN
     }
 
-    private suspend fun executeStringGet(
+    private fun isCoalescableGetUrl(url: String): Boolean {
+        return !url.contains("/galleries/random") &&
+            !url.contains("/api/v2/pow") &&
+            !url.contains("/api/v2/captcha")
+    }
+
+    private fun incrementWaitersIfAlive(counter: AtomicInteger): Boolean {
+        while (true) {
+            val cur = counter.get()
+            if (cur <= 0) return false
+            if (counter.compareAndSet(cur, cur + 1)) return true
+        }
+    }
+
+    private suspend fun executeStringGetDirect(
         url: String,
-        allowInteractiveChallenge: Boolean = true
-    ): String = withContext(Dispatchers.IO) {
+        allowInteractiveChallenge: Boolean
+    ): String {
         val req = Request.Builder()
             .url(url)
             .tag(InteractiveChallengePolicy::class.java, InteractiveChallengePolicy.of(allowInteractiveChallenge))
             .get()
             .build()
-        executeCall(req).use { resp ->
+        return executeCall(req).use { resp ->
             val body = resp.body.string()
             if (!resp.isSuccessful) {
                 throw buildApiException(resp, body)
             }
             body
+        }
+    }
+
+    private suspend fun executeStringGet(
+        url: String,
+        allowInteractiveChallenge: Boolean = true
+    ): String = withContext(Dispatchers.IO) {
+        if (!isCoalescableGetUrl(url)) {
+            return@withContext executeStringGetDirect(url, allowInteractiveChallenge)
+        }
+        val key = "$url|cf=${if (allowInteractiveChallenge) 1 else 0}"
+        var entry: InFlightGet
+        var isOwner: Boolean
+        while (true) {
+            val existing = inFlightStringGets[key]
+            if (existing != null) {
+                if (incrementWaitersIfAlive(existing.waiters)) {
+                    entry = existing
+                    isOwner = false
+                    break
+                }
+                inFlightStringGets.remove(key, existing)
+                continue
+            }
+            val created = InFlightGet(CompletableDeferred())
+            val raced = inFlightStringGets.putIfAbsent(key, created)
+            if (raced == null) {
+                entry = created
+                isOwner = true
+                break
+            }
+            if (incrementWaitersIfAlive(raced.waiters)) {
+                entry = raced
+                isOwner = false
+                break
+            }
+            inFlightStringGets.remove(key, raced)
+        }
+
+        if (isOwner) {
+            val launched = singleFlightScope.launch {
+                try {
+                    val body = executeStringGetDirect(url, allowInteractiveChallenge)
+                    entry.deferred.complete(body)
+                } catch (ce: CancellationException) {
+                    entry.deferred.cancel(ce)
+                } catch (err: Throwable) {
+                    entry.deferred.completeExceptionally(err)
+                } finally {
+                    inFlightStringGets.remove(key, entry)
+                }
+            }
+            entry.job = launched
+            if (entry.waiters.get() <= 0) {
+                inFlightStringGets.remove(key, entry)
+                launched.cancel()
+            }
+        }
+
+        try {
+            entry.deferred.await()
+        } finally {
+            if (entry.waiters.decrementAndGet() <= 0) {
+                inFlightStringGets.remove(key, entry)
+                entry.job?.cancel()
+            }
         }
     }
 

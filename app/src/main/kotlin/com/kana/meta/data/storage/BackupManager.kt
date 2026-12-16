@@ -1290,6 +1290,11 @@ class BackupManager(
         val root = JSONObject()
         for ((key, value) in prefs.all) {
             if (value == null) continue
+            if (key == SettingsStore.KEY_CUSTOM_PROXY_PASSWORD ||
+                key == SettingsStore.KEY_CUSTOM_PROXY_USERNAME
+            ) {
+                continue
+            }
             val entry = JSONObject()
             when (value) {
                 is Boolean -> {

@@ -1,7 +1,92 @@
 package com.kana.meta.core.policy
 
+import androidx.compose.runtime.Immutable
 import com.kana.meta.core.util.UrlUtils
 import java.util.Locale
+
+enum class CustomProxyType(
+    val storageKey: Int,
+    val displayLabel: String
+) {
+    NONE(0, "Off"),
+    HTTP(1, "HTTP"),
+    SOCKS5(2, "SOCKS5");
+
+    companion object {
+        fun fromStorageKey(key: Int): CustomProxyType {
+            return entries.firstOrNull { it.storageKey == key } ?: NONE
+        }
+    }
+}
+
+@Immutable
+data class CustomUpstreamProxyConfig(
+    val type: CustomProxyType = CustomProxyType.NONE,
+    val host: String = "",
+    val port: Int = 0,
+    val username: String = "",
+    val password: String = ""
+) {
+    val normalizedHost: String
+        get() = IspBypassPolicy.normalizeHost(host)
+
+    val hasCredentials: Boolean
+        get() = username.isNotEmpty() || password.isNotEmpty()
+
+    fun isConfiguredAndValid(localGatewayPort: Int = 0): Boolean {
+        return type != CustomProxyType.NONE && validationError(localGatewayPort) == null
+    }
+
+    fun validationError(localGatewayPort: Int = 0): String? {
+        if (type == CustomProxyType.NONE) return null
+        val cleanHost = normalizedHost
+        if (cleanHost.isEmpty()) return "Proxy host is required."
+        if (cleanHost.length > 253) return "Proxy host is too long."
+        for (ch in cleanHost) {
+            if (ch.isWhitespace() ||
+                ch == '/' ||
+                ch == '@' ||
+                ch == '?' ||
+                ch == '#' ||
+                ch == '\\' ||
+                ch == '\r' ||
+                ch == '\n'
+            ) {
+                return "Proxy host contains invalid characters."
+            }
+        }
+        if (port !in 1..65535) return "Proxy port must be between 1 and 65535."
+        if (isLoopbackHost(cleanHost) && localGatewayPort > 0 && port == localGatewayPort) {
+            return "Proxy port cannot point back to Meta's local gateway port."
+        }
+        if (username.toByteArray(Charsets.UTF_8).size > 255 ||
+            password.toByteArray(Charsets.UTF_8).size > 255
+        ) {
+            return "Proxy credentials exceed 255 bytes."
+        }
+        return null
+    }
+
+    fun redactedSummary(): String {
+        if (type == CustomProxyType.NONE) return "Off"
+        val displayHost = normalizedHost.ifEmpty { "<unset>" }
+        val displayPort = if (port in 1..65535) port.toString() else "?"
+        val authSuffix = if (hasCredentials) " (auth)" else ""
+        return "${type.displayLabel} $displayHost:$displayPort$authSuffix"
+    }
+
+    override fun toString(): String = "CustomUpstreamProxyConfig(${redactedSummary()})"
+
+    companion object {
+        fun isLoopbackHost(rawHost: String): Boolean {
+            val h = IspBypassPolicy.normalizeHost(rawHost)
+            return h == "127.0.0.1" ||
+                h == "localhost" ||
+                h == "::1" ||
+                h == "0:0:0:0:0:0:0:1"
+        }
+    }
+}
 
 enum class IspBypassMode(
     val storageKey: Int,

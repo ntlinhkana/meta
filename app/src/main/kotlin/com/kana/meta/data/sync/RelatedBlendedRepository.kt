@@ -55,6 +55,7 @@ class RelatedBlendedRepository(
     private val tagSearchIndex: PascalTagSearchIndex,
     private val gallerySearchIndex: PascalGallerySearchIndex,
     private val networkMonitor: NetworkMonitor,
+    private val artistCatalogRepository: ArtistCatalogRepository,
     private val onSeedOtherVersions: ((GalleryDetail, List<GallerySummary>) -> Unit)? = null
 ) {
     private val sessionExpandedPool = ConcurrentHashMap<String, List<GallerySummary>>()
@@ -445,32 +446,23 @@ class RelatedBlendedRepository(
             tags = avoidedTags,
             removeAvoided = removeAvoided
         )
-        val pager = RelatedGalleryPager(
-            api = api,
-            sourceGalleryId = anchor.id,
-            initialSeeds = currentSnapshot.rawOnlinePool,
-            initialSourceTags = anchor.tags.allTags,
-            sourceLanguage = anchor.language,
-            userOnlyLanguage = feedLanguage,
-            globalAvoidedTags = avoidedTags,
-            removeAvoided = removeAvoided,
-            titleType = titleType,
-            globalCountLookup = tagSearchIndex::lookupGlobalCount,
-            allowInteractiveChallenge = false,
-            anchorDetail = anchor,
-            initialHydratedOnline = anchor.id > 0 && !anchor.tags.isEmpty()
-        )
-        val needsSeriesExpansion = currentSnapshot.seriesItems.size < DETAIL_SERIES_EXPAND_MIN_ITEMS &&
-            SeriesStemPolicy.looksLikeNumberedSeriesWork(anchor)
-        val expandedBatch = try {
-            pager.loadNextPage(maxRequests = if (needsSeriesExpansion) 2 else 1)
+        val catalogBatch = try {
+            artistCatalogRepository.fetchForAnchor(
+                anchor = anchor,
+                titleType = titleType,
+                forceForOtherVersions = false,
+                allowInteractiveChallenge = false
+            )
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {
             recordRateLimitIfApplicable(err)
             return null
         }
-        val mergedOnline = (currentSnapshot.rawOnlinePool + expandedBatch).distinctBy { it.id }
+        if (catalogBatch.isNotEmpty()) {
+            onSeedOtherVersions?.invoke(anchor, catalogBatch)
+        }
+        val mergedOnline = (currentSnapshot.rawOnlinePool + catalogBatch).distinctBy { it.id }
         if (mergedOnline.isEmpty()) return null
         persistExpandedPool(anchor.id, feedLanguage, tagSig, mergedOnline)
         return computeBlended(
@@ -512,6 +504,7 @@ class RelatedBlendedRepository(
             globalCountLookup = tagSearchIndex::lookupGlobalCount,
             allowInteractiveChallenge = true,
             anchorDetail = anchor,
+            artistCatalogRepository = artistCatalogRepository,
             initialHydratedOnline = anchor.id > 0 && !anchor.tags.isEmpty()
         )
         return pager to tagSig

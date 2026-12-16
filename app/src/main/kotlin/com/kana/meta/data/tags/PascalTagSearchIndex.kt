@@ -132,6 +132,18 @@ class PascalTagSearchIndex(
         return table.lookup(type.id, rawName)
     }
 
+    fun lookupExactTagId(type: TagType, rawName: String): Int {
+        val table = globalCountTable ?: return 0
+        return table.lookupExactId(type.id, rawName)
+    }
+
+    suspend fun resolveExactTagId(type: TagType, rawName: String): Int {
+        if (globalCountTable == null) {
+            ensureLoaded()
+        }
+        return lookupExactTagId(type, rawName)
+    }
+
     fun invalidate() {
         requestedVersion.incrementAndGet()
     }
@@ -311,6 +323,7 @@ class PascalTagSearchIndex(
 }
 
 internal class CompactGlobalCountLookup private constructor(
+    private val ids: IntArray,
     private val types: ByteArray,
     private val counts: IntArray,
     private val nameOffsets: IntArray,
@@ -322,26 +335,34 @@ internal class CompactGlobalCountLookup private constructor(
         val trimmed = rawName.trim()
         if (trimmed.isEmpty()) return 0
         val queryBytes = trimmed.toByteArray(Charsets.UTF_8)
-        var exact = lookupExact(typeId, queryBytes)
-        if (exact > 0) return exact
+        val exactIdx = lookupExactIndex(typeId, queryBytes)
+        if (exactIdx >= 0) return counts[exactIdx]
         if (typeId != TagType.TAG.id) {
-            exact = lookupExact(TagType.TAG.id, queryBytes)
-            if (exact > 0) return exact
+            val tagIdx = lookupExactIndex(TagType.TAG.id, queryBytes)
+            if (tagIdx >= 0) return counts[tagIdx]
         }
         return 0
     }
 
-    private fun lookupExact(typeId: Int, queryBytes: ByteArray): Int {
+    fun lookupExactId(typeId: Int, rawName: String): Int {
+        val trimmed = rawName.trim()
+        if (trimmed.isEmpty()) return 0
+        val queryBytes = trimmed.toByteArray(Charsets.UTF_8)
+        val idx = lookupExactIndex(typeId, queryBytes)
+        return if (idx >= 0) ids[idx] else 0
+    }
+
+    private fun lookupExactIndex(typeId: Int, queryBytes: ByteArray): Int {
         val h = hashKey(typeId, queryBytes, 0, queryBytes.size)
         var slot = h and mask
         while (true) {
             val idx = slots[slot]
-            if (idx < 0) return 0
+            if (idx < 0) return -1
             if ((types[idx].toInt() and 0xFF) == typeId) {
                 val start = nameOffsets[idx]
                 val end = nameOffsets[idx + 1]
                 if (equalsIgnoreAsciiCase(nameBytes, start, end - start, queryBytes)) {
-                    return counts[idx]
+                    return idx
                 }
             }
             slot = (slot + 1) and mask
@@ -355,6 +376,7 @@ internal class CompactGlobalCountLookup private constructor(
             while (cap < n * 2) cap = cap shl 1
             val slots = IntArray(cap) { -1 }
             val mask = cap - 1
+            val ids = corpus.ids
             val types = corpus.types
             val counts = corpus.counts
             val offsets = corpus.nameOffsets
@@ -385,7 +407,7 @@ internal class CompactGlobalCountLookup private constructor(
                     slot = (slot + 1) and mask
                 }
             }
-            return CompactGlobalCountLookup(types, counts, offsets, bytes, slots, mask)
+            return CompactGlobalCountLookup(ids, types, counts, offsets, bytes, slots, mask)
         }
 
         private fun hashKey(typeId: Int, buf: ByteArray, offset: Int, len: Int): Int {

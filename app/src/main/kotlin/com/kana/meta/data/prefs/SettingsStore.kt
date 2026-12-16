@@ -12,6 +12,8 @@ import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.CustomProxyType
+import com.kana.meta.core.policy.CustomUpstreamProxyConfig
 import com.kana.meta.core.policy.DohProvider
 import com.kana.meta.core.policy.IspBypassMode
 import com.kana.meta.core.policy.LibraryDisplayMode
@@ -164,8 +166,21 @@ data class MetaSettingsSnapshot(
     val ispBypassWifiAutoResolvedMode: IspBypassMode = IspBypassMode.TLS_RECORD_SPLIT,
     val ispBypassCellularMode: IspBypassMode = IspBypassMode.AUTO,
     val ispBypassCellularAutoResolvedMode: IspBypassMode = IspBypassMode.TLS_RECORD_SPLIT,
-    val dohProvider: DohProvider = DohProvider.CLOUDFLARE
+    val dohProvider: DohProvider = DohProvider.CLOUDFLARE,
+    val customProxyType: CustomProxyType = CustomProxyType.NONE,
+    val customProxyHost: String = "",
+    val customProxyPort: Int = 0,
+    val customProxyUsername: String = "",
+    val customProxyPassword: String = ""
 ) {
+    val customProxyConfig: CustomUpstreamProxyConfig
+        get() = CustomUpstreamProxyConfig(
+            type = customProxyType,
+            host = customProxyHost,
+            port = customProxyPort,
+            username = customProxyUsername,
+            password = customProxyPassword
+        )
     fun configuredBypassModeFor(isCellular: Boolean): IspBypassMode {
         return if (isCellular) ispBypassCellularMode else ispBypassWifiMode
     }
@@ -950,6 +965,27 @@ class SettingsStore(private val appContext: Context) {
         _state.update { it.copy(dohProvider = provider) }
     }
 
+    fun setCustomProxy(config: CustomUpstreamProxyConfig) {
+        val cleanHost = config.host.trim()
+        val safePort = config.port.coerceIn(0, 65535)
+        prefs.edit {
+            putInt(KEY_CUSTOM_PROXY_TYPE, config.type.storageKey)
+            putString(KEY_CUSTOM_PROXY_HOST, cleanHost)
+            putInt(KEY_CUSTOM_PROXY_PORT, safePort)
+            putString(KEY_CUSTOM_PROXY_USERNAME, config.username)
+            putString(KEY_CUSTOM_PROXY_PASSWORD, config.password)
+        }
+        _state.update {
+            it.copy(
+                customProxyType = config.type,
+                customProxyHost = cleanHost,
+                customProxyPort = safePort,
+                customProxyUsername = config.username,
+                customProxyPassword = config.password
+            )
+        }
+    }
+
     fun defaultStorageRoot(): String {
         cachedExternalFilesRoot?.let { return it }
         val probed = runCatching { appContext.getExternalFilesDir(null)?.absolutePath }.getOrNull()
@@ -1171,7 +1207,14 @@ class SettingsStore(private val appContext: Context) {
             ).let { if (it == IspBypassMode.AUTO) IspBypassMode.TLS_RECORD_SPLIT else it },
             dohProvider = DohProvider.fromStorageKey(
                 readIntFrom(all, KEY_DOH_PROVIDER, DohProvider.CLOUDFLARE.storageKey)
-            )
+            ),
+            customProxyType = CustomProxyType.fromStorageKey(
+                readIntFrom(all, KEY_CUSTOM_PROXY_TYPE, CustomProxyType.NONE.storageKey)
+            ),
+            customProxyHost = readStringFrom(all, KEY_CUSTOM_PROXY_HOST, "")?.trim().orEmpty(),
+            customProxyPort = readIntFrom(all, KEY_CUSTOM_PROXY_PORT, 0).coerceIn(0, 65535),
+            customProxyUsername = readStringFrom(all, KEY_CUSTOM_PROXY_USERNAME, "").orEmpty(),
+            customProxyPassword = readStringFrom(all, KEY_CUSTOM_PROXY_PASSWORD, "").orEmpty()
         )
     }
 
@@ -1325,6 +1368,11 @@ class SettingsStore(private val appContext: Context) {
         const val KEY_ISP_BYPASS_CELLULAR_MODE: String = "meta_isp_bypass_cellular_mode"
         const val KEY_ISP_BYPASS_CELLULAR_AUTO_MODE: String = "meta_isp_bypass_cellular_auto_mode"
         const val KEY_DOH_PROVIDER: String = "meta_doh_provider"
+        const val KEY_CUSTOM_PROXY_TYPE: String = "meta_custom_proxy_type"
+        const val KEY_CUSTOM_PROXY_HOST: String = "meta_custom_proxy_host"
+        const val KEY_CUSTOM_PROXY_PORT: String = "meta_custom_proxy_port"
+        const val KEY_CUSTOM_PROXY_USERNAME: String = "meta_custom_proxy_username"
+        const val KEY_CUSTOM_PROXY_PASSWORD: String = "meta_custom_proxy_password"
         const val DEFAULT_RECEIVE_BETA_UPDATES: Boolean = false
     }
 }

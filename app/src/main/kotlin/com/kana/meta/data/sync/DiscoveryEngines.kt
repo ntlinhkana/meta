@@ -11,6 +11,7 @@ import androidx.work.WorkerParameters
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
+import com.kana.meta.core.model.MetaApiException
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagType
@@ -102,6 +103,14 @@ class RandomGalleryPool(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                val statusCode = when (e) {
+                    is MetaApiException -> e.statusCode
+                    is NhentaiApi.HttpStatusException -> e.code
+                    else -> 0
+                }
+                if (statusCode == 429 || statusCode == 401 || statusCode == 403 || statusCode == 404) {
+                    throw e
+                }
                 lastErr = e
                 if (attempt < MAX_RETRIES) {
                     delay(400L * (1L shl attempt))
@@ -130,11 +139,13 @@ class RelatedGalleryPager(
     private val globalCountLookup: (com.kana.meta.core.model.TagType, String) -> Int = { _, _ -> 0 },
     private val allowInteractiveChallenge: Boolean = true,
     private val anchorDetail: GalleryDetail? = null,
+    private val artistCatalogRepository: ArtistCatalogRepository? = null,
     initialHydratedOnline: Boolean = initialSeeds.isNotEmpty() && initialSourceTags.isNotEmpty()
 ) {
     private val mutex = Mutex()
     private val seenIds = HashSet<Int>()
     private var resolvedAnchor: GalleryDetail? = anchorDetail
+    private var artistCatalogConsumed: Boolean = false
     private var validEmittedCount: Int = 0
     var plan: RelatedQueryPlanner.Plan = RelatedQueryPlanner.buildPlan(
         sourceGalleryId = sourceGalleryId,
@@ -241,6 +252,30 @@ class RelatedGalleryPager(
             val ranked = filterBatch(rawSeeds)
             batch.addAll(ranked)
             validEmittedCount += ranked.size
+        }
+
+        if (batch.size < 20 && !artistCatalogConsumed && artistCatalogRepository != null) {
+            val anchor = resolvedAnchor
+            if (anchor != null) {
+                artistCatalogConsumed = true
+                val catalogItems = try {
+                    artistCatalogRepository.fetchForAnchor(
+                        anchor = anchor,
+                        titleType = titleType,
+                        forceForOtherVersions = false,
+                        allowInteractiveChallenge = allowInteractiveChallenge
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                if (catalogItems.isNotEmpty()) {
+                    val ranked = filterBatch(catalogItems)
+                    batch.addAll(ranked)
+                    validEmittedCount += ranked.size
+                }
+            }
         }
 
         var requestsMade = 0

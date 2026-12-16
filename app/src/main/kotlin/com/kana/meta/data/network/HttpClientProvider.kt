@@ -23,6 +23,7 @@ import com.kana.meta.core.policy.ApiErrorParser
 import com.kana.meta.core.policy.AuthRefreshCoordinator
 import com.kana.meta.core.policy.AuthRefreshOutcome
 import com.kana.meta.core.policy.HostSecurityPolicy
+import com.kana.meta.core.policy.NhentaiRateLimitInterceptor
 import com.kana.meta.core.policy.RefreshHttpResult
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.core.util.UrlUtils
@@ -154,6 +155,7 @@ class HttpClientProvider(
     private val challengeBridge: CloudflareChallengeBridge,
     private val customDns: Dns = Dns.SYSTEM,
     private val customProxySelector: ProxySelector? = null,
+    private val rateLimitInterceptor: NhentaiRateLimitInterceptor? = null,
     private val onProtectedTransportSuccess: ((host: String) -> Unit)? = null,
     private val onProtectedTransportFailure: ((host: String, error: IOException, userAgent: String, callCanceled: Boolean) -> Unit)? = null,
     private val onSessionRejected: () -> Unit,
@@ -235,6 +237,7 @@ class HttpClientProvider(
             .addInterceptor(IdempotentGetRetryInterceptor())
             .addInterceptor(UserAgentAndCloudflareInterceptor())
             .addInterceptor(AuthHeaderInterceptor())
+            .apply { rateLimitInterceptor?.let { addInterceptor(it) } }
             .addInterceptor(DpiCircuitBreakerInterceptor())
             .build()
     }
@@ -309,6 +312,22 @@ class HttpClientProvider(
             cookieJar.saveFromResponse(httpUrl, parsed)
         }
         return parsed.size
+    }
+
+    fun hasCfClearanceCookie(): Boolean {
+        if (cookieJar.getCookie("cf_clearance") != null) return true
+        val raw = runCatching {
+            CookieManager.getInstance().getCookie(UrlUtils.baseUrl())
+        }.getOrNull().orEmpty()
+        if (raw.isBlank()) return false
+        for (part in raw.split(';')) {
+            val trimmed = part.trim()
+            if (trimmed.startsWith("cf_clearance=")) {
+                val value = trimmed.substring("cf_clearance=".length).trim()
+                if (value.isNotEmpty()) return true
+            }
+        }
+        return false
     }
 
     fun clearWebViewCookies() {
@@ -436,6 +455,17 @@ class HttpClientProvider(
     }
 
     private inner class AuthHeaderInterceptor : Interceptor {
+        private fun isPublicReadGet(req: Request): Boolean {
+            if (!req.method.equals("GET", ignoreCase = true)) return false
+            val p = req.url.encodedPath
+            if (!p.startsWith("/api/v2/")) return false
+            return !p.startsWith("/api/v2/user") &&
+                !p.startsWith("/api/v2/favorites") &&
+                !p.startsWith("/api/v2/blacklist") &&
+                !p.startsWith("/api/v2/auth") &&
+                !p.startsWith("/api/v2/keys")
+        }
+
         override fun intercept(chain: Interceptor.Chain): Response {
             val orig = chain.request()
             if (!HostSecurityPolicy.isSiteHost(orig.url.host) || !orig.url.encodedPath.startsWith("/api/v2/")) {
@@ -455,6 +485,11 @@ class HttpClientProvider(
             if (authHeader.startsWith("Key ")) {
                 if (explicitAuth == null) {
                     authStore.setApiKeyValid(false)
+                    if (isPublicReadGet(orig)) {
+                        response.close()
+                        val anonReq = orig.newBuilder().removeHeader("Authorization").build()
+                        return chain.proceed(anonReq)
+                    }
                 }
                 return response
             }
@@ -482,7 +517,21 @@ class HttpClientProvider(
             val replayToken = when (outcome) {
                 is AuthRefreshOutcome.ReusedFreshToken -> outcome.accessToken
                 is AuthRefreshOutcome.Refreshed -> outcome.session.accessToken
-                is AuthRefreshOutcome.SessionExpired,
+                is AuthRefreshOutcome.SessionExpired -> {
+                    if (explicitAuth == null && isPublicReadGet(orig)) {
+                        response.close()
+                        val fallbackAuth = authStore.getAuthorizationHeader()
+                        val fallbackReq = orig.newBuilder().apply {
+                            if (fallbackAuth != null) {
+                                header("Authorization", fallbackAuth)
+                            } else {
+                                removeHeader("Authorization")
+                            }
+                        }.build()
+                        return chain.proceed(fallbackReq)
+                    }
+                    null
+                }
                 is AuthRefreshOutcome.TransientFailure -> null
             } ?: return response
 

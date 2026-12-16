@@ -2,6 +2,8 @@ package com.kana.meta.core.policy
 
 import androidx.compose.runtime.Immutable
 import com.kana.meta.core.model.Language
+import com.kana.meta.core.model.Ranges
+import com.kana.meta.core.model.SpecialTagIds
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagType
 import com.kana.meta.data.tags.HybridFuzzyCore
@@ -308,6 +310,55 @@ object OnlineQueryCompiler {
             }
         }
         return out.joinToString(" ")
+    }
+
+    fun resolveKnownLanguageTagId(rawName: String): Int {
+        return when (rawName.trim().lowercase(Locale.ROOT)) {
+            "english" -> SpecialTagIds.LANGUAGE_ENGLISH
+            "japanese" -> SpecialTagIds.LANGUAGE_JAPANESE
+            "chinese" -> SpecialTagIds.LANGUAGE_CHINESE
+            else -> 0
+        }
+    }
+
+    fun extractSinglePositiveTagClause(
+        rawQuery: String,
+        extraTags: List<Tag> = emptyList(),
+        ranges: Ranges? = null
+    ): Pair<TagType, String>? {
+        if (extraTags.isNotEmpty()) return null
+        if (ranges != null && !ranges.isDefault) return null
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) return null
+        val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
+        if (tokens.size != 1) return null
+        val rawTok = tokens[0].text
+        val seg = parseStructuredSegment(rawTok) ?: return null
+        if (seg.excluded || seg.isRange || seg.type == null) return null
+        if (rawTok.contains('"') && !seg.isClosedQuoted) return null
+        val value = seg.value.trim()
+        if (value.isEmpty()) return null
+        val lower = value.lowercase(Locale.ROOT)
+        val effectiveType = if (seg.type == TagType.CATEGORY && lower in KNOWN_TAG_ONLY_CATEGORIES) {
+            TagType.TAG
+        } else {
+            seg.type
+        }
+        return effectiveType to value
+    }
+
+    fun tryExtractSinglePositiveTagOffload(
+        rawQuery: String,
+        extraTags: List<Tag> = emptyList(),
+        ranges: Ranges? = null,
+        tagIdLookup: (TagType, String) -> Int
+    ): Int? {
+        val (type, value) = extractSinglePositiveTagClause(rawQuery, extraTags, ranges) ?: return null
+        if (type == TagType.LANGUAGE) {
+            val known = resolveKnownLanguageTagId(value)
+            if (known > 0) return known
+        }
+        return tagIdLookup(type, value).takeIf { it > 0 }
     }
 
     fun hasExplicitLanguageClause(rawQuery: String): Boolean {

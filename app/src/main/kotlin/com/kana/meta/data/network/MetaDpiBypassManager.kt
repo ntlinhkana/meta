@@ -7,6 +7,8 @@ import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
 import com.kana.meta.core.model.MetaApiException
+import com.kana.meta.core.policy.CustomProxyType
+import com.kana.meta.core.policy.CustomUpstreamProxyConfig
 import com.kana.meta.core.policy.IspBypassMode
 import com.kana.meta.core.policy.IspBypassPolicy
 import com.kana.meta.core.policy.TlsClientHelloDesync
@@ -56,6 +58,7 @@ import java.nio.channels.SelectionKey
 import java.nio.channels.Selector
 import java.nio.channels.ServerSocketChannel
 import java.nio.channels.SocketChannel
+import java.util.Base64
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -98,13 +101,17 @@ data class IspBypassRuntimeStatus(
     val vpnPassthroughActive: Boolean = false,
     val isTesting: Boolean = false,
     val probeStageLabel: String? = null,
-    val lastProbeSummary: String? = null
+    val lastProbeSummary: String? = null,
+    val customProxyActive: Boolean = false,
+    val customProxySummary: String = "Off",
+    val isTestingCustomProxy: Boolean = false
 )
 
 class MetaDpiBypassManager(
     private val settingsStore: SettingsStore,
     private val isOnlineSupplier: () -> Boolean = { true },
     private val isVpnActiveSupplier: () -> Boolean = { false },
+    private val hasGlobalIpv6Supplier: () -> Boolean = { false },
     private val initialIsCellular: Boolean = false,
     private val onRoutingChanged: () -> Unit = {},
     private val onAutoSwitchedStrategy: ((IspBypassMode) -> Unit)? = null
@@ -152,6 +159,7 @@ class MetaDpiBypassManager(
     private var lastAppliedRoutingKey: String? = null
 
     private val isTestingAtomic = AtomicBoolean(false)
+    private val isTestingCustomProxyAtomic = AtomicBoolean(false)
     private val activeTestDeferred = AtomicReference<Deferred<IspBypassProbeResult>?>(null)
     private val failedIpCooldownUntilMs = ConcurrentHashMap<String, Long>()
     private val consecutiveTransportFailures = AtomicInteger(0)
@@ -162,7 +170,9 @@ class MetaDpiBypassManager(
     private val _runtimeStatus = MutableStateFlow(
         IspBypassRuntimeStatus(
             activeProfileCellular = initialIsCellular,
-            vpnPassthroughActive = settingsStore.current.ispBypassEnabled && isVpnActiveSupplier()
+            vpnPassthroughActive = settingsStore.current.ispBypassEnabled && isVpnActiveSupplier(),
+            customProxyActive = settingsStore.current.customProxyConfig.isConfiguredAndValid(0),
+            customProxySummary = settingsStore.current.customProxyConfig.redactedSummary()
         )
     )
     val runtimeStatus: StateFlow<IspBypassRuntimeStatus> = _runtimeStatus.asStateFlow()
@@ -171,19 +181,32 @@ class MetaDpiBypassManager(
         return snap.ispBypassEnabled && !isVpnActiveSupplier()
     }
 
+    fun isCustomProxyEffectivelyActive(snap: MetaSettingsSnapshot = settingsStore.current): Boolean {
+        return snap.customProxyConfig.isConfiguredAndValid(activePort)
+    }
+
+    fun closeActiveTunnels() {
+        nioRelay.closeAllTunnels()
+    }
+
     val dohDns: MetaDohDns = MetaDohDns(
-        isEnabledProvider = { isBypassEffectivelyActive() },
+        isEnabledProvider = { isBypassEffectivelyActive() && !isCustomProxyEffectivelyActive() },
         dohProviderSupplier = { settingsStore.current.dohProvider },
-        isOnlineSupplier = isOnlineSupplier
+        isOnlineSupplier = isOnlineSupplier,
+        hasGlobalIpv6Supplier = hasGlobalIpv6Supplier
     )
 
     val okHttpProxySelector: ProxySelector = object : ProxySelector() {
         override fun select(uri: URI?): List<Proxy> {
             val host = uri?.host ?: return listOf(Proxy.NO_PROXY)
             val snap = settingsStore.current
-            if (!isBypassEffectivelyActive(snap)) return listOf(Proxy.NO_PROXY)
-            val effective = snap.effectiveBypassModeFor(activeOnlineCellular)
-            if (effective == IspBypassMode.DOH_ONLY) return listOf(Proxy.NO_PROXY)
+            val customActive = isCustomProxyEffectivelyActive(snap)
+            val bypassActive = isBypassEffectivelyActive(snap)
+            if (!customActive && !bypassActive) return listOf(Proxy.NO_PROXY)
+            if (!customActive) {
+                val effective = snap.effectiveBypassModeFor(activeOnlineCellular)
+                if (effective == IspBypassMode.DOH_ONLY) return listOf(Proxy.NO_PROXY)
+            }
             if (!IspBypassPolicy.shouldRouteOkHttpThroughProxy(host, UrlUtils.baseHost())) {
                 return listOf(Proxy.NO_PROXY)
             }
@@ -193,7 +216,7 @@ class MetaDpiBypassManager(
         }
 
         override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
-            MetaLog.w("Loopback DPI proxy connect failed for ${uri?.host}: ${ioe?.message}")
+            MetaLog.w("Loopback gateway connect failed for ${uri?.host}: ${ioe?.message}")
         }
     }
 
@@ -215,6 +238,7 @@ class MetaDpiBypassManager(
     fun onVpnStateChanged(vpnActive: Boolean) {
         consecutiveTransportFailures.set(0)
         failedIpCooldownUntilMs.clear()
+        dohDns.resetPreferredIpFamily()
         dohDns.clearCache()
         dohDns.evictBootstrapConnections()
         applyCurrentSettingsAsync()
@@ -227,20 +251,25 @@ class MetaDpiBypassManager(
             val snap = settingsStore.current
             val prefEnabled = snap.ispBypassEnabled
             val vpnActive = isVpnActiveSupplier()
-            val effectivelyActive = prefEnabled && !vpnActive
+            val bypassActive = prefEnabled && !vpnActive
+            val customProxyCfg = snap.customProxyConfig
+            val customProxyActive = customProxyCfg.isConfiguredAndValid(activePort)
+            val gatewayNeeded = customProxyActive || bypassActive
             val isCell = activeOnlineCellular
             val effective = snap.effectiveBypassModeFor(isCell)
             val port: Int
-            if (effectivelyActive) {
+            if (gatewayNeeded) {
                 port = ensureProxyStartedLockedIfNeeded()
                 syncWebViewProxyOverride(port)
                 _runtimeStatus.update {
                     it.copy(
-                        enabled = true,
+                        enabled = prefEnabled,
                         effectiveMode = effective,
                         activeProfileCellular = isCell,
                         proxyPort = port,
-                        vpnPassthroughActive = false
+                        vpnPassthroughActive = prefEnabled && vpnActive,
+                        customProxyActive = customProxyCfg.isConfiguredAndValid(port),
+                        customProxySummary = customProxyCfg.redactedSummary()
                     )
                 }
             } else {
@@ -253,11 +282,14 @@ class MetaDpiBypassManager(
                         activeProfileCellular = isCell,
                         proxyPort = 0,
                         webViewProxyApplied = false,
-                        vpnPassthroughActive = prefEnabled && vpnActive
+                        vpnPassthroughActive = prefEnabled && vpnActive,
+                        customProxyActive = false,
+                        customProxySummary = customProxyCfg.redactedSummary()
                     )
                 }
             }
-            val nextKey = "$prefEnabled|$vpnActive|${effective.storageKey}|$port|$isCell"
+            val customSig = "${customProxyActive}|${customProxyCfg.redactedSummary()}|${customProxyCfg.username.hashCode()}|${customProxyCfg.password.hashCode()}"
+            val nextKey = "$prefEnabled|$vpnActive|${effective.storageKey}|$port|$isCell|$customSig"
             val changed = lastAppliedRoutingKey != null && lastAppliedRoutingKey != nextKey
             lastAppliedRoutingKey = nextKey
             changed
@@ -277,7 +309,7 @@ class MetaDpiBypassManager(
 
     private fun stopProxyIfInactive() {
         synchronized(lifecycleLock) {
-            if (!isBypassEffectivelyActive()) {
+            if (!isBypassEffectivelyActive() && !isCustomProxyEffectivelyActive()) {
                 stopProxyInternalLocked()
             }
         }
@@ -293,7 +325,10 @@ class MetaDpiBypassManager(
                 activeOnlineCellular = nextCellular
                 val snap = settingsStore.current
                 val effective = snap.effectiveBypassModeFor(nextCellular)
-                lastAppliedRoutingKey = "${snap.ispBypassEnabled}|${isVpnActiveSupplier()}|${effective.storageKey}|$activePort|$nextCellular"
+                val customProxyCfg = snap.customProxyConfig
+                val customProxyActive = customProxyCfg.isConfiguredAndValid(activePort)
+                val customSig = "${customProxyActive}|${customProxyCfg.redactedSummary()}|${customProxyCfg.username.hashCode()}|${customProxyCfg.password.hashCode()}"
+                lastAppliedRoutingKey = "${snap.ispBypassEnabled}|${isVpnActiveSupplier()}|${effective.storageKey}|$activePort|$nextCellular|$customSig"
                 _runtimeStatus.update {
                     it.copy(
                         activeProfileCellular = nextCellular,
@@ -306,6 +341,7 @@ class MetaDpiBypassManager(
         if (changed) {
             consecutiveTransportFailures.set(0)
             failedIpCooldownUntilMs.clear()
+            dohDns.resetPreferredIpFamily()
             dohDns.clearCache()
             dohDns.evictBootstrapConnections()
             nioRelay.closeAllTunnels()
@@ -341,6 +377,7 @@ class MetaDpiBypassManager(
         if (error is InterruptedIOException && Thread.currentThread().isInterrupted) return
         if (!isOnlineSupplier() || isVpnActiveSupplier()) return
         val snap = settingsStore.current
+        if (isCustomProxyEffectivelyActive(snap)) return
         if (!isBypassEffectivelyActive(snap)) return
         if (isTestingAtomic.get() || selfHealingInFlight.get()) return
         if (!IspBypassPolicy.shouldRouteOkHttpThroughProxy(host, UrlUtils.baseHost())) return
@@ -573,7 +610,8 @@ class MetaDpiBypassManager(
     private fun runAcceptLoop(
         ssc: ServerSocketChannel,
         fixedMode: AtomicReference<IspBypassMode>?,
-        customRelay: NioTunnelRelay = nioRelay
+        customRelay: NioTunnelRelay = nioRelay,
+        fixedCustomProxy: CustomUpstreamProxyConfig? = null
     ) {
         while (ssc.isOpen && !Thread.currentThread().isInterrupted) {
             val clientChannel = try {
@@ -589,7 +627,8 @@ class MetaDpiBypassManager(
                     handleClientTunnel(
                         clientChannel = clientChannel,
                         fixedMode = fixedMode?.get(),
-                        relay = customRelay
+                        relay = customRelay,
+                        fixedCustomProxy = fixedCustomProxy
                     )
                 }
             } catch (_: Exception) {
@@ -601,7 +640,8 @@ class MetaDpiBypassManager(
     private fun handleClientTunnel(
         clientChannel: SocketChannel,
         fixedMode: IspBypassMode?,
-        relay: NioTunnelRelay
+        relay: NioTunnelRelay,
+        fixedCustomProxy: CustomUpstreamProxyConfig? = null
     ) {
         var upstreamChannel: SocketChannel? = null
         var handedOff = false
@@ -625,6 +665,45 @@ class MetaDpiBypassManager(
             val (targetHost, targetPort) = parsed
             if (targetPort !in 1..65535 || !IspBypassPolicy.isAllowedProxyTargetHost(targetHost, UrlUtils.baseHost())) {
                 writeStatusAndClose(clientOut, "HTTP/1.1 403 Forbidden\r\n\r\n")
+                return
+            }
+
+            val localPort = clientSocket.localPort
+            val activeCustomProxy = fixedCustomProxy ?: run {
+                val cfg = settingsStore.current.customProxyConfig
+                if (cfg.isConfiguredAndValid(localPort)) cfg else null
+            }
+
+            if (activeCustomProxy != null) {
+                if (activeCustomProxy.validationError(localPort) != null) {
+                    writeStatusAndClose(clientOut, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+                    return
+                }
+                val connected = connectCustomProxyChannel(activeCustomProxy, targetHost, targetPort)
+                if (connected == null) {
+                    writeStatusAndClose(clientOut, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+                    return
+                }
+                upstreamChannel = connected.first
+                val upstreamLeftover = connected.second
+                val upstreamSocket = upstreamChannel.socket()
+                clientOut.write(CONNECT_OK_RESPONSE)
+                if (upstreamLeftover.isNotEmpty()) {
+                    clientOut.write(upstreamLeftover)
+                }
+                clientOut.flush()
+                if (headerRead.leftoverBytes.isNotEmpty()) {
+                    val upOut = upstreamSocket.getOutputStream()
+                    upOut.write(headerRead.leftoverBytes)
+                    upOut.flush()
+                }
+                clientSocket.soTimeout = 0
+                upstreamSocket.soTimeout = 0
+                runCatching { clientSocket.keepAlive = true }
+                runCatching { upstreamSocket.keepAlive = true }
+                clientChannel.configureBlocking(false)
+                upstreamChannel.configureBlocking(false)
+                handedOff = relay.registerTunnel(clientChannel, upstreamChannel)
                 return
             }
 
@@ -689,6 +768,61 @@ class MetaDpiBypassManager(
                 runCatching { clientChannel.close() }
             }
         }
+    }
+
+    private fun connectCustomProxyChannel(
+        proxy: CustomUpstreamProxyConfig,
+        targetHost: String,
+        targetPort: Int
+    ): Pair<SocketChannel, ByteArray>? {
+        val addresses = try {
+            val literal = MetaDohDns.parseIpLiteral(proxy.normalizedHost)
+            if (literal != null) listOf(literal) else Dns.SYSTEM.lookup(proxy.normalizedHost)
+        } catch (_: Exception) {
+            return null
+        }
+        for (addr in addresses) {
+            val ch = try {
+                SocketChannel.open()
+            } catch (_: IOException) {
+                continue
+            }
+            try {
+                ch.configureBlocking(true)
+                val sock = ch.socket()
+                runCatching { sock.tcpNoDelay = true }
+                runCatching { sock.keepAlive = true }
+                runCatching { sock.sendBufferSize = SOCKET_BUFFER_BYTES }
+                runCatching { sock.receiveBufferSize = SOCKET_BUFFER_BYTES }
+                sock.connect(InetSocketAddress(addr, proxy.port), UPSTREAM_CONNECT_TIMEOUT_MS)
+                sock.soTimeout = HANDSHAKE_READ_TIMEOUT_MS
+                val leftover = when (proxy.type) {
+                    CustomProxyType.HTTP -> performUpstreamHttpConnect(
+                        input = sock.getInputStream(),
+                        output = sock.getOutputStream(),
+                        proxy = proxy,
+                        targetHost = targetHost,
+                        targetPort = targetPort
+                    )
+                    CustomProxyType.SOCKS5 -> {
+                        performUpstreamSocks5Connect(
+                            input = sock.getInputStream(),
+                            output = sock.getOutputStream(),
+                            proxy = proxy,
+                            targetHost = targetHost,
+                            targetPort = targetPort
+                        )
+                        EMPTY_BYTES
+                    }
+                    CustomProxyType.NONE -> throw IOException("Custom proxy disabled")
+                }
+                return ch to leftover
+            } catch (ioe: IOException) {
+                MetaLog.w("Upstream custom proxy (${proxy.redactedSummary()}) handshake failed: ${ioe.message}")
+                runCatching { ch.close() }
+            }
+        }
+        return null
     }
 
     private fun connectFirstReachableChannel(addresses: List<InetAddress>, port: Int): SocketChannel? {
@@ -834,6 +968,81 @@ class MetaDpiBypassManager(
             Thread.sleep(SEGMENT_FLUSH_GAP_MS)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
+        }
+    }
+
+    fun launchTestCustomProxy(
+        config: CustomUpstreamProxyConfig,
+        userAgent: String,
+        onComplete: (Boolean, String) -> Unit
+    ) {
+        val validationErr = config.validationError(activePort)
+        if (config.type == CustomProxyType.NONE) {
+            mainHandler.post { onComplete(false, "Select HTTP or SOCKS5 first.") }
+            return
+        }
+        if (validationErr != null) {
+            mainHandler.post { onComplete(false, validationErr) }
+            return
+        }
+        if (!isTestingCustomProxyAtomic.compareAndSet(false, true)) return
+        _runtimeStatus.update { it.copy(isTestingCustomProxy = true) }
+        managerScope.launch {
+            val probeRelay = NioTunnelRelay()
+            var probeServer: ServerSocketChannel? = null
+            var probeAcceptThread: Thread? = null
+            val pool = ConnectionPool(2, 15, TimeUnit.SECONDS)
+            try {
+                probeRelay.ensureStarted()
+                val ssc = ServerSocketChannel.open()
+                ssc.configureBlocking(true)
+                ssc.socket().reuseAddress = true
+                ssc.socket().bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 16)
+                probeServer = ssc
+                val probePort = ssc.socket().localPort
+                probeAcceptThread = Thread(
+                    { runAcceptLoop(ssc, fixedMode = null, customRelay = probeRelay, fixedCustomProxy = config) },
+                    "meta-proxy-probe-acc"
+                ).apply {
+                    isDaemon = true
+                    start()
+                }
+                val client = OkHttpClient.Builder()
+                    .connectionPool(pool)
+                    .cookieJar(CookieJar.NO_COOKIES)
+                    .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", probePort)))
+                    .connectTimeout(6, TimeUnit.SECONDS)
+                    .readTimeout(6, TimeUnit.SECONDS)
+                    .writeTimeout(6, TimeUnit.SECONDS)
+                    .callTimeout(8, TimeUnit.SECONDS)
+                    .retryOnConnectionFailure(false)
+                    .build()
+                val startNs = System.nanoTime()
+                val code = executeApiProbe(client, "${UrlUtils.apiBaseUrl()}config", userAgent)
+                val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                val ok = code in 200..299 || code == 403 || code == 503
+                val msg = if (ok) {
+                    "Proxy OK (${config.redactedSummary()}) · ${latencyMs} ms"
+                } else {
+                    "Proxy reachable but API returned HTTP $code (${config.redactedSummary()})"
+                }
+                mainHandler.post { onComplete(ok, msg) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val reason = e.javaClass.simpleName
+                val msg = "Proxy test failed (${config.redactedSummary()}): $reason"
+                mainHandler.post { onComplete(false, msg) }
+            } finally {
+                withContext(NonCancellable) {
+                    runCatching { pool.evictAll() }
+                    runCatching { probeServer?.close() }
+                    probeAcceptThread?.interrupt()
+                    probeRelay.shutdown()
+                    _runtimeStatus.update { it.copy(isTestingCustomProxy = false) }
+                    isTestingCustomProxyAtomic.set(false)
+                }
+            }
         }
     }
 
@@ -1574,6 +1783,156 @@ class MetaDpiBypassManager(
                 if (!allowColon && ch == ':') return false
             }
             return true
+        }
+
+        fun performUpstreamHttpConnect(
+            input: InputStream,
+            output: OutputStream,
+            proxy: CustomUpstreamProxyConfig,
+            targetHost: String,
+            targetPort: Int
+        ): ByteArray {
+            val authority = if (targetHost.contains(':')) "[$targetHost]:$targetPort" else "$targetHost:$targetPort"
+            val req = StringBuilder(192)
+                .append("CONNECT ").append(authority).append(" HTTP/1.1\r\n")
+                .append("Host: ").append(authority).append("\r\n")
+                .append("Proxy-Connection: Keep-Alive\r\n")
+            if (proxy.hasCredentials) {
+                val rawCreds = "${proxy.username}:${proxy.password}".toByteArray(Charsets.UTF_8)
+                val encoded = Base64.getEncoder().encodeToString(rawCreds)
+                req.append("Proxy-Authorization: Basic ").append(encoded).append("\r\n")
+            }
+            req.append("\r\n")
+            output.write(req.toString().toByteArray(Charsets.ISO_8859_1))
+            output.flush()
+
+            val headerBuf = ByteArrayOutputStream(512)
+            val chunk = ByteArray(1024)
+            var headerEnd = -1
+            while (headerBuf.size() < MAX_CONNECT_HEADER_BYTES) {
+                val toRead = minOf(chunk.size, MAX_CONNECT_HEADER_BYTES - headerBuf.size())
+                val n = input.read(chunk, 0, toRead)
+                if (n <= 0) throw EOFException("Upstream HTTP proxy closed during CONNECT")
+                headerBuf.write(chunk, 0, n)
+                val bytes = headerBuf.toByteArray()
+                for (i in 0..bytes.size - 4) {
+                    if (bytes[i] == '\r'.code.toByte() &&
+                        bytes[i + 1] == '\n'.code.toByte() &&
+                        bytes[i + 2] == '\r'.code.toByte() &&
+                        bytes[i + 3] == '\n'.code.toByte()
+                    ) {
+                        headerEnd = i + 4
+                        break
+                    }
+                }
+                if (headerEnd > 0) {
+                    val headerText = String(bytes, 0, headerEnd, Charsets.ISO_8859_1)
+                    val firstLine = headerText.lineSequence().firstOrNull()?.trim().orEmpty()
+                    val statusParts = firstLine.split(' ').filter { it.isNotEmpty() }
+                    val code = statusParts.getOrNull(1)?.toIntOrNull() ?: 0
+                    if (code !in 200..299) {
+                        throw IOException("Upstream HTTP proxy rejected CONNECT (HTTP $code)")
+                    }
+                    return if (headerEnd < bytes.size) {
+                        bytes.copyOfRange(headerEnd, bytes.size)
+                    } else {
+                        EMPTY_BYTES
+                    }
+                }
+            }
+            throw IOException("Upstream HTTP proxy CONNECT response exceeded header limit")
+        }
+
+        fun performUpstreamSocks5Connect(
+            input: InputStream,
+            output: OutputStream,
+            proxy: CustomUpstreamProxyConfig,
+            targetHost: String,
+            targetPort: Int
+        ) {
+            if (proxy.hasCredentials) {
+                output.write(byteArrayOf(0x05, 0x02, 0x00, 0x02))
+            } else {
+                output.write(byteArrayOf(0x05, 0x01, 0x00))
+            }
+            output.flush()
+
+            val methodReply = readExactBytes(input, 2)
+            if ((methodReply[0].toInt() and 0xFF) != 0x05) {
+                throw IOException("Invalid SOCKS5 greeting version")
+            }
+            val chosenMethod = methodReply[1].toInt() and 0xFF
+            when (chosenMethod) {
+                0x00 -> Unit
+                0x02 -> {
+                    if (!proxy.hasCredentials) {
+                        throw IOException("SOCKS5 proxy requires authentication")
+                    }
+                    val uBytes = proxy.username.toByteArray(Charsets.UTF_8)
+                    val pBytes = proxy.password.toByteArray(Charsets.UTF_8)
+                    if (uBytes.size > 255 || pBytes.size > 255) {
+                        throw IOException("SOCKS5 credentials exceed 255 bytes")
+                    }
+                    val authPacket = ByteArray(3 + uBytes.size + pBytes.size)
+                    authPacket[0] = 0x01
+                    authPacket[1] = uBytes.size.toByte()
+                    System.arraycopy(uBytes, 0, authPacket, 2, uBytes.size)
+                    authPacket[2 + uBytes.size] = pBytes.size.toByte()
+                    System.arraycopy(pBytes, 0, authPacket, 3 + uBytes.size, pBytes.size)
+                    output.write(authPacket)
+                    output.flush()
+                    val authReply = readExactBytes(input, 2)
+                    if ((authReply[0].toInt() and 0xFF) != 0x01 || (authReply[1].toInt() and 0xFF) != 0x00) {
+                        throw IOException("SOCKS5 proxy authentication failed")
+                    }
+                }
+                else -> throw IOException("SOCKS5 proxy rejected authentication method ($chosenMethod)")
+            }
+
+            val hostBytes = targetHost.toByteArray(Charsets.UTF_8)
+            if (hostBytes.isEmpty() || hostBytes.size > 255) {
+                throw IOException("Invalid SOCKS5 target host length")
+            }
+            val req = ByteArray(7 + hostBytes.size)
+            req[0] = 0x05
+            req[1] = 0x01
+            req[2] = 0x00
+            req[3] = 0x03
+            req[4] = hostBytes.size.toByte()
+            System.arraycopy(hostBytes, 0, req, 5, hostBytes.size)
+            req[5 + hostBytes.size] = ((targetPort ushr 8) and 0xFF).toByte()
+            req[6 + hostBytes.size] = (targetPort and 0xFF).toByte()
+            output.write(req)
+            output.flush()
+
+            val repHead = readExactBytes(input, 4)
+            if ((repHead[0].toInt() and 0xFF) != 0x05) {
+                throw IOException("Invalid SOCKS5 CONNECT response version")
+            }
+            val repCode = repHead[1].toInt() and 0xFF
+            if (repCode != 0x00) {
+                throw IOException("SOCKS5 CONNECT failed (code $repCode)")
+            }
+            when (val atyp = repHead[3].toInt() and 0xFF) {
+                0x01 -> readExactBytes(input, 6)
+                0x03 -> {
+                    val domainLen = readExactBytes(input, 1)[0].toInt() and 0xFF
+                    readExactBytes(input, domainLen + 2)
+                }
+                0x04 -> readExactBytes(input, 18)
+                else -> throw IOException("SOCKS5 CONNECT returned unsupported ATYP ($atyp)")
+            }
+        }
+
+        private fun readExactBytes(input: InputStream, count: Int): ByteArray {
+            val out = ByteArray(count)
+            var pos = 0
+            while (pos < count) {
+                val n = input.read(out, pos, count - pos)
+                if (n <= 0) throw EOFException("Unexpected EOF during upstream proxy handshake")
+                pos += n
+            }
+            return out
         }
     }
 }
