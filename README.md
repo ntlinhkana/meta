@@ -46,11 +46,11 @@
 | Area | Meta (Kotlin + Compose + Free Pascal) | Legacy NClientV3 (Java + XML Views) |
 | --- | --- | --- |
 | **UI, Motion &amp; Theming** | Single-activity Compose shell with Fluent UI, Android 12+ Monet, Editorial Screentone accents, and global `Reduce Motion`; single-frame `Light / Dark / AMOLED` switching, live `TitleType` feed remapping, custom `.ttf` / `.otf` typography, curated launcher `<activity-alias>` icon presets (including leak-proof Calculator disguise with neutral notifications + `FLAG_SECURE`), PIN lock grace periods, and frame-0 `SharedTransitionLayout` cover zoom. | Separate Activity per tab, full `Activity.recreate()` flashes on theme changes, and non-shared navigation transitions. |
-| **Search &amp; History** | Google-style live vertical autocomplete across 86,411 tags and 8-field local libraries, `Online | Offline | Favorites` scope switching, universal `#ID` and `nhentai.net/g/<id>/<page>/` paste jumping, explicit language/blacklist precedence, removable 0-hit filter chips, chained `"Previous"` return pill, clickable comment codes, and reader-first monthly-grouped history + RAM-only session Incognito mode. | SQLite `LIKE` substring matching, unquoted manual query syntax, flat ungrouped history, and stacked search back-presses. |
+| **Search, Discovery &amp; History** | Google-style live vertical autocomplete across 86,411 tags and 8-field local libraries, `Online | Offline | Favorites` scope switching, universal `#ID` and `nhentai.net/g/<id>/<page>/` paste jumping, cross-language `Other Versions & Translations` (JP raw, CN, EN, uncensored), `Series (Parts 1..N)` detection with blended online/offline `Related` feeds, removable 0-hit filter chips, chained `"Previous"` return pill, clickable comment codes, and monthly-grouped history + RAM-only session Incognito mode. | SQLite `LIKE` substring matching, unquoted manual query syntax, flat ungrouped history, and no cross-language edition or sequel detection. |
 | **Caching &amp; Preloading** | 2-hour L1 RAM + LZ4-compressed L2 atomic disk JSON cache preserving all 3 title variants with stale-while-offline and Dead-`404` rescue, plus a metered-aware 2-tier Coil 3 chapter preloader (`X/N cached` vs `N/N offline`, 3-page cellular detail cap) and compact `P.X / Y` infinite-scroll page indicator. | Repeated network fetches on page turns and sort switches without structured persistent response caching or two-tier chapter prefetching. |
 | **Offline Library &amp; Archives** | Versioned binary snapshot (`< 15 ms` startup hydration) + native POSIX `mtime` diff scanner across legacy folders and `.cbz` / `.zip` / `.pdf` archives; dynamic 8-field grouping, Smart Shelves, demand-prioritized (`P..P+5`) HTTP `206` resumable downloads, exact missing-page `Download Missing (N)` repair, `Completed & Largest` `Free Up Space` sheet, and streaming pre-restore backup diff previews. | Full folder rescans on open, folder-only playback restricted mainly to the Downloaded tab, and manual unverified ZIP backups. |
 | **Reader &amp; Gestures** | Pure-Compose `1x`–`8x` pinch/double-tap zoom, `BitmapRegionDecoder` vertical tile slicing (`<= 2048px`) for sharp tall Webtoon strips, non-destructive native border auto-crop, zero-drift 2-up spread &amp; gutter split, left-handed dock mode, `-1`/`+1` + `1/2x`/`1/4x` vertical fine scrubbing, HUD-isolated `Retry Page X`, media-safe volume paging, and accidental back-exit guard. | Legacy PhotoView reader without vertical Webtoon tiling, live page color filters, or gesture-arbitrated page action sheets. |
-| **Auth &amp; OTA Delivery** | Pure `/api/v2/*` JSON client with single-flight `401` token rotation, foreground-only Cloudflare challenge guard, persistent offline 2-way favorite sync queue, native Compose Sign-In/Registration with Turnstile, and an isolated cookie-free OTA updater with `"Later"` dismissal memory (Stable + opt-in rolling Beta). | HTML scraping fallbacks, full-page WebView login flows, and manual release downloads. |
+| **ISP Bypass, Auth &amp; OTA** | Built-in zero-root ISP Bypass (RFC 8484 DoH + local loopback TLS/DPI desync proxy with automatic external VPN coexistence, 1-tap error-banner rescue, and self-healing circuit breaker), pure `/api/v2/*` JSON auth with single-flight `401` token rotation, foreground-only Cloudflare challenge guard, offline 2-way favorite sync queue, native Compose Sign-In/Registration with Turnstile, and an isolated cookie-free OTA updater with `"Later"` dismissal memory (Stable + opt-in rolling Beta). | Required external VPNs, HTML scraping fallbacks, full-page WebView login flows, and manual release downloads. |
 
 ---
 
@@ -69,7 +69,7 @@ miku hatsune re zero fullcolor        -> resolves canonical tags and titles
 https://nhentai.net/g/177013/12/      -> jumps straight to #177013 at Page 12
 ```
 
-Supported qualifiers: `a:` (artist), `g:` (group), `p:` (parody), `ch:` (character), `cat:` (category), `l:` (language), and `t:` (tag). When an online query returns zero results, Meta synthesizes a single 1-tap `"Did you mean..."` combined suggestion using its native tag index.
+Supported qualifiers: `a:` (artist), `g:` (group), `p:` (parody), `ch:` (character), `cat:` (category), `l:` (language), and `t:` (tag). When an online query returns zero results, Meta synthesizes a single 1-tap `"Did you mean..."` combined suggestion using its native tag index. On any gallery detail page, **Other Versions &amp; Translations** surfaces verified JP raw, CN, EN, and uncensored editions even across differing titles (with saved offline fallback and signed page deltas), while **Series (Parts 1..N)** and blended **Related** feeds link multi-part sequels directly into the reader's end-of-chapter Continuity Card.
 
 ### Gestures and Shortcuts
 
@@ -115,14 +115,15 @@ flowchart LR
 ```
 
 - **Instant 600+ Gallery Startup &amp; Multi-Container Playback (`~19 GB` libraries):** A compact versioned binary snapshot (`filesDir/meta_local_library_snapshot.bin`) hydrates `LocalLibraryIndex`, offline card badges, `DownloadedTab` (including dynamic 8-field grouping and Smart Shelves), and local search corpora at Frame 0 (`< 15 ms`) before touching external storage, while `Entries.db` v15 stays untouched. Meta reads and exports legacy NClientV3 folders, `ZipEntry.STORED` `.cbz` / `.zip` comic archives with `ComicInfo.xml`, and `.pdf` documents directly without rewriting `NClientV3/Download/`.
-- **Zero Duplicate Local Caching &amp; LZ4 Disk Cache:** Downloaded pages load directly from disk with `CachePolicy.DISABLED` on Coil's `640 MiB` disk cache so multi-gigabyte libraries are never duplicated into app cache, while `MetaApiCache` compresses L2 JSON payloads natively with LZ4 (`MLZ1` magic framing, maintaining transparent backward read support for plain JSON) and rescues upstream `HTTP 404` removals across RAM/disk cache, local folders/archives, and `Entries.db`.
+- **Zero Duplicate Local Caching &amp; LZ4 Disk Cache:** Downloaded pages load directly from disk with `CachePolicy.DISABLED` on Coil's `640 MiB` disk cache so multi-gigabyte libraries are never duplicated into app cache, while `MetaApiCache` keys entries with zero-allocation 128-bit `WyHash`, compresses L2 JSON payloads natively with LZ4 (`MLZ1` magic framing, maintaining transparent backward read support for plain JSON), and rescues upstream `HTTP 404` removals across RAM/disk cache, local folders/archives, and `Entries.db`.
 - **Two-Tier Chapter Preloading &amp; Cellular Guard:** Opening Gallery Detail on Wi-Fi immediately warms the first 10 reader pages at highest priority (Tier 1), then sweeps the remaining chapter into Coil's disk cache using a zero-decode `NoOpDiskOnlyDecoder` bounded at `Semaphore(6)` on Wi-Fi and `Semaphore(3)` on Cellular—updating the live `X/N cached` badge (kept distinct from permanent `N/N offline` downloads) without decoding bitmaps onto the heap. On metered cellular data, Detail preloading caps automatically at 3 pages until the Reader opens (or the user opts in via Settings).
+- **Built-In Zero-Root ISP Bypass &amp; Self-Healing Network Layer:** Opt-in RFC 8484 DNS-over-HTTPS (`MetaDohDns`) paired with a non-blocking NIO loopback TLS/DPI desync proxy (`MetaDpiBypassManager`) lets Meta bypass SNI/DPI blocks without root, `VpnService`, or external VPN apps. It automatically pauses into direct passthrough whenever an external Android VPN is active and resumes seamlessly on disconnect, offers 1-tap `Enable ISP Bypass` rescue directly on network error banners, and attaches an innermost `DpiCircuitBreakerInterceptor` that silently recovers from mid-session TLS/RST stalls under `Auto`.
 
 ---
 
 ## Why Free Pascal Inside a Kotlin App?
 
-Meta embeds a custom dual-ABI JNI library (`libmeta_pascal.so`) compiled directly from Free Pascal `3.2.4` (`-O3`) rather than bundling a multi-megabyte C++ STL runtime or absorbing JVM allocation and GC overhead inside tight search, compression, similarity, image-inspection, and filesystem loops. The resulting native binaries are ~146 KB (`arm64-v8a`, **16 KB `PT_LOAD` aligned** for Android 15/16+) and ~137 KB (`armeabi-v7a`, ARMv7-A + VFPv3-D16), linked cleanly against Android NDK r27c API 26 using Bionic `libc` `malloc`/`free` only—with zero `TEXTREL`, zero banned Seccomp syscalls, zero FPC thread-local storage on JVM threads, automated NDK `<jni.h>` vtable and clang `dirent`/`stat` ABI checks on every build, and a 1:1 Kotlin JVM fallback whenever JNI is unavailable.
+Meta embeds a custom dual-ABI JNI library (`libmeta_pascal.so`) compiled directly from Free Pascal `3.2.4` (`-O3`, `ld.lld -O2 --icf=safe`) rather than bundling a multi-megabyte C++ STL runtime or absorbing JVM allocation and GC overhead inside tight search, compression, similarity, image-inspection, and filesystem loops. The resulting native binaries are **123.1 KB** (`arm64-v8a`, **16 KB `PT_LOAD` aligned** for Android 15/16+) and **117.5 KB** (`armeabi-v7a`, ARMv7-A + VFPv3-D16), linked cleanly against Android NDK r27c API 26 using Bionic `libc` `malloc`/`free` only—with zero `TEXTREL`, zero banned Seccomp syscalls, zero FPC thread-local storage on JVM threads, automated NDK `<jni.h>` vtable, clang `dirent`/`stat` ABI, and `llvm-nm` zero-FPC-heap/IO/AnsiString/exception symbol checks on every build, plus a 1:1 Kotlin JVM fallback whenever JNI is unavailable.
 
 | Native Capability | Algorithm &amp; Native Implementation | Measured Role in Meta |
 | --- | --- | --- |
@@ -132,7 +133,7 @@ Meta embeds a custom dual-ABI JNI library (`libmeta_pascal.so`) compiled directl
 | **Border Auto-Crop &amp; Gutter Split** | Direct `AndroidBitmap_lockPixels` Sobel gradient projection for non-destructive margin detection and center-band seam energy analysis (`meta_image_crop.pas`) plus zero-decode JPEG/PNG/WebP/GIF header/tail probing (`meta_img_probe.pas`). | Trims scan margins at render time without re-encoding files, splits wide double-page scans cleanly, and drives 1-tap `Verify & Repair`. |
 | **Native LZ4 Block Codec** | Unrolled 64-bit hash-table LZ4 compressor and bounds-checked decompressor (`meta_lz4.pas`). | Shrinks `MetaApiCache` L2 JSON cache payloads on disk while keeping sub-millisecond load latency. |
 | **Incremental POSIX Library Scanner** | Direct Bionic `libc` `opendir`/`readdir`/`fstatat`/`openat`/`read` root `mtime` fingerprinting and single-pass `d_type == DT_REG` batch folder scanning. | Skips unchanged folders with `0` inner `readdir` and `0` per-page `stat()` calls; streams 48-folder batches on first install. |
-| **Native SHA-256 Hashing Core** | Unrolled sliding 16-word SHA-256 message schedule compiled directly for ARM64 and ARMv7-A. | **`1.60x`** throughput uplift over standard 64-word schedules; interactive Proof-of-Work challenge loops delegate to multi-core `DefaultPoWSolver`. |
+| **Native SHA-256 Hashing Core** | Rolled 64-round sliding 16-word SHA-256 message schedule compiled directly for ARM64 and ARMv7-A (`meta_sha256.pas`). | Compact zero-allocation native SHA-256 hashing; interactive Proof-of-Work challenge loops delegate to multi-core `DefaultPoWSolver`. |
 
 ---
 
@@ -241,7 +242,7 @@ Download the latest signed APK from [GitHub Releases](https://github.com/ntlinhk
 
 | Artifact / Channel | Target Android Versions | Delivery |
 | --- | --- | --- |
-| **`Meta_1.1.apk` (`post28`, Recommended)** | Android 9–16+ (`API 28–36`, 16 KB aligned) | Official Stable releases via `Settings -> Check for Updates` |
+| **`Meta_1.2.apk` (`post28`, Recommended)** | Android 9–16+ (`API 28–36`, 16 KB aligned) | Official Stable releases via `Settings -> Check for Updates` |
 | **`pre28` APK (Legacy Android 8)** | Android 8.0 / 8.1 (`API 26–27`) | Built from source or CI when Android 8 support is required |
 | **Opt-in Beta Channel** | Android 9–16+ (`post28`) | Enable `Beta Updates` in Settings for signed per-commit `beta-latest` builds |
 
@@ -264,15 +265,16 @@ Download the latest signed APK from [GitHub Releases](https://github.com/ntlinhk
 ```text
 meta/
 ├── app/
-│   ├── build.gradle.kts              # Gradle 9.9.4 / AGP 9.5.3 / Kotlin 2.2.10 build config
+│   ├── build.gradle.kts              # Gradle 9.9.4 / AGP 9.5.3 / Kotlin 2.2.10 build config + strict 0/0 Lint gate
 │   ├── proguard-rules.pro            # R8 keep rules for Compose, Coil 3, WorkManager, PascalEngine JNI
 │   └── src/main/
-│       ├── AndroidManifest.xml       # Single-Activity host, deep links, LauncherReal + LauncherCalculator
-│       ├── kotlin/com/kana/meta/     # 100% Kotlin source tree (core, data, ui)
+│       ├── AndroidManifest.xml       # Single-Activity host, deep links, 6 launcher <activity-alias> presets
+│       ├── baseline-prof.txt         # ART Baseline Profile for install-time AOT warmup on sideloaded APKs
+│       ├── kotlin/com/kana/meta/     # 100% Kotlin source tree (142 files: core, data, ui)
 │       └── res/                      # Adaptive + monochrome icons, wordmark vectors, 12 locale translations
 ├── native/pascal/
-│   ├── src/                          # Free Pascal 3.2.4 native JNI library sources
-│   ├── tools/                        # NDK <jni.h> vtable, Bionic dirent/stat ABI, and 16 KB ELF verifiers
+│   ├── src/                          # Free Pascal 3.2.4 native JNI library sources (14 files, 21 JNI exports)
+│   ├── tools/                        # NDK <jni.h> vtable, Bionic dirent/stat ABI, llvm-nm RTL & 16 KB ELF verifiers
 │   └── build_android_native.{ps1,sh} # Reproducible dual-ABI Android cross-compilation scripts
 ├── assets/
 │   ├── branding/                     # App icon and light/dark README wordmarks
