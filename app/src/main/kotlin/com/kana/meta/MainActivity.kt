@@ -6,7 +6,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.graphics.drawable.ColorDrawable
 import android.media.AudioManager
 import android.os.Bundle
 import android.view.KeyEvent
@@ -46,6 +45,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toDrawable
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import com.kana.meta.core.policy.DeepLinkParser
@@ -97,7 +97,7 @@ class MainActivity : AppCompatActivity() {
         }
         val startupTheme = initialSnap.themeMode
         val startupCanvasArgb = resolveRawFluentTokens(this, startupTheme).canvas.toArgb()
-        window.setBackgroundDrawable(ColorDrawable(startupCanvasArgb))
+        window.setBackgroundDrawable(startupCanvasArgb.toDrawable())
         val startupInsets = WindowCompat.getInsetsController(window, window.decorView)
         val lightSystemBars = !startupTheme.isDark
         startupInsets.isAppearanceLightStatusBars = lightSystemBars

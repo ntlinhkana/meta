@@ -2,6 +2,7 @@ package com.kana.meta.ui.screens.reader
 
 import com.kana.meta.core.util.runSuspendCatching
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -10,6 +11,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.Window
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -629,28 +631,10 @@ fun ReaderScreen(
     DisposableEffect(settings.readerBleedCutout, readerSessionToken) {
         val activity = context.findActivity()
         val window = activity?.window
-        val prevCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null) {
-            val prev = window.attributes.layoutInDisplayCutoutMode
-            val attrs = window.attributes
-            attrs.layoutInDisplayCutoutMode = if (settings.readerBleedCutout) {
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            } else {
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
-            }
-            window.attributes = attrs
-            prev
-        } else {
-            null
-        }
+        val prevCutoutMode = applyReaderCutoutMode(window, settings.readerBleedCutout)
         onDispose {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-                window != null &&
-                prevCutoutMode != null &&
-                container.activeReaderSessionToken.get() == readerSessionToken
-            ) {
-                val attrs = window.attributes
-                attrs.layoutInDisplayCutoutMode = prevCutoutMode
-                window.attributes = attrs
+            if (container.activeReaderSessionToken.get() == readerSessionToken) {
+                restoreReaderCutoutMode(window, prevCutoutMode)
             }
         }
     }
@@ -1164,6 +1148,8 @@ fun ReaderScreen(
 
     @Composable
     fun RenderContinuitySlot() {
+        val networkTransport by container.networkMonitor.transport.collectAsState()
+        val isOnline = networkTransport != com.kana.meta.data.network.TransportKind.OFFLINE
         ReaderContinuityCard(
             galleryTitle = detail?.displayTitle(settings.titleType) ?: "Gallery #$activeGalleryId",
             totalPages = pages.size,
@@ -1180,6 +1166,7 @@ fun ReaderScreen(
             onReadGalleryNow = onReadGalleryNow,
             onOpenGalleryDetail = onOpenGalleryDetail,
             onFinishAndExit = ::exitReaderCleanly,
+            isOnline = isOnline,
             embeddedInLazyList = isListMode
         )
     }
@@ -2737,6 +2724,28 @@ private fun ScrubberPageStepperButton(
             )
         }
     }
+}
+
+@SuppressLint("ObsoleteSdkInt")
+private fun applyReaderCutoutMode(window: Window?, bleedCutout: Boolean): Int? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || window == null) return null
+    val prev = window.attributes.layoutInDisplayCutoutMode
+    val attrs = window.attributes
+    attrs.layoutInDisplayCutoutMode = if (bleedCutout) {
+        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    } else {
+        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+    }
+    window.attributes = attrs
+    return prev
+}
+
+@SuppressLint("ObsoleteSdkInt")
+private fun restoreReaderCutoutMode(window: Window?, prevMode: Int?) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || window == null || prevMode == null) return
+    val attrs = window.attributes
+    attrs.layoutInDisplayCutoutMode = prevMode
+    window.attributes = attrs
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

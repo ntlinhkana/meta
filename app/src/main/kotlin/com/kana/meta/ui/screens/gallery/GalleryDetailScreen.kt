@@ -890,10 +890,27 @@ fun GalleryDetailScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
+                                            val currentPartNum = remember(
+                                                shownDetail.id,
+                                                shownDetail.titleJapanese,
+                                                shownDetail.titlePretty,
+                                                shownDetail.titleEnglish
+                                            ) {
+                                                com.kana.meta.core.policy.SeriesStemPolicy.extractBestPartNumber(
+                                                    titleJapanese = shownDetail.titleJapanese,
+                                                    titlePretty = shownDetail.titlePretty,
+                                                    titleEnglish = shownDetail.titleEnglish
+                                                )
+                                            }
                                             Text(
-                                                text = "Series (Parts · ${seriesItems.size})",
+                                                text = if (currentPartNum != null) {
+                                                    "Series (Parts · ${seriesItems.size} · Current: Part $currentPartNum)"
+                                                } else {
+                                                    "Series (Parts · ${seriesItems.size})"
+                                                },
                                                 style = MaterialTheme.typography.titleMedium,
-                                                color = fluent.textPrimary
+                                                color = fluent.textPrimary,
+                                                modifier = Modifier.weight(1f)
                                             )
                                             if (shownDetail.id > 0) {
                                                 TextButton(onClick = { onOpenRelated(shownDetail.id, displayTitle) }) {
@@ -1261,8 +1278,8 @@ private fun PreloadReadyBadge(
 private fun HeroLoadingPreviewLayout(
     galleryId: Int,
     preview: GallerySummary?,
-    localCoverPath: String? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    localCoverPath: String? = null
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -1886,7 +1903,7 @@ private fun DownloadActionTile(
             .map { it[detail.id] }
             .distinctUntilChanged()
     }
-    val activeDownload by activeDownloadFlow.collectAsState(initial = container.downloadRepository.downloads.value[detail.id])
+    val activeDownload by activeDownloadFlow.collectAsState(initial = container.downloadRepository.currentDownload(detail.id))
     val downloadState = remember(
         detail.isLocal,
         activeDownload,

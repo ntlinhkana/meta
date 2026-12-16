@@ -219,19 +219,20 @@ fun FluentGalleryCard(
             }
 
             if (!selectionMode && !relationBadge.isNullOrBlank() && !maskedByAvoid) {
+                val isPartBadge = relationBadge.startsWith("Part ")
                 Surface(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(6.dp),
                     shape = PageBadgeShape,
-                    color = PageBadgeBg,
-                    border = BorderStroke(0.75.dp, fluent.accent.copy(alpha = 0.65f))
+                    color = if (isPartBadge) fluent.accent else PageBadgeBg,
+                    border = if (isPartBadge) null else BorderStroke(0.75.dp, fluent.accent.copy(alpha = 0.65f))
                 ) {
                     Text(
                         text = relationBadge,
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = fluent.accent,
+                        fontWeight = if (isPartBadge) FontWeight.Bold else FontWeight.SemiBold,
+                        color = if (isPartBadge) fluent.onAccent else fluent.accent,
                         maxLines = 1,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )

@@ -1,10 +1,13 @@
 package com.kana.meta.ui.screens.gallery
 
 import android.content.res.Configuration
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +24,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -42,7 +46,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.TagStatus
+import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.CacheFreshness
+import com.kana.meta.core.policy.SeriesStemPolicy
 import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
@@ -67,6 +74,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RelatedGalleriesScreen(
     container: MetaContainer,
@@ -400,8 +408,21 @@ fun RelatedGalleriesScreen(
                 ) {
                     if (offlineSeriesEntries.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }, key = "off_series_hdr") {
+                            val currentPartNum = remember(resolvedSeedDetail) {
+                                resolvedSeedDetail?.let {
+                                    SeriesStemPolicy.extractBestPartNumber(
+                                        titleJapanese = it.titleJapanese,
+                                        titlePretty = it.titlePretty,
+                                        titleEnglish = it.titleEnglish
+                                    )
+                                }
+                            }
                             Text(
-                                text = "Series in Library (Parts · ${offlineSeriesEntries.size})",
+                                text = if (currentPartNum != null) {
+                                    "Series in Library (Parts · ${offlineSeriesEntries.size} · Current: Part $currentPartNum)"
+                                } else {
+                                    "Series in Library (Parts · ${offlineSeriesEntries.size})"
+                                },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = fluent.textPrimary,
@@ -601,8 +622,21 @@ fun RelatedGalleriesScreen(
                     ) {
                         if (activeSeriesEntries.isNotEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }, key = "blend_ser_hdr", contentType = "section_header") {
+                                val currentPartNum = remember(resolvedSeedDetail) {
+                                    resolvedSeedDetail?.let {
+                                        SeriesStemPolicy.extractBestPartNumber(
+                                            titleJapanese = it.titleJapanese,
+                                            titlePretty = it.titlePretty,
+                                            titleEnglish = it.titleEnglish
+                                        )
+                                    }
+                                }
                                 Text(
-                                    text = "Series (Parts · ${activeSeriesEntries.size})",
+                                    text = if (currentPartNum != null) {
+                                        "Series (Parts · ${activeSeriesEntries.size} · Current: Part $currentPartNum)"
+                                    } else {
+                                        "Series (Parts · ${activeSeriesEntries.size})"
+                                    },
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = fluent.textPrimary,
@@ -761,6 +795,61 @@ fun RelatedGalleriesScreen(
                                         )
                                     ) {
                                         Text("Load More Related")
+                                    }
+                                }
+                            }
+                        }
+                        val seedForExplore = resolvedSeedDetail
+                        if (!loadingMore && onSearchOnlineQuery != null && seedForExplore != null) {
+                            val primaryCreator = seedForExplore.tags.forType(TagType.ARTIST).firstOrNull()
+                                ?: seedForExplore.tags.forType(TagType.GROUP).firstOrNull()
+                            val exploreTag = seedForExplore.tags.forType(TagType.PARODY)
+                                .firstOrNull { !it.name.equals("original", ignoreCase = true) }
+                                ?: seedForExplore.tags.forType(TagType.CHARACTER).firstOrNull()
+                                ?: seedForExplore.tags.forType(TagType.TAG)
+                                    .firstOrNull { it.name.lowercase() !in setOf("translated", "english", "chinese", "japanese", "sole female", "sole male") }
+                            if (primaryCreator != null || exploreTag != null) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "rel_explore_further", contentType = "explore_footer") {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = fluent.surfaceElevated,
+                                        border = BorderStroke(1.dp, fluent.border),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 6.dp, bottom = 12.dp)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "Explore Further",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = fluent.textPrimary
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                if (primaryCreator != null) {
+                                                    FluentChip(
+                                                        label = "More by ${primaryCreator.name}",
+                                                        selected = false,
+                                                        onClick = { onSearchOnlineQuery(primaryCreator.toQueryTag(TagStatus.ACCEPTED)) }
+                                                    )
+                                                }
+                                                if (exploreTag != null) {
+                                                    FluentChip(
+                                                        label = "Explore ${exploreTag.name}",
+                                                        selected = false,
+                                                        onClick = { onSearchOnlineQuery(exploreTag.toQueryTag(TagStatus.ACCEPTED)) }
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

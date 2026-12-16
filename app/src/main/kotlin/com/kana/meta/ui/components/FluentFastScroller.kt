@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -45,43 +44,6 @@ import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
-
-@Composable
-fun FluentListFastScroller(
-    listState: LazyListState,
-    itemCount: Int,
-    modifier: Modifier = Modifier,
-    bottomPadding: Dp = 16.dp,
-    bubbleLabelForIndex: ((Int) -> String)? = null
-) {
-    if (itemCount < 12) return
-    val scope = rememberCoroutineScope()
-    val scrollProgressState = remember(listState, itemCount) {
-        derivedStateOf {
-            val info = listState.layoutInfo
-            val visible = info.visibleItemsInfo.size
-            val denom = (itemCount - visible).coerceAtLeast(1)
-            (listState.firstVisibleItemIndex.toFloat() / denom.toFloat()).coerceIn(0f, 1f)
-        }
-    }
-    val scrolling by remember(listState) {
-        derivedStateOf { listState.isScrollInProgress }
-    }
-    FluentFastScrollerCore(
-        progressProvider = { scrollProgressState.value },
-        isScrolling = scrolling,
-        currentIndexProvider = { listState.firstVisibleItemIndex },
-        itemCount = itemCount,
-        bottomPadding = bottomPadding,
-        bubbleLabelForIndex = bubbleLabelForIndex,
-        onScrubToIndex = { target ->
-            scope.launch {
-                listState.scrollToItem(target.coerceIn(0, (itemCount - 1).coerceAtLeast(0)))
-            }
-        },
-        modifier = modifier
-    )
-}
 
 @Composable
 fun FluentGridFastScroller(

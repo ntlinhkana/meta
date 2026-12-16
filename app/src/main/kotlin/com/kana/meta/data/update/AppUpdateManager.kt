@@ -3,13 +3,13 @@ package com.kana.meta.data.update
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import com.kana.meta.BuildConfig
 import com.kana.meta.R
 import com.kana.meta.core.policy.OtaManifest
@@ -439,17 +439,13 @@ class AppUpdateManager(
     }
 
     fun canRequestPackageInstalls(context: Context = appContext): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
-        } else {
-            true
-        }
+        return runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
     }
 
     fun buildUnknownSourcesSettingsIntent(context: Context = appContext): Intent {
         return Intent(
             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-            Uri.parse("package:${context.packageName}")
+            "package:${context.packageName}".toUri()
         )
     }
 

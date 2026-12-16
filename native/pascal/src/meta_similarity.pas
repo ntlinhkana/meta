@@ -179,6 +179,40 @@ begin
   end;
 end;
 
+function FastLnPositive(X: Single): Single;
+const
+  LN2_HI: Single = 0.693145751953125;
+  LN2_LO: Single = 1.428606765330187e-6;
+type
+  TFloatBits = record
+    case Byte of
+      0: (F: Single);
+      1: (I: DWord);
+  end;
+var
+  U: TFloatBits;
+  ExpVal: LongInt;
+  MantBits: DWord;
+  M, T, T2, Poly: Single;
+begin
+  if X <= 0.0 then
+    Exit(0.0);
+  U.F := X;
+  ExpVal := LongInt((U.I shr 23) and $FF) - 127;
+  MantBits := (U.I and $007FFFFF) or $3F800000;
+  if MantBits >= $3FB504F3 then
+  begin
+    MantBits := MantBits - $00800000;
+    Inc(ExpVal);
+  end;
+  U.I := MantBits;
+  M := U.F;
+  T := (M - 1.0) / (M + 1.0);
+  T2 := T * T;
+  Poly := 1.0 + T2 * (0.3333333333 + T2 * (0.2 + T2 * (0.1428571429 + T2 * 0.1111111111)));
+  Result := Single(ExpVal) * LN2_HI + (Single(ExpVal) * LN2_LO + 2.0 * T * Poly);
+end;
+
 function ComputeGlobalDampingFactor(
   FieldIdx: Byte;
   LowerBuf: PByte;
@@ -203,7 +237,7 @@ begin
 
   if GlobalCount > 0 then
   begin
-    RawGlobalIdf := Ln((GLOBAL_CORPUS_DOCS + 1.0) / (GlobalCount + 10.0));
+    RawGlobalIdf := FastLnPositive((GLOBAL_CORPUS_DOCS + 1.0) / (GlobalCount + 10.0));
     if RawGlobalIdf < 0.18 then RawGlobalIdf := 0.18;
     if RawGlobalIdf > 9.50 then RawGlobalIdf := 9.50;
     NormIdf := RawGlobalIdf / 4.20;
@@ -706,8 +740,7 @@ begin
   if (AnchorStem.Len = CandStem.Len) and
      (CompareByte(AnchorStem.Buf[0], CandStem.Buf[0], AnchorStem.Len) = 0) then
   begin
-    if (AnchorStem.ChapterNum >= 0) and (CandStem.ChapterNum >= 0) and
-       (CandStem.ChapterNum = AnchorStem.ChapterNum) then
+    if CandStem.ChapterNum = AnchorStem.ChapterNum then
       Exit(-1);
     if SameCreator or SameParody or (AnchorStem.Len >= 10) then
     begin
@@ -835,7 +868,7 @@ var
   I, F, K, A, StartIdx, CountVal, PoolId, AnchorIdx, AnchorStemCount, NonMegaSharedTags: LongInt;
   Pos, SegEnd, TStart, TEnd, FStart, FEnd: LongInt;
   AnchorPoolCount: LongInt;
-  AnchorNormSq, AnchorNorm, Mult, Idf, Damp, W, WSq, NormSq, DotSum, Cosine, RelScore: Single;
+  AnchorNormSq, ExtraAnchorNormSq, AnchorNorm, Mult, Idf, Damp, W, WSq, NormSq, DotSum, Cosine, RelScore: Single;
   AnchorStems: array[0..2] of TTitleStem;
   CandStem: TTitleStem;
   Rec: PGalleryFieldRec;
@@ -899,7 +932,7 @@ begin
         WeightsSq[I] := 0.0
       else
       begin
-        Idf := Ln((View.Count + 1.0) / (DocFreq[I] + 0.5)) + 1.0;
+        Idf := FastLnPositive((View.Count + 1.0) / (DocFreq[I] + 0.5)) + 1.0;
         if Idf < 0.1 then
           Idf := 0.1;
         Damp := ComputeGlobalDampingFactor(
@@ -961,6 +994,7 @@ begin
 
     AnchorStemCount := 0;
     AnchorPoolCount := 0;
+    ExtraAnchorNormSq := 0.0;
 
     if AnchorIdx >= 0 then
     begin
@@ -1056,11 +1090,16 @@ begin
           if TEnd > TStart then
           begin
             PoolId := MatchExternalSegmentToPool(View, Byte(F), FieldsConcatUtf8 + TStart, TEnd - TStart);
-            if (PoolId >= 0) and ((AnchorFlags[PoolId] and 1) = 0) then
+            if PoolId >= 0 then
             begin
-              AnchorFlags[PoolId] := AnchorFlags[PoolId] or 1;
-              Inc(AnchorPoolCount);
-            end;
+              if (AnchorFlags[PoolId] and 1) = 0 then
+              begin
+                AnchorFlags[PoolId] := AnchorFlags[PoolId] or 1;
+                Inc(AnchorPoolCount);
+              end;
+            end
+            else
+              ExtraAnchorNormSq := ExtraAnchorNormSq + 1.5;
           end;
           if SegEnd >= FEnd then Break;
           Pos := SegEnd + 1;
@@ -1068,7 +1107,7 @@ begin
       end;
     end;
 
-    AnchorNormSq := 0.0;
+    AnchorNormSq := ExtraAnchorNormSq;
     if AnchorPoolCount > 0 then
     begin
       for I := 0 to View.PoolCount - 1 do

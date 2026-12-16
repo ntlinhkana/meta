@@ -57,8 +57,8 @@ val SmoothOutEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 @Composable
 fun FloatingBookLoader(
-    label: String = "Loading...",
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    label: String = "Loading..."
 ) {
     val fluent = LocalFluentColors.current
     val active = LocalTabActive.current

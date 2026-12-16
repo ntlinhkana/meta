@@ -136,7 +136,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: native/pascal/toolchain/fpc-3.2.4/install
-          key: fpc-3.2.4-android-dualabi-ndk27-v3-${{ runner.os }}
+          key: fpc-3.2.4-android-dualabi-ndk27-v4b-${{ runner.os }}
 
       - name: Build Free Pascal dual-ABI native core
         run: bash native/pascal/build_android_native.sh

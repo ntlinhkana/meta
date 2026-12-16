@@ -585,34 +585,3 @@ object ReaderImageRequestFactory {
         return builder.build()
     }
 }
-
-class ReaderPagePrefetcher(
-    private val context: Context,
-    private val imageLoader: ImageLoader
-) {
-    private val prefetchedKeys = HashSet<String>()
-
-    fun prefetchWindow(
-        galleryId: Int,
-        pages: List<Page>,
-        currentZeroBased: Int,
-        offscreenAhead: Int
-    ) {
-        if (pages.isEmpty()) return
-        val start = (currentZeroBased - 1).coerceAtLeast(0)
-        val end = (currentZeroBased + offscreenAhead.coerceIn(1, 16)).coerceAtMost(pages.lastIndex)
-        for (i in start..end) {
-            val page = pages[i]
-            if (!page.localPath.isNullOrBlank()) continue
-            val key = ReaderImageRequestFactory.cacheKeyFor(galleryId, page)
-            if (prefetchedKeys.add(key)) {
-                val request = ReaderImageRequestFactory.buildRequest(context, galleryId, page)
-                imageLoader.enqueue(request)
-            }
-        }
-    }
-
-    fun clearHistory() {
-        prefetchedKeys.clear()
-    }
-}

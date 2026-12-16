@@ -75,6 +75,7 @@ import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.collectAsStateWhenActive
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -111,16 +112,8 @@ fun FavoriteTab(
     var showRemoveSelectedConfirm by remember { mutableStateOf(false) }
     var showDownloadAllConfirm by remember { mutableStateOf(false) }
     val settings by viewModel.container.settingsStore.state.collectAsState()
-    val localCovers = if (isTabActive) {
-        viewModel.container.localLibraryIndex.coverPathsById.collectAsState().value
-    } else {
-        viewModel.container.localLibraryIndex.coverPathsById.value
-    }
-    val resumeById = if (isTabActive) {
-        viewModel.container.resumePagesById.collectAsState().value
-    } else {
-        viewModel.container.resumePagesById.value
-    }
+    val localCovers = viewModel.container.localLibraryIndex.coverPathsById.collectAsStateWhenActive(isTabActive)
+    val resumeById = viewModel.container.resumePagesById.collectAsStateWhenActive(isTabActive)
     val syncState by viewModel.container.favoriteSyncEngine.state.collectAsState()
     val account by viewModel.container.loginManager.accountState.collectAsState()
     val scrollToTopNonce by viewModel.favoriteScrollToTopNonce.collectAsState()

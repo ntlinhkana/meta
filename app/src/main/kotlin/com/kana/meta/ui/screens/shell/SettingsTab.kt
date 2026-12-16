@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.StatFs
 import android.provider.Settings
+import androidx.core.net.toUri
 import java.io.File
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -1202,7 +1203,7 @@ fun SettingsTab(
                                         OutlinedButton(
                                             onClick = {
                                                 val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                                                    data = Uri.parse("package:${context.packageName}")
+                                                    data = "package:${context.packageName}".toUri()
                                                 }
                                                 try {
                                                     allFilesLauncher.launch(intent)

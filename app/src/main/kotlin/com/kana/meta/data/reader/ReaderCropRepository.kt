@@ -205,7 +205,9 @@ object ImageHeaderProber {
             val c2 = head[pos + 6].toInt().toChar()
             val c3 = head[pos + 7].toInt().toChar()
             if (c0 == 'a' && c1 == 'c' && c2 == 'T' && c3 == 'L') {
-                isAnimated = true
+                if (pos + 12 <= headLen && readBe32(head, pos + 8) > 1) {
+                    isAnimated = true
+                }
             } else if (c0 == 't' && c1 == 'R' && c2 == 'N' && c3 == 'S') {
                 hasAlpha = true
             } else if (c0 == 'I' && c1 == 'D' && c2 == 'A' && c3 == 'T') {
@@ -219,11 +221,10 @@ object ImageHeaderProber {
         var tailVerified = false
         var truncated = false
         if (verifyTail) {
-            tailVerified = true
-            if (fileSize < 45L) {
+            if (fileSize < 12L) {
                 truncated = true
             } else {
-                val tailLen = min(32L, fileSize).toInt()
+                val tailLen = min(64L, fileSize).toInt()
                 val tail = ByteArray(tailLen)
                 raf.seek(fileSize - tailLen)
                 raf.readFully(tail, 0, tailLen)
@@ -239,6 +240,7 @@ object ImageHeaderProber {
                     }
                 }
                 truncated = !foundIend
+                tailVerified = foundIend
             }
         }
         return ImageProbeInfo(
@@ -293,7 +295,10 @@ object ImageHeaderProber {
             h = readLe24(head, 27) + 1
         }
         if (w <= 0 || h <= 0) return null
-        val truncated = verifyTail && (riffSize > 0L && fileSize < riffSize + 8L)
+        val expectedRiffEnd = riffSize + 8L
+        val webpTailOk = fileSize >= 12L && expectedRiffEnd >= 20L && fileSize >= expectedRiffEnd
+        val truncated = verifyTail && !webpTailOk
+        val tailVerified = verifyTail && webpTailOk
         return ImageProbeInfo(
             format = ProbedImageFormat.WEBP,
             width = w,
@@ -301,7 +306,7 @@ object ImageHeaderProber {
             isValidHeader = true,
             isAnimated = isAnimated,
             hasAlpha = hasAlpha,
-            isTailVerified = verifyTail,
+            isTailVerified = tailVerified,
             isTruncated = truncated,
             fileSizeBytes = fileSize
         )
@@ -318,24 +323,83 @@ object ImageHeaderProber {
         val h = readLe16(head, 8)
         if (w <= 0 || h <= 0) return null
         var isAnimated = false
-        for (i in 13 until (headLen - 3)) {
-            if ((head[i].toInt() and 0xFF) == 0x21 &&
-                (head[i + 1].toInt() and 0xFF) == 0xF9 &&
-                (head[i + 2].toInt() and 0xFF) == 0x04
-            ) {
-                isAnimated = true
+        val packed = head[10].toInt() and 0xFF
+        var pos = 13
+        if ((packed and 0x80) != 0) {
+            pos += 3 * (1 shl ((packed and 7) + 1))
+        }
+        var frameCount = 0
+        var gceCount = 0
+        while (pos < headLen) {
+            val blockId = head[pos].toInt() and 0xFF
+            pos++
+            if (blockId == 0x3B) {
+                break
+            } else if (blockId == 0x21) {
+                if (pos >= headLen) break
+                val extLabel = head[pos].toInt() and 0xFF
+                if (extLabel == 0xF9) {
+                    gceCount++
+                }
+                pos++
+                var isFirstSub = true
+                while (pos < headLen) {
+                    val subLen = head[pos].toInt() and 0xFF
+                    pos++
+                    if (subLen == 0) break
+                    if (extLabel == 0xFF && isFirstSub && subLen == 11 && pos + 11 <= headLen) {
+                        val appTag = String(head, pos, 11, Charsets.US_ASCII)
+                        if (appTag == "NETSCAPE2.0" || appTag == "ANIMEXTS1.0") {
+                            isAnimated = true
+                        }
+                    }
+                    isFirstSub = false
+                    pos += subLen
+                }
+                if (isAnimated || gceCount >= 2) {
+                    isAnimated = true
+                    break
+                }
+            } else if (blockId == 0x2C) {
+                frameCount++
+                if (frameCount >= 2) {
+                    isAnimated = true
+                    break
+                }
+                if (pos + 9 > headLen) break
+                val localPacked = head[pos + 8].toInt() and 0xFF
+                pos += 9
+                if ((localPacked and 0x80) != 0) {
+                    pos += 3 * (1 shl ((localPacked and 7) + 1))
+                }
+                if (pos >= headLen) break
+                pos++
+                while (pos < headLen) {
+                    val subLen = head[pos].toInt() and 0xFF
+                    pos++
+                    if (subLen == 0) break
+                    pos += subLen
+                }
+            } else {
                 break
             }
         }
+        var tailVerified = false
         var truncated = false
         if (verifyTail) {
-            val tailLen = min(16L, fileSize).toInt()
-            val tail = ByteArray(tailLen)
-            raf.seek(fileSize - tailLen)
-            raf.readFully(tail, 0, tailLen)
-            var idx = tailLen - 1
-            while (idx >= 0 && tail[idx].toInt() == 0) idx--
-            truncated = idx < 0 || (tail[idx].toInt() and 0xFF) != 0x3B
+            if (fileSize < 12L) {
+                truncated = true
+            } else {
+                val tailLen = min(64L, fileSize).toInt()
+                val tail = ByteArray(tailLen)
+                raf.seek(fileSize - tailLen)
+                raf.readFully(tail, 0, tailLen)
+                var idx = tailLen - 1
+                while (idx >= 0 && tail[idx].toInt() == 0) idx--
+                val ok = idx >= 0 && (tail[idx].toInt() and 0xFF) == 0x3B
+                truncated = !ok
+                tailVerified = ok
+            }
         }
         return ImageProbeInfo(
             format = ProbedImageFormat.GIF,
@@ -344,7 +408,7 @@ object ImageHeaderProber {
             isValidHeader = true,
             isAnimated = isAnimated,
             hasAlpha = true,
-            isTailVerified = verifyTail,
+            isTailVerified = tailVerified,
             isTruncated = truncated,
             fileSizeBytes = fileSize
         )
@@ -378,7 +442,7 @@ object ImageHeaderProber {
                 val marker = chunk[mOff].toInt() and 0xFF
                 val afterMarker = pos + mOff + 1L
                 if (marker == 0xD9 || marker == 0xDA) break
-                if (marker == 0x01 || marker in 0xD0..0xD8) {
+                if (marker == 0x00 || marker == 0x01 || marker in 0xD0..0xD8) {
                     pos = afterMarker
                     steps++
                     continue
@@ -415,20 +479,26 @@ object ImageHeaderProber {
             }
         }
         if (w <= 0 || h <= 0) return null
+        var tailVerified = false
         var truncated = false
         if (verifyTail) {
-            val tailLen = min(32L, fileSize).toInt()
-            val tail = ByteArray(tailLen)
-            raf.seek(fileSize - tailLen)
-            raf.readFully(tail, 0, tailLen)
-            var foundEoi = false
-            for (i in (tailLen - 2) downTo 0) {
-                if ((tail[i].toInt() and 0xFF) == 0xFF && (tail[i + 1].toInt() and 0xFF) == 0xD9) {
-                    foundEoi = true
-                    break
+            if (fileSize < 12L) {
+                truncated = true
+            } else {
+                val tailLen = min(64L, fileSize).toInt()
+                val tail = ByteArray(tailLen)
+                raf.seek(fileSize - tailLen)
+                raf.readFully(tail, 0, tailLen)
+                var foundEoi = false
+                for (i in (tailLen - 2) downTo 0) {
+                    if ((tail[i].toInt() and 0xFF) == 0xFF && (tail[i + 1].toInt() and 0xFF) == 0xD9) {
+                        foundEoi = true
+                        break
+                    }
                 }
+                truncated = !foundEoi
+                tailVerified = foundEoi
             }
-            truncated = !foundEoi
         }
         return ImageProbeInfo(
             format = ProbedImageFormat.JPEG,
@@ -437,7 +507,7 @@ object ImageHeaderProber {
             isValidHeader = true,
             isAnimated = false,
             hasAlpha = false,
-            isTailVerified = verifyTail,
+            isTailVerified = tailVerified,
             isTruncated = truncated,
             fileSizeBytes = fileSize
         )
@@ -452,7 +522,7 @@ object ImageHeaderProber {
             val marker = buf[pos].toInt() and 0xFF
             pos++
             if (marker == 0xD9 || marker == 0xDA) return null
-            if (marker == 0x01 || marker in 0xD0..0xD8) continue
+            if (marker == 0x00 || marker == 0x01 || marker in 0xD0..0xD8) continue
             if (pos + 2 > len) return null
             val segLen = readBe16(buf, pos)
             if (segLen < 2) return null
@@ -953,8 +1023,8 @@ class ReaderCropRepository(
         var blackPoint = 0
         var whitePoint = 255
         if (interiorSamples > 0) {
-            val rankLo = (interiorSamples * 2) / 100
-            val rankHi = (interiorSamples * 98) / 100
+            val rankLo = ((interiorSamples * 2) / 100).coerceAtLeast(1)
+            val rankHi = ((interiorSamples * 98) / 100).coerceAtLeast(1)
             var accLo = 0
             for (v in 0..255) {
                 accLo += interiorHist[v]
@@ -974,56 +1044,50 @@ class ReaderCropRepository(
             if (whitePoint < blackPoint) whitePoint = blackPoint
         }
 
-        val colEnergy = IntArray(w)
-        val y0 = (h * 8) / 100
-        val y1 = ((h * 92) / 100).coerceAtLeast(y0 + 1)
-        for (x in 0 until w) {
-            var sum = 0
-            for (y in y0 until y1) {
-                sum += grad[y * w + x]
+        var gutterXFrac = 0.5f
+        var cleanGutter = false
+        if (isWide && w >= 6) {
+            val colEnergy = IntArray(w)
+            var meanSum = 0L
+            for (x in 0 until w) {
+                var sum = 0
+                for (y in topY until bottomY) {
+                    val idx = y * w + x
+                    sum += grad[idx] + (abs(luma[idx] - bgLuma) shr 2)
+                }
+                colEnergy[x] = sum
+                meanSum += sum.toLong()
             }
-            colEnergy[x] = sum
-        }
-        val smooth = IntArray(w)
-        for (x in 0 until w) {
-            val xm1 = (x - 1).coerceAtLeast(0)
-            val xp1 = (x + 1).coerceAtMost(w - 1)
-            smooth[x] = (colEnergy[xm1] + 2 * colEnergy[x] + colEnergy[xp1]) shr 2
-        }
-        val bandStart = ((w * 44) / 100).coerceIn(1, w - 2)
-        val bandEnd = ((w * 56) / 100).coerceIn(bandStart, w - 2)
-        var bestX = w / 2
-        var minEnergy = Int.MAX_VALUE
-        for (x in bandStart..bandEnd) {
-            if (smooth[x] < minEnergy) {
-                minEnergy = smooth[x]
-                bestX = x
+            val meanColEnergy = meanSum / w.toLong()
+            val smooth = IntArray(w)
+            for (x in 2..(w - 3)) {
+                smooth[x] = (
+                    colEnergy[x - 2] + 2 * colEnergy[x - 1] + 3 * colEnergy[x] +
+                        2 * colEnergy[x + 1] + colEnergy[x + 2]
+                    ) / 9
             }
+            val bandStart = ((w * 44) / 100).coerceIn(2, w - 3)
+            val bandEnd = ((w * 56) / 100).coerceIn(bandStart, w - 3)
+            val centerX = w / 2
+            var bestX = centerX
+            var bestEnergy = Long.MAX_VALUE
+            for (x in bandStart..bandEnd) {
+                val candEnergy = smooth[x].toLong() + abs(x - centerX).toLong() * 2L
+                if (candEnergy < bestEnergy) {
+                    bestEnergy = candEnergy
+                    bestX = x
+                }
+            }
+            gutterXFrac = (((bestX * 10000) / w).coerceIn(4400, 5600)) / 10000f
+            cleanGutter = meanColEnergy > 0L && smooth[bestX].toLong() * 100L < meanColEnergy * 38L
         }
-        val flankL0 = ((w * 28) / 100).coerceIn(0, w - 1)
-        val flankL1 = (bandStart - 1).coerceAtLeast(flankL0)
-        val flankR0 = (bandEnd + 1).coerceAtMost(w - 1)
-        val flankR1 = ((w * 72) / 100).coerceIn(flankR0, w - 1)
-        var flankSum = 0L
-        var flankCnt = 0
-        for (x in flankL0..flankL1) {
-            flankSum += smooth[x]
-            flankCnt++
-        }
-        for (x in flankR0..flankR1) {
-            flankSum += smooth[x]
-            flankCnt++
-        }
-        val flankAvg = if (flankCnt > 0) (flankSum / flankCnt).toInt() else 0
-        val cleanGutter = (flankAvg > 0 && minEnergy * 100 <= flankAvg * 38) ||
-            minEnergy <= (y1 - y0) * 2
 
         return PageCropMetrics(
             leftFrac = leftX.toFloat() / w.toFloat(),
             topFrac = topY.toFloat() / h.toFloat(),
             rightFrac = rightX.toFloat() / w.toFloat(),
             bottomFrac = bottomY.toFloat() / h.toFloat(),
-            gutterXFrac = bestX.toFloat() / w.toFloat(),
+            gutterXFrac = gutterXFrac,
             bgArgb = bgArgb,
             isWideSpread = isWide,
             hasCleanGutter = cleanGutter,

@@ -8,6 +8,7 @@ import android.provider.OpenableColumns
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.Typeface
+import androidx.core.content.edit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -127,7 +128,7 @@ class FontStore(private val appContext: Context) {
             return false
         }
         val family = resolveFamilyForChoice(choice, customFamily)
-        prefs.edit().putString(KEY_APP_FONT_CHOICE, choice.prefKey).apply()
+        prefs.edit { putString(KEY_APP_FONT_CHOICE, choice.prefKey) }
         _state.value = current.copy(
             choice = choice,
             fontFamily = family
@@ -209,11 +210,11 @@ class FontStore(private val appContext: Context) {
                 }
             }
 
-            prefs.edit()
-                .putString(KEY_APP_FONT_CHOICE, AppFontChoice.CUSTOM.prefKey)
-                .putString(KEY_CUSTOM_FONT_NAME, cleanLabel)
-                .putString(KEY_CUSTOM_FONT_FILE, finalFileName)
-                .apply()
+            prefs.edit {
+                putString(KEY_APP_FONT_CHOICE, AppFontChoice.CUSTOM.prefKey)
+                putString(KEY_CUSTOM_FONT_NAME, cleanLabel)
+                putString(KEY_CUSTOM_FONT_FILE, finalFileName)
+            }
 
             _state.value = ActiveFontState(
                 choice = AppFontChoice.CUSTOM,
@@ -236,11 +237,11 @@ class FontStore(private val appContext: Context) {
             fontsDir.listFiles()?.forEach { it.delete() }
         } catch (_: Throwable) {
         }
-        prefs.edit()
-            .putString(KEY_APP_FONT_CHOICE, AppFontChoice.DEFAULT.prefKey)
-            .remove(KEY_CUSTOM_FONT_NAME)
-            .remove(KEY_CUSTOM_FONT_FILE)
-            .apply()
+        prefs.edit {
+            putString(KEY_APP_FONT_CHOICE, AppFontChoice.DEFAULT.prefKey)
+            remove(KEY_CUSTOM_FONT_NAME)
+            remove(KEY_CUSTOM_FONT_FILE)
+        }
         _state.value = ActiveFontState(
             choice = AppFontChoice.DEFAULT,
             customFontName = "",

@@ -514,45 +514,45 @@ class MetaDpiBypassManager(
                 return@Runnable
             }
             try {
-                if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+                    val mainExecutor = Executor { runnable -> mainHandler.post(runnable) }
+                    val controller = ProxyController.getInstance()
+                    if (port > 0) {
+                        val config = ProxyConfig.Builder()
+                            .addProxyRule("127.0.0.1:$port")
+                            .addBypassRule("<local>")
+                            .addBypassRule("localhost")
+                            .addBypassRule("127.0.0.1")
+                            .addBypassRule("[::1]")
+                            .addBypassRule("1.1.1.1")
+                            .addBypassRule("1.0.0.1")
+                            .addBypassRule("8.8.8.8")
+                            .addBypassRule("9.9.9.9")
+                            .addBypassRule("github.com")
+                            .addBypassRule("*.github.com")
+                            .addBypassRule("*.githubusercontent.com")
+                            .build()
+                        controller.setProxyOverride(config, mainExecutor) {
+                            MetaLog.d("WebView ProxyController applied for 127.0.0.1:$port")
+                            if (gen == webViewSyncGen.get()) {
+                                _runtimeStatus.update { it.copy(webViewProxyApplied = true) }
+                            }
+                        }
+                    } else {
+                        controller.clearProxyOverride(mainExecutor) {
+                            MetaLog.d("WebView ProxyController cleared")
+                            if (gen == webViewSyncGen.get()) {
+                                _runtimeStatus.update { it.copy(webViewProxyApplied = false) }
+                            }
+                            finishClear()
+                        }
+                    }
+                } else {
                     if (gen == webViewSyncGen.get()) {
                         lastAppliedWebViewPort = -1
                         _runtimeStatus.update { it.copy(webViewProxyApplied = false) }
                     }
                     finishClear()
-                    return@Runnable
-                }
-                val mainExecutor = Executor { runnable -> mainHandler.post(runnable) }
-                val controller = ProxyController.getInstance()
-                if (port > 0) {
-                    val config = ProxyConfig.Builder()
-                        .addProxyRule("127.0.0.1:$port")
-                        .addBypassRule("<local>")
-                        .addBypassRule("localhost")
-                        .addBypassRule("127.0.0.1")
-                        .addBypassRule("[::1]")
-                        .addBypassRule("1.1.1.1")
-                        .addBypassRule("1.0.0.1")
-                        .addBypassRule("8.8.8.8")
-                        .addBypassRule("9.9.9.9")
-                        .addBypassRule("github.com")
-                        .addBypassRule("*.github.com")
-                        .addBypassRule("*.githubusercontent.com")
-                        .build()
-                    controller.setProxyOverride(config, mainExecutor) {
-                        MetaLog.d("WebView ProxyController applied for 127.0.0.1:$port")
-                        if (gen == webViewSyncGen.get()) {
-                            _runtimeStatus.update { it.copy(webViewProxyApplied = true) }
-                        }
-                    }
-                } else {
-                    controller.clearProxyOverride(mainExecutor) {
-                        MetaLog.d("WebView ProxyController cleared")
-                        if (gen == webViewSyncGen.get()) {
-                            _runtimeStatus.update { it.copy(webViewProxyApplied = false) }
-                        }
-                        finishClear()
-                    }
                 }
             } catch (t: Throwable) {
                 MetaLog.w("WebView ProxyController update skipped: ${t.message}")

@@ -63,8 +63,8 @@ fun TurnstileWidgetBox(
     onTokenReceived: (String) -> Unit,
     onTokenExpired: () -> Unit,
     onWidgetError: (String) -> Unit,
-    onRetryRequested: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRetryRequested: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val isDark = fluent.isDark

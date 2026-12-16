@@ -2,9 +2,9 @@ package com.kana.meta.ui.screens.shell
 
 import android.content.Intent
 import android.content.res.Configuration
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -97,6 +97,7 @@ import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.collectAsStateWhenActive
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -121,11 +122,7 @@ fun DownloadedTab(
     val haptic = LocalHapticFeedback.current
     val tabOverlayActive = LocalTabActive.current && isActiveTab
     val state by viewModel.downloadedState.collectAsState()
-    val favIdsSet = if (isActiveTab) {
-        viewModel.favoriteIdsSet.collectAsState().value
-    } else {
-        viewModel.favoriteIdsSet.value
-    }
+    val favIdsSet = viewModel.favoriteIdsSet.collectAsStateWhenActive(isActiveTab)
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     LaunchedEffect(tabOverlayActive) {
         if (!tabOverlayActive) contextMenuTarget = null
@@ -142,26 +139,14 @@ fun DownloadedTab(
     } else {
         emptyMap()
     }
-    val resumeById = if (isActiveTab) {
-        viewModel.container.resumePagesById.collectAsState().value
-    } else {
-        viewModel.container.resumePagesById.value
-    }
-    val archiveResumeByPath = if (isActiveTab) {
-        viewModel.container.archiveResumeStore.pagesByPath.collectAsState().value
-    } else {
-        viewModel.container.archiveResumeStore.pagesByPath.value
-    }
-    val allIndexedItems = if (isActiveTab) {
-        viewModel.container.localLibraryIndex.items.collectAsState().value
-    } else {
-        viewModel.container.localLibraryIndex.items.value
-    }
+    val resumeById = viewModel.container.resumePagesById.collectAsStateWhenActive(isActiveTab)
+    val archiveResumeByPath = viewModel.container.archiveResumeStore.pagesByPath.collectAsStateWhenActive(isActiveTab)
+    val allIndexedItems = viewModel.container.localLibraryIndex.items.collectAsStateWhenActive(isActiveTab)
 
     fun launchAllFilesAccessSettings() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val specific = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                data = Uri.parse("package:${context.packageName}")
+                data = "package:${context.packageName}".toUri()
             }
             runCatching { context.startActivity(specific) }.onFailure {
                 runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }

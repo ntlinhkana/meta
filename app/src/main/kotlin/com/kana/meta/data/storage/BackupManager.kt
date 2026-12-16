@@ -1,5 +1,6 @@
 package com.kana.meta.data.storage
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.database.Cursor
@@ -11,6 +12,8 @@ import android.provider.OpenableColumns
 import android.util.JsonReader
 import android.util.JsonToken
 import android.util.JsonWriter
+import androidx.core.content.edit
+import androidx.core.database.sqlite.transaction
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -996,13 +999,12 @@ class BackupManager(
             zos.putNextEntry(ZipEntry("Database.json"))
             val writer = BufferedWriter(OutputStreamWriter(zos, StandardCharsets.UTF_8), STREAM_BUFFER_BYTES)
             val jsonWriter = JsonWriter(writer)
-            db.beginTransaction()
-            try {
+            db.transaction {
                 jsonWriter.beginObject()
                 for (table in exportedTables) {
                     jsonWriter.name(table)
                     jsonWriter.beginArray()
-                    db.rawQuery("SELECT * FROM `$table`", null).use { c ->
+                    rawQuery("SELECT * FROM `$table`", null).use { c ->
                         val cols = c.columnNames
                         val colCount = cols.size
                         while (c.moveToNext()) {
@@ -1024,9 +1026,6 @@ class BackupManager(
                     jsonWriter.endArray()
                 }
                 jsonWriter.endObject()
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
             }
             jsonWriter.flush()
             writer.flush()
@@ -1070,11 +1069,10 @@ class BackupManager(
     ): Int {
         var count = 0
         val reader = JsonReader(BufferedReader(InputStreamReader(input, StandardCharsets.UTF_8), STREAM_BUFFER_BYTES))
-        db.beginTransaction()
-        try {
+        db.transaction {
             if (mode == BackupRestoreMode.REPLACE) {
                 for (clearTable in replaceClearOrder) {
-                    db.delete(clearTable, null, null)
+                    delete(clearTable, null, null)
                 }
             }
             reader.beginObject()
@@ -1084,21 +1082,18 @@ class BackupManager(
                     reader.skipValue()
                     continue
                 }
-                importTableRowsStream(db, table, reader, mode)
+                importTableRowsStream(this, table, reader, mode)
                 count++
             }
             reader.endObject()
             if (mode == BackupRestoreMode.REPLACE) {
-                val statusCount = db.rawQuery("SELECT COUNT(*) FROM `Status`", null).use { c ->
+                val statusCount = rawQuery("SELECT COUNT(*) FROM `Status`", null).use { c ->
                     if (c.moveToFirst()) c.getInt(0) else 0
                 }
                 if (statusCount == 0) {
-                    onEnsureDefaultStatuses?.invoke(db)
+                    onEnsureDefaultStatuses?.invoke(this)
                 }
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
         return count
     }
@@ -1327,45 +1322,46 @@ class BackupManager(
         return root
     }
 
+    @SuppressLint("ApplySharedPref")
     private fun importPrefsJson(prefs: SharedPreferences, root: JSONObject, merge: Boolean) {
         val existingKeys = if (merge) prefs.all.keys else emptySet()
-        val editor = prefs.edit()
-        if (!merge) {
-            editor.clear()
-        }
-        val keys = root.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            if (merge && k in existingKeys) continue
-            if (k == SettingsStore.KEY_SAVE_PATH && merge) continue
-            val raw = root.opt(k) ?: continue
-            if (raw is JSONObject && raw.has("type")) {
-                when (raw.optString("type")) {
-                    "boolean" -> editor.putBoolean(k, raw.optBoolean("value"))
-                    "int" -> editor.putInt(k, raw.optInt("value"))
-                    "long" -> editor.putLong(k, raw.optLong("value"))
-                    "float" -> editor.putFloat(k, raw.optDouble("value").toFloat())
-                    "string" -> editor.putString(k, raw.optString("value"))
-                    "set" -> {
-                        val arr = raw.optJSONArray("value")
-                        if (arr != null) {
-                            val set = HashSet<String>(arr.length())
-                            for (i in 0 until arr.length()) set.add(arr.optString(i))
-                            editor.putStringSet(k, set)
+        prefs.edit(commit = true) {
+            if (!merge) {
+                clear()
+            }
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (merge && k in existingKeys) continue
+                if (k == SettingsStore.KEY_SAVE_PATH && merge) continue
+                val raw = root.opt(k) ?: continue
+                if (raw is JSONObject && raw.has("type")) {
+                    when (raw.optString("type")) {
+                        "boolean" -> putBoolean(k, raw.optBoolean("value"))
+                        "int" -> putInt(k, raw.optInt("value"))
+                        "long" -> putLong(k, raw.optLong("value"))
+                        "float" -> putFloat(k, raw.optDouble("value").toFloat())
+                        "string" -> putString(k, raw.optString("value"))
+                        "set" -> {
+                            val arr = raw.optJSONArray("value")
+                            if (arr != null) {
+                                val set = HashSet<String>(arr.length())
+                                for (i in 0 until arr.length()) set.add(arr.optString(i))
+                                putStringSet(k, set)
+                            }
                         }
                     }
-                }
-            } else {
-                when (raw) {
-                    is Boolean -> editor.putBoolean(k, raw)
-                    is Int -> editor.putInt(k, raw)
-                    is Long -> editor.putLong(k, raw)
-                    is Double -> editor.putFloat(k, raw.toFloat())
-                    is String -> editor.putString(k, raw)
+                } else {
+                    when (raw) {
+                        is Boolean -> putBoolean(k, raw)
+                        is Int -> putInt(k, raw)
+                        is Long -> putLong(k, raw)
+                        is Double -> putFloat(k, raw.toFloat())
+                        is String -> putString(k, raw)
+                    }
                 }
             }
         }
-        editor.commit()
     }
 
     private fun writeZipJsonEntry(zos: ZipOutputStream, name: String, json: JSONObject) {

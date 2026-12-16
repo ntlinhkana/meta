@@ -1,7 +1,6 @@
 package com.kana.meta.data.nativebridge
 
 import android.graphics.Bitmap
-import android.os.Build
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -286,7 +285,7 @@ object PascalEngine {
         if (!isAvailable || proxyBitmap.isRecycled) {
             return null
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && proxyBitmap.config == Bitmap.Config.HARDWARE) {
+        if (proxyBitmap.config == Bitmap.Config.HARDWARE) {
             return null
         }
         return try {

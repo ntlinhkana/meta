@@ -44,7 +44,7 @@ jobs:
                 uses: actions/cache@v4
                 with:
                     path: native/pascal/toolchain/fpc-3.2.4/install
-                    key: fpc-3.2.4-android-dualabi-ndk27-v3-${{ runner.os }}
+                    key: fpc-3.2.4-android-dualabi-ndk27-v4b-${{ runner.os }}
 
             -   name: Build Free Pascal dual-ABI native core
                 run: bash native/pascal/build_android_native.sh
@@ -78,12 +78,9 @@ jobs:
                     if-no-files-found: error
                     retention-days: 30
 
-            # Reported, not enforced: lint currently has a backlog of pre-existing errors, so
-            # abortOnError stays off until they are triaged. Publishing the report at least makes
-            # the trend visible on every PR instead of only when someone runs lint by hand.
+            # Enforced strictly: abortOnError and warningsAsErrors are both active in app/build.gradle.kts.
             -   name: Lint
-                if: always()
-                run: ./gradlew lintPost28Debug -PskipPascalNative=true
+                run: ./gradlew lintPost28Debug -PskipPascalNative=true --no-daemon
 
             -   name: Upload lint report
                 if: always()

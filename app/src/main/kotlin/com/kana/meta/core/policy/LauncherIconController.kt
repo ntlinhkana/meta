@@ -15,7 +15,9 @@ import android.graphics.Shader
 import android.net.Uri
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.createBitmap
 import androidx.core.graphics.drawable.IconCompat
+import androidx.core.graphics.scale
 import com.kana.meta.MainActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -185,7 +187,7 @@ object LauncherIconController {
             val cropY = ((raw.height - side) / 2).coerceAtLeast(0)
             val square = Bitmap.createBitmap(raw, cropX, cropY, side, side)
             val scaled = if (side != SHORTCUT_TARGET_PX) {
-                Bitmap.createScaledBitmap(square, SHORTCUT_TARGET_PX, SHORTCUT_TARGET_PX, true)
+                square.scale(SHORTCUT_TARGET_PX, SHORTCUT_TARGET_PX)
             } else {
                 square
             }
@@ -209,7 +211,7 @@ object LauncherIconController {
         shape: CustomShortcutCropShape
     ): Bitmap {
         val size = SHORTCUT_TARGET_PX
-        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val out = createBitmap(size, size)
         val canvas = Canvas(out)
         val shader = BitmapShader(squareSource, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         if (squareSource.width != size || squareSource.height != size) {

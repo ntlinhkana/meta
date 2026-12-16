@@ -185,6 +185,25 @@ fun OtherVersionsSheet(
                             style = MaterialTheme.typography.bodySmall,
                             color = fluent.textSecondary
                         )
+                        if (!state.onlineError.isNullOrBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = fluent.accentContainer,
+                                border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .clickable { refreshNonce++ }
+                            ) {
+                                Text(
+                                    text = "Retry Online",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.accent,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
                     }
                 }
             } else {
@@ -196,14 +215,39 @@ fun OtherVersionsSheet(
                         border = BorderStroke(1.dp, fluent.borderStrong),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = warnMsg,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = fluent.textSecondary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = warnMsg,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = fluent.textSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = fluent.accentContainer,
+                                border = BorderStroke(0.85.dp, fluent.accent.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { refreshNonce++ }
+                            ) {
+                                Text(
+                                    text = "Retry Online",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.accent,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                     }
                 }
+                val anchorPageCount = anchor.pageCount.coerceAtLeast(anchor.pages.size)
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -220,6 +264,7 @@ fun OtherVersionsSheet(
                     ) { item ->
                         OtherVersionRow(
                             item = item,
+                            anchorPageCount = anchorPageCount,
                             onClick = {
                                 onDismiss()
                                 onOpenGallery(item.summary)
@@ -290,12 +335,14 @@ fun OtherVersionsSheet(
 @Composable
 private fun OtherVersionRow(
     item: VerifiedOtherVersion,
+    anchorPageCount: Int,
     onClick: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
-    val coverReq = remember(context, item.summary.thumbnailUrl) {
-        CoverImageRequestFactory.build(context, item.summary.thumbnailUrl)
+    val coverSource = item.localCoverPath?.takeIf { it.isNotBlank() } ?: item.summary.thumbnailUrl
+    val coverReq = remember(context, coverSource) {
+        CoverImageRequestFactory.build(context, coverSource)
     }
 
     Surface(
@@ -348,6 +395,14 @@ private fun OtherVersionRow(
                     if (item.summary.pageCount > 0) {
                         if (isNotEmpty()) append(" · ")
                         append("${item.summary.pageCount}P")
+                        if (anchorPageCount > 0) {
+                            val signedDelta = item.summary.pageCount - anchorPageCount
+                            if (signedDelta > 0) {
+                                append(" (+$signedDelta)")
+                            } else if (signedDelta < 0) {
+                                append(" ($signedDelta)")
+                            }
+                        }
                     }
                     val author = item.summary.authorDisplay?.takeIf { !it.equals("Jane Doe", ignoreCase = true) }
                     if (!author.isNullOrBlank()) {
@@ -375,19 +430,19 @@ private fun OtherVersionRow(
                             val isUncensored = badge == "Uncensored"
                             val isRaw = badge == "Japanese Raw"
                             val bg = when {
-                                isOffline -> fluent.success.copy(alpha = 0.14f)
-                                isUncensored -> fluent.accentContainer
+                                isUncensored -> fluent.accent
+                                isOffline -> fluent.success.copy(alpha = 0.16f)
                                 isRaw -> fluent.sunken
                                 else -> fluent.surfaceElevated
                             }
                             val fg = when {
+                                isUncensored -> fluent.onAccent
                                 isOffline -> fluent.success
-                                isUncensored -> fluent.accent
                                 else -> fluent.textPrimary
                             }
                             val stroke = when {
-                                isOffline -> fluent.success.copy(alpha = 0.45f)
-                                isUncensored -> fluent.accent.copy(alpha = 0.55f)
+                                isUncensored -> fluent.accent
+                                isOffline -> fluent.success.copy(alpha = 0.50f)
                                 else -> fluent.borderStrong
                             }
                             Surface(
@@ -398,7 +453,7 @@ private fun OtherVersionRow(
                                 Text(
                                     text = badge,
                                     style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = if (isUncensored) FontWeight.Bold else FontWeight.SemiBold,
                                     color = fg,
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                 )

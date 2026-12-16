@@ -1,5 +1,6 @@
 package com.kana.meta.ui.theme
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -7,6 +8,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.toArgb
@@ -15,6 +17,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.core.view.WindowCompat
 import com.kana.meta.core.model.ThemeMode
+import kotlinx.coroutines.flow.StateFlow
 
 val LocalReduceMotion = compositionLocalOf { false }
 
@@ -60,6 +63,12 @@ fun MetaTheme(
             content = content
         )
     }
+}
+
+@SuppressLint("StateFlowValueCalledInComposition")
+@Composable
+fun <T> StateFlow<T>.collectAsStateWhenActive(active: Boolean): T {
+    return if (active) collectAsState().value else value
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

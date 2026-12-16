@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import coil3.ImageLoader
 import coil3.annotation.ExperimentalCoilApi
@@ -111,7 +112,7 @@ class PageImageSaver(
                 SavedImageConfig.Destination.CUSTOM_SAF -> {
                     val treeStr = settings.savedImageTreeUri
                     val safResult = if (!treeStr.isNullOrBlank()) {
-                        writeStreamToSaf(Uri.parse(treeStr), fileName, mime, fullStream, settings.savedImageTreeLabel)
+                        writeStreamToSaf(treeStr.toUri(), fileName, mime, fullStream, settings.savedImageTreeLabel)
                     } else {
                         null
                     }

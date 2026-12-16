@@ -1095,10 +1095,10 @@ fun FluentInlineNetworkBanner(
 fun FluentInfiniteScrollFooter(
     loading: Boolean,
     nextPage: Int,
-    totalPages: Int = 0,
-    errorMessage: String? = null,
     onRetry: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    totalPages: Int = 0,
+    errorMessage: String? = null
 ) {
     if (!loading && errorMessage.isNullOrBlank()) return
     val fluent = LocalFluentColors.current

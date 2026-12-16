@@ -766,15 +766,15 @@ begin
   Result := MetaGalleryFinalizeBuffers(CorpusId, ItemCount, Utf8BytesLen);
 end;
 
-function PrefixEqualsLit(Ptr: PByte; Len: LongInt; const Lit: AnsiString): Boolean; inline;
+function PrefixEqualsLit(Ptr: PByte; Len: LongInt; Lit: PAnsiChar; LitLen: LongInt): Boolean;
 var
   I: LongInt;
 begin
-  if Len <> Length(Lit) then
+  if Len <> LitLen then
     Exit(False);
   for I := 0 to Len - 1 do
   begin
-    if MetaFuzzyLowerByte(Ptr[I]) <> Ord(Lit[I + 1]) then
+    if MetaFuzzyLowerByte(Ptr[I]) <> Byte(Lit[I]) then
       Exit(False);
   end;
   Result := True;
@@ -782,21 +782,21 @@ end;
 
 function ResolveQualifierFieldMask(Ptr: PByte; Len: LongInt): Byte;
 begin
-  if PrefixEqualsLit(Ptr, Len, 'title') or PrefixEqualsLit(Ptr, Len, 't') then
+  if PrefixEqualsLit(Ptr, Len, 'title', 5) or PrefixEqualsLit(Ptr, Len, 't', 1) then
     Exit(1 shl META_GF_TITLE);
-  if PrefixEqualsLit(Ptr, Len, 'artist') or PrefixEqualsLit(Ptr, Len, 'a') then
+  if PrefixEqualsLit(Ptr, Len, 'artist', 6) or PrefixEqualsLit(Ptr, Len, 'a', 1) then
     Exit(1 shl META_GF_ARTIST);
-  if PrefixEqualsLit(Ptr, Len, 'group') or PrefixEqualsLit(Ptr, Len, 'g') or PrefixEqualsLit(Ptr, Len, 'circle') then
+  if PrefixEqualsLit(Ptr, Len, 'group', 5) or PrefixEqualsLit(Ptr, Len, 'g', 1) or PrefixEqualsLit(Ptr, Len, 'circle', 6) then
     Exit(1 shl META_GF_GROUP);
-  if PrefixEqualsLit(Ptr, Len, 'parody') or PrefixEqualsLit(Ptr, Len, 'p') then
+  if PrefixEqualsLit(Ptr, Len, 'parody', 6) or PrefixEqualsLit(Ptr, Len, 'p', 1) then
     Exit(1 shl META_GF_PARODY);
-  if PrefixEqualsLit(Ptr, Len, 'character') or PrefixEqualsLit(Ptr, Len, 'ch') or PrefixEqualsLit(Ptr, Len, 'c') then
+  if PrefixEqualsLit(Ptr, Len, 'character', 9) or PrefixEqualsLit(Ptr, Len, 'ch', 2) or PrefixEqualsLit(Ptr, Len, 'c', 1) then
     Exit(1 shl META_GF_CHARACTER);
-  if PrefixEqualsLit(Ptr, Len, 'category') or PrefixEqualsLit(Ptr, Len, 'cat') or PrefixEqualsLit(Ptr, Len, 'type') then
+  if PrefixEqualsLit(Ptr, Len, 'category', 8) or PrefixEqualsLit(Ptr, Len, 'cat', 3) or PrefixEqualsLit(Ptr, Len, 'type', 4) then
     Exit(1 shl META_GF_CATEGORY);
-  if PrefixEqualsLit(Ptr, Len, 'language') or PrefixEqualsLit(Ptr, Len, 'lang') or PrefixEqualsLit(Ptr, Len, 'l') then
+  if PrefixEqualsLit(Ptr, Len, 'language', 8) or PrefixEqualsLit(Ptr, Len, 'lang', 4) or PrefixEqualsLit(Ptr, Len, 'l', 1) then
     Exit(1 shl META_GF_LANGUAGE);
-  if PrefixEqualsLit(Ptr, Len, 'tag') then
+  if PrefixEqualsLit(Ptr, Len, 'tag', 3) then
     Exit(1 shl META_GF_TAG);
   Result := 0;
 end;

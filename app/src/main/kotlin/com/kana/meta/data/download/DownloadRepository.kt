@@ -221,6 +221,8 @@ class DownloadRepository(
     private val _downloads = MutableStateFlow<Map<Int, ActiveDownloadState>>(emptyMap())
     val downloads: StateFlow<Map<Int, ActiveDownloadState>> = _downloads.asStateFlow()
 
+    fun currentDownload(galleryId: Int): ActiveDownloadState? = _downloads.value[galleryId]
+
     private val _completedLibraryVersion = MutableStateFlow(0)
     val completedLibraryVersion: StateFlow<Int> = _completedLibraryVersion.asStateFlow()
 

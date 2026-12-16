@@ -22,7 +22,6 @@
 -keep class com.kana.meta.data.download.MetaExportWorker { *; }
 -keep class com.kana.meta.data.sync.MetaScrapeTagsWorker { *; }
 -keep class com.kana.meta.data.storage.MetaAutoBackupWorker { *; }
--keep class com.kana.meta.components.launcher.** { *; }
 
 # Coil 3 / Lottie / OkHttp
 -keep class com.airbnb.lottie.** { *; }

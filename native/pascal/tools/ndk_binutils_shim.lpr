@@ -268,6 +268,8 @@ begin
         Args.Insert(0, 'max-page-size=16384');
         Args.Insert(0, '-z');
       end;
+      Args.Insert(0, '--icf=safe');
+      Args.Insert(0, '-O2');
     end
     else if Pos('-ar', SelfName) > 0 then
     begin

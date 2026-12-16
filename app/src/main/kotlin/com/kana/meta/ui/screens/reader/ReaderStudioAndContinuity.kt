@@ -805,6 +805,7 @@ fun ReaderContinuityCard(
     previousPartCandidate: GallerySummary? = null,
     previousPartNumber: Int? = null,
     nextPartNumber: Int? = null,
+    isOnline: Boolean = true,
     embeddedInLazyList: Boolean = false
 ) {
     val fluent = LocalFluentColors.current
@@ -978,11 +979,16 @@ fun ReaderContinuityCard(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val nextIsLocal = localCover != null || nextPartCandidate.isLocal
+                            val nextOfflineBlocked = !isOnline && !nextIsLocal
                             val metaBits = buildString {
                                 if (nextPartCandidate.pageCount > 0) append("${nextPartCandidate.pageCount}P")
-                                if (localCover != null || nextPartCandidate.isLocal) {
+                                if (nextIsLocal) {
                                     if (isNotEmpty()) append(" · ")
                                     append("Offline")
+                                } else if (nextOfflineBlocked) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append("Offline · Not downloaded")
                                 }
                             }
                             if (metaBits.isNotEmpty()) {
@@ -994,12 +1000,15 @@ fun ReaderContinuityCard(
                             }
                         }
                     }
+                    val nextIsLocalCta = localCover != null || nextPartCandidate.isLocal
+                    val nextOfflineBlockedCta = !isOnline && !nextIsLocalCta
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
                             onClick = { onReadGalleryNow(nextPartCandidate) },
+                            enabled = !nextOfflineBlockedCta,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = fluent.accent,
@@ -1008,15 +1017,21 @@ fun ReaderContinuityCard(
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                text = if (nextPartNumber != null) "Read Part $nextPartNumber" else "Read Next Part",
+                                text = when {
+                                    nextOfflineBlockedCta -> "Offline (Not Saved)"
+                                    nextPartNumber != null -> "Read Part $nextPartNumber"
+                                    else -> "Read Next Part"
+                                },
                                 fontWeight = FontWeight.SemiBold
                             )
-                            Spacer(Modifier.width(4.dp))
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            if (!nextOfflineBlockedCta) {
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                         OutlinedButton(
                             onClick = { onOpenGalleryDetail(nextPartCandidate) },
@@ -1082,11 +1097,16 @@ fun ReaderContinuityCard(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val prevIsLocal = prevLocalCover != null || previousPartCandidate.isLocal
+                            val prevOfflineBlocked = !isOnline && !prevIsLocal
                             val prevMetaBits = buildString {
                                 if (previousPartCandidate.pageCount > 0) append("${previousPartCandidate.pageCount}P")
-                                if (prevLocalCover != null || previousPartCandidate.isLocal) {
+                                if (prevIsLocal) {
                                     if (isNotEmpty()) append(" · ")
                                     append("Offline")
+                                } else if (prevOfflineBlocked) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append("Offline · Not downloaded")
                                 }
                             }
                             if (prevMetaBits.isNotEmpty()) {
@@ -1098,23 +1118,32 @@ fun ReaderContinuityCard(
                             }
                         }
                     }
+                    val prevIsLocalCta = prevLocalCover != null || previousPartCandidate.isLocal
+                    val prevOfflineBlockedCta = !isOnline && !prevIsLocalCta
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
                             onClick = { onReadGalleryNow(previousPartCandidate) },
+                            enabled = !prevOfflineBlockedCta,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
+                            if (!prevOfflineBlockedCta) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                            }
                             Text(
-                                text = if (previousPartNumber != null) "Read Part $previousPartNumber" else "Read Previous Part",
+                                text = when {
+                                    prevOfflineBlockedCta -> "Offline (Not Saved)"
+                                    previousPartNumber != null -> "Read Part $previousPartNumber"
+                                    else -> "Read Previous Part"
+                                },
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -1208,15 +1237,21 @@ fun ReaderContinuityCard(
                                     )
                                 }
                             }
+                            val candIsLocal = localCover != null || cand.isLocal
+                            val candOfflineBlocked = !isOnline && !candIsLocal
                             Text(
-                                text = "Read",
+                                text = if (candOfflineBlocked) "Offline" else "Read",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = fluent.accent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onReadGalleryNow(cand) }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                color = if (candOfflineBlocked) fluent.textTertiary else fluent.accent,
+                                modifier = if (candOfflineBlocked) {
+                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                } else {
+                                    Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onReadGalleryNow(cand) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                }
                             )
                         }
                     }

@@ -51,10 +51,10 @@ fun MiniMangaVisualPreviewCard(
     colorPreset: ReaderColorPreset,
     customFilterArgb: Int,
     brightnessLevel: Int,
+    modifier: Modifier = Modifier,
     backgroundMode: ReaderBackgroundMode = ReaderBackgroundMode.THEME,
     isAmoledTheme: Boolean = false,
-    livePageUrlOrPath: String? = null,
-    modifier: Modifier = Modifier
+    livePageUrlOrPath: String? = null
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current

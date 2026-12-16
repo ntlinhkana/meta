@@ -18,7 +18,7 @@ $FpcToolchainDir = Join-Path $ToolchainDir "fpc-$FpcVersion"
 $BinutilsDir = Join-Path $ToolchainDir 'binutils'
 $InstallDir = Join-Path $FpcToolchainDir 'install'
 $JniLibsRoot = Join-Path $RepoRoot 'app\src\main\jniLibs'
-$RtlPatchStamp = Join-Path $InstallDir 'android_fpc324_seccomp_v3.stamp'
+$RtlPatchStamp = Join-Path $InstallDir 'android_fpc324_seccomp_v4b.stamp'
 
 function Resolve-HostFpcBin {
     if ($env:META_FPC_BIN -and (Test-Path (Join-Path $env:META_FPC_BIN 'fpc.exe'))) {
@@ -177,7 +177,7 @@ function Ensure-CrossToolchains {
             if ($LASTEXITCODE -ne 0) { throw "make rtl arm-android failed ($LASTEXITCODE)" }
             Copy-Item -Force (Join-Path $srcRoot 'rtl\units\arm-android\*') (Join-Path $InstallDir 'units\arm-android\rtl\')
         }
-        Set-Content -Path $RtlPatchStamp -Value 'v3-fpc324-seccomp-libsigchain-mte-safe' -NoNewline
+        Set-Content -Path $RtlPatchStamp -Value 'v4b-fpc324-seccomp-slim-rtl' -NoNewline
     } finally {
         $env:PATH = $origPath
     }
@@ -193,6 +193,8 @@ $ndkSysrootLib = Join-Path $ndkPrebuilt 'sysroot\usr\lib'
 $ndkJniH = Join-Path $ndkPrebuilt 'sysroot\usr\include\jni.h'
 $readObjExe = Join-Path $ndkBinDir 'llvm-readobj.exe'
 $objDumpExe = Join-Path $ndkBinDir 'llvm-objdump.exe'
+$nmExe = Join-Path $ndkBinDir 'llvm-nm.exe'
+$stripExe = Join-Path $ndkBinDir 'llvm-strip.exe'
 $clangExe = Join-Path $ndkBinDir 'clang.exe'
 
 Write-Host "Host FPC: $hostFpcBin (v$hostVersion)"
@@ -211,9 +213,10 @@ $arm64BuildDir = Join-Path $BuildDir 'arm64-v8a'
 $arm64OutDir = Join-Path $JniLibsRoot 'arm64-v8a'
 New-Item -ItemType Directory -Force -Path $arm64BuildDir, $arm64OutDir | Out-Null
 $arm64So = Join-Path $arm64OutDir 'libmeta_pascal.so'
+$arm64Unstripped = Join-Path $arm64BuildDir 'libmeta_pascal.unstripped.so'
 Write-Host "=== Building arm64-v8a libmeta_pascal.so (FPC $FpcVersion, API 26, 16KB aligned) ==="
 & $ppca64Exe `
-    -n -Tandroid -Paarch64 -O3 -Cg -CX -XX -Xs `
+    -n -Tandroid -Paarch64 -O3 -Cg -CX -XX `
     -XPaarch64-linux-android- `
     -FD"$BinutilsDir" `
     -Fu"$InstallDir\units\aarch64-android\rtl" `
@@ -221,17 +224,20 @@ Write-Host "=== Building arm64-v8a libmeta_pascal.so (FPC $FpcVersion, API 26, 1
     -Fl"$ndkSysrootLib\aarch64-linux-android\26" `
     -FU"$arm64BuildDir" `
     -k-z -kmax-page-size=16384 -k-z -kcommon-page-size=16384 `
-    -o"$arm64So" `
+    -o"$arm64Unstripped" `
     (Join-Path $SrcDir 'meta_pascal.lpr')
 if ($LASTEXITCODE -ne 0) { throw "arm64-v8a build failed ($LASTEXITCODE)" }
+& $stripExe --strip-all -o "$arm64So" "$arm64Unstripped"
+if ($LASTEXITCODE -ne 0) { throw "arm64-v8a strip failed ($LASTEXITCODE)" }
 
 $arm32BuildDir = Join-Path $BuildDir 'armeabi-v7a'
 $arm32OutDir = Join-Path $JniLibsRoot 'armeabi-v7a'
 New-Item -ItemType Directory -Force -Path $arm32BuildDir, $arm32OutDir | Out-Null
 $arm32So = Join-Path $arm32OutDir 'libmeta_pascal.so'
+$arm32Unstripped = Join-Path $arm32BuildDir 'libmeta_pascal.unstripped.so'
 Write-Host "=== Building armeabi-v7a libmeta_pascal.so (FPC $FpcVersion, API 26, ARMv7-A VFPv3-D16) ==="
 & $ppcarmExe `
-    -n -Tandroid -Parm -CpARMv7A -CfVFPV3_D16 -O3 -Cg -CX -XX -Xs `
+    -n -Tandroid -Parm -CpARMv7A -CfVFPV3_D16 -O3 -Cg -CX -XX `
     -XParm-linux-androideabi- `
     -FD"$BinutilsDir" `
     -Fu"$InstallDir\units\arm-android\rtl" `
@@ -239,9 +245,11 @@ Write-Host "=== Building armeabi-v7a libmeta_pascal.so (FPC $FpcVersion, API 26,
     -Fl"$ndkSysrootLib\arm-linux-androideabi\26" `
     -FU"$arm32BuildDir" `
     -k-z -kmax-page-size=16384 -k-z -kcommon-page-size=16384 `
-    -o"$arm32So" `
+    -o"$arm32Unstripped" `
     (Join-Path $SrcDir 'meta_pascal.lpr')
 if ($LASTEXITCODE -ne 0) { throw "armeabi-v7a build failed ($LASTEXITCODE)" }
+& $stripExe --strip-all -o "$arm32So" "$arm32Unstripped"
+if ($LASTEXITCODE -ne 0) { throw "armeabi-v7a strip failed ($LASTEXITCODE)" }
 
 Write-Host '=== Verifying NDK jni.h vtable & Android ELF seccomp/alignment invariants ==='
 python (Join-Path $ToolsDir 'verify_jni_vtable.py') `
@@ -251,7 +259,10 @@ python (Join-Path $ToolsDir 'verify_jni_vtable.py') `
     --scanner-pas (Join-Path $SrcDir 'meta_local_scanner.pas') `
     --readobj "$readObjExe" `
     --objdump "$objDumpExe" `
+    --nm "$nmExe" `
     --expect-fpc-version "$FpcVersion" `
+    --unstripped-so "arm64-v8a:$arm64Unstripped" `
+    --unstripped-so "armeabi-v7a:$arm32Unstripped" `
     --so "arm64-v8a:16384:$arm64So" `
     --so "armeabi-v7a:4096:$arm32So"
 if ($LASTEXITCODE -ne 0) { throw "JNI vtable / ELF security verification failed ($LASTEXITCODE)" }

@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.util.Xml
 import androidx.compose.runtime.Immutable
+import androidx.core.graphics.createBitmap
 import coil3.ImageLoader
 import coil3.asImage
 import coil3.decode.DataSource
@@ -743,11 +744,11 @@ object ArchiveDocumentEngine {
                         val targetW = (pw * scale).roundToInt().coerceIn(1, boundW)
                         val targetH = (ph * scale).roundToInt().coerceIn(1, boundH)
                         val created = try {
-                            Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                            createBitmap(targetW, targetH)
                         } catch (_: OutOfMemoryError) {
                             val halfW = (targetW / 2).coerceAtLeast(1)
                             val halfH = (targetH / 2).coerceAtLeast(1)
-                            Bitmap.createBitmap(halfW, halfH, Bitmap.Config.ARGB_8888)
+                            createBitmap(halfW, halfH)
                         }
                         created.eraseColor(Color.WHITE)
                         bmp = created
@@ -823,12 +824,12 @@ object ArchiveDocumentEngine {
                         }
 
                         val created = try {
-                            Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888)
+                            createBitmap(vw, vh)
                         } catch (_: OutOfMemoryError) {
                             effectiveDownFactor *= 0.5f
                             vw = (viewportWidth.toFloat() * effectiveDownFactor).roundToInt().coerceIn(1, MAX_ZOOM_RENDER_WIDTH_PX)
                             vh = (viewportHeight.toFloat() * effectiveDownFactor).roundToInt().coerceIn(1, MAX_ZOOM_RENDER_HEIGHT_PX)
-                            Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888)
+                            createBitmap(vw, vh)
                         }
                         created.eraseColor(Color.WHITE)
                         bmp = created
@@ -1261,7 +1262,7 @@ object ArchiveDocumentEngine {
                     val scale = min(380f / firstW.toFloat(), 760f / firstH.toFloat()).coerceIn(0.01f, 2.0f)
                     val cw = (firstW * scale).roundToInt().coerceIn(1, 512)
                     val ch = (firstH * scale).roundToInt().coerceIn(1, 1024)
-                    val bmp = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
+                    val bmp = createBitmap(cw, ch)
                     val tmpCover = File(coverDir, "${coverFile.name}.${tempSeq.incrementAndGet()}.tmp")
                     try {
                         bmp.eraseColor(Color.WHITE)
@@ -1357,7 +1358,7 @@ object ArchiveDocumentEngine {
         val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts) ?: return
         try {
             val outBmp = if (decoded.hasAlpha()) {
-                val flattened = Bitmap.createBitmap(decoded.width, decoded.height, Bitmap.Config.ARGB_8888)
+                val flattened = createBitmap(decoded.width, decoded.height)
                 flattened.eraseColor(Color.WHITE)
                 android.graphics.Canvas(flattened).drawBitmap(decoded, 0f, 0f, null)
                 flattened

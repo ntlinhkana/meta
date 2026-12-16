@@ -3,6 +3,7 @@ package com.kana.meta.data.prefs
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
+import androidx.core.content.edit
 import com.kana.meta.core.policy.SearchHistoryGroupingPolicy
 import com.kana.meta.core.util.FormattingUtils
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,10 +16,10 @@ class MetaAuthStore(appContext: Context) {
     private val tokenPrefs: SharedPreferences = appContext.getSharedPreferences("UserToken", Context.MODE_PRIVATE)
 
     fun saveUserToken(token: String, expiresAtMillis: Long) {
-        tokenPrefs.edit()
-            .putString("token", token.trim())
-            .putLong("expires_at", expiresAtMillis)
-            .apply()
+        tokenPrefs.edit {
+            putString("token", token.trim())
+            putLong("expires_at", expiresAtMillis)
+        }
     }
 
     fun saveUserSession(
@@ -26,20 +27,20 @@ class MetaAuthStore(appContext: Context) {
         refreshToken: String?,
         expiresAtMillis: Long = System.currentTimeMillis() + DEFAULT_SESSION_TTL_MS
     ) {
-        val editor = tokenPrefs.edit()
-            .putString("token", accessToken.trim())
-            .putLong("expires_at", expiresAtMillis)
         val trimmedRefresh = refreshToken?.trim().orEmpty()
-        if (trimmedRefresh.isNotEmpty()) {
-            editor.putString("refresh_token", trimmedRefresh)
-        } else {
-            editor.remove("refresh_token")
+        tokenPrefs.edit {
+            putString("token", accessToken.trim())
+            putLong("expires_at", expiresAtMillis)
+            if (trimmedRefresh.isNotEmpty()) {
+                putString("refresh_token", trimmedRefresh)
+            } else {
+                remove("refresh_token")
+            }
         }
-        editor.apply()
     }
 
     fun clearUserToken() {
-        tokenPrefs.edit().clear().apply()
+        tokenPrefs.edit { clear() }
     }
 
     fun getUserToken(): String? {
@@ -60,7 +61,7 @@ class MetaAuthStore(appContext: Context) {
     fun updateSessionExpiry(expiresAtMillis: Long) {
         if (expiresAtMillis <= 0L) return
         if (tokenPrefs.contains("token")) {
-            tokenPrefs.edit().putLong("expires_at", expiresAtMillis).apply()
+            tokenPrefs.edit { putLong("expires_at", expiresAtMillis) }
         }
     }
 
@@ -69,15 +70,15 @@ class MetaAuthStore(appContext: Context) {
     }
 
     fun saveApiKey(apiKey: String, valid: Boolean) {
-        authPrefs.edit()
-            .putString("type", "API_KEY")
-            .putString("secret", apiKey.trim())
-            .putBoolean("valid", valid)
-            .apply()
+        authPrefs.edit {
+            putString("type", "API_KEY")
+            putString("secret", apiKey.trim())
+            putBoolean("valid", valid)
+        }
     }
 
     fun clearApiKey() {
-        authPrefs.edit().clear().apply()
+        authPrefs.edit { clear() }
     }
 
     fun getApiKey(): String? {
@@ -93,7 +94,7 @@ class MetaAuthStore(appContext: Context) {
 
     fun setApiKeyValid(valid: Boolean) {
         if (getApiKey() != null) {
-            authPrefs.edit().putBoolean("valid", valid).apply()
+            authPrefs.edit { putBoolean("valid", valid) }
         }
     }
 
@@ -161,7 +162,7 @@ class SearchHistoryStore(appContext: Context) {
                 trimmedRawSet.add(raw)
             }
         }
-        historyPrefs.edit().putStringSet(KEY_HISTORY, trimmedRawSet).apply()
+        historyPrefs.edit { putStringSet(KEY_HISTORY, trimmedRawSet) }
         _recentSearches.value = deduped
     }
 
@@ -187,25 +188,25 @@ class SearchHistoryStore(appContext: Context) {
         }
         val beforeCount = _recentSearches.value.size
         val nextList = aggregateAndSort(remainingRaw)
-        historyPrefs.edit().putStringSet(KEY_HISTORY, remainingRaw).apply()
+        historyPrefs.edit { putStringSet(KEY_HISTORY, remainingRaw) }
         _recentSearches.value = nextList
         return (beforeCount - nextList.size).coerceAtLeast(0)
     }
 
     fun clearSearches() {
-        historyPrefs.edit().clear().apply()
+        historyPrefs.edit { clear() }
         _recentSearches.value = emptyList()
     }
 
     fun setTagMinCount(minCount: Int) {
         val clamped = minCount.coerceIn(2, 100)
-        scrapedTagsPrefs.edit().putInt("min_count", clamped).apply()
+        scrapedTagsPrefs.edit { putInt("min_count", clamped) }
         _tagMinCount.value = clamped
     }
 
     fun toggleTagSortByName(): Boolean {
         val next = !_tagSortByName.value
-        scrapedTagsPrefs.edit().putBoolean("sort_by_name", next).apply()
+        scrapedTagsPrefs.edit { putBoolean("sort_by_name", next) }
         _tagSortByName.value = next
         return next
     }

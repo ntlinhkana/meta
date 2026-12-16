@@ -1134,15 +1134,15 @@ fun DoublePairMangaSpread(
     navigateToPan: Boolean,
     dataUsageType: DataUsageType,
     localLibraryIndex: LocalLibraryIndex?,
-    cropRepository: ReaderCropRepository? = null,
-    onRawCropAnalyzed: ((Int, PageCropMetrics) -> Unit)? = null,
     isParentScrolling: () -> Boolean,
-    onUserTouchChanged: ((Boolean) -> Unit)? = null,
     onTapPrev: () -> Unit,
     onTapNext: () -> Unit,
     onTapMenu: () -> Unit,
     onLongPressHalf: (page: Page, isReady: Boolean, isFailed: Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cropRepository: ReaderCropRepository? = null,
+    onRawCropAnalyzed: ((Int, PageCropMetrics) -> Unit)? = null,
+    onUserTouchChanged: ((Boolean) -> Unit)? = null
 ) {
     val basePageColorFilter = LocalPageColorFilter.current
     val adaptiveScanRescue = LocalAdaptiveScanRescueEnabled.current

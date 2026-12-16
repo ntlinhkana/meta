@@ -15,7 +15,7 @@ FPC_TOOLCHAIN_DIR="${TOOLCHAIN_DIR}/fpc-${FPC_VERSION}"
 BINUTILS_DIR="${TOOLCHAIN_DIR}/binutils"
 INSTALL_DIR="${FPC_TOOLCHAIN_DIR}/install"
 JNILIBS_ROOT="${REPO_ROOT}/app/src/main/jniLibs"
-RTL_PATCH_STAMP="${INSTALL_DIR}/android_fpc324_seccomp_v3.stamp"
+RTL_PATCH_STAMP="${INSTALL_DIR}/android_fpc324_seccomp_v4b.stamp"
 
 resolve_ndk() {
   for cand in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}" "${NDK_HOME:-}"; do
@@ -44,6 +44,8 @@ NDK_SYSROOT_LIB="${NDK_PREBUILT}/sysroot/usr/lib"
 NDK_JNI_H="${NDK_PREBUILT}/sysroot/usr/include/jni.h"
 READOBJ="${NDK_BIN}/llvm-readobj"
 OBJDUMP="${NDK_BIN}/llvm-objdump"
+NM_BIN="${NDK_BIN}/llvm-nm"
+STRIP_BIN="${NDK_BIN}/llvm-strip"
 CLANG="${NDK_BIN}/clang"
 
 if ! command -v fpc >/dev/null 2>&1; then
@@ -182,6 +184,7 @@ done
 if [[ \${has_max_page} -eq 0 ]]; then
   args=(-z max-page-size=16384 -z common-page-size=16384 "\${args[@]}")
 fi
+args=(-O2 --icf=safe "\${args[@]}")
 exec "\${NDK_LLD}" "\${args[@]}"
 EOF
   chmod +x "${out_path}"
@@ -258,7 +261,7 @@ if [[ ! -f "${RTL_PATCH_STAMP}" || ! -x "${PPCA64}" || ! -x "${PPCARM}" || ! -f 
     cp -f "${SRC_ROOT}/rtl/units/arm-android/"* "${INSTALL_DIR}/units/arm-android/rtl/"
   fi
 
-  printf 'v3-fpc324-seccomp-libsigchain-mte-safe' > "${RTL_PATCH_STAMP}"
+  printf 'v4b-fpc324-seccomp-slim-rtl' > "${RTL_PATCH_STAMP}"
 fi
 
 echo "Cross aarch64 FPC: $("${PPCA64}" -iV)"
@@ -267,7 +270,8 @@ echo "Cross arm FPC: $("${PPCARM}" -iV)"
 echo "=== Building arm64-v8a libmeta_pascal.so (API 26, 16KB aligned) ==="
 mkdir -p "${BUILD_DIR}/arm64-v8a" "${JNILIBS_ROOT}/arm64-v8a"
 ARM64_SO="${JNILIBS_ROOT}/arm64-v8a/libmeta_pascal.so"
-"${PPCA64}" -n -Tandroid -Paarch64 -O3 -Cg -CX -XX -Xs \
+ARM64_UNSTRIPPED="${BUILD_DIR}/arm64-v8a/libmeta_pascal.unstripped.so"
+"${PPCA64}" -n -Tandroid -Paarch64 -O3 -Cg -CX -XX \
   -XPaarch64-linux-android- \
   -FD"${BINUTILS_DIR}" \
   -Fu"${INSTALL_DIR}/units/aarch64-android/rtl" \
@@ -275,13 +279,15 @@ ARM64_SO="${JNILIBS_ROOT}/arm64-v8a/libmeta_pascal.so"
   -Fl"${NDK_SYSROOT_LIB}/aarch64-linux-android/26" \
   -FU"${BUILD_DIR}/arm64-v8a" \
   -k-z -kmax-page-size=16384 -k-z -kcommon-page-size=16384 \
-  -o"${ARM64_SO}" \
+  -o"${ARM64_UNSTRIPPED}" \
   "${SRC_DIR}/meta_pascal.lpr"
+"${STRIP_BIN}" --strip-all -o "${ARM64_SO}" "${ARM64_UNSTRIPPED}"
 
 echo "=== Building armeabi-v7a libmeta_pascal.so (API 26, ARMv7-A VFPv3-D16) ==="
 mkdir -p "${BUILD_DIR}/armeabi-v7a" "${JNILIBS_ROOT}/armeabi-v7a"
 ARM32_SO="${JNILIBS_ROOT}/armeabi-v7a/libmeta_pascal.so"
-"${PPCARM}" -n -Tandroid -Parm -CpARMv7A -CfVFPV3_D16 -O3 -Cg -CX -XX -Xs \
+ARM32_UNSTRIPPED="${BUILD_DIR}/armeabi-v7a/libmeta_pascal.unstripped.so"
+"${PPCARM}" -n -Tandroid -Parm -CpARMv7A -CfVFPV3_D16 -O3 -Cg -CX -XX \
   -XParm-linux-androideabi- \
   -FD"${BINUTILS_DIR}" \
   -Fu"${INSTALL_DIR}/units/arm-android/rtl" \
@@ -289,8 +295,9 @@ ARM32_SO="${JNILIBS_ROOT}/armeabi-v7a/libmeta_pascal.so"
   -Fl"${NDK_SYSROOT_LIB}/arm-linux-androideabi/26" \
   -FU"${BUILD_DIR}/armeabi-v7a" \
   -k-z -kmax-page-size=16384 -k-z -kcommon-page-size=16384 \
-  -o"${ARM32_SO}" \
+  -o"${ARM32_UNSTRIPPED}" \
   "${SRC_DIR}/meta_pascal.lpr"
+"${STRIP_BIN}" --strip-all -o "${ARM32_SO}" "${ARM32_UNSTRIPPED}"
 
 echo "=== Verifying NDK jni.h vtable & Android ELF seccomp/alignment invariants ==="
 python3 "${TOOLS_DIR}/verify_jni_vtable.py" \
@@ -300,7 +307,10 @@ python3 "${TOOLS_DIR}/verify_jni_vtable.py" \
   --scanner-pas "${SRC_DIR}/meta_local_scanner.pas" \
   --readobj "${READOBJ}" \
   --objdump "${OBJDUMP}" \
+  --nm "${NM_BIN}" \
   --expect-fpc-version "${FPC_VERSION}" \
+  --unstripped-so "arm64-v8a:${ARM64_UNSTRIPPED}" \
+  --unstripped-so "armeabi-v7a:${ARM32_UNSTRIPPED}" \
   --so "arm64-v8a:16384:${ARM64_SO}" \
   --so "armeabi-v7a:4096:${ARM32_SO}"
 echo "=== Dual-ABI FPC ${FPC_VERSION} Pascal native build completed successfully ==="

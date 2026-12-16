@@ -52,6 +52,33 @@ FORBIDDEN_DYNAMIC_SYMBOLS = (
     "pthread_key_create",
 )
 
+FORBIDDEN_UNSTRIPPED_RTL_TOKENS = (
+    "fpc_getmem",
+    "fpc_freemem",
+    "fpc_reallocmem",
+    "sysgetmem",
+    "sysfreemem",
+    "sysreallocmem",
+    "finalizeheap",
+    "initheap",
+    "fpc_ansistr_",
+    "fpc_unicodestr_",
+    "fpc_widestr_",
+    "fpc_write_",
+    "fpc_writeln_",
+    "fpc_read_",
+    "sysinitstdio",
+    "sysflushstdio",
+    "redirectoutputtosyslog",
+    "__android_log_write",
+    "fpc_pushexceptaddr",
+    "fpc_popaddrstack",
+    "fpc_raiseexception",
+    "fpc_ln_real",
+)
+
+MAX_STRIPPED_SO_BYTES = 163_840
+
 FORBIDDEN_ARM64_SYSCALLS = {
     163: "__NR_getrlimit (banned by Android API 26+ seccomp; triggers SIGSYS)",
     164: "__NR_setrlimit (banned by Android API 26+ seccomp; triggers SIGSYS)",
@@ -281,11 +308,51 @@ def audit_android_elf(readobj: str, objdump: str, so_path: str, abi: str, min_al
         if needle not in raw_bytes:
             raise RuntimeError(f"{abi}: expected embedded '{needle.decode('ascii')}' banner in {so_path}")
 
-    size_kb = os.path.getsize(so_path) / 1024.0
+    size_bytes = os.path.getsize(so_path)
+    if size_bytes >= MAX_STRIPPED_SO_BYTES:
+        raise RuntimeError(
+            f"{abi}: stripped {so_path} is {size_bytes} bytes (>= {MAX_STRIPPED_SO_BYTES} byte 160 KB cap)"
+        )
+    size_kb = size_bytes / 1024.0
     ver_note = f", FPC {expect_fpc_version}" if expect_fpc_version else ""
     print(
         f"[OK] {abi}: {so_path} ({size_kb:.1f} KB{ver_note}, PT_LOADs={len(aligns)}, minAlign>={min_align}, "
         f"symbols={len(REQUIRED_EXPORTS)}, zero TEXTREL, zero banned seccomp syscalls, zero FPC TLS)"
+    )
+
+
+def audit_unstripped_symbols(nm_path: str, unstripped_path: str, abi: str):
+    if not os.path.isfile(unstripped_path):
+        raise RuntimeError(f"{abi}: missing unstripped shared library: {unstripped_path}")
+    out = subprocess.check_output([nm_path, unstripped_path], text=True)
+    symbols = []
+    for raw_line in out.splitlines():
+        parts = raw_line.strip().split()
+        if not parts:
+            continue
+        sym_name = parts[-1]
+        if sym_name:
+            symbols.append(sym_name)
+    if len(symbols) < 25:
+        raise RuntimeError(
+            f"{abi}: llvm-nm returned only {len(symbols)} symbols for {unstripped_path} (< 25; binary may be stripped)"
+        )
+    offenders = []
+    for sym in symbols:
+        low = sym.lower()
+        for bad in FORBIDDEN_UNSTRIPPED_RTL_TOKENS:
+            if bad in low:
+                offenders.append(f"{sym} (matched {bad})")
+                break
+    if offenders:
+        preview = ", ".join(offenders[:12])
+        raise RuntimeError(
+            f"{abi}: forbidden FPC heap/IO/AnsiString/exception symbols present in {unstripped_path} "
+            f"({len(offenders)} total): {preview}"
+        )
+    print(
+        f"[OK] {abi}: unstripped symbol gate passed ({len(symbols)} symbols audited via llvm-nm, "
+        f"0 FPC heap/IO/AnsiString/syslog/exception references)"
     )
 
 
@@ -297,6 +364,8 @@ def main():
     parser.add_argument("--scanner-pas", help="Path to native/pascal/src/meta_local_scanner.pas")
     parser.add_argument("--readobj", help="Path to llvm-readobj")
     parser.add_argument("--objdump", help="Path to llvm-objdump")
+    parser.add_argument("--nm", help="Path to llvm-nm for unstripped symbol table safety gate")
+    parser.add_argument("--unstripped-so", action="append", default=[], help="Audit spec: abi:unstripped_path")
     parser.add_argument("--so", action="append", default=[], help="Audit spec: abi:min_align:path")
     parser.add_argument("--expect-fpc-version", default="", help="Assert embedded FPC version string in ELF")
     args = parser.parse_args()
@@ -304,6 +373,11 @@ def main():
     verify_pascal_jni_header(args.jni_h, args.jni_pas)
     if args.clang and args.scanner_pas:
         verify_posix_abi_layouts(args.clang, args.scanner_pas)
+    for spec in args.unstripped_so:
+        abi, unstripped_path = spec.split(":", 1)
+        if not args.nm:
+            raise RuntimeError("--nm is required when using --unstripped-so")
+        audit_unstripped_symbols(args.nm, unstripped_path, abi)
     for spec in args.so:
         abi, min_align_s, so_path = spec.split(":", 2)
         if not args.readobj or not args.objdump:

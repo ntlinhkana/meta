@@ -43,6 +43,12 @@ type
   end;
   PSwapEntry = ^TSwapEntry;
 
+  THistHeapEntry = record
+    Count: LongInt;
+    PoolId: LongInt;
+  end;
+  PHistHeapEntry = ^THistHeapEntry;
+
 function StatsAlloc(Bytes: PtrUInt): Pointer; inline;
 begin
   if Bytes = 0 then
@@ -188,29 +194,148 @@ begin
   Result := True;
 end;
 
-procedure MergeFieldNameSwapsLinear(
+function ComparePoolNameAsc(
+  constref View: TMetaGalleryReadOnlyView;
+  IdA, IdB: LongInt
+): LongInt;
+var
+  PEA, PEB: PGalleryPoolEntry;
+  MinLen, I: LongInt;
+  BA, BB: Byte;
+begin
+  if IdA = IdB then
+    Exit(0);
+  PEA := @View.Pool[IdA];
+  PEB := @View.Pool[IdB];
+  MinLen := PEA^.Len;
+  if PEB^.Len < MinLen then
+    MinLen := PEB^.Len;
+  for I := 0 to MinLen - 1 do
+  begin
+    BA := View.OrigBytes[PEA^.Off + I];
+    BB := View.OrigBytes[PEB^.Off + I];
+    if BA <> BB then
+      Exit(LongInt(BA) - LongInt(BB));
+  end;
+  Result := LongInt(PEA^.Len) - LongInt(PEB^.Len);
+end;
+
+function HistEntryIsBetter(
+  constref View: TMetaGalleryReadOnlyView;
+  const A, B: THistHeapEntry
+): Boolean; inline;
+begin
+  if A.Count <> B.Count then
+    Exit(A.Count > B.Count);
+  Result := ComparePoolNameAsc(View, A.PoolId, B.PoolId) < 0;
+end;
+
+procedure HistHeapPushTopK(
+  constref View: TMetaGalleryReadOnlyView;
+  Heap: PHistHeapEntry;
+  var HeapSize: LongInt;
+  MaxK: LongInt;
+  const Entry: THistHeapEntry
+);
+var
+  Idx, Parent, Left, Right, Worst: LongInt;
+  Tmp: THistHeapEntry;
+begin
+  if HeapSize < MaxK then
+  begin
+    Idx := HeapSize;
+    Heap[Idx] := Entry;
+    Inc(HeapSize);
+    while Idx > 0 do
+    begin
+      Parent := (Idx - 1) shr 1;
+      if HistEntryIsBetter(View, Heap[Parent], Heap[Idx]) then
+      begin
+        Tmp := Heap[Parent];
+        Heap[Parent] := Heap[Idx];
+        Heap[Idx] := Tmp;
+        Idx := Parent;
+      end
+      else
+        Break;
+    end;
+    Exit;
+  end;
+
+  if not HistEntryIsBetter(View, Entry, Heap[0]) then
+    Exit;
+
+  Heap[0] := Entry;
+  Idx := 0;
+  while True do
+  begin
+    Left := (Idx shl 1) + 1;
+    if Left >= HeapSize then
+      Break;
+    Right := Left + 1;
+    Worst := Left;
+    if (Right < HeapSize) and HistEntryIsBetter(View, Heap[Left], Heap[Right]) then
+      Worst := Right;
+    if HistEntryIsBetter(View, Heap[Idx], Heap[Worst]) then
+    begin
+      Tmp := Heap[Idx];
+      Heap[Idx] := Heap[Worst];
+      Heap[Worst] := Tmp;
+      Idx := Worst;
+    end
+    else
+      Break;
+  end;
+end;
+
+procedure HistHeapSortDesc(
+  constref View: TMetaGalleryReadOnlyView;
+  Heap: PHistHeapEntry;
+  HeapSize: LongInt
+);
+var
+  I, J: LongInt;
+  Key: THistHeapEntry;
+begin
+  for I := 1 to HeapSize - 1 do
+  begin
+    Key := Heap[I];
+    J := I - 1;
+    while (J >= 0) and HistEntryIsBetter(View, Key, Heap[J]) do
+    begin
+      Heap[J + 1] := Heap[J];
+      Dec(J);
+    end;
+    Heap[J + 1] := Key;
+  end;
+end;
+
+function BuildFieldNameSwapCanonicalMap(
   constref View: TMetaGalleryReadOnlyView;
   FieldIdx: LongInt;
-  Counts: PLongInt
-);
+  RawCounts: PLongInt;
+  Canonical: PLongInt
+): Boolean;
 var
   TwoTokCount, I, SpacePos, Cap, Mask, SlotIdx, ExistingIdx, OtherPoolId: LongInt;
   Entries: PSwapEntry;
   Buckets: PLongInt;
   PEA, PEB: PGalleryPoolEntry;
   H1, H2, CHash: DWord;
+  OtherWins: Boolean;
 begin
+  Result := False;
   TwoTokCount := 0;
   for I := 0 to View.PoolCount - 1 do
   begin
-    if (Counts[I] > 0) and (View.Pool[I].FieldIdx = Byte(FieldIdx)) then
+    if (RawCounts[I] > 0) and (View.Pool[I].FieldIdx = Byte(FieldIdx)) then
     begin
       if FindSingleSpacePos(View.LowerBytes, View.Pool[I].Off, View.Pool[I].Len) > 0 then
         Inc(TwoTokCount);
     end;
   end;
   if TwoTokCount < 2 then
-    Exit;
+    Exit(False);
 
   Cap := 16;
   while Cap < TwoTokCount * 2 do
@@ -219,12 +344,12 @@ begin
 
   Entries := PSwapEntry(StatsAlloc(PtrUInt(TwoTokCount) * SizeOf(TSwapEntry)));
   if Entries = nil then
-    Exit;
+    Exit(False);
   Buckets := PLongInt(StatsAlloc(PtrUInt(Cap) * SizeOf(LongInt)));
   if Buckets = nil then
   begin
     StatsFree(Entries);
-    Exit;
+    Exit(False);
   end;
 
   for I := 0 to Cap - 1 do
@@ -233,7 +358,7 @@ begin
   TwoTokCount := 0;
   for I := 0 to View.PoolCount - 1 do
   begin
-    if (Counts[I] <= 0) or (View.Pool[I].FieldIdx <> Byte(FieldIdx)) then
+    if (RawCounts[I] <= 0) or (View.Pool[I].FieldIdx <> Byte(FieldIdx)) then
       Continue;
     PEA := @View.Pool[I];
     SpacePos := FindSingleSpacePos(View.LowerBytes, PEA^.Off, PEA^.Len);
@@ -259,7 +384,7 @@ begin
       end;
 
       OtherPoolId := Entries[ExistingIdx].PoolId;
-      if (Entries[ExistingIdx].CommHash = CHash) and (Counts[OtherPoolId] > 0) then
+      if Entries[ExistingIdx].CommHash = CHash then
       begin
         PEB := @View.Pool[OtherPoolId];
         if (PEB^.Len = PEA^.Len) and (PEB^.Mask = PEA^.Mask) and
@@ -269,18 +394,19 @@ begin
              PEB^.Off, PEB^.Len, Entries[ExistingIdx].SpacePos
            ) then
         begin
-          if Counts[OtherPoolId] >= Counts[I] then
+          OtherWins := (RawCounts[OtherPoolId] > RawCounts[I]) or
+            ((RawCounts[OtherPoolId] = RawCounts[I]) and (ComparePoolNameAsc(View, OtherPoolId, I) <= 0));
+          if OtherWins then
           begin
-            Inc(Counts[OtherPoolId], Counts[I]);
-            Counts[I] := 0;
+            Canonical[I] := OtherPoolId;
           end
           else
           begin
-            Inc(Counts[I], Counts[OtherPoolId]);
-            Counts[OtherPoolId] := 0;
+            Canonical[OtherPoolId] := I;
             Entries[ExistingIdx].PoolId := I;
             Entries[ExistingIdx].SpacePos := SpacePos;
           end;
+          Result := True;
           Break;
         end;
       end;
@@ -301,12 +427,12 @@ function MetaComputeCorpusEntityHistogram(
 ): Boolean;
 var
   View: TMetaGalleryReadOnlyView;
-  Counts: PLongInt;
-  I, J, StartIdx, Cnt, PoolId, HeapSize: LongInt;
+  Counts, Canonical, LastSeen: PLongInt;
+  I, J, StartIdx, Cnt, PoolId, RepId, HeapSize: LongInt;
   Rec: PGalleryFieldRec;
   PEA: PGalleryPoolEntry;
-  Heap: array[0..META_STATS_MAX_TOPK - 1] of TMetaTopHeapEntry;
-  Entry: TMetaTopHeapEntry;
+  Heap: array[0..META_STATS_MAX_TOPK - 1] of THistHeapEntry;
+  Entry: THistHeapEntry;
 begin
   FillChar(OutBuf, SizeOf(OutBuf), 0);
   if (FieldIdx < 0) or (FieldIdx >= META_GALLERY_FIELD_COUNT) or (TopK <= 0) then
@@ -320,10 +446,23 @@ begin
     Exit(BufWriteI32(OutBuf, 0));
 
   Counts := PLongInt(StatsAlloc(PtrUInt(View.PoolCount) * SizeOf(LongInt)));
-  if Counts = nil then
+  Canonical := PLongInt(StatsAlloc(PtrUInt(View.PoolCount) * SizeOf(LongInt)));
+  LastSeen := PLongInt(StatsAlloc(PtrUInt(View.PoolCount) * SizeOf(LongInt)));
+  if (Counts = nil) or (Canonical = nil) or (LastSeen = nil) then
+  begin
+    StatsFree(Counts);
+    StatsFree(Canonical);
+    StatsFree(LastSeen);
     Exit(False);
+  end;
 
-  FillChar(Counts^, PtrUInt(View.PoolCount) * SizeOf(LongInt), 0);
+  for I := 0 to View.PoolCount - 1 do
+  begin
+    Counts[I] := 0;
+    Canonical[I] := I;
+    LastSeen[I] := -1;
+  end;
+
   for I := 0 to View.Count - 1 do
   begin
     Rec := @View.Recs[I];
@@ -332,14 +471,45 @@ begin
     for J := 0 to Cnt - 1 do
     begin
       PoolId := View.PoolRefs[StartIdx + J];
-      if (PoolId >= 0) and (PoolId < View.PoolCount) then
+      if (PoolId >= 0) and (PoolId < View.PoolCount) and (LastSeen[PoolId] <> I) then
+      begin
+        LastSeen[PoolId] := I;
         Inc(Counts[PoolId]);
+      end;
     end;
   end;
 
-  { O(K_field) commutative-hash Western/Eastern 2-token name-swap merge }
+  { O(K_field) commutative-hash Western/Eastern 2-token name-swap deduplication per gallery }
   if MergeNameSwaps and ((FieldIdx = META_GF_ARTIST) or (FieldIdx = META_GF_CHARACTER)) then
-    MergeFieldNameSwapsLinear(View, FieldIdx, Counts);
+  begin
+    if BuildFieldNameSwapCanonicalMap(View, FieldIdx, Counts, Canonical) then
+    begin
+      for I := 0 to View.PoolCount - 1 do
+      begin
+        Counts[I] := 0;
+        LastSeen[I] := -1;
+      end;
+      for I := 0 to View.Count - 1 do
+      begin
+        Rec := @View.Recs[I];
+        StartIdx := Rec^.RefStart[FieldIdx];
+        Cnt := Rec^.RefCount[FieldIdx];
+        for J := 0 to Cnt - 1 do
+        begin
+          PoolId := View.PoolRefs[StartIdx + J];
+          if (PoolId >= 0) and (PoolId < View.PoolCount) then
+          begin
+            RepId := Canonical[PoolId];
+            if (RepId >= 0) and (RepId < View.PoolCount) and (LastSeen[RepId] <> I) then
+            begin
+              LastSeen[RepId] := I;
+              Inc(Counts[RepId]);
+            end;
+          end;
+        end;
+      end;
+    end;
+  end;
 
   HeapSize := 0;
   for I := 0 to View.PoolCount - 1 do
@@ -347,37 +517,41 @@ begin
     Cnt := Counts[I];
     if (Cnt <= 0) or (View.Pool[I].FieldIdx <> Byte(FieldIdx)) then
       Continue;
-    if (HeapSize = TopK) and (Cnt < Heap[0].Score) then
+    if (HeapSize = TopK) and (Cnt < Heap[0].Count) then
       Continue;
-    Entry.Score := Cnt;
-    Entry.TieA := -I;
-    Entry.TieB := -I;
-    Entry.Id := I;
-    MetaHeapPushTopK(@Heap[0], HeapSize, TopK, Entry);
+    Entry.Count := Cnt;
+    Entry.PoolId := I;
+    HistHeapPushTopK(View, @Heap[0], HeapSize, TopK, Entry);
   end;
 
-  MetaHeapSortDesc(@Heap[0], HeapSize);
+  HistHeapSortDesc(View, @Heap[0], HeapSize);
 
   if not BufWriteI32(OutBuf, HeapSize) then
   begin
     MetaStatsBufFree(OutBuf);
+    StatsFree(LastSeen);
+    StatsFree(Canonical);
     StatsFree(Counts);
     Exit(False);
   end;
   for I := 0 to HeapSize - 1 do
   begin
-    PEA := @View.Pool[Heap[I].Id];
-    if (not BufWriteI32(OutBuf, Heap[I].Score)) or
+    PEA := @View.Pool[Heap[I].PoolId];
+    if (not BufWriteI32(OutBuf, Heap[I].Count)) or
        (not BufWriteU16(OutBuf, PEA^.Len)) or
        (not BufWriteBytes(OutBuf, View.OrigBytes + PEA^.Off, PEA^.Len)) then
     begin
       MetaStatsBufFree(OutBuf);
+      StatsFree(LastSeen);
+      StatsFree(Canonical);
       StatsFree(Counts);
       Exit(False);
     end;
   end;
 
   Result := True;
+  StatsFree(LastSeen);
+  StatsFree(Canonical);
   StatsFree(Counts);
 end;
 

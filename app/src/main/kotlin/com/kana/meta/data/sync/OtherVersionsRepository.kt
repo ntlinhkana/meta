@@ -37,6 +37,7 @@ data class VerifiedOtherVersion(
     val badges: List<String>,
     val isInLocalLibrary: Boolean,
     val localFolderPath: String?,
+    val localCoverPath: String? = null,
     val pageDelta: Int
 )
 
@@ -83,6 +84,7 @@ class OtherVersionsRepository(
                     val locMatch = if (entry.summary.id > 0) localById[entry.summary.id] else null
                     val nowLocal = entry.summary.isLocal || locMatch != null
                     val nextPath = locMatch?.folderPath ?: entry.localFolderPath?.takeIf { nowLocal }
+                    val nextCover = locMatch?.coverFilePath?.takeIf { it.isNotBlank() } ?: entry.localCoverPath?.takeIf { nowLocal }
                     val nextBadges = buildList {
                         for (b in entry.badges) {
                             if (b != "In Library") add(b)
@@ -92,6 +94,7 @@ class OtherVersionsRepository(
                     entry.copy(
                         isInLocalLibrary = nowLocal,
                         localFolderPath = nextPath,
+                        localCoverPath = nextCover,
                         badges = nextBadges
                     )
                 }
@@ -120,12 +123,21 @@ class OtherVersionsRepository(
         )
 
         val onlinePossible = networkMonitor.isOnline
+        val offlineNotice = if (!onlinePossible) {
+            if (offlineVerified.isNotEmpty()) {
+                "Offline · Showing saved versions"
+            } else {
+                "Offline · Connect to check online editions"
+            }
+        } else {
+            null
+        }
         emit(
             OtherVersionsResult(
                 anchorId = anchor.id,
                 versions = offlineVerified,
                 loadingOnline = onlinePossible,
-                onlineError = if (!onlinePossible) "Offline — showing downloaded library matches only" else null,
+                onlineError = offlineNotice,
                 fallbackQuery = fallbackQuery,
                 fallbackLabel = fallbackLabel
             )
@@ -196,12 +208,17 @@ class OtherVersionsRepository(
         if (errorMsg == null) {
             sessionCache[cacheKey] = verified
         }
+        val surfacedError = when {
+            errorMsg == null -> null
+            verified.isNotEmpty() -> "Offline or unreachable · Showing saved versions"
+            else -> errorMsg
+        }
         emit(
             OtherVersionsResult(
                 anchorId = anchor.id,
                 versions = verified,
                 loadingOnline = false,
-                onlineError = errorMsg,
+                onlineError = surfacedError,
                 fallbackQuery = fallbackQuery,
                 fallbackLabel = fallbackLabel
             )
@@ -453,6 +470,8 @@ class OtherVersionsRepository(
                     }
                 }
 
+                val resolvedLocalCover = localMatch?.coverFilePath?.takeIf { it.isNotBlank() }
+                    ?: rawCand.thumbnailUrl.takeIf { rawCand.isLocal && it.isNotBlank() }
                 val badges = buildVersionBadges(normalizedSummary, isLocal)
                 val verified = VerifiedOtherVersion(
                     summary = normalizedSummary,
@@ -460,6 +479,7 @@ class OtherVersionsRepository(
                     badges = badges,
                     isInLocalLibrary = isLocal,
                     localFolderPath = effectiveFolder,
+                    localCoverPath = resolvedLocalCover,
                     pageDelta = pageDelta
                 )
 

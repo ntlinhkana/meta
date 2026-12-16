@@ -138,7 +138,7 @@ object OfflineSimilarityEngine {
                         val keyId = packed[2 + i]
                         val hit = localLookup[keyId] ?: continue
                         if (hit.folderPath != anchorDetail.localFolderPath) {
-                            seriesList.add(hit.toSummary())
+                            seriesList.add(hit.toSummary().withPreferredTitle(preferredTitle))
                         }
                     }
                     val simList = ArrayList<GallerySummary>(simCnt)
@@ -146,7 +146,7 @@ object OfflineSimilarityEngine {
                         val keyId = packed[2 + seriesCnt + i]
                         val hit = localLookup[keyId] ?: continue
                         if (hit.folderPath != anchorDetail.localFolderPath) {
-                            simList.add(hit.toSummary())
+                            simList.add(hit.toSummary().withPreferredTitle(preferredTitle))
                         }
                     }
                     return OfflineSimilarityRecommendations(
@@ -467,7 +467,7 @@ object OfflineSimilarityEngine {
             }
             if (bestIdx < 0) break
             topPool[bestIdx].selected = true
-            simOut.add(topPool[bestIdx].item.toSummary())
+            simOut.add(topPool[bestIdx].item.toSummary().withPreferredTitle(preferredTitle))
         }
 
         return OfflineSimilarityRecommendations(

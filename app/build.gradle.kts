@@ -175,9 +175,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_11
     }
     lint {
-        abortOnError = false
+        abortOnError = true
+        warningsAsErrors = true
         checkReleaseBuilds = false
-        disable += "RestrictedApi"
+        disable += listOf("RestrictedApi", "GradleDependency", "NewerVersionAvailable")
     }
     bundle {
         language {

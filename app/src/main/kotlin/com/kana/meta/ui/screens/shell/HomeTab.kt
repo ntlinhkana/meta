@@ -73,6 +73,7 @@ import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.collectAsStateWhenActive
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -92,11 +93,7 @@ fun HomeTab(
     val state by viewModel.homeState.collectAsState()
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val isTabActive = LocalTabActive.current
-    val favIdsSet = if (isTabActive) {
-        viewModel.favoriteIdsSet.collectAsState().value
-    } else {
-        viewModel.favoriteIdsSet.value
-    }
+    val favIdsSet = viewModel.favoriteIdsSet.collectAsStateWhenActive(isTabActive)
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     LaunchedEffect(isTabActive) {
         if (!isTabActive) contextMenuTarget = null
@@ -107,21 +104,9 @@ fun HomeTab(
     androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose { onCardPeekActiveChanged(false) }
     }
-    val localCovers = if (isTabActive) {
-        viewModel.container.localLibraryIndex.coverPathsById.collectAsState().value
-    } else {
-        viewModel.container.localLibraryIndex.coverPathsById.value
-    }
-    val offlineCount = if (isTabActive) {
-        viewModel.container.localLibraryIndex.itemCount.collectAsState().value
-    } else {
-        viewModel.container.localLibraryIndex.itemCount.value
-    }
-    val resumeById = if (isTabActive) {
-        viewModel.container.resumePagesById.collectAsState().value
-    } else {
-        viewModel.container.resumePagesById.value
-    }
+    val localCovers = viewModel.container.localLibraryIndex.coverPathsById.collectAsStateWhenActive(isTabActive)
+    val offlineCount = viewModel.container.localLibraryIndex.itemCount.collectAsStateWhenActive(isTabActive)
+    val resumeById = viewModel.container.resumePagesById.collectAsStateWhenActive(isTabActive)
     val incognitoActive by viewModel.container.incognitoActive.collectAsState()
     val isVpnActive by viewModel.container.networkMonitor.isVpnActive.collectAsState()
     val canOfferIspBypassRescue = !settings.ispBypassEnabled && !isVpnActive
