@@ -110,6 +110,8 @@ const
   META_FIELD_ALL_MASK = $FF;
   META_FIELD_MAX_BYTES = 4096;
   META_DIRECT_ID_SCORE = 1250000;
+  META_GALLERY_MIN_BASE_SCORE = 520000;
+  META_GALLERY_MIN_HEAP_CAP = 64;
   META_FIELD_WEIGHT_PCT: array[0..META_GALLERY_FIELD_COUNT - 1] of LongInt = (
     108,
     105,
@@ -152,6 +154,9 @@ type
     FreePhraseGenId: Word;
     FreePhrasePQ: TMetaPreparedQuery;
     DirectNumericId: LongInt;
+    DirectIdHasHash: Boolean;
+    DirectIdDigits: LongInt;
+    AllowDirectIdPrefix: Boolean;
   end;
   PGalleryParsedQuery = ^TGalleryParsedQuery;
 
@@ -831,6 +836,9 @@ begin
   Parsed^.FreeCount := 0;
   Parsed^.HasFreePhrase := False;
   Parsed^.DirectNumericId := -1;
+  Parsed^.DirectIdHasHash := False;
+  Parsed^.DirectIdDigits := 0;
+  Parsed^.AllowDirectIdPrefix := False;
 
   if (QueryUtf8 = nil) or (QueryLen <= 0) then
     Exit(False);
@@ -923,6 +931,9 @@ begin
       end;
     end;
 
+    if (KindVal = META_CLAUSE_FREE) and (ValEnd - ValStart = 1) and MetaFuzzyIsWordSep(QueryUtf8[ValStart]) then
+      Continue;
+
     if Parsed^.ClauseCount >= META_GALLERY_MAX_CLAUSES then
       Continue;
 
@@ -961,7 +972,18 @@ begin
       Parsed^.FreePhraseGenId := Parsed^.Clauses[Parsed^.FreeIdx[0]].CacheGenId;
       if (Parsed^.QualCount = 0) and (Parsed^.NegCount = 0) and
          (Parsed^.Clauses[Parsed^.FreeIdx[0]].PQ.NumericId > 0) then
+      begin
         Parsed^.DirectNumericId := Parsed^.Clauses[Parsed^.FreeIdx[0]].PQ.NumericId;
+        Parsed^.DirectIdHasHash := (Parsed^.Clauses[Parsed^.FreeIdx[0]].PQ.Len > 1) and
+          (Parsed^.Clauses[Parsed^.FreeIdx[0]].PQ.Buf[0] = Ord('#'));
+        if Parsed^.DirectIdHasHash then
+          Parsed^.DirectIdDigits := Parsed^.Clauses[Parsed^.FreeIdx[0]].PQ.Len - 1
+        else
+          Parsed^.DirectIdDigits := Parsed^.Clauses[Parsed^.FreeIdx[0]].PQ.Len;
+        Parsed^.AllowDirectIdPrefix := (Parsed^.DirectIdDigits > 0) and
+          (Parsed^.Clauses[Parsed^.FreeIdx[0]].PQ.Buf[Ord(Parsed^.DirectIdHasHash)] <> Ord('0')) and
+          (Parsed^.DirectIdHasHash or (Parsed^.DirectIdDigits >= 3));
+      end;
     end
     else
     begin
@@ -969,7 +991,18 @@ begin
       Parsed^.FreePhraseGenId := Word(META_GALLERY_MAX_CLAUSES);
       if Parsed^.HasFreePhrase and (Parsed^.QualCount = 0) and (Parsed^.NegCount = 0) and
          (Parsed^.FreePhrasePQ.NumericId > 0) then
+      begin
         Parsed^.DirectNumericId := Parsed^.FreePhrasePQ.NumericId;
+        Parsed^.DirectIdHasHash := (Parsed^.FreePhrasePQ.Len > 1) and
+          (Parsed^.FreePhrasePQ.Buf[0] = Ord('#'));
+        if Parsed^.DirectIdHasHash then
+          Parsed^.DirectIdDigits := Parsed^.FreePhrasePQ.Len - 1
+        else
+          Parsed^.DirectIdDigits := Parsed^.FreePhrasePQ.Len;
+        Parsed^.AllowDirectIdPrefix := (Parsed^.DirectIdDigits > 0) and
+          (Parsed^.FreePhrasePQ.Buf[Ord(Parsed^.DirectIdHasHash)] <> Ord('0')) and
+          (Parsed^.DirectIdHasHash or (Parsed^.DirectIdDigits >= 3));
+      end;
     end;
   end;
 
@@ -1000,7 +1033,7 @@ begin
     Profile := META_PROFILE_LONG_GALLERY
   else
   begin
-    Profile := META_PROFILE_SHORT_TAG;
+    Profile := META_PROFILE_GALLERY_ENTITY;
     if (PQ.Len >= 4) and (LongInt(Rec^.MaxItemLen[FieldIdx]) + 2 < PQ.Len) then
       Exit(0);
   end;
@@ -1161,6 +1194,45 @@ begin
   Result := C;
 end;
 
+function MatchNumericIdPrefixDigits(TargetPrefix, CandId: LongInt): LongInt; inline;
+var
+  Tmp, Digits: LongInt;
+begin
+  if (TargetPrefix <= 0) or (CandId <= TargetPrefix) then
+    Exit(0);
+  Tmp := CandId;
+  Digits := 0;
+  while Tmp > 0 do
+  begin
+    Inc(Digits);
+    Tmp := Tmp div 10;
+  end;
+  Tmp := CandId;
+  while Tmp > TargetPrefix do
+    Tmp := Tmp div 10;
+  if Tmp = TargetPrefix then
+    Result := Digits
+  else
+    Result := 0;
+end;
+
+function ComputeGalleryRelativeMinBase(TopEffectiveBase: LongInt): LongInt; inline;
+var
+  DeltaFloor: LongInt;
+begin
+  if TopEffectiveBase >= 850000 then
+  begin
+    DeltaFloor := TopEffectiveBase - 300000;
+    if DeltaFloor > 680000 then
+      Exit(DeltaFloor)
+    else
+      Exit(680000);
+  end;
+  if TopEffectiveBase >= 700000 then
+    Exit(580000);
+  Result := META_GALLERY_MIN_BASE_SCORE;
+end;
+
 function MetaGallerySearchCorpus(
   CorpusId: LongInt;
   QueryUtf8: PByte;
@@ -1177,13 +1249,14 @@ var
   PoolIdx: LongInt;
   QueryGen: Word;
   Heap: array[0..META_GALLERY_MAX_RESULTS - 1] of TMetaTopHeapEntry;
-  HeapSize, I, CIdx, ClauseSlot, BaseScore, TotalScore, RecencyBoost: LongInt;
-  QualSum, SinglePhraseScore, CrossScore, ClauseScore, MatchedClauses, DistinctCount, HitFieldIdx: LongInt;
+  HeapSize, HeapCap, OutCount, I, CIdx, ClauseSlot, BaseScore, TotalScore, RecencyBoost: LongInt;
+  QualSum, SinglePhraseScore, CrossScore, ClauseScore, MinClauseScore, AvgClause, MatchedClauses, MissedClauses, DistinctCount, HitFieldIdx: LongInt;
+  IdPrefixDigits, IdPrefixScore, TopEffectiveBase, EffectiveBase, FinalMinBase, EntryBase: LongInt;
   DistinctFieldsMask: Byte;
   Rec: PGalleryFieldRec;
   Entry: TMetaTopHeapEntry;
   IdVal: LongInt;
-  Excluded, FailedQual: Boolean;
+  Excluded, FailedQual, IsDirectIdHit: Boolean;
   PhrasePQPtr: PMetaPreparedQuery;
 begin
   EnsureSlots;
@@ -1198,6 +1271,11 @@ begin
 
   if Limit > META_GALLERY_MAX_RESULTS then
     Limit := META_GALLERY_MAX_RESULTS;
+  HeapCap := Limit;
+  if HeapCap < META_GALLERY_MIN_HEAP_CAP then
+    HeapCap := META_GALLERY_MIN_HEAP_CAP;
+  if HeapCap > META_GALLERY_MAX_RESULTS then
+    HeapCap := META_GALLERY_MAX_RESULTS;
 
   Scratch := AcquireSearchScratch(Slot^.PoolCount, PoolIdx);
   if Scratch = nil then
@@ -1221,6 +1299,8 @@ begin
     PhrasePQPtr := @Parsed^.FreePhrasePQ;
 
   HeapSize := 0;
+  Heap[0].Score := 0;
+  TopEffectiveBase := 0;
 
   for I := 0 to Slot^.Count - 1 do
   begin
@@ -1251,16 +1331,34 @@ begin
     if RecencyBoost < 0 then RecencyBoost := 0;
     if RecencyBoost > META_MAX_TIE_BOOST then RecencyBoost := META_MAX_TIE_BOOST;
 
+    IsDirectIdHit := False;
+    IdPrefixScore := 0;
     if (Parsed^.DirectNumericId > 0) and (IdVal = Parsed^.DirectNumericId) then
     begin
       BaseScore := META_DIRECT_ID_SCORE;
+      IsDirectIdHit := True;
+    end
+    else if Parsed^.AllowDirectIdPrefix and Parsed^.DirectIdHasHash then
+    begin
+      IdPrefixDigits := MatchNumericIdPrefixDigits(Parsed^.DirectNumericId, IdVal);
+      if IdPrefixDigits > 0 then
+        BaseScore := 950000 + Round(45000.0 * (Double(Parsed^.DirectIdDigits) / Double(IdPrefixDigits)))
+      else
+        BaseScore := 0;
     end
     else if (Parsed^.QualCount = 0) and (Parsed^.FreeCount = 0) then
     begin
-      BaseScore := 400000;
+      BaseScore := 600000;
     end
     else
     begin
+      if Parsed^.AllowDirectIdPrefix then
+      begin
+        IdPrefixDigits := MatchNumericIdPrefixDigits(Parsed^.DirectNumericId, IdVal);
+        if IdPrefixDigits > 0 then
+          IdPrefixScore := 860000 + Round(60000.0 * (Double(Parsed^.DirectIdDigits) / Double(IdPrefixDigits)));
+      end;
+
       FailedQual := False;
       QualSum := 0;
       for CIdx := 0 to Parsed^.QualCount - 1 do
@@ -1312,16 +1410,19 @@ begin
         else
         begin
           MatchedClauses := 0;
+          MissedClauses := 0;
           DistinctFieldsMask := 0;
           ClauseScore := 0;
+          MinClauseScore := High(LongInt);
           for CIdx := 0 to Parsed^.FreeCount - 1 do
           begin
             ClauseSlot := Parsed^.FreeIdx[CIdx];
             if not MetaFuzzyPrefilterPass(Parsed^.Clauses[ClauseSlot].PQ, Rec^.UnionMask, 64, META_PROFILE_LONG_GALLERY) then
             begin
-              if (Parsed^.FreeCount = 2) or
-                 ((HeapSize = Limit) and (Heap[0].Score > 560000)) or
-                 ((MatchedClauses + (Parsed^.FreeCount - 1 - CIdx)) * 2 < Parsed^.FreeCount) then
+              if Parsed^.FreeCount <= 4 then
+                Break;
+              Inc(MissedClauses);
+              if MissedClauses > 1 then
                 Break;
               Continue;
             end;
@@ -1339,61 +1440,65 @@ begin
             begin
               Inc(MatchedClauses);
               Inc(ClauseScore, BaseScore);
+              if BaseScore < MinClauseScore then
+                MinClauseScore := BaseScore;
               if HitFieldIdx >= 0 then
                 DistinctFieldsMask := DistinctFieldsMask or Byte(1 shl HitFieldIdx);
             end
             else
             begin
-              if (Parsed^.FreeCount = 2) or
-                 ((HeapSize = Limit) and (Heap[0].Score > 560000)) or
-                 ((MatchedClauses + (Parsed^.FreeCount - 1 - CIdx)) * 2 < Parsed^.FreeCount) then
+              if Parsed^.FreeCount <= 4 then
+                Break;
+              Inc(MissedClauses);
+              if MissedClauses > 1 then
                 Break;
             end;
           end;
 
           if MatchedClauses = Parsed^.FreeCount then
           begin
-            CrossScore := ClauseScore div Parsed^.FreeCount;
-            DistinctCount := PopCntByte(DistinctFieldsMask);
-            if DistinctCount >= 2 then
+            AvgClause := ClauseScore div Parsed^.FreeCount;
+            if MinClauseScore < 685000 then
             begin
-              Inc(CrossScore, (DistinctCount - 1) * 15000);
-              if (DistinctCount - 1) * 15000 > 45000 then
-                CrossScore := (ClauseScore div Parsed^.FreeCount) + 45000;
+              CrossScore := MinClauseScore + ((AvgClause - MinClauseScore) div 4);
+              if CrossScore > 675000 then
+                CrossScore := 675000;
+            end
+            else
+            begin
+              CrossScore := AvgClause;
+              DistinctCount := PopCntByte(DistinctFieldsMask);
+              if DistinctCount >= 2 then
+              begin
+                Inc(CrossScore, (DistinctCount - 1) * 15000);
+                if (DistinctCount - 1) * 15000 > 45000 then
+                  CrossScore := AvgClause + 45000;
+              end;
             end;
           end
-          else if (Parsed^.FreeCount >= 3) and
-                  (MatchedClauses * 2 >= Parsed^.FreeCount) then
+          else if (Parsed^.FreeCount >= 5) and
+                  (MatchedClauses >= Parsed^.FreeCount - 1) and
+                  ((ClauseScore div MatchedClauses) >= 680000) then
           begin
-            CrossScore := LongInt((Int64(ClauseScore div Parsed^.FreeCount) * 68) div 100);
+            CrossScore := LongInt((Int64(ClauseScore div Parsed^.FreeCount) * 88) div 100);
+            if (MinClauseScore < 685000) and (CrossScore > 675000) then
+              CrossScore := 675000;
           end;
 
           if Parsed^.HasFreePhrase and (CrossScore < 900000) and
-             ((Parsed^.FreeCount <= 2) or (MatchedClauses > 0)) and
+             ((Parsed^.FreeCount <= 4) or (MatchedClauses > 0)) and
              MetaFuzzyPrefilterPass(PhrasePQPtr^, Rec^.UnionMask, 64, META_PROFILE_LONG_GALLERY) then
           begin
-            if (Parsed^.FreeCount >= 3) and (MatchedClauses > 0) then
-              SinglePhraseScore := ScoreQueryAcrossFields(
-                Slot,
-                Rec,
-                PhrasePQPtr^,
-                DistinctFieldsMask,
-                QueryGen,
-                @CacheScores[PtrInt(Parsed^.FreePhraseGenId) * PtrInt(Slot^.PoolCount)],
-                @CacheGens[PtrInt(Parsed^.FreePhraseGenId) * PtrInt(Slot^.PoolCount)],
-                HitFieldIdx
-              )
-            else
-              SinglePhraseScore := ScoreQueryAcrossFields(
-                Slot,
-                Rec,
-                PhrasePQPtr^,
-                META_FIELD_ALL_MASK,
-                QueryGen,
-                @CacheScores[PtrInt(Parsed^.FreePhraseGenId) * PtrInt(Slot^.PoolCount)],
-                @CacheGens[PtrInt(Parsed^.FreePhraseGenId) * PtrInt(Slot^.PoolCount)],
-                HitFieldIdx
-              );
+            SinglePhraseScore := ScoreQueryAcrossFields(
+              Slot,
+              Rec,
+              PhrasePQPtr^,
+              META_FIELD_ALL_MASK,
+              QueryGen,
+              @CacheScores[PtrInt(Parsed^.FreePhraseGenId) * PtrInt(Slot^.PoolCount)],
+              @CacheGens[PtrInt(Parsed^.FreePhraseGenId) * PtrInt(Slot^.PoolCount)],
+              HitFieldIdx
+            );
           end;
         end;
 
@@ -1401,6 +1506,9 @@ begin
           BaseScore := CrossScore
         else
           BaseScore := SinglePhraseScore;
+
+        if IdPrefixScore > BaseScore then
+          BaseScore := IdPrefixScore;
 
         if BaseScore <= 0 then
           Continue;
@@ -1414,25 +1522,44 @@ begin
       end;
     end;
 
-    if BaseScore <= 0 then
+    if BaseScore < META_GALLERY_MIN_BASE_SCORE then
+      Continue;
+
+    EffectiveBase := BaseScore;
+    if IsDirectIdHit and (not Parsed^.DirectIdHasHash) and (EffectiveBase > 1026000) then
+      EffectiveBase := 1026000;
+    if EffectiveBase > TopEffectiveBase then
+      TopEffectiveBase := EffectiveBase;
+
+    if BaseScore < ComputeGalleryRelativeMinBase(TopEffectiveBase) then
       Continue;
 
     TotalScore := BaseScore + RecencyBoost;
-    if (HeapSize = Limit) and (TotalScore < Heap[0].Score) then
+    if (HeapSize = HeapCap) and (TotalScore < Heap[0].Score) then
       Continue;
 
     Entry.Score := TotalScore;
-    Entry.TieA := Slot^.Scores[I];
+    Entry.TieA := RecencyBoost;
     Entry.TieB := I;
     Entry.Id := IdVal;
-    MetaHeapPushTopK(@Heap[0], HeapSize, Limit, Entry);
+    MetaHeapPushTopK(@Heap[0], HeapSize, HeapCap, Entry);
   end;
 
   MetaHeapSortDesc(@Heap[0], HeapSize);
+  FinalMinBase := ComputeGalleryRelativeMinBase(TopEffectiveBase);
+  OutCount := 0;
   for I := 0 to HeapSize - 1 do
-    OutIds[I] := Heap[I].Id;
+  begin
+    EntryBase := Heap[I].Score - Heap[I].TieA;
+    if EntryBase < FinalMinBase then
+      Continue;
+    OutIds[OutCount] := Heap[I].Id;
+    Inc(OutCount);
+    if OutCount >= Limit then
+      Break;
+  end;
   ReleaseSearchScratch(Scratch, PoolIdx);
-  Result := HeapSize;
+  Result := OutCount;
 end;
 
 end.

@@ -23,6 +23,7 @@ internal object HybridFuzzyCore {
 
     const val PROFILE_SHORT_TAG: Int = 0
     const val PROFILE_LONG_GALLERY: Int = 1
+    const val PROFILE_GALLERY_ENTITY: Int = 2
 
     const val TIER_EXACT: Int = 950_000
     const val TIER_PREFIX_MAX: Int = 920_000
@@ -31,7 +32,7 @@ internal object HybridFuzzyCore {
     const val TIER_TOKEN_SET_MAX: Int = 715_000
     const val TIER_OSA_TYPO_MAX: Int = 655_000
     const val TIER_FZY_MAX: Int = 555_000
-    const val TIER_PARTIAL_MAX: Int = 520_000
+    const val TIER_PARTIAL_MAX: Int = 545_000
     const val MAX_TIE_BOOST: Int = 25_000
 
     val ASCII_LOWER_LUT: ByteArray = ByteArray(256) { i ->
@@ -524,14 +525,13 @@ internal object HybridFuzzyCore {
 
     fun prefilterPass(pq: PreparedQuery, candMask: Long, candLen: Int, profile: Int): Boolean {
         if (candLen <= 0) return false
-        if (profile == PROFILE_SHORT_TAG && pq.len >= 4 && candLen + 2 < pq.len) return false
+        if (profile != PROFILE_LONG_GALLERY && pq.len >= 4 && candLen + 2 < pq.len) return false
 
         val missing = java.lang.Long.bitCount(pq.mask and candMask.inv())
-        if (pq.distinctChars <= 3) {
-            if (missing == 0) return true
-            return missing == 1 && pq.len >= 3 && (pq.len >= 4 || abs(candLen - pq.len) <= 1)
+        if (pq.len <= 3) {
+            return missing == 0
         }
-        if (pq.distinctChars <= 6) {
+        if (pq.len <= 5 || pq.distinctChars <= 6) {
             return missing <= 1
         }
         return missing <= 2
@@ -568,7 +568,7 @@ internal object HybridFuzzyCore {
                     var scoreVal = 790_000 + (55_000.0 * (qLen.toDouble() / candLen.toDouble())).roundToInt()
                     if (pos < 40) scoreVal += (40 - pos) * 120
                     return scoreVal.coerceAtMost(TIER_WORD_BOUNDARY_MAX)
-                } else {
+                } else if (profile == PROFILE_SHORT_TAG || qLen >= 4) {
                     val scoreVal = 490_000 + (50_000.0 * (qLen.toDouble() / candLen.toDouble())).roundToInt()
                     if (scoreVal > bestScore) bestScore = scoreVal
                 }
@@ -578,7 +578,7 @@ internal object HybridFuzzyCore {
         if (bestScore < TIER_ACRONYM_MAX && minScoreExclusive < TIER_ACRONYM_MAX &&
             pq.isAsciiAlphaNumOnly && qLen in 2..6
         ) {
-            val acro = checkExactAcronym(pq.buf, qLen, candLower, candOff, candLen)
+            val acro = checkExactAcronym(pq.buf, qLen, candLower, candOff, candLen, profile)
             if (acro > 0) {
                 var scoreVal = 735_000 + if (acro == 2) {
                     35_000
@@ -591,18 +591,17 @@ internal object HybridFuzzyCore {
         }
 
         if (bestScore < TIER_TOKEN_SET_MAX && minScoreExclusive < TIER_TOKEN_SET_MAX) {
-            if (pq.tokens.size >= 2 || (profile == PROFILE_LONG_GALLERY && qLen >= 3)) {
+            if (pq.tokens.size >= 2 ||
+                (profile == PROFILE_LONG_GALLERY && qLen >= 3) ||
+                (profile == PROFILE_GALLERY_ENTITY && qLen >= 4)
+            ) {
                 val tokScore = scoreMultiTokenSet(pq, candLower, candOff, candLen, profile)
                 if (tokScore > bestScore) bestScore = tokScore
             }
         }
 
-        if (bestScore < TIER_OSA_TYPO_MAX && minScoreExclusive < TIER_OSA_TYPO_MAX && qLen >= 3) {
-            val maxEdit = when {
-                qLen <= 4 -> 1
-                qLen <= 10 -> 2
-                else -> 3
-            }
+        if (bestScore < TIER_OSA_TYPO_MAX && minScoreExclusive < TIER_OSA_TYPO_MAX && qLen >= 4) {
+            val maxEdit = if (qLen <= 5) 1 else 2
             if (abs(candLen - qLen) <= maxEdit) {
                 val dist = if (pq.fullOsaPat != null) {
                     osaDistancePrepared(pq.fullOsaPat, candLower, candOff, candLen)
@@ -613,9 +612,14 @@ internal object HybridFuzzyCore {
                     val maxLen = maxOf(qLen, candLen)
                     val sim = 1.0 - (dist.toDouble() / maxLen.toDouble())
                     if (sim >= 0.62) {
-                        var scoreVal = 560_000 + (95_000.0 * sim).roundToInt()
+                        var scoreVal = if (profile == PROFILE_SHORT_TAG) {
+                            560_000 + (95_000.0 * sim).roundToInt()
+                        } else {
+                            540_000 + (86_000.0 * sim).roundToInt()
+                        }
                         if (candLower[candOff] == pq.firstChar) scoreVal += 4_000
-                        if (scoreVal > TIER_OSA_TYPO_MAX) scoreVal = TIER_OSA_TYPO_MAX
+                        val cap = if (profile == PROFILE_SHORT_TAG) TIER_OSA_TYPO_MAX else 630_000
+                        if (scoreVal > cap) scoreVal = cap
                         if (scoreVal > bestScore) bestScore = scoreVal
                     }
                 }
@@ -637,9 +641,9 @@ internal object HybridFuzzyCore {
             }
         }
 
-        if (bestScore < TIER_FZY_MAX && minScoreExclusive < TIER_FZY_MAX &&
-            candLen >= qLen && candLen <= FZY_MAX_LEN &&
-            (profile == PROFILE_SHORT_TAG || qLen >= 6 || candLen <= qLen * 4)
+        if (profile == PROFILE_SHORT_TAG &&
+            bestScore < TIER_FZY_MAX && minScoreExclusive < TIER_FZY_MAX &&
+            candLen >= qLen && candLen <= FZY_MAX_LEN
         ) {
             if (fzyHasMatch(pq.buf, 0, qLen, candLower, candOff, candLen)) {
                 val fzyRaw = fzyScore(pq.buf, 0, qLen, candLower, candOff, candLen, candRaw, rawOff)
@@ -654,19 +658,18 @@ internal object HybridFuzzyCore {
         if (profile == PROFILE_LONG_GALLERY &&
             bestScore < TIER_PARTIAL_MAX &&
             minScoreExclusive < TIER_PARTIAL_MAX &&
-            qLen >= 4 &&
-            candLen >= qLen &&
-            candLen * 4 >= qLen * 5 &&
+            qLen >= 6 &&
+            candLen > qLen &&
+            candLen <= SEAWEED_MAX_CAND &&
             (pq.tokens.size == 1 || bestScore > 0 ||
-                (qLen >= 5 && candLen <= SEAWEED_MAX_CAND &&
-                    hasPartialRatioAnchorSupport(pq, candLower, candOff, candLen)))
+                hasPartialRatioAnchorSupport(pq, candLower, candOff, candLen))
         ) {
             var pct = partialRatioPercent(pq.buf, 0, qLen, candLower, candOff, candLen)
-            if (pct >= 72.0) {
+            if (pct >= 86.0) {
                 if (candLen.toDouble() / qLen.toDouble() > 8.0) {
-                    pct *= 0.90
+                    pct *= 0.95
                 }
-                val scoreVal = (360_000 + (1_600.0 * pct).roundToInt()).coerceAtMost(TIER_PARTIAL_MAX)
+                val scoreVal = (385_000 + (1_600.0 * pct).roundToInt()).coerceAtMost(TIER_PARTIAL_MAX)
                 if (scoreVal > bestScore) bestScore = scoreVal
             }
         }
@@ -780,7 +783,8 @@ internal object HybridFuzzyCore {
         qLen: Int,
         candLower: ByteArray,
         candOff: Int,
-        candLen: Int
+        candLen: Int,
+        profile: Int
     ): Int {
         val initials = ByteArray(MAX_CAND_TOKENS)
         var initCount = 0
@@ -797,13 +801,30 @@ internal object HybridFuzzyCore {
             }
         }
         if (initCount < qLen) return 0
-        var qi = 0
-        for (ci in 0 until initCount) {
-            if (initials[ci] == queryBuf[qi]) {
-                qi++
-                if (qi == qLen) {
-                    return if (initCount == qLen) 2 else 1
+        if (profile == PROFILE_SHORT_TAG) {
+            var qi = 0
+            for (ci in 0 until initCount) {
+                if (initials[ci] == queryBuf[qi]) {
+                    qi++
+                    if (qi == qLen) {
+                        return if (initCount == qLen) 2 else 1
+                    }
                 }
+            }
+            return 0
+        }
+        if (qLen == 2 && initCount != 2) return 0
+        for (startIdx in 0..(initCount - qLen)) {
+            if (initials[startIdx] != queryBuf[0]) continue
+            var matched = true
+            for (qi in 1 until qLen) {
+                if (initials[startIdx + qi] != queryBuf[qi]) {
+                    matched = false
+                    break
+                }
+            }
+            if (matched) {
+                return if (initCount == qLen) 2 else 1
             }
         }
         return 0
@@ -845,25 +866,29 @@ internal object HybridFuzzyCore {
         var inOrder = true
         var allExact = true
         var allMatched = true
+        var usedFuzzyTypo = false
         var matchedTokens = 0
+        var missedTokens = 0
         val totalQTokens = qTokens.size
 
         for (qi in 0 until totalQTokens) {
             val qt = qTokens[qi]
             val qLen = qt.len
             val maxAllowedDist = when {
-                qLen <= 2 -> 0
+                qLen <= 3 -> 0
                 qLen <= 5 -> 1
                 else -> 2
             }
             var bestSim = 0.0
             var bestIdx = -1
+            var bestWasTypo = false
 
             for (ci in 0 until cCount) {
                 if (cUsed[ci]) continue
                 val cLen = cLens[ci]
                 val cOff = cOffs[ci]
                 var curSim = 0.0
+                var curWasTypo = false
                 if (qLen == cLen && bytesEqual(pq.buf, qt.off, candLower, cOff, qLen)) {
                     curSim = 1.0
                 } else if (qLen < cLen && bytesEqual(pq.buf, qt.off, candLower, cOff, qLen)) {
@@ -884,6 +909,7 @@ internal object HybridFuzzyCore {
                             if (dist <= maxAllowedDist) {
                                 val maxLen = maxOf(qLen, cLen)
                                 curSim = (1.0 - dist.toDouble() / maxLen.toDouble()).coerceAtMost(0.94)
+                                curWasTypo = true
                             }
                         }
                     } else if (qLen >= 4 && cLen > qLen && cLen <= qLen + 8) {
@@ -900,6 +926,7 @@ internal object HybridFuzzyCore {
                             }
                             if (dist <= 1) {
                                 curSim = 0.84 - 0.04 * dist
+                                curWasTypo = true
                             }
                         }
                     }
@@ -907,6 +934,7 @@ internal object HybridFuzzyCore {
                 if (curSim > bestSim) {
                     bestSim = curSim
                     bestIdx = ci
+                    bestWasTypo = curWasTypo
                     if (bestSim >= 0.999) break
                 }
             }
@@ -915,23 +943,25 @@ internal object HybridFuzzyCore {
                 cUsed[bestIdx] = true
                 matchedTokens++
                 if (bestSim < 0.999) allExact = false
+                if (bestWasTypo) usedFuzzyTypo = true
                 if (bestIdx < prevMatchIdx) inOrder = false
                 prevMatchIdx = bestIdx
                 sumSim += bestSim
             } else {
                 allMatched = false
                 allExact = false
-                if (profile == PROFILE_SHORT_TAG) return 0
-                val remaining = totalQTokens - qi - 1
-                if (totalQTokens >= 2 && (matchedTokens + remaining) * 2 < totalQTokens) {
-                    return 0
-                }
+                if (profile != PROFILE_LONG_GALLERY || totalQTokens <= 4) return 0
+                missedTokens++
+                if (missedTokens > 1) return 0
             }
         }
 
         if (matchedTokens == 0) return 0
-        if (profile == PROFILE_LONG_GALLERY && !allMatched && qTokens.size >= 2 && matchedTokens * 2 < qTokens.size) {
-            return 0
+        if (!allMatched) {
+            if (profile != PROFILE_LONG_GALLERY || totalQTokens < 5 || matchedTokens < totalQTokens - 1) {
+                return 0
+            }
+            if ((sumSim / matchedTokens.toDouble()) < 0.88) return 0
         }
 
         val avgSim = sumSim / qTokens.size.toDouble()
@@ -946,10 +976,15 @@ internal object HybridFuzzyCore {
             }
         }
         if (allMatched) {
+            if (usedFuzzyTypo && profile != PROFILE_SHORT_TAG) {
+                var score = 535_000 + (88_000.0 * avgSim * orderScale).roundToInt()
+                score += if (cCount == qTokens.size) 2_000 else -(cCount - qTokens.size) * 350
+                return score.coerceAtMost(628_000)
+            }
             var score = 660_000 + (46_000.0 * avgSim * orderScale).roundToInt()
             score += if (cCount == qTokens.size) 2_500 else -(cCount - qTokens.size) * 350
             return score.coerceAtMost(TIER_TOKEN_SET_MAX - 3_000)
         }
-        return (460_000 + (160_000.0 * avgSim * orderScale).roundToInt()).coerceAtMost(625_000)
+        return (540_000 + (110_000.0 * avgSim * orderScale).roundToInt()).coerceAtMost(635_000)
     }
 }

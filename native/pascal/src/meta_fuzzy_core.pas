@@ -25,6 +25,7 @@ const
 
   META_PROFILE_SHORT_TAG = 0;
   META_PROFILE_LONG_GALLERY = 1;
+  META_PROFILE_GALLERY_ENTITY = 2;
 
   META_TIER_EXACT = 950000;
   META_TIER_PREFIX_MAX = 920000;
@@ -33,7 +34,7 @@ const
   META_TIER_TOKEN_SET_MAX = 715000;
   META_TIER_OSA_TYPO_MAX = 655000;
   META_TIER_FZY_MAX = 555000;
-  META_TIER_PARTIAL_MAX = 520000;
+  META_TIER_PARTIAL_MAX = 545000;
   META_MAX_TIE_BOOST = 25000;
 
 type
@@ -872,18 +873,14 @@ begin
   if CandLen <= 0 then
     Exit(False);
 
-  if (Profile = META_PROFILE_SHORT_TAG) and (PQ.Len >= 4) and (CandLen + 2 < PQ.Len) then
+  if (Profile <> META_PROFILE_LONG_GALLERY) and (PQ.Len >= 4) and (CandLen + 2 < PQ.Len) then
     Exit(False);
 
   Missing := MetaFuzzyPopCnt64(PQ.Mask and (not CandMask));
-  if PQ.DistinctChars <= 3 then
-  begin
-    if Missing = 0 then
-      Exit(True);
-    Exit((Missing = 1) and (PQ.Len >= 3) and ((PQ.Len >= 4) or (Abs(CandLen - PQ.Len) <= 1)));
-  end;
+  if PQ.Len <= 3 then
+    Exit(Missing = 0);
 
-  if PQ.DistinctChars <= 6 then
+  if (PQ.Len <= 5) or (PQ.DistinctChars <= 6) then
     Exit(Missing <= 1);
 
   Result := Missing <= 2;
@@ -945,12 +942,13 @@ function CheckExactAcronym(
   QLen: LongInt;
   CandLower: PByte;
   CandLen: LongInt;
+  Profile: LongInt;
   out ExactWordCountMatch: Boolean
 ): Boolean;
 var
   Initials: array[0..META_CORE_MAX_CAND_TOKENS - 1] of Byte;
-  InitCount, I, QI, CI: LongInt;
-  InWord: Boolean;
+  InitCount, I, QI, CI, StartIdx: LongInt;
+  InWord, MatchedContig: Boolean;
 begin
   ExactWordCountMatch := False;
   if (QLen < 2) or (QLen > 6) then
@@ -976,17 +974,44 @@ begin
   if InitCount < QLen then
     Exit(False);
 
-  QI := 0;
-  for CI := 0 to InitCount - 1 do
+  if Profile = META_PROFILE_SHORT_TAG then
   begin
-    if Initials[CI] = QueryBuf[QI] then
+    QI := 0;
+    for CI := 0 to InitCount - 1 do
     begin
-      Inc(QI);
-      if QI = QLen then
+      if Initials[CI] = QueryBuf[QI] then
       begin
-        ExactWordCountMatch := (InitCount = QLen);
-        Exit(True);
+        Inc(QI);
+        if QI = QLen then
+        begin
+          ExactWordCountMatch := (InitCount = QLen);
+          Exit(True);
+        end;
       end;
+    end;
+    Exit(False);
+  end;
+
+  if (QLen = 2) and (InitCount <> 2) then
+    Exit(False);
+
+  for StartIdx := 0 to InitCount - QLen do
+  begin
+    if Initials[StartIdx] <> QueryBuf[0] then
+      Continue;
+    MatchedContig := True;
+    for QI := 1 to QLen - 1 do
+    begin
+      if Initials[StartIdx + QI] <> QueryBuf[QI] then
+      begin
+        MatchedContig := False;
+        Break;
+      end;
+    end;
+    if MatchedContig then
+    begin
+      ExactWordCountMatch := (InitCount = QLen);
+      Exit(True);
     end;
   end;
 
@@ -1007,8 +1032,8 @@ var
   CandTokCount, I, TStart, TLen, QI, CI, BestIdx: LongInt;
   BestSim, CurSim, SumSim, AvgSim, OrderScale: Double;
   QPtr, CPtr: PByte;
-  QLen, CLen, MaxLen, Dist, MaxAllowedDist, PrevMatchIdx, ExactTokens, MatchedTokens: LongInt;
-  InOrder, AllExact, AllMatched: Boolean;
+  QLen, CLen, MaxLen, Dist, MaxAllowedDist, PrevMatchIdx, ExactTokens, MatchedTokens, MissedTokens: LongInt;
+  InOrder, AllExact, AllMatched, UsedFuzzyTypo, CurWasTypo, BestWasTypo: Boolean;
   Missing: LongInt;
   QFirst: Byte;
 begin
@@ -1045,8 +1070,10 @@ begin
   InOrder := True;
   AllExact := True;
   AllMatched := True;
+  UsedFuzzyTypo := False;
   ExactTokens := 0;
   MatchedTokens := 0;
+  MissedTokens := 0;
 
   for QI := 0 to PQ.TokenCount - 1 do
   begin
@@ -1055,8 +1082,9 @@ begin
     QFirst := PQ.Tokens[QI].FirstChar;
     BestSim := 0.0;
     BestIdx := -1;
+    BestWasTypo := False;
 
-    if QLen <= 2 then
+    if QLen <= 3 then
       MaxAllowedDist := 0
     else if QLen <= 5 then
       MaxAllowedDist := 1
@@ -1071,6 +1099,7 @@ begin
       CPtr := @CandLower[CandTokOff[CI]];
 
       CurSim := 0.0;
+      CurWasTypo := False;
       if (CPtr[0] = QFirst) and (QLen = CLen) and (CompareByte(QPtr^, CPtr^, QLen) = 0) then
       begin
         CurSim := 1.0;
@@ -1104,6 +1133,7 @@ begin
               CurSim := 1.0 - (Double(Dist) / Double(MaxLen));
               if CurSim > 0.94 then
                 CurSim := 0.94;
+              CurWasTypo := True;
             end;
           end;
         end
@@ -1124,7 +1154,10 @@ begin
             else
               Dist := MetaOsaDistance(QPtr, QLen, CPtr, QLen, 1);
             if Dist <= 1 then
+            begin
               CurSim := 0.84 - (0.04 * Dist);
+              CurWasTypo := True;
+            end;
           end;
         end;
       end;
@@ -1133,6 +1166,7 @@ begin
       begin
         BestSim := CurSim;
         BestIdx := CI;
+        BestWasTypo := CurWasTypo;
         if BestSim >= 0.999 then
           Break;
       end;
@@ -1146,6 +1180,8 @@ begin
         Inc(ExactTokens)
       else
         AllExact := False;
+      if BestWasTypo then
+        UsedFuzzyTypo := True;
       if BestIdx < PrevMatchIdx then
         InOrder := False;
       PrevMatchIdx := BestIdx;
@@ -1155,10 +1191,10 @@ begin
     begin
       AllMatched := False;
       AllExact := False;
-      if Profile = META_PROFILE_SHORT_TAG then
+      if (Profile <> META_PROFILE_LONG_GALLERY) or (PQ.TokenCount <= 4) then
         Exit(0);
-      if (Profile = META_PROFILE_LONG_GALLERY) and (PQ.TokenCount >= 2) and
-         ((MatchedTokens + (PQ.TokenCount - 1 - QI)) * 2 < PQ.TokenCount) then
+      Inc(MissedTokens);
+      if MissedTokens > 1 then
         Exit(0);
     end;
   end;
@@ -1166,9 +1202,11 @@ begin
   if MatchedTokens = 0 then
     Exit(0);
 
-  if (Profile = META_PROFILE_LONG_GALLERY) and (not AllMatched) then
+  if not AllMatched then
   begin
-    if (PQ.TokenCount >= 2) and (MatchedTokens * 2 < PQ.TokenCount) then
+    if (Profile <> META_PROFILE_LONG_GALLERY) or (PQ.TokenCount < 5) or (MatchedTokens < PQ.TokenCount - 1) then
+      Exit(0);
+    if (SumSim / Double(MatchedTokens)) < 0.88 then
       Exit(0);
   end;
 
@@ -1200,6 +1238,17 @@ begin
 
   if AllMatched then
   begin
+    if UsedFuzzyTypo and (Profile <> META_PROFILE_SHORT_TAG) then
+    begin
+      Result := 535000 + Round(88000.0 * AvgSim * OrderScale);
+      if CandTokCount = PQ.TokenCount then
+        Inc(Result, 2000)
+      else if CandTokCount > PQ.TokenCount then
+        Dec(Result, (CandTokCount - PQ.TokenCount) * 350);
+      if Result > 628000 then
+        Result := 628000;
+      Exit;
+    end;
     Result := 660000 + Round(46000.0 * AvgSim * OrderScale);
     if CandTokCount = PQ.TokenCount then
       Inc(Result, 2500)
@@ -1210,9 +1259,9 @@ begin
     Exit;
   end;
 
-  Result := 460000 + Round(160000.0 * AvgSim * OrderScale);
-  if Result > 625000 then
-    Result := 625000;
+  Result := 540000 + Round(110000.0 * AvgSim * OrderScale);
+  if Result > 635000 then
+    Result := 635000;
 end;
 
 function HasPartialRatioAnchorSupport(
@@ -1369,7 +1418,7 @@ begin
           ScoreVal := META_TIER_WORD_BOUNDARY_MAX;
         Exit(ScoreVal);
       end
-      else
+      else if (Profile = META_PROFILE_SHORT_TAG) or (QLen >= 4) then
       begin
         ScoreVal := 490000 + Round(50000.0 * (Double(QLen) / Double(CandLen)));
         if ScoreVal > BestScore then
@@ -1381,7 +1430,7 @@ begin
   if (BestScore < META_TIER_ACRONYM_MAX) and (MinScoreExclusive < META_TIER_ACRONYM_MAX) and
      PQ.IsAsciiAlphaNumOnly and (QLen >= 2) and (QLen <= 6) then
   begin
-    if CheckExactAcronym(@PQ.Buf[0], QLen, CandLower, CandLen, ExactAcronymWords) then
+    if CheckExactAcronym(@PQ.Buf[0], QLen, CandLower, CandLen, Profile, ExactAcronymWords) then
     begin
       ScoreVal := 735000;
       if ExactAcronymWords then
@@ -1397,7 +1446,9 @@ begin
 
   if (BestScore < META_TIER_TOKEN_SET_MAX) and (MinScoreExclusive < META_TIER_TOKEN_SET_MAX) then
   begin
-    if (PQ.TokenCount >= 2) or ((Profile = META_PROFILE_LONG_GALLERY) and (PQ.Len >= 3)) then
+    if (PQ.TokenCount >= 2) or
+       ((Profile = META_PROFILE_LONG_GALLERY) and (PQ.Len >= 3)) or
+       ((Profile = META_PROFILE_GALLERY_ENTITY) and (PQ.Len >= 4)) then
     begin
       ScoreVal := ScoreMultiTokenSet(PQ, CandLower, CandLen, Profile);
       if ScoreVal > BestScore then
@@ -1406,14 +1457,12 @@ begin
   end;
 
   if (BestScore < META_TIER_OSA_TYPO_MAX) and (MinScoreExclusive < META_TIER_OSA_TYPO_MAX) and
-     (QLen >= 3) then
+     (QLen >= 4) then
   begin
-    if QLen <= 4 then
+    if QLen <= 5 then
       MaxEdit := 1
-    else if QLen <= 10 then
-      MaxEdit := 2
     else
-      MaxEdit := 3;
+      MaxEdit := 2;
 
     if Abs(CandLen - QLen) <= MaxEdit then
     begin
@@ -1429,11 +1478,22 @@ begin
         OsaSim := 1.0 - (Double(Dist) / Double(MaxLen));
         if OsaSim >= 0.62 then
         begin
-          ScoreVal := 560000 + Round(95000.0 * OsaSim);
-          if CandLower[0] = PQ.FirstChar then
-            Inc(ScoreVal, 4000);
-          if ScoreVal > META_TIER_OSA_TYPO_MAX then
-            ScoreVal := META_TIER_OSA_TYPO_MAX;
+          if Profile = META_PROFILE_SHORT_TAG then
+          begin
+            ScoreVal := 560000 + Round(95000.0 * OsaSim);
+            if CandLower[0] = PQ.FirstChar then
+              Inc(ScoreVal, 4000);
+            if ScoreVal > META_TIER_OSA_TYPO_MAX then
+              ScoreVal := META_TIER_OSA_TYPO_MAX;
+          end
+          else
+          begin
+            ScoreVal := 540000 + Round(86000.0 * OsaSim);
+            if CandLower[0] = PQ.FirstChar then
+              Inc(ScoreVal, 4000);
+            if ScoreVal > 630000 then
+              ScoreVal := 630000;
+          end;
           if ScoreVal > BestScore then
             BestScore := ScoreVal;
         end;
@@ -1460,9 +1520,9 @@ begin
     end;
   end;
 
-  if (BestScore < META_TIER_FZY_MAX) and (MinScoreExclusive < META_TIER_FZY_MAX) and
-     (CandLen >= QLen) and (CandLen <= META_CORE_FZY_MAX_LEN) and
-     ((Profile = META_PROFILE_SHORT_TAG) or (QLen >= 6) or (CandLen <= QLen * 4)) then
+  if (Profile = META_PROFILE_SHORT_TAG) and
+     (BestScore < META_TIER_FZY_MAX) and (MinScoreExclusive < META_TIER_FZY_MAX) and
+     (CandLen >= QLen) and (CandLen <= META_CORE_FZY_MAX_LEN) then
   begin
     HasFzy := MetaFzyHasMatch(@PQ.Buf[0], QLen, CandLower, CandLen);
     if HasFzy then
@@ -1485,20 +1545,19 @@ begin
   if (Profile = META_PROFILE_LONG_GALLERY) and
      (BestScore < META_TIER_PARTIAL_MAX) and
      (MinScoreExclusive < META_TIER_PARTIAL_MAX) and
-     (QLen >= 4) and
-     (CandLen >= QLen) and
-     (CandLen * 4 >= QLen * 5) and
+     (QLen >= 6) and
+     (CandLen > QLen) and
+     (CandLen <= META_CORE_SEAWEED_MAX_CAND) and
      ((PQ.TokenCount = 1) or (BestScore > 0) or
-      ((QLen >= 5) and (CandLen <= META_CORE_SEAWEED_MAX_CAND) and
-       HasPartialRatioAnchorSupport(PQ, CandLower, CandLen))) then
+      HasPartialRatioAnchorSupport(PQ, CandLower, CandLen)) then
   begin
     PartialPct := MetaPartialRatioPercent(@PQ.Buf[0], QLen, CandLower, CandLen);
-    if PartialPct >= 72.0 then
+    if PartialPct >= 86.0 then
     begin
       LenRatio := Double(CandLen) / Double(QLen);
       if LenRatio > 8.0 then
-        PartialPct := PartialPct * 0.90;
-      ScoreVal := 360000 + Round(1600.0 * PartialPct);
+        PartialPct := PartialPct * 0.95;
+      ScoreVal := 385000 + Round(1600.0 * PartialPct);
       if ScoreVal > META_TIER_PARTIAL_MAX then
         ScoreVal := META_TIER_PARTIAL_MAX;
       if ScoreVal > BestScore then
