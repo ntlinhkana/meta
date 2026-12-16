@@ -25,6 +25,8 @@ import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.data.tags.PascalTagSearchIndex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -241,13 +243,35 @@ class RelatedBlendedRepository(
             isBehavioralSeedOf = { it.id in behavioralSeedIds }
         )
 
-        val rawSeriesPool = ArrayList<Pair<GallerySummary, Boolean>>(
-            offlineRecs.seriesInLibrary.size + onlineSeriesMatches.size
-        )
+        val promotedOfflineSeries = ArrayList<GallerySummary>(offlineRecs.seriesInLibrary.size + unifiedCluster.seriesSiblings.size)
+        val promotedOfflineSeriesKeys = HashSet<String>((offlineRecs.seriesInLibrary.size + unifiedCluster.seriesSiblings.size) * 2)
+        fun summaryDedupKey(s: GallerySummary): String? {
+            if (s.id > 0) return "id:${s.id}"
+            val lp = s.localFolderPath?.takeIf { it.isNotBlank() } ?: return null
+            return "p:$lp"
+        }
         for (ser in offlineRecs.seriesInLibrary) {
-            val kId = if (ser.id > 0) "id:${ser.id}" else ""
-            val kPath = ser.localFolderPath?.takeIf { it.isNotBlank() }?.let { "p:$it" }.orEmpty()
-            if (kId in editionExcludedKeys || kPath in editionExcludedKeys) continue
+            val k = summaryDedupKey(ser)
+            if (k != null && k in editionExcludedKeys) continue
+            if (k == null || promotedOfflineSeriesKeys.add(k)) {
+                promotedOfflineSeries.add(ser)
+            }
+        }
+        for (sib in unifiedCluster.seriesSiblings) {
+            val s = sib.summary
+            val isOfflineItem = s.isLocal || (s.id > 0 && s.id in offlineById)
+            if (!isOfflineItem) continue
+            val k = summaryDedupKey(s)
+            if (k != null && k in editionExcludedKeys) continue
+            if (k == null || promotedOfflineSeriesKeys.add(k)) {
+                promotedOfflineSeries.add(s)
+            }
+        }
+
+        val rawSeriesPool = ArrayList<Pair<GallerySummary, Boolean>>(
+            promotedOfflineSeries.size + onlineSeriesMatches.size
+        )
+        for (ser in promotedOfflineSeries) {
             rawSeriesPool.add(ser to true)
         }
         for (onl in rankedOnline) {
@@ -276,7 +300,7 @@ class RelatedBlendedRepository(
         for (onlId in onlineSeriesMatches.keys) {
             seriesSeenIds.add(onlId)
         }
-        for (ser in offlineRecs.seriesInLibrary) {
+        for (ser in promotedOfflineSeries) {
             if (ser.id > 0) seriesSeenIds.add(ser.id)
             ser.localFolderPath?.takeIf { it.isNotBlank() }?.let { seriesSeenPaths.add(it) }
         }
@@ -353,7 +377,7 @@ class RelatedBlendedRepository(
 
         val offlineSeriesOrdered = orderAndDeduplicateSeries(
             anchor = anchor,
-            rawCandidates = offlineRecs.seriesInLibrary.map { it to true },
+            rawCandidates = promotedOfflineSeries.map { it to true },
             feedLanguage = feedLanguage,
             plan = plan,
             removeAvoided = removeAvoided,
@@ -474,18 +498,42 @@ class RelatedBlendedRepository(
             anchorTitleEnglish = anchor.titleEnglish,
             includeSeriesTierZero = true
         )
-        val rawArtistCatalog = try {
-            artistCatalogRepository.fetchForAnchor(
-                anchor = anchor,
-                titleType = titleType,
-                forceForOtherVersions = false,
-                allowInteractiveChallenge = false
-            )
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (err: Throwable) {
-            recordRateLimitIfApplicable(err)
-            emptyList()
+        val (rawArtistCatalog, crossArtistPools) = coroutineScope {
+            val artistDeferred = async {
+                try {
+                    artistCatalogRepository.fetchForAnchorWithMeta(
+                        anchor = anchor,
+                        titleType = titleType,
+                        forceForOtherVersions = false,
+                        allowInteractiveChallenge = false
+                    ).items
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    recordRateLimitIfApplicable(err)
+                    emptyList()
+                }
+            }
+            val crossDeferred = async {
+                if (!isInRateLimitCooldown()) {
+                    try {
+                        artistCatalogRepository.fetchCrossArtistPoolsForAnchor(
+                            anchor = anchor,
+                            plan = plan,
+                            titleType = titleType,
+                            allowInteractiveChallenge = false
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Throwable) {
+                        recordRateLimitIfApplicable(err)
+                        emptyList()
+                    }
+                } else {
+                    emptyList()
+                }
+            }
+            artistDeferred.await() to crossDeferred.await()
         }
         if (rawArtistCatalog.isNotEmpty()) {
             onSeedOtherVersions?.invoke(anchor, rawArtistCatalog)
@@ -496,23 +544,6 @@ class RelatedBlendedRepository(
             plan = plan,
             globalCountLookup = tagSearchIndex::lookupGlobalCount
         )
-        val crossArtistPools = if (!isInRateLimitCooldown()) {
-            try {
-                artistCatalogRepository.fetchCrossArtistPoolsForAnchor(
-                    anchor = anchor,
-                    plan = plan,
-                    titleType = titleType,
-                    allowInteractiveChallenge = false
-                )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (err: Throwable) {
-                recordRateLimitIfApplicable(err)
-                emptyList()
-            }
-        } else {
-            emptyList()
-        }
         val expandedCombined = ArrayList<GallerySummary>(
             currentSnapshot.rawOnlinePool.size +
                 partitionedArtist.seriesSiblings.size +
@@ -747,7 +778,7 @@ class RelatedBlendedRepository(
                         summary = slot.summary,
                         isOffline = slot.isOffline,
                         isSeries = true,
-                        relationBadge = "Part ${slot.partNumber}",
+                        relationBadge = if (slot.partNumber == 0) "Prologue" else "Part ${slot.partNumber}",
                         isAvoided = slot.isAvoided
                     )
                 )

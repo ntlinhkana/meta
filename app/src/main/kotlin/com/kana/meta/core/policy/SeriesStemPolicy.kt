@@ -33,7 +33,8 @@ data class ParsedSeriesTitle(
     val cjkCount: Int,
     val alnumCount: Int,
     val partKind: PartResolutionKind = if (partNumber != null) PartResolutionKind.EXPLICIT_NUMBER else PartResolutionKind.NONE,
-    val isMiddleKanjiMarker: Boolean = false
+    val isMiddleKanjiMarker: Boolean = false,
+    val baseStemBeforeSubtitle: String = ""
 ) {
     fun resolvePartNumber(clusterHasThreePartSignal: Boolean): Int? {
         return when (partKind) {
@@ -175,6 +176,10 @@ object SeriesStemPolicy {
     )
 
     private val JP_SERIES_WORDS: Array<CjkPartSpec> = arrayOf(
+        CjkPartSpec("プロローグ", 0, PartResolutionKind.EXPLICIT_NUMBER),
+        CjkPartSpec("導入編", 0, PartResolutionKind.EXPLICIT_NUMBER),
+        CjkPartSpec("序章", 0, PartResolutionKind.EXPLICIT_NUMBER),
+        CjkPartSpec("序幕", 0, PartResolutionKind.EXPLICIT_NUMBER),
         CjkPartSpec("完結編", 4, PartResolutionKind.EXPLICIT_NUMBER),
         CjkPartSpec("完結篇", 4, PartResolutionKind.EXPLICIT_NUMBER),
         CjkPartSpec("完结篇", 4, PartResolutionKind.EXPLICIT_NUMBER),
@@ -583,7 +588,7 @@ object SeriesStemPolicy {
     fun extractSeriesStemAndPart(rawTitle: String): ParsedSeriesTitle {
         val clean = cleanRawTitleText(rawTitle)
         if (clean.isEmpty()) {
-            return ParsedSeriesTitle("", "", null, 0, 0, PartResolutionKind.NONE, false)
+            return ParsedSeriesTitle("", "", null, 0, 0, PartResolutionKind.NONE, false, "")
         }
 
         parseJapaneseNarrativeOrCounter(clean)?.let { match ->
@@ -596,15 +601,36 @@ object SeriesStemPolicy {
 
         val norm = normalizeKey(clean)
         val (cjk, alnum) = countCjkAndAlnum(norm)
+        val baseSubRaw = extractBaseStemBeforeSubtitle(clean)
+        val baseSubNorm = if (baseSubRaw != null) normalizeKey(baseSubRaw) else ""
+        val queryBase = baseSubRaw ?: clean
         return ParsedSeriesTitle(
             seriesStem = norm,
-            queryStem = buildSafeQueryStem(clean, maxWords = 6, maxChars = 48),
+            queryStem = buildSafeQueryStem(queryBase, maxWords = 6, maxChars = 48),
             partNumber = null,
             cjkCount = cjk,
             alnumCount = alnum,
             partKind = PartResolutionKind.NONE,
-            isMiddleKanjiMarker = false
+            isMiddleKanjiMarker = false,
+            baseStemBeforeSubtitle = baseSubNorm
         )
+    }
+
+    private fun extractBaseStemBeforeSubtitle(clean: String): String? {
+        val n = clean.length
+        for (i in 1 until n) {
+            val ch = clean[i]
+            if (ch == '-' || ch == '–' || ch == '—' || ch == '~' || ch == '～' || ch == ':' || ch == '：') {
+                val left = trimEdgePunctuation(clean.substring(0, i))
+                val right = trimEdgePunctuation(clean.substring(i + 1))
+                if (left.isEmpty() || right.length < 2) continue
+                val (cjk, alnum) = countCjkAndAlnum(left)
+                if (cjk >= 2 || alnum >= 4) {
+                    return left
+                }
+            }
+        }
+        return null
     }
 
     private fun finalizeParsedSeries(
@@ -616,14 +642,18 @@ object SeriesStemPolicy {
         val trimmed = trimEdgePunctuation(rawStem)
         val norm = normalizeKey(trimmed)
         val (cjk, alnum) = countCjkAndAlnum(norm)
+        val baseSubRaw = extractBaseStemBeforeSubtitle(trimmed)
+        val baseSubNorm = if (baseSubRaw != null) normalizeKey(baseSubRaw) else ""
+        val queryBase = baseSubRaw ?: trimmed
         return ParsedSeriesTitle(
             seriesStem = norm,
-            queryStem = buildSafeQueryStem(trimmed, maxWords = 6, maxChars = 48),
+            queryStem = buildSafeQueryStem(queryBase, maxWords = 6, maxChars = 48),
             partNumber = part,
             cjkCount = cjk,
             alnumCount = alnum,
             partKind = partKind,
-            isMiddleKanjiMarker = isMiddleKanji
+            isMiddleKanjiMarker = isMiddleKanji,
+            baseStemBeforeSubtitle = baseSubNorm
         )
     }
 
@@ -758,6 +788,14 @@ object SeriesStemPolicy {
         for (tIdx in tokens.indices) {
             val (tok, startOff, _) = tokens[tIdx]
             val low = tok.lowercase(Locale.ROOT)
+            val edgeTrimmedLow = trimEdgePunctuation(low)
+
+            if (tIdx > 0 && edgeTrimmedLow == "prologue") {
+                val prefix = clean.substring(0, startOff)
+                if (hasEnoughPrefix(prefix)) {
+                    return prefix to 0
+                }
+            }
 
             parsePrefixedPartToken(low)?.let { num ->
                 val prefix = clean.substring(0, startOff)
@@ -1016,11 +1054,11 @@ object SeriesStemPolicy {
         fallbackTitle: String = ""
     ): Pair<ParsedSeriesTitle?, ParsedSeriesTitle?> {
         val jp = if (titleJapanese.isNotBlank()) {
-            extractSeriesStemAndPart(titleJapanese).takeIf { it.cjkCount >= 3 || it.alnumCount >= 4 }
+            extractSeriesStemAndPart(titleJapanese).takeIf { it.cjkCount >= 2 || it.alnumCount >= 4 }
         } else null
         val enSrc = titlePretty.ifBlank { titleEnglish.ifBlank { fallbackTitle } }
         val en = if (enSrc.isNotBlank()) {
-            extractSeriesStemAndPart(enSrc).takeIf { it.cjkCount >= 3 || it.alnumCount >= 4 }
+            extractSeriesStemAndPart(enSrc).takeIf { it.cjkCount >= 2 || it.alnumCount >= 4 }
         } else null
         return jp to en
     }
@@ -1173,12 +1211,22 @@ object SeriesStemPolicy {
             return if (sameCreator) 0.92 else 0.80
         }
 
+        val baseA = a.baseStemBeforeSubtitle.ifEmpty { sa }
+        val baseC = c.baseStemBeforeSubtitle.ifEmpty { sc }
+        if (baseA.isNotEmpty() && baseA == baseC) {
+            val (bCjk, bAlnum) = countCjkAndAlnum(baseA)
+            if (bCjk >= 2 || bAlnum >= 4) {
+                return if (sameCreator) 0.88 else 0.76
+            }
+        }
+
         val minLen = min(sa.length, sc.length)
         val maxLen = max(sa.length, sc.length)
-        val prefixEnough = minCjk >= 4 || minLen >= 6
-        if (prefixEnough && maxLen - minLen <= 20 && (sa.startsWith(sc) || sc.startsWith(sa))) {
+        val prefixEnough = (sameCreator && minCjk >= 2) || minCjk >= 4 || minLen >= 6
+        val maxPrefixDelta = if (sameCreator) 40 else 20
+        if (prefixEnough && maxLen - minLen <= maxPrefixDelta && (sa.startsWith(sc) || sc.startsWith(sa))) {
             val longer = if (sa.length >= sc.length) sa else sc
-            val boundaryOk = minCjk >= 4 || longer[minLen] == ' '
+            val boundaryOk = minCjk >= 2 || longer[minLen] == ' '
             if (boundaryOk) {
                 return if (sameCreator) 0.84 else 0.72
             }

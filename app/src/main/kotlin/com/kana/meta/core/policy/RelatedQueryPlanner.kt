@@ -93,7 +93,8 @@ object RelatedQueryPlanner {
         val query: String,
         val maxPages: Int,
         val sort: SortType = SortType.POPULAR_ALL_TIME,
-        val isSeriesTier: Boolean = false
+        val isSeriesTier: Boolean = false,
+        val isUnnumberedSeriesProbe: Boolean = false
     )
 
     data class WeightedTag(
@@ -496,24 +497,27 @@ object RelatedQueryPlanner {
                 titlePretty = anchorTitlePretty,
                 titleEnglish = anchorTitleEnglish
             )
-            if (anchorPartNum != null || hasMultiWorkTag) {
+            if (anchorPartNum != null || hasMultiWorkTag || primaryCreatorClause != null) {
+                val isUnnumberedProbe = anchorPartNum == null && !hasMultiWorkTag
                 for (stem in seriesStems) {
                     val safeQuoted = "\"${stem.replace("\"", " ").trim()}\""
                     if (primaryCreatorClause != null) {
                         addTierIfNew(
                             tiers, seenQueries, 0, "Series parts",
-                            assembleQuery(listOf(safeQuoted, primaryCreatorClause), preferredLang, avoidedClauses),
+                            assembleQuery(listOf(safeQuoted, primaryCreatorClause), Language.ALL, avoidedClauses),
                             maxPages = 1,
                             sort = SortType.RECENT_ALL_TIME,
-                            isSeriesTier = true
+                            isSeriesTier = true,
+                            isUnnumberedSeriesProbe = isUnnumberedProbe
                         )
                     } else {
                         addTierIfNew(
                             tiers, seenQueries, 0, "Series parts",
-                            assembleQuery(listOf(safeQuoted), preferredLang, avoidedClauses),
+                            assembleQuery(listOf(safeQuoted), Language.ALL, avoidedClauses),
                             maxPages = 1,
                             sort = SortType.RECENT_ALL_TIME,
-                            isSeriesTier = true
+                            isSeriesTier = true,
+                            isUnnumberedSeriesProbe = isUnnumberedProbe
                         )
                     }
                 }
@@ -1176,12 +1180,13 @@ object RelatedQueryPlanner {
         query: String,
         maxPages: Int,
         sort: SortType = SortType.POPULAR_ALL_TIME,
-        isSeriesTier: Boolean = false
+        isSeriesTier: Boolean = false,
+        isUnnumberedSeriesProbe: Boolean = false
     ) {
         val trimmed = query.trim()
         val dedupKey = "${sort.prefValue}|$trimmed"
         if (trimmed.isEmpty() || !seenQueries.add(dedupKey)) return
-        tiers.add(QueryTier(tierNumber, label, trimmed, maxPages, sort, isSeriesTier))
+        tiers.add(QueryTier(tierNumber, label, trimmed, maxPages, sort, isSeriesTier, isUnnumberedSeriesProbe))
     }
 
     private fun assembleQuery(

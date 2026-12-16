@@ -29,14 +29,19 @@ data class CreatorCatalogPartition(
     val topThematicNonSeries: List<GallerySummary> = emptyList()
 )
 
+data class CreatorCatalogFetchResult(
+    val items: List<GallerySummary> = emptyList(),
+    val isCompleteCatalog: Boolean = false
+)
+
 class ArtistCatalogRepository(
     private val api: NhentaiApi,
     private val apiCache: MetaApiCache,
     private val tagSearchIndex: PascalTagSearchIndex,
     private val networkMonitor: NetworkMonitor
 ) {
-    private val memCache = ConcurrentHashMap<Int, List<GallerySummary>>()
-    private val inFlight = ConcurrentHashMap<Int, CompletableDeferred<List<GallerySummary>>>()
+    private val memCache = ConcurrentHashMap<String, List<GallerySummary>>()
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<List<GallerySummary>>>()
     private val topicMemCache = ConcurrentHashMap<String, List<GallerySummary>>()
     private val topicInFlight = ConcurrentHashMap<String, CompletableDeferred<List<GallerySummary>>>()
 
@@ -51,44 +56,121 @@ class ArtistCatalogRepository(
         forceForOtherVersions: Boolean = false,
         allowInteractiveChallenge: Boolean = false
     ): List<GallerySummary> {
-        val creator = pickPrimaryCreator(anchor) ?: return emptyList()
+        return fetchForAnchorWithMeta(
+            anchor = anchor,
+            titleType = titleType,
+            forceForOtherVersions = forceForOtherVersions,
+            allowInteractiveChallenge = allowInteractiveChallenge
+        ).items
+    }
+
+    suspend fun fetchForAnchorWithMeta(
+        anchor: GalleryDetail,
+        titleType: TitleType,
+        forceForOtherVersions: Boolean = false,
+        allowInteractiveChallenge: Boolean = false
+    ): CreatorCatalogFetchResult {
+        val creator = pickPrimaryCreator(anchor) ?: return CreatorCatalogFetchResult()
         val resolvedTagId = if (creator.id > 0) {
             creator.id
         } else {
             runSuspendCatching { tagSearchIndex.resolveExactTagId(creator.type, creator.name) }.getOrDefault(0)
         }
-        if (resolvedTagId <= 0) return emptyList()
+        if (resolvedTagId <= 0) return CreatorCatalogFetchResult()
 
         if (!forceForOtherVersions) {
             val lookupCount = tagSearchIndex.lookupGlobalCount(creator.type, creator.name)
             val globalCount = maxOf(creator.count, lookupCount)
             if (globalCount > MAX_AUTO_CATALOG_COUNT && !SeriesStemPolicy.looksLikeNumberedSeriesWork(anchor)) {
-                return emptyList()
+                return CreatorCatalogFetchResult()
             }
         }
-        return fetchByTagId(
+        val page1 = fetchByTagId(
             tagId = resolvedTagId,
             titleType = titleType,
+            page = 1,
             allowInteractiveChallenge = allowInteractiveChallenge
         )
+        if (page1.size < CATALOG_PER_PAGE) {
+            return CreatorCatalogFetchResult(items = page1, isCompleteCatalog = true)
+        }
+        val oldestPage1Id = page1.lastOrNull()?.id ?: 0
+        val anchorOlderThanPage1 = anchor.id > 0 && oldestPage1Id > 0 && anchor.id < oldestPage1Id
+        val needsPage2ForSeries = shouldFetchCatalogPageTwo(
+            anchor = anchor,
+            page1 = page1,
+            anchorOlderThanPage1 = anchorOlderThanPage1
+        )
+        if (!needsPage2ForSeries || !networkMonitor.isOnline) {
+            return CreatorCatalogFetchResult(items = page1, isCompleteCatalog = false)
+        }
+        val page2 = try {
+            fetchByTagId(
+                tagId = resolvedTagId,
+                titleType = titleType,
+                page = 2,
+                allowInteractiveChallenge = allowInteractiveChallenge
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        if (page2.isEmpty()) {
+            return CreatorCatalogFetchResult(items = page1, isCompleteCatalog = false)
+        }
+        val merged = ArrayList<GallerySummary>(page1.size + page2.size)
+        val seen = HashSet<Int>(page1.size + page2.size)
+        for (g in page1) {
+            if (g.id <= 0 || seen.add(g.id)) merged.add(g)
+        }
+        for (g in page2) {
+            if (g.id <= 0 || seen.add(g.id)) merged.add(g)
+        }
+        return CreatorCatalogFetchResult(
+            items = merged,
+            isCompleteCatalog = page2.size < CATALOG_PER_PAGE
+        )
+    }
+
+    private fun shouldFetchCatalogPageTwo(
+        anchor: GalleryDetail,
+        page1: List<GallerySummary>,
+        anchorOlderThanPage1: Boolean
+    ): Boolean {
+        if (anchorOlderThanPage1) return true
+        val looksLikeSeries = SeriesStemPolicy.looksLikeNumberedSeriesWork(anchor)
+        if (!looksLikeSeries) return false
+        val classified = WorkRelationClassifier.classifyPool(
+            anchor = anchor,
+            candidates = page1,
+            summaryOf = { it },
+            globalCountLookup = tagSearchIndex::lookupGlobalCount
+        )
+        if (classified.seriesSiblings.size < 2) return true
+        val tailIds = page1.takeLast(15).mapTo(HashSet(16)) { it.id }
+        return classified.seriesSiblings.any { it.summary.id in tailIds }
     }
 
     suspend fun fetchByTagId(
         tagId: Int,
         titleType: TitleType,
+        page: Int = 1,
         allowInteractiveChallenge: Boolean = false
     ): List<GallerySummary> {
         if (tagId <= 0) return emptyList()
-        memCache[tagId]?.let { cached ->
+        val safePage = page.coerceAtLeast(1)
+        val memKey = "$tagId:$safePage"
+        memCache[memKey]?.let { cached ->
             return cached.map { it.withPreferredTitle(titleType) }
         }
-        val cacheKey = buildCacheKey(tagId)
+        val cacheKey = buildCacheKey(tagId, safePage)
         val diskLookup = withContext(Dispatchers.IO) {
             apiCache.getFeed(cacheKey)
         }
         val cachedPage = diskLookup.value
         if (diskLookup.freshness == CacheFreshness.FRESH && cachedPage != null) {
-            memCache[tagId] = cachedPage.galleries
+            memCache[memKey] = cachedPage.galleries
             return cachedPage.galleries.map { it.withPreferredTitle(titleType) }
         }
         if (!networkMonitor.isOnline) {
@@ -96,7 +178,7 @@ class ArtistCatalogRepository(
         }
 
         val created = CompletableDeferred<List<GallerySummary>>()
-        val existing = inFlight.putIfAbsent(tagId, created)
+        val existing = inFlight.putIfAbsent(memKey, created)
         if (existing != null) {
             return existing.await().map { it.withPreferredTitle(titleType) }
         }
@@ -104,12 +186,12 @@ class ArtistCatalogRepository(
             val feed = api.fetchTaggedGalleries(
                 tagId = tagId,
                 sort = SortType.RECENT_ALL_TIME,
-                page = 1,
+                page = safePage,
                 perPage = CATALOG_PER_PAGE,
                 titleType = TitleType.PRETTY,
                 allowInteractiveChallenge = allowInteractiveChallenge
             )
-            memCache[tagId] = feed.galleries
+            memCache[memKey] = feed.galleries
             withContext(Dispatchers.IO) {
                 runCatching { apiCache.putFeed(cacheKey, feed) }
             }
@@ -128,7 +210,7 @@ class ArtistCatalogRepository(
                 throw err
             }
         } finally {
-            inFlight.remove(tagId, created)
+            inFlight.remove(memKey, created)
         }
     }
 
@@ -248,7 +330,7 @@ class ArtistCatalogRepository(
         const val MAX_AUTO_CATALOG_COUNT: Int = 800
         const val MAX_CREATOR_NON_SERIES_SEEDS: Int = 6
 
-        fun buildCacheKey(tagId: Int): String {
+        fun buildCacheKey(tagId: Int, page: Int = 1): String {
             return ApiCachePolicy.buildFeedCacheKey(
                 scope = CACHE_SCOPE,
                 query = "tag:$tagId",
@@ -256,7 +338,7 @@ class ArtistCatalogRepository(
                 feedLanguage = Language.ALL,
                 tagSignature = "|ra=0",
                 titleType = TitleType.PRETTY,
-                page = 1
+                page = page.coerceAtLeast(1)
             )
         }
 

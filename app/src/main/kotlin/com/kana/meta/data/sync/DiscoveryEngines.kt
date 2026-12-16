@@ -26,6 +26,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -147,6 +149,7 @@ class RelatedGalleryPager(
     private val behavioralSeedIds = HashSet<Int>(initialSeeds.mapNotNull { it.id.takeIf { id -> id > 0 } })
     private var resolvedAnchor: GalleryDetail? = anchorDetail
     private var artistCatalogConsumed: Boolean = false
+    private var creatorCatalogComplete: Boolean = false
     private var validEmittedCount: Int = 0
     private var totalCrossArtistEmitted: Int = 0
     var plan: RelatedQueryPlanner.Plan = RelatedQueryPlanner.buildPlan(
@@ -274,36 +277,44 @@ class RelatedGalleryPager(
             val anchor = resolvedAnchor
             if (anchor != null) {
                 artistCatalogConsumed = true
-                val rawArtistCatalog = try {
-                    artistCatalogRepository.fetchForAnchor(
-                        anchor = anchor,
-                        titleType = titleType,
-                        forceForOtherVersions = false,
-                        allowInteractiveChallenge = allowInteractiveChallenge
-                    )
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    emptyList()
+                val (catalogResult, crossArtistPools) = coroutineScope {
+                    val artistDeferred = async {
+                        try {
+                            artistCatalogRepository.fetchForAnchorWithMeta(
+                                anchor = anchor,
+                                titleType = titleType,
+                                forceForOtherVersions = false,
+                                allowInteractiveChallenge = allowInteractiveChallenge
+                            )
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            CreatorCatalogFetchResult()
+                        }
+                    }
+                    val crossDeferred = async {
+                        try {
+                            artistCatalogRepository.fetchCrossArtistPoolsForAnchor(
+                                anchor = anchor,
+                                plan = plan,
+                                titleType = titleType,
+                                allowInteractiveChallenge = allowInteractiveChallenge
+                            )
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            emptyList()
+                        }
+                    }
+                    artistDeferred.await() to crossDeferred.await()
                 }
+                creatorCatalogComplete = catalogResult.isCompleteCatalog
                 val partitioned = ArtistCatalogRepository.partitionCreatorCatalogForRelated(
                     anchor = anchor,
-                    catalog = rawArtistCatalog,
+                    catalog = catalogResult.items,
                     plan = plan,
                     globalCountLookup = globalCountLookup
                 )
-                val crossArtistPools = try {
-                    artistCatalogRepository.fetchCrossArtistPoolsForAnchor(
-                        anchor = anchor,
-                        plan = plan,
-                        titleType = titleType,
-                        allowInteractiveChallenge = allowInteractiveChallenge
-                    )
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    emptyList()
-                }
                 val multiChannelRaw = ArrayList<GallerySummary>(
                     partitioned.seriesSiblings.size +
                         partitioned.topThematicNonSeries.size +
@@ -328,6 +339,11 @@ class RelatedGalleryPager(
             requestsMade < effectiveMaxReq
         ) {
             val tier = plan.tiers[tierIndex]
+            if (tier.isSeriesTier && tier.isUnnumberedSeriesProbe && creatorCatalogComplete) {
+                tierIndex++
+                tierPage = 1
+                continue
+            }
             if (tier.tierNumber >= 4 && validEmittedCount >= 10 && (totalCrossArtistEmitted + batchCrossArtistCount) >= 10) {
                 tierIndex++
                 tierPage = 1

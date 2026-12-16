@@ -20,9 +20,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -57,6 +54,7 @@ import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.sync.BlendedRelatedEntry
 import com.kana.meta.data.sync.BlendedRelatedSnapshot
 import com.kana.meta.data.sync.RelatedGalleryPager
+import com.kana.meta.ui.components.FloatingBookLoader
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
@@ -186,7 +184,7 @@ fun RelatedGalleriesScreen(
 
     fun loadMore(initial: Boolean = false) {
         val activePager = pager ?: return
-        if (!initial && (loadingMore || !hasMore)) return
+        if (!initial && (loading || loadingMore || !hasMore)) return
         loadMoreJob?.cancel()
         if (initial) loading = true else loadingMore = true
         errorMessage = null
@@ -208,13 +206,31 @@ fun RelatedGalleriesScreen(
                     if (batch.isNotEmpty()) {
                         val merged = (onlinePool + batch).distinctBy { it.id }
                         onlinePool = merged
+                        resolvedSeedDetail?.let { anchor ->
+                            blendedSnapshot = container.relatedBlendedRepository.computeBlended(
+                                anchor = anchor,
+                                rawSeeds = anchor.related,
+                                offlineLibrary = offlineItems,
+                                feedLanguage = capturedFeedLang,
+                                titleType = settings.titleType,
+                                useAccountTags = settings.useAccountTags,
+                                removeAvoided = settings.removeAvoidedGalleries,
+                                maxSeries = 16,
+                                maxSimilar = 32,
+                                explicitOnlinePool = merged
+                            )
+                        }
                         container.relatedBlendedRepository.persistExpandedPool(
                             galleryId = seedGalleryId,
                             feedLanguage = capturedFeedLang,
                             tagSignature = capturedTagSig,
                             onlineItems = merged
                         )
-                        container.feedThumbnailPrefetcher.prefetchCovers("related", batch)
+                        container.feedThumbnailPrefetcher.prefetchCovers(
+                            scopeKey = "related",
+                            summaries = batch,
+                            retainExisting = true
+                        )
                     }
                     loading = false
                     loadingMore = false
@@ -285,7 +301,11 @@ fun RelatedGalleriesScreen(
         blendedSnapshot = immediate
         onlinePool = immediate.rawOnlinePool
         if (immediate.rawOnlinePool.isNotEmpty()) {
-            container.feedThumbnailPrefetcher.prefetchCovers("related", immediate.rawOnlinePool)
+            container.feedThumbnailPrefetcher.prefetchCovers(
+                scopeKey = "related",
+                summaries = immediate.rawOnlinePool,
+                retainExisting = true
+            )
         }
 
         val (created, tagSig) = container.relatedBlendedRepository.createFullPager(
@@ -312,16 +332,38 @@ fun RelatedGalleriesScreen(
             distinctCrossArtists >= 8
         ) {
             loading = false
+            loadingMore = false
             return@LaunchedEffect
+        }
+
+        if (immediate.allBlendedItems.isNotEmpty()) {
+            loading = false
+            loadingMore = true
         }
 
         val firstBatchResult = runSuspendCatching { created.loadNextPage(maxRequests = 2) }
         hasMore = created.hasMore
         val firstBatch = firstBatchResult.getOrDefault(emptyList())
         if (firstBatch.isNotEmpty()) {
-            container.feedThumbnailPrefetcher.prefetchCovers("related", firstBatch)
+            container.feedThumbnailPrefetcher.prefetchCovers(
+                scopeKey = "related",
+                summaries = firstBatch,
+                retainExisting = true
+            )
             val merged = (onlinePool + firstBatch).distinctBy { it.id }
             onlinePool = merged
+            blendedSnapshot = container.relatedBlendedRepository.computeBlended(
+                anchor = seedDetail,
+                rawSeeds = seedDetail.related,
+                offlineLibrary = offlineItems,
+                feedLanguage = settings.feedLanguage,
+                titleType = settings.titleType,
+                useAccountTags = settings.useAccountTags,
+                removeAvoided = settings.removeAvoidedGalleries,
+                maxSeries = 16,
+                maxSimilar = 32,
+                explicitOnlinePool = merged
+            )
             container.relatedBlendedRepository.persistExpandedPool(
                 galleryId = seedGalleryId,
                 feedLanguage = settings.feedLanguage,
@@ -337,11 +379,21 @@ fun RelatedGalleriesScreen(
             )
         }
         loading = false
+        loadingMore = false
     }
 
     val lookaheadCount = maxOf(8, columns * 3)
-    LaunchedEffect(gridState, lookaheadCount, hasMore, errorMessage, filterMode) {
-        if (filterMode == 1 || !hasMore || errorMessage != null) return@LaunchedEffect
+    LaunchedEffect(
+        gridState,
+        lookaheadCount,
+        hasMore,
+        loading,
+        loadingMore,
+        activeGridEntries.size,
+        errorMessage,
+        filterMode
+    ) {
+        if (filterMode == 1 || !hasMore || loading || loadingMore || errorMessage != null) return@LaunchedEffect
         snapshotFlow {
             val info = gridState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -570,7 +622,7 @@ fun RelatedGalleriesScreen(
             }
         } else {
             when {
-                loading && activeGridEntries.isEmpty() -> {
+                (loading || loadingMore) && activeGridEntries.isEmpty() -> {
                     FluentGalleryGridShimmer(columns = columns, modifier = Modifier.weight(1f))
                 }
                 errorMessage != null && activeGridEntries.isEmpty() -> {
@@ -802,40 +854,20 @@ fun RelatedGalleriesScreen(
                                 onClick = { onOpenGallery(gallery) }
                             )
                         }
-                        if (loadingMore) {
+                        if (loading || loadingMore) {
                             item(span = { GridItemSpan(maxLineSpan) }, key = "rel_loading", contentType = "loading") {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(16.dp),
+                                        .padding(vertical = 18.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    CircularProgressIndicator(color = fluent.accent)
-                                }
-                            }
-                        } else if (hasMore) {
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "rel_more_btn", contentType = "load_more") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 10.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Button(
-                                        onClick = { loadMore(initial = false) },
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = fluent.accent,
-                                            contentColor = fluent.onAccent
-                                        )
-                                    ) {
-                                        Text("Load More Related")
-                                    }
+                                    FloatingBookLoader(label = "Loading more related...")
                                 }
                             }
                         }
                         val seedForExplore = resolvedSeedDetail
-                        if (!loadingMore && onSearchOnlineQuery != null && seedForExplore != null) {
+                        if (!loading && !loadingMore && onSearchOnlineQuery != null && seedForExplore != null) {
                             val primaryCreator = seedForExplore.tags.forType(TagType.ARTIST).firstOrNull()
                                 ?: seedForExplore.tags.forType(TagType.GROUP).firstOrNull()
                             val exploreTag = seedForExplore.tags.forType(TagType.PARODY)
