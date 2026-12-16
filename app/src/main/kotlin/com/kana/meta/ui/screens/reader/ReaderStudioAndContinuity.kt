@@ -691,7 +691,8 @@ fun TapZonePreviewOverlay(
     layout: ReaderTapZoneLayout,
     useRtl: Boolean,
     invertMode: ReaderTapInvertMode,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    readingMode: ReadingMode = ReadingMode.PAGED
 ) {
     val fluent = LocalFluentColors.current
     AnimatedVisibility(
@@ -715,7 +716,7 @@ fun TapZonePreviewOverlay(
                     val relY = (r + 0.5f) / rows
                     for (c in 0 until cols) {
                         val relX = (c + 0.5f) / cols
-                        val act = ReaderTapZonePolicy.resolveAction(relX, relY, layout, useRtl, invertMode)
+                        val act = ReaderTapZonePolicy.resolveAction(relX, relY, layout, useRtl, invertMode, readingMode)
                         val fill = when (act) {
                             ReaderTapAction.PREV -> prevColor
                             ReaderTapAction.NEXT -> nextColor
@@ -750,15 +751,27 @@ fun TapZonePreviewOverlay(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "Tap Zones · ${layout.displayLabel}",
+                        text = if (readingMode == ReadingMode.PAGED) {
+                            "Tap Zones · ${layout.displayLabel}"
+                        } else {
+                            "Continuous Scroll · Tap Anywhere for HUD"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = fluent.textPrimary
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        ZoneLegendDot(color = Color(0xFF3B82F6), label = "Previous")
-                        ZoneLegendDot(color = Color(0xFF9CA3AF), label = "HUD / Zoom")
-                        ZoneLegendDot(color = Color(0xFF10B981), label = "Next")
+                    if (readingMode == ReadingMode.PAGED) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            ZoneLegendDot(color = Color(0xFF3B82F6), label = "Previous")
+                            ZoneLegendDot(color = Color(0xFF9CA3AF), label = "HUD / Zoom")
+                            ZoneLegendDot(color = Color(0xFF10B981), label = "Next")
+                        }
+                    } else {
+                        Text(
+                            text = "Edge page-turn taps are disabled in Vertical & Webtoon scrolling",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = fluent.textSecondary
+                        )
                     }
                 }
             }

@@ -1,5 +1,7 @@
 package com.kana.meta.core.policy
 
+import com.kana.meta.core.model.ReadingMode
+
 enum class ReaderTapZoneLayout(val storageKey: Int, val displayLabel: String) {
     RIGHT_AND_LEFT(0, "Left & Right"),
     L_SHAPED(1, "L-Shaped"),
@@ -44,8 +46,12 @@ object ReaderTapZonePolicy {
         relY: Float,
         layout: ReaderTapZoneLayout,
         useRtl: Boolean,
-        invertMode: ReaderTapInvertMode = ReaderTapInvertMode.NONE
+        invertMode: ReaderTapInvertMode = ReaderTapInvertMode.NONE,
+        readingMode: ReadingMode = ReadingMode.PAGED
     ): ReaderTapAction {
+        if (readingMode == ReadingMode.VERTICAL || readingMode == ReadingMode.WEBTOON) {
+            return ReaderTapAction.MENU
+        }
         if (layout == ReaderTapZoneLayout.DISABLED) {
             return ReaderTapAction.MENU
         }
@@ -57,8 +63,8 @@ object ReaderTapZonePolicy {
 
         return when (layout) {
             ReaderTapZoneLayout.RIGHT_AND_LEFT -> when {
-                x < 0.24f -> ReaderTapAction.PREV
-                x > 0.76f -> ReaderTapAction.NEXT
+                x < 0.15f -> ReaderTapAction.PREV
+                x > 0.85f -> ReaderTapAction.NEXT
                 else -> ReaderTapAction.MENU
             }
             ReaderTapZoneLayout.L_SHAPED -> when {
@@ -73,8 +79,8 @@ object ReaderTapZonePolicy {
                 else -> ReaderTapAction.NEXT
             }
             ReaderTapZoneLayout.EDGE -> when {
-                x < 0.16f -> ReaderTapAction.PREV
-                x > 0.84f -> ReaderTapAction.NEXT
+                x < 0.14f -> ReaderTapAction.PREV
+                x > 0.86f -> ReaderTapAction.NEXT
                 else -> ReaderTapAction.MENU
             }
             ReaderTapZoneLayout.DISABLED -> ReaderTapAction.MENU

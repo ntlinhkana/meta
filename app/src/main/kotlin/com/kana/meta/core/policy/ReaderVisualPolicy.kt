@@ -331,17 +331,28 @@ object ReaderVisualPolicy {
         return out
     }
 
-    fun slotIndexForPageZero(slots: List<ReaderVirtualSlot>, pageZero: Int): Int {
+    fun slotIndexForPageZero(
+        slots: List<ReaderVirtualSlot>,
+        pageZero: Int,
+        preferredSliceHalf: SpreadSliceHalf? = null
+    ): Int {
         if (slots.isEmpty()) return 0
+        var fallbackIdx = -1
         for (idx in slots.indices) {
             when (val slot = slots[idx]) {
-                is ReaderVirtualSlot.Single -> if (slot.page.index == pageZero) return idx
+                is ReaderVirtualSlot.Single -> if (slot.page.index == pageZero) {
+                    if (preferredSliceHalf == null || slot.sliceHalf == preferredSliceHalf) {
+                        return idx
+                    }
+                    if (fallbackIdx < 0) fallbackIdx = idx
+                }
                 is ReaderVirtualSlot.DoublePair -> {
                     if (slot.firstPage.index == pageZero || slot.secondPage.index == pageZero) return idx
                 }
                 ReaderVirtualSlot.EndContinuity -> Unit
             }
         }
+        if (fallbackIdx >= 0) return fallbackIdx
         val lastContentIdx = slots.indexOfLast { it !is ReaderVirtualSlot.EndContinuity }
         return lastContentIdx.coerceAtLeast(0)
     }

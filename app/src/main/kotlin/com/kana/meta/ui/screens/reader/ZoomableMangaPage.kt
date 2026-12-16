@@ -45,6 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -78,6 +79,7 @@ import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.Page
+import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.policy.LocalAdaptiveScanRescueEnabled
 import com.kana.meta.core.policy.LocalPageColorFilter
 import com.kana.meta.core.policy.ReaderVisualPolicy
@@ -97,6 +99,7 @@ import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -106,6 +109,9 @@ import kotlin.math.roundToInt
 
 private const val FALLBACK_PAGE_ASPECT_RATIO: Float = 100f / 141f
 private const val DOUBLE_TAP_TIMEOUT_MS: Long = 220L
+private const val MAX_INTENTIONAL_TAP_DURATION_MS: Long = 220L
+private const val POST_SCROLL_TAP_COOLDOWN_MS: Long = 120L
+private const val BEZEL_EXCLUSION_DP: Float = 24f
 private const val PAGED_MAX_SCALE: Float = 8.0f
 private const val VERTICAL_MAX_SCALE: Float = 5.0f
 private const val WEBTOON_MAX_SCALE: Float = 3.0f
@@ -522,12 +528,22 @@ fun ZoomableMangaPage(
         }
     }
 
-    val backBezelPx = with(density) { 10.dp.toPx() }
-    val palmEdgeMarginPx = with(density) { 18.dp.toPx() }
+    val bezelExclusionPx = with(density) { BEZEL_EXCLUSION_DP.dp.toPx() }
     val doubleTapSlopPx = with(density) { 42.dp.toPx() }
     val quickScaleSpanPx = with(density) { 200.dp.toPx() }
     val decaySpec = remember(density) { splineBasedDecay<Float>(density) }
     val windowLeftPxRef = remember { FloatArray(1) }
+    var lastScrollStopMs by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(Unit) {
+        snapshotFlow { currentIsParentScrolling() }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                if (!scrolling) {
+                    lastScrollStopMs = SystemClock.uptimeMillis()
+                }
+            }
+    }
 
     fun handleZoomedPanOrTurn(action: ReaderTapAction) {
         if (!navigateToPan || currentScale <= 1.08f) {
@@ -627,19 +643,21 @@ fun ZoomableMangaPage(
                 val vh = viewportSize.height.toFloat().coerceAtLeast(1f)
                 val screenW = hostView.width.toFloat().coerceAtLeast(vw)
                 val screenX = windowLeftPxRef[0] + downPos.x
-                val inBackBezel = downPos.x < backBezelPx || downPos.x > (vw - backBezelPx)
-                val inPalmEdgeMargin = downPos.x < palmEdgeMarginPx ||
-                    downPos.x > (vw - palmEdgeMarginPx) ||
-                    screenX < palmEdgeMarginPx ||
-                    screenX > (screenW - palmEdgeMarginPx)
+                val inOuterBezel = downPos.x < bezelExclusionPx ||
+                    downPos.x > (vw - bezelExclusionPx) ||
+                    screenX < bezelExclusionPx ||
+                    screenX > (screenW - bezelExclusionPx)
 
-                val wasFlingingOnDown = (activeFlingJobHolder[0]?.isActive == true) || currentIsParentScrolling()
+                val recentlyStoppedScrolling = (downUptime - lastScrollStopMs) in 0L..POST_SCROLL_TAP_COOLDOWN_MS
+                val wasFlingingOnDown = (activeFlingJobHolder[0]?.isActive == true) ||
+                    currentIsParentScrolling() ||
+                    recentlyStoppedScrolling
                 if (activeFlingJobHolder[0]?.isActive == true) {
                     activeFlingJobHolder[0]?.cancel()
                     localTransformFlags = localTransformFlags and ReaderGestureMath.TRANSFORM_FLAG_FLING.inv()
                 }
 
-                val isSecondTapCandidate = !inBackBezel &&
+                val isSecondTapCandidate = !inOuterBezel &&
                     !wasFlingingOnDown &&
                     (downUptime - lastArmedTapUptimeMs) in 1L..DOUBLE_TAP_TIMEOUT_MS &&
                     (downPos - lastArmedTapPos).getDistance() <= doubleTapSlopPx
@@ -655,15 +673,19 @@ fun ZoomableMangaPage(
 
                 var movedPastSlop = false
                 var hadMultiTouch = false
+                var maxPointersSeen = 1
                 var isQuickScaling = false
                 var notInterceptEventsUntilUp = false
                 var longPressFired = false
                 var externalConsumed = false
+                var prevPrimaryPos = downPos
+                var maxExcursionPx = 0f
+                var cumulativePathPx = 0f
                 val touchSlop = viewConfiguration.touchSlop
                 val velocityTracker = VelocityTracker()
                 velocityTracker.addPosition(downUptime, downPos)
 
-                val longPressJob: Job? = if (!inPalmEdgeMargin && !inBackBezel && !wasFlingingOnDown && !isSecondTapCandidate) {
+                val longPressJob: Job? = if (!inOuterBezel && !wasFlingingOnDown && !isSecondTapCandidate) {
                     scope.launch {
                         delay(viewConfiguration.longPressTimeoutMillis)
                         if (!movedPastSlop && !hadMultiTouch && !externalConsumed) {
@@ -684,16 +706,25 @@ fun ZoomableMangaPage(
                     do {
                         val event = awaitPointerEvent()
                         var pressedCount = 0
-                        var primaryPos = downPos
+                        var primaryPos = prevPrimaryPos
+                        if (event.changes.size > maxPointersSeen) {
+                            maxPointersSeen = event.changes.size
+                        }
                         for (i in event.changes.indices) {
                             val c = event.changes[i]
                             if (c.isConsumed) {
                                 externalConsumed = true
                             }
+                            if (c.id == primaryId) {
+                                primaryPos = c.position
+                                cumulativePathPx += (c.position - prevPrimaryPos).getDistance()
+                                prevPrimaryPos = c.position
+                                val exc = (c.position - downPos).getDistance()
+                                if (exc > maxExcursionPx) maxExcursionPx = exc
+                            }
                             if (c.pressed) {
                                 pressedCount++
                                 if (c.id == primaryId) {
-                                    primaryPos = c.position
                                     velocityTracker.addPosition(c.uptimeMillis, c.position)
                                 }
                             } else if (c.id == primaryId) {
@@ -701,15 +732,14 @@ fun ZoomableMangaPage(
                             }
                         }
 
-                        if (pressedCount >= 2) {
+                        if (pressedCount >= 2 || maxPointersSeen >= 2) {
                             hadMultiTouch = true
                             notInterceptEventsUntilUp = false
                             longPressJob?.cancel()
                             pendingSingleTapJob?.cancel()
                         }
 
-                        val disp = (primaryPos - downPos).getDistance()
-                        if (disp > touchSlop) {
+                        if (maxExcursionPx > touchSlop) {
                             movedPastSlop = true
                             longPressJob?.cancel()
                         }
@@ -849,13 +879,20 @@ fun ZoomableMangaPage(
                     }
                 }
 
+                val pressDurationMs = (lastUpUptime - downUptime).coerceAtLeast(0L)
+                val withinIntentionalTapSlop = maxExcursionPx < touchSlop * 0.45f &&
+                    cumulativePathPx < touchSlop * 0.55f
                 val cleanStationaryTap = !movedPastSlop &&
+                    withinIntentionalTapSlop &&
+                    pressDurationMs in 1L until MAX_INTENTIONAL_TAP_DURATION_MS &&
                     !hadMultiTouch &&
+                    maxPointersSeen == 1 &&
                     !isQuickScaling &&
                     !longPressFired &&
                     !externalConsumed &&
-                    !inBackBezel &&
-                    !wasFlingingOnDown
+                    !inOuterBezel &&
+                    !wasFlingingOnDown &&
+                    !currentIsParentScrolling()
 
                 if (cleanStationaryTap) {
                     if (isSecondTapCandidate) {
@@ -898,7 +935,8 @@ fun ZoomableMangaPage(
                             relY = downPos.y / vh,
                             layout = tapZoneLayout,
                             useRtl = useRtl && !inVerticalList,
-                            invertMode = tapInvertMode
+                            invertMode = tapInvertMode,
+                            readingMode = if (inVerticalList) ReadingMode.VERTICAL else ReadingMode.PAGED
                         )
                         if (currentScale <= 1.01f && (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT)) {
                             pendingSingleTapJob?.cancel()
@@ -1298,12 +1336,22 @@ fun DoublePairMangaSpread(
     val animJobHolder = remember(galleryId, firstPage.index, secondPage.index) { arrayOfNulls<Job>(1) }
     val flingJobHolder = remember(galleryId, firstPage.index, secondPage.index) { arrayOfNulls<Job>(1) }
 
-    val backBezelPx = with(density) { 10.dp.toPx() }
-    val palmEdgeMarginPx = with(density) { 18.dp.toPx() }
+    val bezelExclusionPx = with(density) { BEZEL_EXCLUSION_DP.dp.toPx() }
     val doubleTapSlopPx = with(density) { 42.dp.toPx() }
     val quickScaleSpanPx = with(density) { 200.dp.toPx() }
     val decaySpec = remember(density) { splineBasedDecay<Float>(density) }
     val windowLeftPxRef = remember { FloatArray(1) }
+    var lastScrollStopMs by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(Unit) {
+        snapshotFlow { currentIsParentScrolling() }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                if (!scrolling) {
+                    lastScrollStopMs = SystemClock.uptimeMillis()
+                }
+            }
+    }
 
     LaunchedEffect(viewportSize, combinedRatio) {
         if (viewportSize.width > 0 && viewportSize.height > 0) {
@@ -1344,18 +1392,20 @@ fun DoublePairMangaSpread(
                     val vh = viewportSize.height.toFloat().coerceAtLeast(1f)
                     val screenW = hostView.width.toFloat().coerceAtLeast(vw)
                     val screenX = windowLeftPxRef[0] + downPos.x
-                    val inBackBezel = downPos.x < backBezelPx || downPos.x > (vw - backBezelPx)
-                    val inPalmEdgeMargin = downPos.x < palmEdgeMarginPx ||
-                        downPos.x > (vw - palmEdgeMarginPx) ||
-                        screenX < palmEdgeMarginPx ||
-                        screenX > (screenW - palmEdgeMarginPx)
+                    val inOuterBezel = downPos.x < bezelExclusionPx ||
+                        downPos.x > (vw - bezelExclusionPx) ||
+                        screenX < bezelExclusionPx ||
+                        screenX > (screenW - bezelExclusionPx)
 
-                    val wasFlingingOnDown = (flingJobHolder[0]?.isActive == true) || currentIsParentScrolling()
+                    val recentlyStoppedScrolling = (downUptime - lastScrollStopMs) in 0L..POST_SCROLL_TAP_COOLDOWN_MS
+                    val wasFlingingOnDown = (flingJobHolder[0]?.isActive == true) ||
+                        currentIsParentScrolling() ||
+                        recentlyStoppedScrolling
                     if (flingJobHolder[0]?.isActive == true) {
                         flingJobHolder[0]?.cancel()
                     }
 
-                    val isSecondTapCandidate = !inBackBezel &&
+                    val isSecondTapCandidate = !inOuterBezel &&
                         !wasFlingingOnDown &&
                         (downUptime - lastArmedTapUptimeMs) in 1L..DOUBLE_TAP_TIMEOUT_MS &&
                         (downPos - lastArmedTapPos).getDistance() <= doubleTapSlopPx
@@ -1371,15 +1421,19 @@ fun DoublePairMangaSpread(
 
                     var movedPastSlop = false
                     var hadMultiTouch = false
+                    var maxPointersSeen = 1
                     var isQuickScaling = false
                     var notInterceptEventsUntilUp = false
                     var longPressFired = false
                     var externalConsumed = false
+                    var prevPrimaryPos = downPos
+                    var maxExcursionPx = 0f
+                    var cumulativePathPx = 0f
                     val touchSlop = viewConfiguration.touchSlop
                     val velocityTracker = VelocityTracker()
                     velocityTracker.addPosition(downUptime, downPos)
 
-                    val longPressJob: Job? = if (!inPalmEdgeMargin && !inBackBezel && !wasFlingingOnDown && !isSecondTapCandidate) {
+                    val longPressJob: Job? = if (!inOuterBezel && !wasFlingingOnDown && !isSecondTapCandidate) {
                         scope.launch {
                             delay(viewConfiguration.longPressTimeoutMillis)
                             if (!movedPastSlop && !hadMultiTouch && !externalConsumed) {
@@ -1405,27 +1459,36 @@ fun DoublePairMangaSpread(
                         do {
                             val event = awaitPointerEvent()
                             var pressedCount = 0
-                            var primaryPos = downPos
+                            var primaryPos = prevPrimaryPos
+                            if (event.changes.size > maxPointersSeen) {
+                                maxPointersSeen = event.changes.size
+                            }
                             for (i in event.changes.indices) {
                                 val c = event.changes[i]
                                 if (c.isConsumed) externalConsumed = true
+                                if (c.id == primaryId) {
+                                    primaryPos = c.position
+                                    cumulativePathPx += (c.position - prevPrimaryPos).getDistance()
+                                    prevPrimaryPos = c.position
+                                    val exc = (c.position - downPos).getDistance()
+                                    if (exc > maxExcursionPx) maxExcursionPx = exc
+                                }
                                 if (c.pressed) {
                                     pressedCount++
                                     if (c.id == primaryId) {
-                                        primaryPos = c.position
                                         velocityTracker.addPosition(c.uptimeMillis, c.position)
                                     }
                                 } else if (c.id == primaryId) {
                                     lastUpUptime = c.uptimeMillis
                                 }
                             }
-                            if (pressedCount >= 2) {
+                            if (pressedCount >= 2 || maxPointersSeen >= 2) {
                                 hadMultiTouch = true
                                 notInterceptEventsUntilUp = false
                                 longPressJob?.cancel()
                                 pendingSingleTapJob?.cancel()
                             }
-                            if ((primaryPos - downPos).getDistance() > touchSlop) {
+                            if (maxExcursionPx > touchSlop) {
                                 movedPastSlop = true
                                 longPressJob?.cancel()
                             }
@@ -1552,8 +1615,20 @@ fun DoublePairMangaSpread(
                         }
                     }
 
-                    val cleanTap = !movedPastSlop && !hadMultiTouch && !isQuickScaling &&
-                        !longPressFired && !externalConsumed && !inBackBezel && !wasFlingingOnDown
+                    val pressDurationMs = (lastUpUptime - downUptime).coerceAtLeast(0L)
+                    val withinIntentionalTapSlop = maxExcursionPx < touchSlop * 0.45f &&
+                        cumulativePathPx < touchSlop * 0.55f
+                    val cleanTap = !movedPastSlop &&
+                        withinIntentionalTapSlop &&
+                        pressDurationMs in 1L until MAX_INTENTIONAL_TAP_DURATION_MS &&
+                        !hadMultiTouch &&
+                        maxPointersSeen == 1 &&
+                        !isQuickScaling &&
+                        !longPressFired &&
+                        !externalConsumed &&
+                        !inOuterBezel &&
+                        !wasFlingingOnDown &&
+                        !currentIsParentScrolling()
 
                     if (cleanTap) {
                         if (isSecondTapCandidate) {
@@ -1581,7 +1656,8 @@ fun DoublePairMangaSpread(
                                 relY = downPos.y / vh,
                                 layout = tapZoneLayout,
                                 useRtl = rtlOrder,
-                                invertMode = tapInvertMode
+                                invertMode = tapInvertMode,
+                                readingMode = ReadingMode.PAGED
                             )
                             if (currentScale <= 1.01f && (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT)) {
                                 pendingSingleTapJob?.cancel()
@@ -1762,8 +1838,7 @@ fun WebtoonZoomContainer(
         offsetX = clampWebtoonX(offsetX, currentScale)
     }
 
-    val backBezelPx = with(density) { 10.dp.toPx() }
-    val palmEdgeMarginPx = with(density) { 18.dp.toPx() }
+    val bezelExclusionPx = with(density) { BEZEL_EXCLUSION_DP.dp.toPx() }
     val doubleTapSlopPx = with(density) { 42.dp.toPx() }
     val quickScaleSpanPx = with(density) { 200.dp.toPx() }
     val decaySpec = remember(density) { splineBasedDecay<Float>(density) }
@@ -1812,13 +1887,12 @@ fun WebtoonZoomContainer(
                     val vh = viewportSize.height.toFloat().coerceAtLeast(1f)
                     val screenW = hostView.width.toFloat().coerceAtLeast(vw)
                     val screenX = windowLeftPxRef[0] + downPos.x
-                    val inBackBezel = downPos.x < backBezelPx || downPos.x > (vw - backBezelPx)
-                    val inPalmEdgeMargin = downPos.x < palmEdgeMarginPx ||
-                        downPos.x > (vw - palmEdgeMarginPx) ||
-                        screenX < palmEdgeMarginPx ||
-                        screenX > (screenW - palmEdgeMarginPx)
+                    val inOuterBezel = downPos.x < bezelExclusionPx ||
+                        downPos.x > (vw - bezelExclusionPx) ||
+                        screenX < bezelExclusionPx ||
+                        screenX > (screenW - bezelExclusionPx)
 
-                    val recentlyStoppedScrolling = (downUptime - lastScrollStopMs) in 0L..48L
+                    val recentlyStoppedScrolling = (downUptime - lastScrollStopMs) in 0L..POST_SCROLL_TAP_COOLDOWN_MS
                     val wasFlingingOnDown = (flingJobHolder[0]?.isActive == true) ||
                         listState.isScrollInProgress ||
                         recentlyStoppedScrolling
@@ -1827,7 +1901,7 @@ fun WebtoonZoomContainer(
                         currentOnTransformChanged(false)
                     }
 
-                    val isSecondTapCandidate = !inBackBezel &&
+                    val isSecondTapCandidate = !inOuterBezel &&
                         !wasFlingingOnDown &&
                         (downUptime - lastArmedTapUptimeMs) in 1L..DOUBLE_TAP_TIMEOUT_MS &&
                         (downPos - lastArmedTapPos).getDistance() <= doubleTapSlopPx
@@ -1843,14 +1917,18 @@ fun WebtoonZoomContainer(
 
                     var movedPastSlop = false
                     var hadMultiTouch = false
+                    var maxPointersSeen = 1
                     var isQuickScaling = false
                     var longPressFired = false
                     var externalConsumed = false
+                    var prevPrimaryPos = downPos
+                    var maxExcursionPx = 0f
+                    var cumulativePathPx = 0f
                     val touchSlop = viewConfiguration.touchSlop
                     val velocityTracker = VelocityTracker()
                     velocityTracker.addPosition(downUptime, downPos)
 
-                    val longPressJob: Job? = if (!inPalmEdgeMargin && !inBackBezel && !wasFlingingOnDown && !isSecondTapCandidate) {
+                    val longPressJob: Job? = if (!inOuterBezel && !wasFlingingOnDown && !isSecondTapCandidate) {
                         scope.launch {
                             delay(viewConfiguration.longPressTimeoutMillis)
                             if (!movedPastSlop && !hadMultiTouch && !externalConsumed) {
@@ -1871,16 +1949,25 @@ fun WebtoonZoomContainer(
                         do {
                             val event = awaitPointerEvent()
                             var pressedCount = 0
-                            var primaryPos = downPos
+                            var primaryPos = prevPrimaryPos
+                            if (event.changes.size > maxPointersSeen) {
+                                maxPointersSeen = event.changes.size
+                            }
                             for (i in event.changes.indices) {
                                 val c = event.changes[i]
                                 if (c.isConsumed) {
                                     externalConsumed = true
                                 }
+                                if (c.id == primaryId) {
+                                    primaryPos = c.position
+                                    cumulativePathPx += (c.position - prevPrimaryPos).getDistance()
+                                    prevPrimaryPos = c.position
+                                    val exc = (c.position - downPos).getDistance()
+                                    if (exc > maxExcursionPx) maxExcursionPx = exc
+                                }
                                 if (c.pressed) {
                                     pressedCount++
                                     if (c.id == primaryId) {
-                                        primaryPos = c.position
                                         velocityTracker.addPosition(c.uptimeMillis, c.position)
                                     }
                                 } else if (c.id == primaryId) {
@@ -1888,14 +1975,13 @@ fun WebtoonZoomContainer(
                                 }
                             }
 
-                            if (pressedCount >= 2) {
+                            if (pressedCount >= 2 || maxPointersSeen >= 2) {
                                 hadMultiTouch = true
                                 longPressJob?.cancel()
                                 pendingMenuTapJob?.cancel()
                             }
 
-                            val disp = (primaryPos - downPos).getDistance()
-                            if (disp > touchSlop) {
+                            if (maxExcursionPx > touchSlop) {
                                 movedPastSlop = true
                                 longPressJob?.cancel()
                             }
@@ -2005,13 +2091,20 @@ fun WebtoonZoomContainer(
                         }
                     }
 
+                    val pressDurationMs = (lastUpUptime - downUptime).coerceAtLeast(0L)
+                    val withinIntentionalTapSlop = maxExcursionPx < touchSlop * 0.45f &&
+                        cumulativePathPx < touchSlop * 0.55f
                     val cleanStationaryTap = !movedPastSlop &&
+                        withinIntentionalTapSlop &&
+                        pressDurationMs in 1L until MAX_INTENTIONAL_TAP_DURATION_MS &&
                         !hadMultiTouch &&
+                        maxPointersSeen == 1 &&
                         !isQuickScaling &&
                         !longPressFired &&
                         !externalConsumed &&
-                        !inBackBezel &&
-                        !wasFlingingOnDown
+                        !inOuterBezel &&
+                        !wasFlingingOnDown &&
+                        !listState.isScrollInProgress
 
                     if (cleanStationaryTap) {
                         if (isSecondTapCandidate) {
@@ -2054,7 +2147,8 @@ fun WebtoonZoomContainer(
                                 relY = downPos.y / vh,
                                 layout = tapZoneLayout,
                                 useRtl = false,
-                                invertMode = tapInvertMode
+                                invertMode = tapInvertMode,
+                                readingMode = ReadingMode.WEBTOON
                             )
                             if (currentScale <= 1.01f && (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT)) {
                                 pendingMenuTapJob?.cancel()

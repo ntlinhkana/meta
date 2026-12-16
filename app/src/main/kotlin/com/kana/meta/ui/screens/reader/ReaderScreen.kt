@@ -53,6 +53,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -140,6 +141,7 @@ import com.kana.meta.core.policy.ResumeProgressPolicy
 import com.kana.meta.core.policy.ResumeSessionState
 import com.kana.meta.core.policy.ResumeUpdateDecision
 import com.kana.meta.core.policy.SavedImageConfig
+import com.kana.meta.core.policy.SpreadSliceHalf
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.prefs.GalleryReaderOverride
 import com.kana.meta.data.reader.PageCropMetrics
@@ -215,11 +217,12 @@ fun ReaderScreen(
     var errorMessage by remember(galleryId, localPath) { mutableStateOf<String?>(null) }
 
     var hasInitializedStartPage by rememberSaveable(galleryId, localPath, startPageOneBased) {
-        mutableStateOf(false)
+        mutableStateOf(cachedInitial != null)
     }
     var currentPageZero by rememberSaveable(galleryId, localPath, startPageOneBased) {
         mutableIntStateOf((startPageOneBased - 1).coerceAtLeast(0))
     }
+    var currentSliceHalf by remember(galleryId, localPath) { mutableStateOf<SpreadSliceHalf?>(null) }
     var cornerPillModeKey by rememberSaveable { mutableIntStateOf(CornerPillReadoutMode.PAGE_FRACTION.storageKey) }
     val cornerPillMode = CornerPillReadoutMode.fromStorageKey(cornerPillModeKey)
 
@@ -711,13 +714,19 @@ fun ReaderScreen(
         }
     }
 
+    val effectiveWidePageFlags = if (effectiveSpreadMode == ReaderSpreadMode.SINGLE) {
+        emptySet()
+    } else {
+        widePageFlags
+    }
+
     val virtualSlots = remember(
         pages,
         effectiveSpreadMode,
         isLandscapeViewport,
         effectiveCoverSingle,
         effectiveUseRtl,
-        widePageFlags,
+        effectiveWidePageFlags,
         isListMode
     ) {
         if (isListMode) {
@@ -729,7 +738,7 @@ fun ReaderScreen(
                 isLandscapeViewport = isLandscapeViewport,
                 coverAsSingle = effectiveCoverSingle,
                 useRtl = effectiveUseRtl,
-                widePageFlags = widePageFlags,
+                widePageFlags = effectiveWidePageFlags,
                 appendContinuitySlot = true
             )
         }
@@ -739,7 +748,7 @@ fun ReaderScreen(
         if (virtualSlots.isEmpty()) {
             currentPageZero.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
         } else {
-            ReaderVisualPolicy.slotIndexForPageZero(virtualSlots, currentPageZero)
+            ReaderVisualPolicy.slotIndexForPageZero(virtualSlots, currentPageZero, currentSliceHalf)
         }
     }
 
@@ -775,7 +784,7 @@ fun ReaderScreen(
                 val targetSlot = if (onEndContinuitySlot) {
                     virtualSlots.lastIndex
                 } else {
-                    ReaderVisualPolicy.slotIndexForPageZero(virtualSlots, target)
+                    ReaderVisualPolicy.slotIndexForPageZero(virtualSlots, target, currentSliceHalf)
                 }
                 if (pagerState.currentPage != targetSlot) {
                     pagerState.scrollToPage(targetSlot)
@@ -906,18 +915,20 @@ fun ReaderScreen(
 
     val currentSyncingTransition by rememberUpdatedState(isSyncingLayoutTransition)
 
-    LaunchedEffect(pagerState, isListMode, virtualSlots) {
+    LaunchedEffect(pagerState, isListMode, virtualSlots, settledLayoutSignature) {
         if (isListMode || virtualSlots.isEmpty() || pages.isEmpty()) return@LaunchedEffect
-        snapshotFlow { pagerState.currentPage }
+        snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
             .collect { slotIdx ->
                 if (currentSyncingTransition) return@collect
                 val slot = virtualSlots.getOrNull(slotIdx)
                 if (slot is ReaderVirtualSlot.EndContinuity) {
                     onEndContinuitySlot = true
+                    currentSliceHalf = null
                     currentPageZero = pages.lastIndex
                 } else if (slot != null) {
                     onEndContinuitySlot = false
+                    currentSliceHalf = (slot as? ReaderVirtualSlot.Single)?.sliceHalf
                     currentPageZero = slot.primaryPageZero.coerceIn(0, pages.lastIndex)
                 }
             }
@@ -1021,8 +1032,19 @@ fun ReaderScreen(
             val next = if (forward) currentPageZero + 1 else currentPageZero - 1
             jumpToPageZero(next, animate = true, recordInUndoStack = false)
         } else if (virtualSlots.isNotEmpty()) {
-            val nextSlot = (if (forward) pagerState.currentPage + 1 else pagerState.currentPage - 1)
+            val baseSlot = if (pagerState.isScrollInProgress) pagerState.targetPage else pagerState.currentPage
+            val nextSlot = (if (forward) baseSlot + 1 else baseSlot - 1)
                 .coerceIn(0, virtualSlots.lastIndex)
+            val targetSlotObj = virtualSlots.getOrNull(nextSlot)
+            if (targetSlotObj is ReaderVirtualSlot.EndContinuity) {
+                onEndContinuitySlot = true
+                currentSliceHalf = null
+                currentPageZero = pages.lastIndex
+            } else if (targetSlotObj != null) {
+                onEndContinuitySlot = false
+                currentSliceHalf = (targetSlotObj as? ReaderVirtualSlot.Single)?.sliceHalf
+                currentPageZero = targetSlotObj.primaryPageZero.coerceIn(0, pages.lastIndex)
+            }
             scope.launch {
                 pagerState.animateScrollToPage(nextSlot)
             }
@@ -1355,6 +1377,10 @@ fun ReaderScreen(
                             state = pagerState,
                             reverseLayout = effectiveUseRtl,
                             beyondViewportPageCount = settings.offscreenLimit.coerceIn(1, 3),
+                            flingBehavior = PagerDefaults.flingBehavior(
+                                state = pagerState,
+                                snapPositionalThreshold = 0.35f
+                            ),
                             modifier = Modifier.fillMaxSize()
                         ) { slotIdx ->
                             when (val slot = virtualSlots.getOrNull(slotIdx)) {
@@ -1464,7 +1490,8 @@ fun ReaderScreen(
             visible = tapZonePreviewVisible,
             layout = activeTapZoneLayout,
             useRtl = effectiveUseRtl && !isListMode,
-            invertMode = activeTapInvertMode
+            invertMode = activeTapInvertMode,
+            readingMode = effectiveReadingMode
         )
 
         AnimatedVisibility(
@@ -1998,7 +2025,17 @@ fun ReaderScreen(
             autoScrollActive = autoScrollActive,
             autoScrollSpeedDp = settings.readerAutoScrollSpeedDp,
             currentPagePreviewPathOrUrl = detail?.pages?.getOrNull(currentPageZero)?.let { p ->
-                p.localPath ?: p.thumbUrl?.takeIf { it.isNotBlank() } ?: p.imageUrl
+                val resolved = ReaderPageSourceResolver.resolve(
+                    galleryId = activeGalleryId,
+                    page = p,
+                    dataUsageType = dataUsageType,
+                    localLibraryIndex = container.localLibraryIndex
+                )
+                resolved.localFile?.absolutePath
+                    ?: resolved.archiveUri
+                    ?: p.localPath
+                    ?: p.thumbUrl?.takeIf { it.isNotBlank() }
+                    ?: p.imageUrl
             },
             onDismiss = { showVisualStudio = false },
             onSelectReadingMode = { nextMode ->
