@@ -243,9 +243,11 @@ class RelatedBlendedRepository(
             if (anchor.id > 0 && sim.id == anchor.id) continue
             if (!anchor.localFolderPath.isNullOrBlank() && sim.localFolderPath == anchor.localFolderPath) continue
             if (SeriesStemPolicy.isSameEditionTranslation(anchor, sim)) continue
-            val pathKey = sim.localFolderPath.orEmpty()
+            val pathKey = sim.localFolderPath?.trim().orEmpty()
             if (sim.id > 0 && !nonSeriesSeenIds.add(sim.id)) continue
-            if (sim.id <= 0 && pathKey.isNotEmpty() && !nonSeriesSeenPaths.add(pathKey)) continue
+            if (sim.id <= 0) {
+                if (pathKey.isEmpty() || !nonSeriesSeenPaths.add(pathKey)) continue
+            }
             mergedNonSeriesRaw.add(sim.withPreferredTitle(titleType) to true)
         }
         for (onl in rankedOnline) {
@@ -296,7 +298,8 @@ class RelatedBlendedRepository(
         val offlineOnly = ArrayList<BlendedRelatedEntry>(offlineSeriesOrdered.size + offlineRecs.similarInLibrary.size)
         val offSeen = HashSet<String>()
         for (entry in offlineSeriesOrdered) {
-            val k = if (entry.summary.id > 0) "id:${entry.summary.id}" else "p:${entry.summary.localFolderPath}"
+            val lp = entry.summary.localFolderPath?.takeIf { it.isNotBlank() }
+            val k = if (entry.summary.id > 0) "id:${entry.summary.id}" else if (lp != null) "p:$lp" else continue
             if (offSeen.add(k)) {
                 offlineOnly.add(entry)
             }
@@ -305,7 +308,8 @@ class RelatedBlendedRepository(
             val isAv = RelatedQueryPlanner.hasAvoidedTag(plan, sim.tags.allTags)
             if (removeAvoided && isAv) continue
             if (SeriesStemPolicy.isSameEditionTranslation(anchor, sim)) continue
-            val k = if (sim.id > 0) "id:${sim.id}" else "p:${sim.localFolderPath}"
+            val lp = sim.localFolderPath?.takeIf { it.isNotBlank() }
+            val k = if (sim.id > 0) "id:${sim.id}" else if (lp != null) "p:$lp" else continue
             if (offSeen.add(k)) {
                 val badge = RelatedQueryPlanner.describeRelationBadge(
                     anchor = anchor,
@@ -397,7 +401,8 @@ class RelatedBlendedRepository(
             titleType = titleType,
             globalCountLookup = tagSearchIndex::lookupGlobalCount,
             allowInteractiveChallenge = false,
-            anchorDetail = anchor
+            anchorDetail = anchor,
+            initialHydratedOnline = anchor.id > 0 && !anchor.tags.isEmpty()
         )
         val needsSeriesExpansion = currentSnapshot.seriesItems.size < DETAIL_SERIES_EXPAND_MIN_ITEMS &&
             SeriesStemPolicy.looksLikeNumberedSeriesWork(anchor)
@@ -450,7 +455,8 @@ class RelatedBlendedRepository(
             titleType = titleType,
             globalCountLookup = tagSearchIndex::lookupGlobalCount,
             allowInteractiveChallenge = true,
-            anchorDetail = anchor
+            anchorDetail = anchor,
+            initialHydratedOnline = anchor.id > 0 && !anchor.tags.isEmpty()
         )
         return pager to tagSig
     }
@@ -568,7 +574,18 @@ class RelatedBlendedRepository(
             }
 
             val numberedSorted = byPart.values.sortedBy { it.partNumber ?: Int.MAX_VALUE }
-            val unnumberedSorted = unnumbered.sortedBy { it.summary.id }
+            val numberedIds = HashSet<Int>(numberedSorted.size * 2)
+            val numberedPaths = HashSet<String>(numberedSorted.size * 2)
+            for (slot in numberedSorted) {
+                if (slot.summary.id > 0) numberedIds.add(slot.summary.id)
+                slot.summary.localFolderPath?.takeIf { it.isNotBlank() }?.let { numberedPaths.add(it) }
+            }
+            val unnumberedSorted = unnumbered
+                .filterNot { slot ->
+                    (slot.summary.id > 0 && slot.summary.id in numberedIds) ||
+                        (!slot.summary.localFolderPath.isNullOrBlank() && slot.summary.localFolderPath in numberedPaths)
+                }
+                .sortedBy { it.summary.id }
             val out = ArrayList<BlendedRelatedEntry>(numberedSorted.size + unnumberedSorted.size)
             for (slot in numberedSorted) {
                 out.add(

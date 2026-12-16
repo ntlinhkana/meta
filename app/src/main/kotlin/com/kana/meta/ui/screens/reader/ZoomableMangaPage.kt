@@ -274,11 +274,10 @@ fun ZoomableMangaPage(
     val needCropInspection = cropRepository != null &&
         (autoCropBorders || sliceHalf != null || adaptiveScanRescue || currentOnRawCropAnalyzed != null)
 
-    LaunchedEffect(needCropInspection, galleryId, page.index, resolvedLocalFile, resolvedArchiveUri, cacheKey, imageState) {
-        if (!needCropInspection) return@LaunchedEffect
+    val readyForCrop = hasLocalPath || imageState is AsyncImagePainter.State.Success
+    LaunchedEffect(needCropInspection, galleryId, page.index, resolvedLocalFile, resolvedArchiveUri, cacheKey, readyForCrop) {
+        if (!needCropInspection || !readyForCrop) return@LaunchedEffect
         val activeRepo = cropRepository ?: return@LaunchedEffect
-        val readyForCrop = hasLocalPath || imageState is AsyncImagePainter.State.Success
-        if (!readyForCrop) return@LaunchedEffect
         val analyzed = activeRepo.analyzePageSource(resolvedLocalFile, cacheKey, context.cacheDir)
         localCropMetrics = analyzed
         currentOnRawCropAnalyzed?.invoke(page.index, analyzed)
@@ -392,11 +391,15 @@ fun ZoomableMangaPage(
     }
     var visibleSliceRangePacked by remember(galleryId, page.index, retryNonce) { mutableIntStateOf(0) }
     var lifecycleResumeEpoch by remember { mutableIntStateOf(0) }
+    var pdfZoomOverlay by remember(galleryId, page.index, retryNonce) { mutableStateOf<ImageBitmap?>(null) }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, loadedTiles) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> loadedTiles.clear()
+                Lifecycle.Event.ON_STOP -> {
+                    loadedTiles.clear()
+                    pdfZoomOverlay = null
+                }
                 Lifecycle.Event.ON_START -> lifecycleResumeEpoch++
                 else -> Unit
             }
@@ -474,7 +477,6 @@ fun ZoomableMangaPage(
     val pdfRef = remember(resolvedArchiveUri) {
         ArchivePageUri.parse(resolvedArchiveUri) as? ParsedArchiveUri.PdfPageRef
     }
-    var pdfZoomOverlay by remember(galleryId, page.index, retryNonce) { mutableStateOf<ImageBitmap?>(null) }
     var pdfZoomScale by remember(galleryId, page.index, retryNonce) { mutableFloatStateOf(1f) }
     var pdfZoomOx by remember(galleryId, page.index, retryNonce) { mutableFloatStateOf(0f) }
     var pdfZoomOy by remember(galleryId, page.index, retryNonce) { mutableFloatStateOf(0f) }
@@ -801,10 +803,9 @@ fun ZoomableMangaPage(
                     } while (event.changes.any { it.pressed })
                 } finally {
                     longPressJob?.cancel()
+                    localTransformFlags = ReaderGestureMath.TRANSFORM_FLAG_NONE
                     currentOnUserTouchChanged?.invoke(false)
                 }
-
-                localTransformFlags = ReaderGestureMath.TRANSFORM_FLAG_NONE
 
                 if (!hadMultiTouch && !isQuickScaling && !notInterceptEventsUntilUp && movedPastSlop && currentScale > 1.01f) {
                     val vel = velocityTracker.calculateVelocity()
@@ -1134,6 +1135,7 @@ fun DoublePairMangaSpread(
     dataUsageType: DataUsageType,
     localLibraryIndex: LocalLibraryIndex?,
     cropRepository: ReaderCropRepository? = null,
+    onRawCropAnalyzed: ((Int, PageCropMetrics) -> Unit)? = null,
     isParentScrolling: () -> Boolean,
     onUserTouchChanged: ((Boolean) -> Unit)? = null,
     onTapPrev: () -> Unit,
@@ -1156,6 +1158,7 @@ fun DoublePairMangaSpread(
     val currentOnTapNext by rememberUpdatedState(onTapNext)
     val currentOnTapMenu by rememberUpdatedState(onTapMenu)
     val currentOnLongPressHalf by rememberUpdatedState(onLongPressHalf)
+    val currentOnRawCropAnalyzed by rememberUpdatedState(onRawCropAnalyzed)
     val currentIsParentScrolling by rememberUpdatedState(isParentScrolling)
     val currentOnUserTouchChanged by rememberUpdatedState(onUserTouchChanged)
 
@@ -1200,17 +1203,27 @@ fun DoublePairMangaSpread(
     }
 
     val leftCacheKey = remember(galleryId, leftPage.index, leftPage.imageUrl, leftSource) {
+        val leftResolvedPath = leftSource.localFile?.absolutePath ?: leftSource.archiveUri
         ReaderImageRequestFactory.cacheKeyFor(
             galleryId = galleryId,
-            page = leftPage,
+            page = if (leftResolvedPath != null && leftPage.localPath != leftResolvedPath) {
+                leftPage.copy(localPath = leftResolvedPath)
+            } else {
+                leftPage
+            },
             overrideUrl = leftSource.remoteUrl,
             resolvedLocalFile = leftSource.localFile
         )
     }
     val rightCacheKey = remember(galleryId, rightPage.index, rightPage.imageUrl, rightSource) {
+        val rightResolvedPath = rightSource.localFile?.absolutePath ?: rightSource.archiveUri
         ReaderImageRequestFactory.cacheKeyFor(
             galleryId = galleryId,
-            page = rightPage,
+            page = if (rightResolvedPath != null && rightPage.localPath != rightResolvedPath) {
+                rightPage.copy(localPath = rightResolvedPath)
+            } else {
+                rightPage
+            },
             overrideUrl = rightSource.remoteUrl,
             resolvedLocalFile = rightSource.localFile
         )
@@ -1222,17 +1235,22 @@ fun DoublePairMangaSpread(
         mutableStateOf(cropRepository?.peekCachedRaw(rightSource.localFile?.absolutePath ?: rightSource.archiveUri ?: rightCacheKey))
     }
 
-    LaunchedEffect(adaptiveScanRescue, cropRepository, galleryId, leftPage.index, leftSource, leftCacheKey, leftState) {
-        if (!adaptiveScanRescue || cropRepository == null) return@LaunchedEffect
-        val ready = leftSource.localFile != null || leftSource.archiveUri != null || leftState is AsyncImagePainter.State.Success
-        if (!ready) return@LaunchedEffect
-        leftCropMetrics = cropRepository.analyzePageSource(leftSource.localFile, leftCacheKey, context.cacheDir)
+    val needSpreadCrop = cropRepository != null && (adaptiveScanRescue || currentOnRawCropAnalyzed != null)
+    val leftReadyForCrop = leftSource.localFile != null || leftSource.archiveUri != null || leftState is AsyncImagePainter.State.Success
+    val rightReadyForCrop = rightSource.localFile != null || rightSource.archiveUri != null || rightState is AsyncImagePainter.State.Success
+    LaunchedEffect(needSpreadCrop, cropRepository, galleryId, leftPage.index, leftSource, leftCacheKey, leftReadyForCrop) {
+        if (!needSpreadCrop || !leftReadyForCrop) return@LaunchedEffect
+        val repo = cropRepository ?: return@LaunchedEffect
+        val analyzed = repo.analyzePageSource(leftSource.localFile, leftCacheKey, context.cacheDir)
+        leftCropMetrics = analyzed
+        currentOnRawCropAnalyzed?.invoke(leftPage.index, analyzed)
     }
-    LaunchedEffect(adaptiveScanRescue, cropRepository, galleryId, rightPage.index, rightSource, rightCacheKey, rightState) {
-        if (!adaptiveScanRescue || cropRepository == null) return@LaunchedEffect
-        val ready = rightSource.localFile != null || rightSource.archiveUri != null || rightState is AsyncImagePainter.State.Success
-        if (!ready) return@LaunchedEffect
-        rightCropMetrics = cropRepository.analyzePageSource(rightSource.localFile, rightCacheKey, context.cacheDir)
+    LaunchedEffect(needSpreadCrop, cropRepository, galleryId, rightPage.index, rightSource, rightCacheKey, rightReadyForCrop) {
+        if (!needSpreadCrop || !rightReadyForCrop) return@LaunchedEffect
+        val repo = cropRepository ?: return@LaunchedEffect
+        val analyzed = repo.analyzePageSource(rightSource.localFile, rightCacheKey, context.cacheDir)
+        rightCropMetrics = analyzed
+        currentOnRawCropAnalyzed?.invoke(rightPage.index, analyzed)
     }
 
     val leftColorFilter = remember(basePageColorFilter, adaptiveScanRescue, leftCropMetrics) {
@@ -1250,10 +1268,26 @@ fun DoublePairMangaSpread(
         }
     }
 
-    val combinedRatio = remember(leftPage.width, leftPage.height, rightPage.width, rightPage.height) {
-        val r1 = if (leftPage.width > 0 && leftPage.height > 0) leftPage.width.toFloat() / leftPage.height.toFloat() else FALLBACK_PAGE_ASPECT_RATIO
-        val r2 = if (rightPage.width > 0 && rightPage.height > 0) rightPage.width.toFloat() / rightPage.height.toFloat() else FALLBACK_PAGE_ASPECT_RATIO
-        (r1 + r2).coerceIn(0.6f, 4.5f)
+    var leftIntrinsicRatio by remember(galleryId, leftPage.index, leftPage.width, leftPage.height) {
+        mutableFloatStateOf(
+            if (leftPage.width > 0 && leftPage.height > 0) {
+                leftPage.width.toFloat() / leftPage.height.toFloat()
+            } else {
+                FALLBACK_PAGE_ASPECT_RATIO
+            }
+        )
+    }
+    var rightIntrinsicRatio by remember(galleryId, rightPage.index, rightPage.width, rightPage.height) {
+        mutableFloatStateOf(
+            if (rightPage.width > 0 && rightPage.height > 0) {
+                rightPage.width.toFloat() / rightPage.height.toFloat()
+            } else {
+                FALLBACK_PAGE_ASPECT_RATIO
+            }
+        )
+    }
+    val combinedRatio = remember(leftIntrinsicRatio, rightIntrinsicRatio) {
+        (leftIntrinsicRatio + rightIntrinsicRatio).coerceIn(0.6f, 4.5f)
     }
 
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
@@ -1618,7 +1652,18 @@ fun DoublePairMangaSpread(
                     colorFilter = leftColorFilter,
                     contentScale = ContentScale.Fit,
                     alignment = Alignment.CenterEnd,
-                    onState = { leftState = it },
+                    onState = { st ->
+                        leftState = st
+                        if (st is AsyncImagePainter.State.Success) {
+                            val intrinsic = st.painter.intrinsicSize
+                            if (intrinsic.width > 0f && intrinsic.height > 0f && intrinsic.width.isFinite() && intrinsic.height.isFinite()) {
+                                val nextR = (intrinsic.width / intrinsic.height).coerceIn(0.25f, 3.0f)
+                                if (abs(nextR - leftIntrinsicRatio) > 0.01f) {
+                                    leftIntrinsicRatio = nextR
+                                }
+                            }
+                        }
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
                 if (leftState is AsyncImagePainter.State.Error) {
@@ -1641,7 +1686,18 @@ fun DoublePairMangaSpread(
                     colorFilter = rightColorFilter,
                     contentScale = ContentScale.Fit,
                     alignment = Alignment.CenterStart,
-                    onState = { rightState = it },
+                    onState = { st ->
+                        rightState = st
+                        if (st is AsyncImagePainter.State.Success) {
+                            val intrinsic = st.painter.intrinsicSize
+                            if (intrinsic.width > 0f && intrinsic.height > 0f && intrinsic.width.isFinite() && intrinsic.height.isFinite()) {
+                                val nextR = (intrinsic.width / intrinsic.height).coerceIn(0.25f, 3.0f)
+                                if (abs(nextR - rightIntrinsicRatio) > 0.01f) {
+                                    rightIntrinsicRatio = nextR
+                                }
+                            }
+                        }
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
                 if (rightState is AsyncImagePainter.State.Error) {
@@ -1905,10 +1961,9 @@ fun WebtoonZoomContainer(
                         } while (event.changes.any { it.pressed })
                     } finally {
                         longPressJob?.cancel()
+                        currentOnTransformChanged(false)
                         currentOnUserTouchChanged?.invoke(false)
                     }
-
-                    currentOnTransformChanged(false)
 
                     if (!hadMultiTouch && !isQuickScaling && movedPastSlop && currentScale > 1.01f) {
                         val vel = velocityTracker.calculateVelocity()

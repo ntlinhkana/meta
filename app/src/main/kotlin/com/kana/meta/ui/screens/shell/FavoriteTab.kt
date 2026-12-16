@@ -99,6 +99,9 @@ fun FavoriteTab(
     val isTabActive = LocalTabActive.current
     val state by viewModel.favoriteState.collectAsState()
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    LaunchedEffect(isTabActive) {
+        if (!isTabActive) contextMenuTarget = null
+    }
     LaunchedEffect(contextMenuTarget != null) {
         onCardPeekActiveChanged(contextMenuTarget != null)
     }

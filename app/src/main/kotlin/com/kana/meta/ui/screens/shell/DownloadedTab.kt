@@ -127,6 +127,9 @@ fun DownloadedTab(
         viewModel.favoriteIdsSet.value
     }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    LaunchedEffect(tabOverlayActive) {
+        if (!tabOverlayActive) contextMenuTarget = null
+    }
     LaunchedEffect(contextMenuTarget != null) {
         onCardPeekActiveChanged(contextMenuTarget != null)
     }

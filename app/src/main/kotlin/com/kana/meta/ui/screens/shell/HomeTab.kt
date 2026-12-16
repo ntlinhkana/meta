@@ -98,6 +98,9 @@ fun HomeTab(
         viewModel.favoriteIdsSet.value
     }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    LaunchedEffect(isTabActive) {
+        if (!isTabActive) contextMenuTarget = null
+    }
     LaunchedEffect(contextMenuTarget != null) {
         onCardPeekActiveChanged(contextMenuTarget != null)
     }

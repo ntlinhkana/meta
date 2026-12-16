@@ -650,6 +650,7 @@ fun ManageTagsScreen(
                     }
                 },
                 onLongClickWithBounds = { fabBounds ->
+                    dismissTagSearchKeyboard()
                     haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                     quickFabClipboardCode = readSafeClipboardGalleryCode(context)
                     quickFabBounds = fabBounds
@@ -683,6 +684,7 @@ fun ManageTagsScreen(
         onOpenCodeDialog = { showJumpCodeDialog = true },
         onOpenClipboardCode = { code -> onOpenGalleryById?.invoke(code) },
         fabBoundsInWindow = quickFabBounds,
+        isSessionLocked = container.isSessionLocked.collectAsState().value,
         extraAction = QuickFabExtraAction(
             label = "Filter Tags Inline",
             iconRes = R.drawable.ic_search,

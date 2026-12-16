@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sqrt
@@ -67,6 +68,7 @@ class OtherVersionsRepository(
         forceRefresh: Boolean = false
     ): Flow<OtherVersionsResult> = flow {
         val anchorKey = if (anchor.id > 0) "id:${anchor.id}" else "p:${anchor.localFolderPath.orEmpty()}"
+        val cacheKey = "$anchorKey|${titleType.name}"
         val (fallbackQuery, fallbackLabel) = buildFallbackCreatorSearch(anchor)
         val localItems = localLibraryIndex.items.value
         val localById = HashMap<Int, LocalGalleryItem>(localItems.size)
@@ -75,12 +77,28 @@ class OtherVersionsRepository(
         }
 
         if (!forceRefresh) {
-            val cached = sessionCache[anchorKey]
+            val cached = sessionCache[cacheKey]
             if (cached != null) {
+                val refreshed = cached.map { entry ->
+                    val locMatch = if (entry.summary.id > 0) localById[entry.summary.id] else null
+                    val nowLocal = entry.summary.isLocal || locMatch != null
+                    val nextPath = locMatch?.folderPath ?: entry.localFolderPath?.takeIf { nowLocal }
+                    val nextBadges = buildList {
+                        for (b in entry.badges) {
+                            if (b != "In Library") add(b)
+                        }
+                        if (nowLocal) add("In Library")
+                    }
+                    entry.copy(
+                        isInLocalLibrary = nowLocal,
+                        localFolderPath = nextPath,
+                        badges = nextBadges
+                    )
+                }
                 emit(
                     OtherVersionsResult(
                         anchorId = anchor.id,
-                        versions = cached,
+                        versions = refreshed,
                         loadingOnline = false,
                         fallbackQuery = fallbackQuery,
                         fallbackLabel = fallbackLabel
@@ -118,7 +136,7 @@ class OtherVersionsRepository(
         runSuspendCatching { tagSearchIndex.ensureLoaded() }
         val queries = buildDualAnchorQueries(anchor, tagSearchIndex::lookupGlobalCount)
         if (queries.isEmpty()) {
-            sessionCache[anchorKey] = offlineVerified
+            sessionCache[cacheKey] = offlineVerified
             emit(
                 OtherVersionsResult(
                     anchorId = anchor.id,
@@ -131,7 +149,7 @@ class OtherVersionsRepository(
             return@flow
         }
 
-        var errorMsg: String? = null
+        val errorMsgRef = AtomicReference<String?>(null)
         val onlinePool = ArrayList<GallerySummary>(48)
         try {
             coroutineScope {
@@ -148,9 +166,10 @@ class OtherVersionsRepository(
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (t: Throwable) {
-                            if (errorMsg == null) {
-                                errorMsg = NhentaiApi.friendlyErrorMessage(t, "Unable to query nhentai right now")
-                            }
+                            errorMsgRef.compareAndSet(
+                                null,
+                                NhentaiApi.friendlyErrorMessage(t, "Unable to query nhentai right now")
+                            )
                             emptyList()
                         }
                     }
@@ -173,15 +192,16 @@ class OtherVersionsRepository(
             localById = localById,
             titleType = titleType
         )
-        if (errorMsg == null || verified.size > offlineVerified.size) {
-            sessionCache[anchorKey] = verified
+        val errorMsg = errorMsgRef.get()
+        if (errorMsg == null) {
+            sessionCache[cacheKey] = verified
         }
         emit(
             OtherVersionsResult(
                 anchorId = anchor.id,
                 versions = verified,
                 loadingOnline = false,
-                onlineError = if (verified.isEmpty()) errorMsg else null,
+                onlineError = errorMsg,
                 fallbackQuery = fallbackQuery,
                 fallbackLabel = fallbackLabel
             )

@@ -62,6 +62,7 @@ import com.kana.meta.ui.components.contextualBlurIfActive
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -104,6 +105,8 @@ fun RelatedGalleriesScreen(
     var activeTagSig by remember(seedGalleryId) { mutableStateOf("") }
     var loading by remember(seedGalleryId) { mutableStateOf(true) }
     var loadingMore by remember(seedGalleryId) { mutableStateOf(false) }
+    var loadMoreJob by remember(seedGalleryId) { mutableStateOf<Job?>(null) }
+    var didAutoFallbackOffline by remember(seedGalleryId) { mutableStateOf(false) }
     var hasMore by remember(seedGalleryId) { mutableStateOf(true) }
     var errorMessage by remember(seedGalleryId) { mutableStateOf<String?>(null) }
     var retryNonce by remember(seedGalleryId) { mutableIntStateOf(0) }
@@ -155,8 +158,15 @@ fun RelatedGalleriesScreen(
         )
     }
 
-    LaunchedEffect(errorMessage, totalOfflineMatches, activeGridEntries.size, loading) {
-        if (!loading && errorMessage != null && activeGridEntries.isEmpty() && totalOfflineMatches > 0 && filterMode != 1) {
+    LaunchedEffect(errorMessage, totalOfflineMatches, activeGridEntries.size, loading, didAutoFallbackOffline) {
+        if (!didAutoFallbackOffline &&
+            !loading &&
+            errorMessage != null &&
+            activeGridEntries.isEmpty() &&
+            totalOfflineMatches > 0 &&
+            filterMode != 1
+        ) {
+            didAutoFallbackOffline = true
             filterMode = 1
         }
     }
@@ -164,9 +174,12 @@ fun RelatedGalleriesScreen(
     fun loadMore(initial: Boolean = false) {
         val activePager = pager ?: return
         if (!initial && (loadingMore || !hasMore)) return
-        scope.launch {
-            if (initial) loading = true else loadingMore = true
-            errorMessage = null
+        loadMoreJob?.cancel()
+        if (initial) loading = true else loadingMore = true
+        errorMessage = null
+        val capturedTagSig = activeTagSig
+        val capturedFeedLang = settings.feedLanguage
+        loadMoreJob = scope.launch {
             val res = try {
                 Result.success(activePager.loadNextPage(maxRequests = 2))
             } catch (ce: CancellationException) {
@@ -175,6 +188,7 @@ fun RelatedGalleriesScreen(
                 container.relatedBlendedRepository.recordRateLimitIfApplicable(t)
                 Result.failure(t)
             }
+            if (pager !== activePager) return@launch
             res
                 .onSuccess { batch ->
                     hasMore = activePager.hasMore
@@ -183,8 +197,8 @@ fun RelatedGalleriesScreen(
                         onlinePool = merged
                         container.relatedBlendedRepository.persistExpandedPool(
                             galleryId = seedGalleryId,
-                            feedLanguage = settings.feedLanguage,
-                            tagSignature = activeTagSig,
+                            feedLanguage = capturedFeedLang,
+                            tagSignature = capturedTagSig,
                             onlineItems = merged
                         )
                         container.feedThumbnailPrefetcher.prefetchCovers("related", batch)
@@ -212,6 +226,9 @@ fun RelatedGalleriesScreen(
         settings.useAccountTags,
         settings.removeAvoidedGalleries
     ) {
+        loadMoreJob?.cancel()
+        loadMoreJob = null
+        loadingMore = false
         if (seedGalleryId <= 0) {
             loading = false
             errorMessage = "External archives do not have an online gallery ID."
@@ -303,8 +320,8 @@ fun RelatedGalleriesScreen(
     }
 
     val lookaheadCount = maxOf(8, columns * 3)
-    LaunchedEffect(gridState, lookaheadCount, hasMore, loadingMore, errorMessage, filterMode) {
-        if (filterMode == 1) return@LaunchedEffect
+    LaunchedEffect(gridState, lookaheadCount, hasMore, errorMessage, filterMode) {
+        if (filterMode == 1 || !hasMore || errorMessage != null) return@LaunchedEffect
         snapshotFlow {
             val info = gridState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -391,10 +408,12 @@ fun RelatedGalleriesScreen(
                         }
                         items(
                             items = offlineSeriesEntries,
-                            key = { "off_ser_${it.summary.localFolderPath ?: it.summary.id}" },
+                            key = { "off_ser_${it.summary.localFolderPath?.takeIf { p -> p.isNotBlank() } ?: it.summary.id}" },
                             contentType = { "gallery_card" }
                         ) { entry ->
                             val gallery = entry.summary
+                            val resolvedCover = localCovers[gallery.id]?.takeIf { it.isNotBlank() }
+                                ?: gallery.thumbnailUrl.takeIf { it.isNotBlank() }
                             val savedResume = if (gallery.id > 0) {
                                 resumeById[gallery.id] ?: 0
                             } else {
@@ -407,7 +426,7 @@ fun RelatedGalleriesScreen(
                                 showTitles = settings.showTitles,
                                 isAvoided = isAvoidedCard,
                                 isDownloaded = true,
-                                localCoverPath = gallery.thumbnailUrl,
+                                localCoverPath = resolvedCover,
                                 resumePage = savedResume,
                                 relationBadge = badgeLabel,
                                 isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
@@ -421,7 +440,7 @@ fun RelatedGalleriesScreen(
                                         anchorBoundsInRoot = bounds,
                                         localPath = gallery.localFolderPath,
                                         isDownloaded = true,
-                                        localCoverPath = gallery.thumbnailUrl,
+                                        localCoverPath = resolvedCover,
                                         isFavorite = gallery.id > 0 && gallery.id in favIdsSnapshot,
                                         resumePage = savedResume,
                                         showTitles = settings.showTitles,
@@ -446,10 +465,12 @@ fun RelatedGalleriesScreen(
                         }
                         items(
                             items = offlineSimilarEntries,
-                            key = { "off_sim_${it.summary.localFolderPath ?: it.summary.id}" },
+                            key = { "off_sim_${it.summary.localFolderPath?.takeIf { p -> p.isNotBlank() } ?: it.summary.id}" },
                             contentType = { "gallery_card" }
                         ) { entry ->
                             val gallery = entry.summary
+                            val resolvedCover = localCovers[gallery.id]?.takeIf { it.isNotBlank() }
+                                ?: gallery.thumbnailUrl.takeIf { it.isNotBlank() }
                             val savedResume = if (gallery.id > 0) {
                                 resumeById[gallery.id] ?: 0
                             } else {
@@ -461,7 +482,7 @@ fun RelatedGalleriesScreen(
                                 showTitles = settings.showTitles,
                                 isAvoided = isAvoidedCard,
                                 isDownloaded = true,
-                                localCoverPath = gallery.thumbnailUrl,
+                                localCoverPath = resolvedCover,
                                 resumePage = savedResume,
                                 relationBadge = entry.relationBadge,
                                 isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
@@ -475,7 +496,7 @@ fun RelatedGalleriesScreen(
                                         anchorBoundsInRoot = bounds,
                                         localPath = gallery.localFolderPath,
                                         isDownloaded = true,
-                                        localCoverPath = gallery.thumbnailUrl,
+                                        localCoverPath = resolvedCover,
                                         isFavorite = gallery.id > 0 && gallery.id in favIdsSnapshot,
                                         resumePage = savedResume,
                                         showTitles = settings.showTitles,
@@ -570,12 +591,13 @@ fun RelatedGalleriesScreen(
                                 items = activeSeriesEntries,
                                 key = { entry ->
                                     val g = entry.summary
-                                    "blend_ser_${g.localFolderPath ?: g.id}"
+                                    "blend_ser_${g.localFolderPath?.takeIf { it.isNotBlank() } ?: g.id}"
                                 },
                                 contentType = { "gallery_card" }
                             ) { entry ->
                                 val gallery = entry.summary
-                                val localCover = if (entry.isOffline) gallery.thumbnailUrl else localCovers[gallery.id]
+                                val localCover = localCovers[gallery.id]?.takeIf { it.isNotBlank() }
+                                    ?: gallery.thumbnailUrl.takeIf { entry.isOffline && it.isNotBlank() }
                                 val isSavedLocal = entry.isOffline || localCover != null
                                 val savedResume = if (gallery.id > 0) {
                                     resumeById[gallery.id] ?: 0
@@ -635,12 +657,17 @@ fun RelatedGalleriesScreen(
                             items = activeNonSeriesEntries,
                             key = { entry ->
                                 val g = entry.summary
-                                if (entry.isOffline) "blend_off_${g.localFolderPath ?: g.id}" else "blend_on_${g.id}"
+                                if (entry.isOffline) {
+                                    "blend_off_${g.localFolderPath?.takeIf { it.isNotBlank() } ?: g.id}"
+                                } else {
+                                    "blend_on_${g.id}"
+                                }
                             },
                             contentType = { "gallery_card" }
                         ) { entry ->
                             val gallery = entry.summary
-                            val localCover = if (entry.isOffline) gallery.thumbnailUrl else localCovers[gallery.id]
+                            val localCover = localCovers[gallery.id]?.takeIf { it.isNotBlank() }
+                                ?: gallery.thumbnailUrl.takeIf { entry.isOffline && it.isNotBlank() }
                             val isSavedLocal = entry.isOffline || localCover != null
                             val savedResume = if (gallery.id > 0) {
                                 resumeById[gallery.id] ?: 0

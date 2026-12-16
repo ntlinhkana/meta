@@ -212,20 +212,20 @@ fun ReaderScreen(
     var loading by remember(galleryId, localPath) { mutableStateOf(cachedInitial == null) }
     var errorMessage by remember(galleryId, localPath) { mutableStateOf<String?>(null) }
 
-    var hasInitializedStartPage by rememberSaveable(galleryId, startPageOneBased) {
+    var hasInitializedStartPage by rememberSaveable(galleryId, localPath, startPageOneBased) {
         mutableStateOf(false)
     }
-    var currentPageZero by rememberSaveable(galleryId, startPageOneBased) {
+    var currentPageZero by rememberSaveable(galleryId, localPath, startPageOneBased) {
         mutableIntStateOf((startPageOneBased - 1).coerceAtLeast(0))
     }
     var cornerPillModeKey by rememberSaveable { mutableIntStateOf(CornerPillReadoutMode.PAGE_FRACTION.storageKey) }
     val cornerPillMode = CornerPillReadoutMode.fromStorageKey(cornerPillModeKey)
 
-    var bookmarkedPage by remember(galleryId) { mutableIntStateOf(0) }
-    var resumeSession by remember(galleryId) { mutableStateOf<ResumeSessionState?>(null) }
-    var locationState by remember(galleryId) { mutableStateOf(ReaderLocationState()) }
-    var undoFlashEpoch by remember(galleryId) { mutableIntStateOf(0) }
-    var undoFlashVisible by remember(galleryId) { mutableStateOf(false) }
+    var bookmarkedPage by remember(galleryId, localPath) { mutableIntStateOf(0) }
+    var resumeSession by remember(galleryId, localPath) { mutableStateOf<ResumeSessionState?>(null) }
+    var locationState by remember(galleryId, localPath) { mutableStateOf(ReaderLocationState()) }
+    var undoFlashEpoch by remember(galleryId, localPath) { mutableIntStateOf(0) }
+    var undoFlashVisible by remember(galleryId, localPath) { mutableStateOf(false) }
 
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubOriginPageOneBased by remember { mutableIntStateOf(1) }
@@ -243,26 +243,27 @@ fun ReaderScreen(
     var actionSheetTarget by remember { mutableStateOf<LongPressedPageTarget?>(null) }
     var webtoonTransformActive by remember { mutableStateOf(false) }
     var userTouchingPage by remember { mutableStateOf(false) }
-    var autoScrollActive by rememberSaveable(galleryId) { mutableStateOf(false) }
+    var autoScrollActive by rememberSaveable(galleryId, localPath) { mutableStateOf(false) }
     var tapZonePreviewEpoch by remember { mutableIntStateOf(0) }
     var tapZonePreviewVisible by remember { mutableStateOf(false) }
     var readerViewportWidthPx by remember { mutableIntStateOf(0) }
     var readerViewportHeightPx by remember { mutableIntStateOf(0) }
 
-    var isFavorited by remember(galleryId) { mutableStateOf(false) }
-    var isCompletedStatus by remember(galleryId) { mutableStateOf(false) }
-    var adjacentSeriesParts by remember(galleryId) { mutableStateOf(ReaderVisualPolicy.AdjacentSeriesParts()) }
-    var similarInLibrary by remember(galleryId) { mutableStateOf<List<GallerySummary>>(emptyList()) }
-    var onEndContinuitySlot by remember(galleryId) { mutableStateOf(false) }
+    var isFavorited by remember(galleryId, localPath) { mutableStateOf(false) }
+    var isCompletedStatus by remember(galleryId, localPath) { mutableStateOf(false) }
+    var adjacentSeriesParts by remember(galleryId, localPath) { mutableStateOf(ReaderVisualPolicy.AdjacentSeriesParts()) }
+    var similarInLibrary by remember(galleryId, localPath) { mutableStateOf<List<GallerySummary>>(emptyList()) }
+    var onEndContinuitySlot by remember(galleryId, localPath) { mutableStateOf(false) }
 
-    var medianSecondsPerPage by remember(galleryId) { mutableFloatStateOf(8.0f) }
-    val paceSamples = remember(galleryId) { FloatArray(9) }
-    var paceSampleCount by remember(galleryId) { mutableIntStateOf(0) }
-    var paceSampleCursor by remember(galleryId) { mutableIntStateOf(0) }
-    var lastPageTurnUptimeMs by remember(galleryId) { mutableLongStateOf(SystemClock.uptimeMillis()) }
-    var lastObservedPacePage by remember(galleryId) { mutableIntStateOf(-1) }
+    var medianSecondsPerPage by remember(galleryId, localPath) { mutableFloatStateOf(8.0f) }
+    val paceSamples = remember(galleryId, localPath) { FloatArray(9) }
+    var paceSampleCount by remember(galleryId, localPath) { mutableIntStateOf(0) }
+    var paceSampleCursor by remember(galleryId, localPath) { mutableIntStateOf(0) }
+    var lastPageTurnUptimeMs by remember(galleryId, localPath) { mutableLongStateOf(SystemClock.uptimeMillis()) }
+    var lastObservedPacePage by remember(galleryId, localPath) { mutableIntStateOf(-1) }
     var clockText by remember { mutableStateOf(ReaderLocationTracker.currentClockText()) }
 
+    val readerSessionToken = remember(galleryId, localPath) { container.claimReaderSessionToken() }
     val activeGalleryId = detail?.id ?: galleryId
     val activeLocalPathForNotes = detail?.localFolderPath ?: localPath
     val activeAnnotation = remember(activeGalleryId, activeLocalPathForNotes, annotationsByKey) {
@@ -274,10 +275,12 @@ fun ReaderScreen(
     }
 
     val isOfflineReaderSession = detail?.isLocal == true || !localPath.isNullOrBlank()
-    DisposableEffect(isOfflineReaderSession) {
+    DisposableEffect(isOfflineReaderSession, readerSessionToken) {
         container.cloudflareBridge.setOfflineReaderSessionActive(isOfflineReaderSession)
         onDispose {
-            container.cloudflareBridge.setOfflineReaderSessionActive(false)
+            if (container.activeReaderSessionToken.get() == readerSessionToken) {
+                container.cloudflareBridge.setOfflineReaderSessionActive(false)
+            }
         }
     }
 
@@ -327,8 +330,7 @@ fun ReaderScreen(
     val activeTapZoneLayout = settings.readerTapZoneLayout
     val activeTapInvertMode = settings.readerTapInvertMode
 
-    val rawCropByPage = remember(activeGalleryId) { mutableStateMapOf<Int, PageCropMetrics>() }
-    val cropRevision = rawCropByPage.size
+    val rawCropByPage = remember(activeGalleryId, activeLocalPathForNotes) { mutableStateMapOf<Int, PageCropMetrics>() }
 
     LaunchedEffect(undoFlashEpoch) {
         if (undoFlashEpoch <= 0) return@LaunchedEffect
@@ -485,9 +487,15 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(detail, settings.titleType, settings.feedLanguage, settings.removeAvoidedGalleries) {
+    LaunchedEffect(
+        detail,
+        settings.titleType,
+        settings.feedLanguage,
+        settings.removeAvoidedGalleries,
+        settings.useAccountTags
+    ) {
         val d = detail ?: return@LaunchedEffect
-        withContext(Dispatchers.Default) {
+        val (detectedAdjacent, rankedOut) = withContext(Dispatchers.Default) {
             val offlineItems = container.localLibraryIndex.items.value
             val offlineRecs = container.gallerySearchIndex.recommendFromLocalLibrary(
                 anchorDetail = d,
@@ -511,14 +519,14 @@ fun ReaderScreen(
                 if (r.id > 0 && r.id != d.id && seenSeriesCandIds.add(r.id)) combinedSeriesAndOnline.add(r)
             }
             val offlineIdSet = offlineItems.mapNotNullTo(HashSet(offlineItems.size)) { it.id.takeIf { id -> id > 0 } }
-            val detectedAdjacent = ReaderVisualPolicy.detectAdjacentSeriesParts(
+            val detected = ReaderVisualPolicy.detectAdjacentSeriesParts(
                 anchor = d,
                 candidates = combinedSeriesAndOnline,
                 preferredLanguage = settings.feedLanguage,
                 offlineIds = offlineIdSet
             )
-            val effectiveNext = detectedAdjacent.nextPart
-            val effectivePrev = detectedAdjacent.previousPart
+            val effectiveNext = detected.nextPart
+            val effectivePrev = detected.previousPart
 
             val avoidedIds = if (settings.removeAvoidedGalleries) {
                 runSuspendCatching { container.database.getAvoidedTags(settings.useAccountTags) }
@@ -527,25 +535,25 @@ fun ReaderScreen(
             } else {
                 emptySet()
             }
-            val rankedOut = ArrayList<GallerySummary>(4)
+            val ranked = ArrayList<GallerySummary>(4)
             val seenIds = HashSet<Int>(16).apply {
                 if (d.id > 0) add(d.id)
                 if (effectiveNext != null && effectiveNext.id > 0) add(effectiveNext.id)
                 if (effectivePrev != null && effectivePrev.id > 0) add(effectivePrev.id)
             }
             for (s in offlineRecs.seriesInLibrary) {
-                if (rankedOut.size >= 4) break
+                if (ranked.size >= 4) break
                 if (effectiveNext != null && s.localFolderPath != null && s.localFolderPath == effectiveNext.localFolderPath) continue
                 if (effectivePrev != null && s.localFolderPath != null && s.localFolderPath == effectivePrev.localFolderPath) continue
                 if (avoidedIds.isNotEmpty() && s.tags.hasAnyId(avoidedIds)) continue
-                if (s.id <= 0 || seenIds.add(s.id)) rankedOut.add(s)
+                if (s.id <= 0 || seenIds.add(s.id)) ranked.add(s)
             }
             for (s in offlineRecs.similarInLibrary) {
-                if (rankedOut.size >= 4) break
+                if (ranked.size >= 4) break
                 if (avoidedIds.isNotEmpty() && s.tags.hasAnyId(avoidedIds)) continue
-                if (s.id <= 0 || seenIds.add(s.id)) rankedOut.add(s)
+                if (s.id <= 0 || seenIds.add(s.id)) ranked.add(s)
             }
-            if (rankedOut.size < 4 && d.related.isNotEmpty()) {
+            if (ranked.size < 4 && d.related.isNotEmpty()) {
                 val plan = RelatedQueryPlanner.buildPlan(
                     sourceGalleryId = d.id,
                     sourceTags = d.tags.allTags,
@@ -568,15 +576,15 @@ fun ReaderScreen(
                     enforceRelevanceGate = true
                 )
                 for (r in extraOnline) {
-                    if (rankedOut.size >= 4) break
+                    if (ranked.size >= 4) break
                     if (avoidedIds.isNotEmpty() && r.tags.hasAnyId(avoidedIds)) continue
-                    rankedOut.add(r)
+                    ranked.add(r)
                 }
             }
-
-            adjacentSeriesParts = detectedAdjacent
-            similarInLibrary = rankedOut
+            detected to ranked
         }
+        adjacentSeriesParts = detectedAdjacent
+        similarInLibrary = rankedOut
     }
 
     LaunchedEffect(isWebtoon) {
@@ -584,17 +592,19 @@ fun ReaderScreen(
         hudState = hudMachine.reset(isWebtoon = isWebtoon, startsInTopSpacer = currentPageZero == 0)
     }
 
-    DisposableEffect(settings.disableLock) {
+    DisposableEffect(settings.disableLock, readerSessionToken) {
         val activity = context.findActivity()
         if (activity != null && settings.disableLock) {
             activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         onDispose {
-            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (container.activeReaderSessionToken.get() == readerSessionToken) {
+                activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
         }
     }
 
-    DisposableEffect(settings.readerBrightnessLevel) {
+    DisposableEffect(settings.readerBrightnessLevel, readerSessionToken) {
         val activity = context.findActivity()
         val window = activity?.window
         if (window != null) {
@@ -604,7 +614,7 @@ fun ReaderScreen(
             window.attributes = attrs
         }
         onDispose {
-            if (window != null) {
+            if (window != null && container.activeReaderSessionToken.get() == readerSessionToken) {
                 val attrs = window.attributes
                 attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 window.attributes = attrs
@@ -612,7 +622,7 @@ fun ReaderScreen(
         }
     }
 
-    DisposableEffect(settings.readerBleedCutout) {
+    DisposableEffect(settings.readerBleedCutout, readerSessionToken) {
         val activity = context.findActivity()
         val window = activity?.window
         val prevCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null) {
@@ -629,7 +639,11 @@ fun ReaderScreen(
             null
         }
         onDispose {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null && prevCutoutMode != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                window != null &&
+                prevCutoutMode != null &&
+                container.activeReaderSessionToken.get() == readerSessionToken
+            ) {
                 val attrs = window.attributes
                 attrs.layoutInDisplayCutoutMode = prevCutoutMode
                 window.attributes = attrs
@@ -662,10 +676,10 @@ fun ReaderScreen(
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(readerSessionToken) {
         onDispose {
             val activity = context.findActivity()
-            if (activity != null) {
+            if (activity != null && container.activeReaderSessionToken.get() == readerSessionToken) {
                 WindowCompat.getInsetsController(activity.window, view)
                     .show(WindowInsetsCompat.Type.systemBars())
             }
@@ -690,16 +704,20 @@ fun ReaderScreen(
         }
     }
 
-    val pages = detail?.pages.orEmpty()
+    val pages = remember(detail?.pages) {
+        detail?.pages.orEmpty().distinctBy { it.index }
+    }
     val totalPages = pages.size.coerceAtLeast(1)
     val isLandscapeViewport = readerViewportWidthPx > (readerViewportHeightPx * 1.08f) && readerViewportHeightPx > 0
 
-    val widePageFlags = remember(pages, cropRevision) {
-        val wide = HashSet<Int>()
-        for ((idx, m) in rawCropByPage) {
-            if (m.isWideSpread) wide.add(idx)
+    val widePageFlags by remember(pages, rawCropByPage) {
+        androidx.compose.runtime.derivedStateOf {
+            val wide = HashSet<Int>()
+            for ((idx, m) in rawCropByPage) {
+                if (m.isWideSpread) wide.add(idx)
+            }
+            wide
         }
-        wide
     }
 
     val virtualSlots = remember(
@@ -763,8 +781,12 @@ fun ReaderScreen(
                     listState.scrollToItem(targetListIndex)
                 }
             } else if (virtualSlots.isNotEmpty()) {
-                val targetSlot = ReaderVisualPolicy.slotIndexForPageZero(virtualSlots, target)
-                if (pagerState.currentPage != targetSlot && !onEndContinuitySlot) {
+                val targetSlot = if (onEndContinuitySlot) {
+                    virtualSlots.lastIndex
+                } else {
+                    ReaderVisualPolicy.slotIndexForPageZero(virtualSlots, target)
+                }
+                if (pagerState.currentPage != targetSlot) {
                     pagerState.scrollToPage(targetSlot)
                 }
             }
@@ -781,13 +803,17 @@ fun ReaderScreen(
         webtoonTransformActive,
         showVisualStudio,
         showJumpSheet,
-        actionSheetTarget
+        showNotesSheet,
+        isScrubbing,
+        actionSheetTarget,
+        virtualSlots
     ) {
         if (!autoScrollActive || pages.isEmpty()) return@LaunchedEffect
         val paused = userTouchingPage ||
             webtoonTransformActive ||
             showVisualStudio ||
             showJumpSheet ||
+            showNotesSheet ||
             actionSheetTarget != null ||
             isScrubbing
         if (paused) return@LaunchedEffect
@@ -1053,7 +1079,7 @@ fun ReaderScreen(
     }
     val subZeroDimAlpha = ReaderVisualPolicy.resolveSubZeroDimOverlayAlpha(settings.readerBrightnessLevel)
     val topBarHeightDp = with(density) { measuredTopBarPx.toDp() }.coerceAtLeast(64.dp)
-    val pageLoadStates = remember(activeGalleryId) { mutableStateMapOf<Int, Pair<Boolean, Boolean>>() }
+    val pageLoadStates = remember(activeGalleryId, activeLocalPathForNotes) { mutableStateMapOf<Int, Pair<Boolean, Boolean>>() }
 
     fun exitReaderCleanly() {
         val activity = context.findActivity()
@@ -1146,7 +1172,8 @@ fun ReaderScreen(
             onToggleCompleted = ::toggleCurrentGalleryCompleted,
             onReadGalleryNow = onReadGalleryNow,
             onOpenGalleryDetail = onOpenGalleryDetail,
-            onFinishAndExit = ::exitReaderCleanly
+            onFinishAndExit = ::exitReaderCleanly,
+            embeddedInLazyList = isListMode
         )
     }
 
@@ -1229,11 +1256,13 @@ fun ReaderScreen(
                                     key = { _, p -> "reader_page_${p.index}" },
                                     contentType = { _, _ -> "reader_page" }
                                 ) { _, pageItem ->
-                                    val stabilizedCrop = remember(pageItem.index, cropRevision, effectiveAutoCrop) {
-                                        if (effectiveAutoCrop) {
-                                            container.readerCropRepository.stabilizeForPage(pageItem.index, rawCropByPage)
-                                        } else {
-                                            rawCropByPage[pageItem.index]
+                                    val stabilizedCrop by remember(pageItem.index, effectiveAutoCrop, rawCropByPage) {
+                                        androidx.compose.runtime.derivedStateOf {
+                                            if (effectiveAutoCrop) {
+                                                container.readerCropRepository.stabilizeForPage(pageItem.index, rawCropByPage)
+                                            } else {
+                                                rawCropByPage[pageItem.index]
+                                            }
                                         }
                                     }
                                     ZoomableMangaPage(
@@ -1279,11 +1308,13 @@ fun ReaderScreen(
                                 key = { _, p -> "reader_page_${p.index}" },
                                 contentType = { _, _ -> "reader_page" }
                             ) { _, pageItem ->
-                                val stabilizedCrop = remember(pageItem.index, cropRevision, effectiveAutoCrop) {
-                                    if (effectiveAutoCrop) {
-                                        container.readerCropRepository.stabilizeForPage(pageItem.index, rawCropByPage)
-                                    } else {
-                                        rawCropByPage[pageItem.index]
+                                val stabilizedCrop by remember(pageItem.index, effectiveAutoCrop, rawCropByPage) {
+                                    androidx.compose.runtime.derivedStateOf {
+                                        if (effectiveAutoCrop) {
+                                            container.readerCropRepository.stabilizeForPage(pageItem.index, rawCropByPage)
+                                        } else {
+                                            rawCropByPage[pageItem.index]
+                                        }
                                     }
                                 }
                                 ZoomableMangaPage(
@@ -1338,11 +1369,13 @@ fun ReaderScreen(
                                     val shouldRunCrop = needSmartBackgroundOrLevels ||
                                         slot.sliceHalf != null ||
                                         effectiveSpreadMode == ReaderSpreadMode.SPLIT_WIDE
-                                    val stabilizedCrop = remember(pageItem.index, cropRevision, effectiveAutoCrop) {
-                                        if (effectiveAutoCrop) {
-                                            container.readerCropRepository.stabilizeForPage(pageItem.index, rawCropByPage)
-                                        } else {
-                                            rawCropByPage[pageItem.index]
+                                    val stabilizedCrop by remember(pageItem.index, effectiveAutoCrop, rawCropByPage) {
+                                        androidx.compose.runtime.derivedStateOf {
+                                            if (effectiveAutoCrop) {
+                                                container.readerCropRepository.stabilizeForPage(pageItem.index, rawCropByPage)
+                                            } else {
+                                                rawCropByPage[pageItem.index]
+                                            }
                                         }
                                     }
                                     ZoomableMangaPage(
@@ -1394,6 +1427,11 @@ fun ReaderScreen(
                                         dataUsageType = dataUsageType,
                                         localLibraryIndex = container.localLibraryIndex,
                                         cropRepository = container.readerCropRepository,
+                                        onRawCropAnalyzed = if (needSmartBackgroundOrLevels) {
+                                            { idx, metrics -> rawCropByPage[idx] = metrics }
+                                        } else {
+                                            null
+                                        },
                                         isParentScrolling = { pagerState.isScrollInProgress },
                                         onUserTouchChanged = { userTouchingPage = it },
                                         onTapPrev = { stepReaderByDirection(forward = false) },

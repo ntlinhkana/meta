@@ -804,18 +804,28 @@ fun ReaderContinuityCard(
     modifier: Modifier = Modifier,
     previousPartCandidate: GallerySummary? = null,
     previousPartNumber: Int? = null,
-    nextPartNumber: Int? = null
+    nextPartNumber: Int? = null,
+    embeddedInLazyList: Boolean = false
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
 
-    Column(
-        modifier = modifier
+    val containerModifier = if (embeddedInLazyList) {
+        modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 28.dp)
+    } else {
+        modifier
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 28.dp),
+            .padding(horizontal = 20.dp, vertical = 28.dp)
+    }
+
+    Column(
+        modifier = containerModifier,
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {

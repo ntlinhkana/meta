@@ -509,11 +509,18 @@ fun MetaNavHost(
                 },
                 onReadGalleryNow = { targetSummary ->
                     container.rememberGalleryPreview(targetSummary)
+                    val targetResume = if (targetSummary.id > 0) {
+                        container.resumePagesById.value[targetSummary.id] ?: 1
+                    } else {
+                        container.archiveResumeStore.getResumePage(targetSummary.localFolderPath)
+                    }.coerceAtLeast(1)
+                    val targetLocalPath = targetSummary.localFolderPath?.takeIf { it.isNotBlank() }
+                        ?: (if (targetSummary.id > 0) container.localLibraryIndex.getRecord(targetSummary.id)?.directory?.absolutePath else null)
                     navController.navigate(
                         MetaRoutes.reader(
                             id = targetSummary.id,
-                            page = 1,
-                            localPath = targetSummary.localFolderPath,
+                            page = targetResume,
+                            localPath = targetLocalPath,
                             protectedJump = false
                         )
                     ) {

@@ -129,7 +129,8 @@ class RelatedGalleryPager(
     private val titleType: TitleType,
     private val globalCountLookup: (com.kana.meta.core.model.TagType, String) -> Int = { _, _ -> 0 },
     private val allowInteractiveChallenge: Boolean = true,
-    private val anchorDetail: GalleryDetail? = null
+    private val anchorDetail: GalleryDetail? = null,
+    initialHydratedOnline: Boolean = initialSeeds.isNotEmpty() && initialSourceTags.isNotEmpty()
 ) {
     private val mutex = Mutex()
     private val seenIds = HashSet<Int>()
@@ -149,7 +150,7 @@ class RelatedGalleryPager(
     )
         private set
     private var seedQueue = ArrayDeque(initialSeeds)
-    private var hydratedOnline: Boolean = initialSeeds.isNotEmpty() && initialSourceTags.isNotEmpty()
+    private var hydratedOnline: Boolean = initialHydratedOnline
     private var tierIndex: Int = 0
     private var tierPage: Int = 1
     var hasMore: Boolean = true

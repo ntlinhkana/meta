@@ -89,6 +89,8 @@ import coil3.request.ImageRequest
 import coil3.size.Precision
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.kana.meta.R
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
@@ -206,6 +208,9 @@ fun GalleryDetailScreen(
     var shuffleFabVisible by remember { mutableStateOf(true) }
     val tagFilterRevision by container.tagFilterRevision.collectAsState()
     var blendedRelated by remember { mutableStateOf(BlendedRelatedSnapshot(anchorId = 0)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var leavingForReader by remember { mutableStateOf(false) }
+    val attemptedIdleExpandKeys = remember { HashSet<String>() }
 
     val gridState = rememberLazyGridState()
     val heroCoverVisible by remember(gridState) {
@@ -217,6 +222,7 @@ fun GalleryDetailScreen(
     val isRandomSession = randomMode == "RANDOM" || randomMode == "RANDOM_FAVORITE"
 
     fun openReaderSafely(galleryId: Int, pageOneBased: Int, localPath: String?, protectedJump: Boolean) {
+        leavingForReader = true
         container.chapterPreloadManager.markOpeningReader(galleryId)
         onOpenReader(galleryId, pageOneBased, localPath, protectedJump)
     }
@@ -228,6 +234,7 @@ fun GalleryDetailScreen(
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        leavingForReader = false
         if (currentActiveId > 0) {
             container.chapterPreloadManager.onDetailMounted(currentActiveId)
         }
@@ -341,21 +348,34 @@ fun GalleryDetailScreen(
             maxSimilar = 14
         )
         blendedRelated = computed
+        val expandKey = "${anchor.id}|${settings.feedLanguage.name}|$tagFilterRevision"
         if (!isRandomSession &&
-            RelatedBlendedRepository.shouldIdleExpandDetail(anchor, computed)
+            !leavingForReader &&
+            RelatedBlendedRepository.shouldIdleExpandDetail(anchor, computed) &&
+            expandKey !in attemptedIdleExpandKeys
         ) {
-            kotlinx.coroutines.delay(RelatedBlendedRepository.DETAIL_IDLE_EXPAND_DELAY_MS)
-            val expanded = container.relatedBlendedRepository.maybeExpandDetailTierOne(
-                anchor = anchor,
-                currentSnapshot = computed,
-                offlineLibrary = offlineItems,
-                feedLanguage = settings.feedLanguage,
-                titleType = settings.titleType,
-                useAccountTags = settings.useAccountTags,
-                removeAvoided = settings.removeAvoidedGalleries
-            )
-            if (expanded != null) {
-                blendedRelated = expanded
+            var completed = false
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                if (completed || leavingForReader || expandKey in attemptedIdleExpandKeys) {
+                    return@repeatOnLifecycle
+                }
+                kotlinx.coroutines.delay(RelatedBlendedRepository.DETAIL_IDLE_EXPAND_DELAY_MS)
+                if (leavingForReader || !attemptedIdleExpandKeys.add(expandKey)) {
+                    return@repeatOnLifecycle
+                }
+                val expanded = container.relatedBlendedRepository.maybeExpandDetailTierOne(
+                    anchor = anchor,
+                    currentSnapshot = computed,
+                    offlineLibrary = offlineItems,
+                    feedLanguage = settings.feedLanguage,
+                    titleType = settings.titleType,
+                    useAccountTags = settings.useAccountTags,
+                    removeAvoided = settings.removeAvoidedGalleries
+                )
+                completed = true
+                if (expanded != null) {
+                    blendedRelated = expanded
+                }
             }
         }
     }
@@ -874,11 +894,12 @@ fun GalleryDetailScreen(
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                             items(
                                                 items = seriesItems,
-                                                key = { "ser_${it.summary.localFolderPath ?: it.summary.id}" },
+                                                key = { "ser_${it.summary.localFolderPath?.takeIf { p -> p.isNotBlank() } ?: it.summary.id}" },
                                                 contentType = { "related_card" }
                                             ) { entry ->
                                                 val item = entry.summary
-                                                val relCover = if (entry.isOffline) item.thumbnailUrl else localCovers[item.id]
+                                                val relCover = localCovers[item.id]?.takeIf { it.isNotBlank() }
+                                                    ?: item.thumbnailUrl.takeIf { entry.isOffline && it.isNotBlank() }
                                                 val isSavedLocal = entry.isOffline || relCover != null
                                                 val savedResume = if (item.id > 0) {
                                                     resumeById[item.id] ?: 0
@@ -941,17 +962,17 @@ fun GalleryDetailScreen(
                                             items(
                                                 items = blendedRelatedItems,
                                                 key = { entry ->
-                                                    if (entry.isOffline) "bl_off_${entry.summary.localFolderPath ?: entry.summary.id}"
-                                                    else "bl_on_${entry.summary.id}"
+                                                    if (entry.isOffline) {
+                                                        "bl_off_${entry.summary.localFolderPath?.takeIf { it.isNotBlank() } ?: entry.summary.id}"
+                                                    } else {
+                                                        "bl_on_${entry.summary.id}"
+                                                    }
                                                 },
                                                 contentType = { "related_card" }
                                             ) { entry ->
                                                 val rel = entry.summary
-                                                val relCover = if (entry.isOffline) {
-                                                    rel.thumbnailUrl
-                                                } else {
-                                                    localCovers[rel.id]
-                                                }
+                                                val relCover = localCovers[rel.id]?.takeIf { it.isNotBlank() }
+                                                    ?: rel.thumbnailUrl.takeIf { entry.isOffline && it.isNotBlank() }
                                                 val isSavedLocal = entry.isOffline || relCover != null
                                                 val savedResume = if (rel.id > 0) {
                                                     resumeById[rel.id] ?: 0

@@ -46,8 +46,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -147,15 +147,14 @@ fun FluentGalleryCard(
         }
     }
     val showResumePill = resumePage > 1 && !maskedByAvoid && !selectionMode && onResumeClick != null
+    val hostView = LocalView.current
     var layoutCoordsRef by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val effectiveLongClick: (() -> Unit)? = when {
         onLongClickWithBounds != null -> {
             {
                 val coords = layoutCoordsRef
                 val bounds = if (coords != null && coords.isAttached) {
-                    val pos = coords.positionInWindow()
-                    val sz = coords.size
-                    Rect(pos.x, pos.y, pos.x + sz.width, pos.y + sz.height)
+                    computeScreenBounds(hostView, coords)
                 } else {
                     Rect.Zero
                 }
@@ -543,15 +542,14 @@ fun FluentGalleryDetailedRow(
         }
     }
 
+    val hostView = LocalView.current
     var rowCoordsRef by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val effectiveRowLongClick: (() -> Unit)? = when {
         onLongClickWithBounds != null -> {
             {
                 val coords = rowCoordsRef
                 val bounds = if (coords != null && coords.isAttached) {
-                    val pos = coords.positionInWindow()
-                    val sz = coords.size
-                    Rect(pos.x, pos.y, pos.x + sz.width, pos.y + sz.height)
+                    computeScreenBounds(hostView, coords)
                 } else {
                     Rect.Zero
                 }

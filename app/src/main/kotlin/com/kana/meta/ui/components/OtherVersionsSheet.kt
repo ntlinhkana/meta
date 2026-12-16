@@ -14,8 +14,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -95,7 +93,6 @@ fun OtherVersionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -191,16 +188,35 @@ fun OtherVersionsSheet(
                     }
                 }
             } else {
+                val warnMsg = state.onlineError
+                if (!warnMsg.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = fluent.surface,
+                        border = BorderStroke(1.dp, fluent.borderStrong),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = warnMsg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fluent.textSecondary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp),
+                        .weight(1f, fill = false),
                     contentPadding = PaddingValues(vertical = 2.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(
                         items = state.versions,
-                        key = { v -> if (v.summary.id > 0) "ov_${v.summary.id}" else "ovp_${v.localFolderPath}" }
+                        key = { v ->
+                            if (v.summary.id > 0) "ov_${v.summary.id}"
+                            else "ovp_${v.localFolderPath?.takeIf { it.isNotBlank() } ?: v.summary.title}"
+                        }
                     ) { item ->
                         OtherVersionRow(
                             item = item,

@@ -3,6 +3,7 @@ package com.kana.meta.ui.components
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import android.view.View
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -45,11 +46,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,12 +65,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -80,16 +85,38 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.TagStatus
+import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.LibraryDisplayMode
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.theme.LocalFluentColors
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+
+fun computeScreenBounds(view: View, coords: LayoutCoordinates): Rect {
+    if (!coords.isAttached) return Rect.Zero
+    val loc = IntArray(2)
+    view.getLocationOnScreen(loc)
+    val pos = coords.positionInWindow()
+    val sz = coords.size
+    val left = loc[0].toFloat() + pos.x
+    val top = loc[1].toFloat() + pos.y
+    return Rect(left, top, left + sz.width.toFloat(), top + sz.height.toFloat())
+}
+
+fun computeScreenOrigin(view: View, coords: LayoutCoordinates): Offset {
+    if (!coords.isAttached) return Offset.Zero
+    val loc = IntArray(2)
+    view.getLocationOnScreen(loc)
+    val pos = coords.positionInWindow()
+    return Offset(loc[0].toFloat() + pos.x, loc[1].toFloat() + pos.y)
+}
 
 fun Modifier.contextualBlurIfActive(active: Boolean): Modifier {
     return if (active && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -172,7 +199,25 @@ fun GalleryContextMenuOverlay(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
+    val configuration = LocalConfiguration.current
+    val containerSize = LocalWindowInfo.current.containerSize
+    val isSessionLocked by container.isSessionLocked.collectAsState()
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        onDismiss()
+    }
+    LaunchedEffect(isSessionLocked) {
+        if (isSessionLocked) onDismiss()
+    }
+    val initialConfigKey = remember(target.gallery.id, target.localPath) {
+        configuration.orientation to containerSize
+    }
+    val currentConfigKey = configuration.orientation to containerSize
+    LaunchedEffect(currentConfigKey) {
+        if (currentConfigKey != initialConfigKey) {
+            onDismiss()
+        }
+    }
 
     val enterProgress = remember(target.gallery.id, target.localPath) { Animatable(0f) }
     LaunchedEffect(target.gallery.id, target.localPath) {
@@ -192,15 +237,19 @@ fun GalleryContextMenuOverlay(
     var measuredMenuHeightPx by remember(target.gallery.id, target.localPath) {
         mutableIntStateOf(with(density) { 216.dp.roundToPx() })
     }
-    var popupOriginInWindow by remember { mutableStateOf(Offset.Zero) }
+    var hasMeasuredMenu by remember(target.gallery.id, target.localPath) { mutableStateOf(false) }
+    var popupOriginOnScreen by remember { mutableStateOf(Offset.Zero) }
+    var hasPopupOrigin by remember(target.gallery.id, target.localPath) { mutableStateOf(false) }
 
     val resolvedLocalPath = remember(target, container) {
         target.localPath?.takeIf { it.isNotBlank() }
             ?: (if (target.gallery.id > 0) container.localLibraryIndex.getRecord(target.gallery.id)?.directory?.absolutePath else null)
             ?: target.gallery.localFolderPath
     }
-    val artistName = remember(target.gallery.tags) {
-        target.gallery.authorDisplay?.trim()?.takeIf { it.isNotEmpty() && !it.equals("Jane Doe", ignoreCase = true) }
+    val primaryCreatorTag = remember(target.gallery.tags) {
+        val cand = target.gallery.tags.forType(TagType.ARTIST).firstOrNull()
+            ?: target.gallery.tags.forType(TagType.GROUP).firstOrNull()
+        cand?.takeIf { it.name.isNotBlank() && !it.name.equals("Jane Doe", ignoreCase = true) }
     }
 
     val baseScrimAlpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.44f else 0.68f
@@ -215,12 +264,14 @@ fun GalleryContextMenuOverlay(
             clippingEnabled = false
         )
     ) {
+        val popupView = LocalView.current
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .onGloballyPositioned { coords ->
                     if (coords.isAttached) {
-                        popupOriginInWindow = coords.positionInWindow()
+                        popupOriginOnScreen = computeScreenOrigin(popupView, coords)
+                        hasPopupOrigin = true
                     }
                 }
                 .background(Color.Black.copy(alpha = baseScrimAlpha * enterProgress.value.coerceIn(0f, 1f)))
@@ -238,8 +289,8 @@ fun GalleryContextMenuOverlay(
 
             val rawBounds = target.anchorBoundsInRoot
             val hasValidBounds = rawBounds.width > 20f && rawBounds.height > 20f
-            val localLeft = rawBounds.left - popupOriginInWindow.x
-            val localTop = rawBounds.top - popupOriginInWindow.y
+            val localLeft = rawBounds.left - popupOriginOnScreen.x
+            val localTop = rawBounds.top - popupOriginOnScreen.y
             val localWidth = rawBounds.width
             val localHeight = rawBounds.height
 
@@ -339,6 +390,7 @@ fun GalleryContextMenuOverlay(
                         .graphicsLayer {
                             scaleX = liftScale
                             scaleY = liftScale
+                            alpha = if (hasPopupOrigin) 1f else 0f
                         }
                         .shadow(22.dp, RoundedCornerShape(14.dp), clip = false)
                 ) {
@@ -368,11 +420,14 @@ fun GalleryContextMenuOverlay(
                 modifier = Modifier
                     .offset { IntOffset(menuLeftPx.roundToInt(), menuTopPx.roundToInt()) }
                     .width(compactMenuWidthDp)
-                    .onSizeChanged { measuredMenuHeightPx = it.height }
+                    .onSizeChanged {
+                        measuredMenuHeightPx = it.height
+                        hasMeasuredMenu = true
+                    }
                     .graphicsLayer {
                         scaleX = menuScale
                         scaleY = menuScale
-                        alpha = (menuProgress * 1.4f).coerceIn(0f, 1f)
+                        alpha = if (hasMeasuredMenu && hasPopupOrigin) (menuProgress * 1.4f).coerceIn(0f, 1f) else 0f
                         transformOrigin = TransformOrigin(
                             pivotFractionX = if (menuLeftPx >= cardLeftPx) 0f else 1f,
                             pivotFractionY = if (menuTopPx >= cardTopPx) 0f else 1f
@@ -448,29 +503,13 @@ fun GalleryContextMenuOverlay(
                                     val gId = target.gallery.id
                                     val nextFav = !target.isFavorite
                                     onDismiss()
-                                    scope.launch {
-                                        try {
-                                            if (nextFav) {
-                                                val existing = container.database.getGalleryById(gId)
-                                                    ?: container.localLibraryIndex.getRecord(gId)?.localGalleryItem?.detail
-                                                if (existing != null) {
-                                                    container.database.addFavorite(existing)
-                                                } else {
-                                                    val fetched = container.api.fetchGalleryDetail(gId, includeRelatedAndFav = false)
-                                                    container.database.addFavorite(fetched)
-                                                }
-                                            } else {
-                                                container.database.removeFavorite(gId)
-                                            }
-                                            onFavoriteChanged?.invoke(gId, nextFav)
-                                            val report = container.favoriteSyncEngine.syncOrQueueSingleFavorite(gId, nextFav)
-                                            container.statusFeedback.show(report.userMessage)
-                                        } catch (ce: CancellationException) {
-                                            throw ce
-                                        } catch (_: Throwable) {
-                                            container.statusFeedback.show("Cannot reach nhentai to save favorite right now")
+                                    container.toggleFavoriteFromOverlay(
+                                        galleryId = gId,
+                                        nextFavorite = nextFav,
+                                        onCompleted = { nowFav ->
+                                            onFavoriteChanged?.invoke(gId, nowFav)
                                         }
-                                    }
+                                    )
                                 }
                             )
                         }
@@ -492,13 +531,13 @@ fun GalleryContextMenuOverlay(
                         )
                     }
 
-                    if (artistName != null && onSearchArtist != null) {
+                    if (primaryCreatorTag != null && onSearchArtist != null) {
                         ContextMenuActionRow(
                             iconRes = R.drawable.ic_person,
-                            label = "More by $artistName",
+                            label = "More by ${primaryCreatorTag.name}",
                             onClick = {
                                 onDismiss()
-                                onSearchArtist("artist:\"$artistName\"", artistName)
+                                onSearchArtist(primaryCreatorTag.toQueryTag(TagStatus.ACCEPTED), primaryCreatorTag.name)
                             }
                         )
                     }
@@ -642,16 +681,37 @@ fun QuickSearchFabMenuOverlay(
     onOpenClipboardCode: (Int) -> Unit,
     extraAction: QuickFabExtraAction? = null,
     fabBoundsInWindow: Rect = Rect.Zero,
-    fabShape: Shape = RoundedCornerShape(16.dp)
+    fabShape: Shape = RoundedCornerShape(16.dp),
+    isSessionLocked: Boolean = false
 ) {
     if (!visible) return
     val fluent = LocalFluentColors.current
     val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val containerSize = LocalWindowInfo.current.containerSize
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        onDismiss()
+    }
+    LaunchedEffect(isSessionLocked) {
+        if (isSessionLocked) onDismiss()
+    }
+    val initialConfigKey = remember {
+        configuration.orientation to containerSize
+    }
+    val currentConfigKey = configuration.orientation to containerSize
+    LaunchedEffect(currentConfigKey) {
+        if (currentConfigKey != initialConfigKey) {
+            onDismiss()
+        }
+    }
+
     val navBottomPx = with(density) { WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx() }
     val statusTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
     val scrimAnim = remember { Animatable(0f) }
     val fabMorphAnim = remember { Animatable(0f) }
-    var popupOriginInWindow by remember { mutableStateOf(Offset.Zero) }
+    var popupOriginOnScreen by remember { mutableStateOf(Offset.Zero) }
+    var hasPopupOrigin by remember { mutableStateOf(false) }
     var dialColumnSize by remember { mutableStateOf(IntSize.Zero) }
 
     LaunchedEffect(Unit) {
@@ -683,19 +743,18 @@ fun QuickSearchFabMenuOverlay(
                         }
                     )
                 )
-            } else if (clipboardCode == null) {
-                add(
-                    SpeedDialItem(
-                        key = "online",
-                        label = "Search Online",
-                        iconRes = R.drawable.ic_search,
-                        onClick = {
-                            onDismiss()
-                            onSearchOnline()
-                        }
-                    )
-                )
             }
+            add(
+                SpeedDialItem(
+                    key = "online",
+                    label = "Search Online",
+                    iconRes = R.drawable.ic_search,
+                    onClick = {
+                        onDismiss()
+                        onSearchOnline()
+                    }
+                )
+            )
             add(
                 SpeedDialItem(
                     key = "offline",
@@ -745,12 +804,14 @@ fun QuickSearchFabMenuOverlay(
             clippingEnabled = false
         )
     ) {
+        val popupView = LocalView.current
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .onGloballyPositioned { coords ->
                     if (coords.isAttached) {
-                        popupOriginInWindow = coords.positionInWindow()
+                        popupOriginOnScreen = computeScreenOrigin(popupView, coords)
+                        hasPopupOrigin = true
                     }
                 }
                 .background(Color.Black.copy(alpha = 0.45f * scrimAnim.value))
@@ -770,12 +831,12 @@ fun QuickSearchFabMenuOverlay(
             val fabW = if (hasFabBounds) fabBoundsInWindow.width else defaultFabSizePx
             val fabH = if (hasFabBounds) fabBoundsInWindow.height else defaultFabSizePx
             val fabLeftPx = if (hasFabBounds) {
-                (fabBoundsInWindow.left - popupOriginInWindow.x).coerceIn(edgeMarginPx, (rootW - fabW - edgeMarginPx).coerceAtLeast(edgeMarginPx))
+                (fabBoundsInWindow.left - popupOriginOnScreen.x).coerceIn(edgeMarginPx, (rootW - fabW - edgeMarginPx).coerceAtLeast(edgeMarginPx))
             } else {
                 rootW - fabW - with(density) { 14.dp.toPx() }
             }
             val fabTopPx = if (hasFabBounds) {
-                (fabBoundsInWindow.top - popupOriginInWindow.y).coerceIn(statusTopPx + edgeMarginPx, (rootH - fabH - edgeMarginPx).coerceAtLeast(statusTopPx + edgeMarginPx))
+                (fabBoundsInWindow.top - popupOriginOnScreen.y).coerceIn(statusTopPx + edgeMarginPx, (rootH - fabH - edgeMarginPx).coerceAtLeast(statusTopPx + edgeMarginPx))
             } else {
                 (rootH - navBottomPx - with(density) { 78.dp.toPx() } - fabH).coerceAtLeast(statusTopPx + edgeMarginPx)
             }
@@ -790,7 +851,7 @@ fun QuickSearchFabMenuOverlay(
                 modifier = Modifier
                     .offset { IntOffset(columnLeftPx.roundToInt(), columnTopPx.roundToInt()) }
                     .onSizeChanged { dialColumnSize = it }
-                    .graphicsLayer { alpha = if (dialColumnSize.width > 0) 1f else 0f }
+                    .graphicsLayer { alpha = if (dialColumnSize.width > 0 && hasPopupOrigin) 1f else 0f }
                     .widthIn(max = 264.dp),
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -807,6 +868,7 @@ fun QuickSearchFabMenuOverlay(
             Box(
                 modifier = Modifier
                     .offset { IntOffset(fabLeftPx.roundToInt(), fabTopPx.roundToInt()) }
+                    .graphicsLayer { alpha = if (hasPopupOrigin) 1f else 0f }
                     .size(
                         width = with(density) { fabW.toDp() },
                         height = with(density) { fabH.toDp() }

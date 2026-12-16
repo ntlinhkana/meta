@@ -126,6 +126,7 @@ fun MainShellScreen(
     }
     val favoriteSelectionMode by favSelectionFlow.collectAsState(initial = false)
     val offlineCount = viewModel.container.localLibraryIndex.items.collectAsState().value.size
+    val isSessionLocked by viewModel.container.isSessionLocked.collectAsState()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -173,6 +174,8 @@ fun MainShellScreen(
         if (activeTab != MainShellTab.SETTINGS && settingsSearchOpen) {
             settingsSearchOpen = false
         }
+        showQuickSearchMenu = false
+        cardPeekActive = false
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
     }
@@ -425,6 +428,7 @@ fun MainShellScreen(
         onOpenCodeDialog = { showJumpToCodeDialog = true },
         onOpenClipboardCode = { code -> onOpenGalleryById(code) },
         fabBoundsInWindow = quickMenuFabBounds,
+        isSessionLocked = isSessionLocked,
         extraAction = when (activeTab) {
             MainShellTab.DOWNLOADED -> QuickFabExtraAction(
                 label = "Filter, Group & Sort",

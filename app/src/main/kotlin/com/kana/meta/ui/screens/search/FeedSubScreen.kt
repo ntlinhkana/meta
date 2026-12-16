@@ -1485,6 +1485,7 @@ fun FeedSubScreen(
         onOpenCodeDialog = { showJumpCodeDialog = true },
         onOpenClipboardCode = { code -> onOpenGalleryById?.invoke(code) },
         fabBoundsInWindow = quickFabBounds,
+        isSessionLocked = container.isSessionLocked.collectAsState().value,
         extraAction = if (onOpenRandomGallery != null) {
             QuickFabExtraAction(
                 label = "Random Gallery",

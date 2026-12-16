@@ -56,6 +56,7 @@ import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.data.tags.PascalTagSearchIndex
 import com.kana.meta.data.update.AppUpdateManager
 import com.kana.meta.ui.components.StatusFeedbackController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -67,6 +68,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 class MetaContainer private constructor(val appContext: Context) {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -162,6 +164,47 @@ class MetaContainer private constructor(val appContext: Context) {
 
     private val _resumePagesById = MutableStateFlow<Map<Int, Int>>(emptyMap())
     val resumePagesById: StateFlow<Map<Int, Int>> = _resumePagesById.asStateFlow()
+
+    val activeReaderSessionToken: AtomicLong = AtomicLong(0L)
+
+    fun claimReaderSessionToken(): Long = activeReaderSessionToken.incrementAndGet()
+
+    fun toggleFavoriteFromOverlay(
+        galleryId: Int,
+        nextFavorite: Boolean,
+        onCompleted: ((Boolean) -> Unit)? = null
+    ) {
+        if (galleryId <= 0) return
+        galleryDetailCache.updateBadges(galleryId = galleryId, isFavorite = nextFavorite)
+        appScope.launch {
+            try {
+                if (nextFavorite) {
+                    val existing = database.getGalleryById(galleryId)
+                        ?: localLibraryIndex.getRecord(galleryId)?.localGalleryItem?.detail
+                    if (existing != null) {
+                        database.addFavorite(existing)
+                    } else {
+                        val fetched = api.fetchGalleryDetail(galleryId, includeRelatedAndFav = false)
+                        database.addFavorite(fetched)
+                    }
+                } else {
+                    database.removeFavorite(galleryId)
+                }
+                if (onCompleted != null) {
+                    withContext(Dispatchers.Main) {
+                        onCompleted(nextFavorite)
+                    }
+                }
+                val report = favoriteSyncEngine.syncOrQueueSingleFavorite(galleryId, nextFavorite)
+                statusFeedback.show(report.userMessage)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                galleryDetailCache.updateBadges(galleryId = galleryId, isFavorite = !nextFavorite)
+                statusFeedback.show("Cannot reach nhentai to save favorite right now")
+            }
+        }
+    }
 
     fun refreshResumeMapAsync() {
         appScope.launch {
