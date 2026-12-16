@@ -342,9 +342,7 @@ fun GalleryDetailScreen(
         )
         blendedRelated = computed
         if (!isRandomSession &&
-            anchor.id > 0 &&
-            !computed.hasExpandedOnline &&
-            computed.allBlendedItems.size < RelatedBlendedRepository.DETAIL_PREVIEW_MIN_ITEMS
+            RelatedBlendedRepository.shouldIdleExpandDetail(anchor, computed)
         ) {
             kotlinx.coroutines.delay(RelatedBlendedRepository.DETAIL_IDLE_EXPAND_DELAY_MS)
             val expanded = container.relatedBlendedRepository.maybeExpandDetailTierOne(
@@ -863,7 +861,7 @@ fun GalleryDetailScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text(
-                                                text = "Series & Sequels (${seriesItems.size})",
+                                                text = "Series (Parts · ${seriesItems.size})",
                                                 style = MaterialTheme.typography.titleMedium,
                                                 color = fluent.textPrimary
                                             )

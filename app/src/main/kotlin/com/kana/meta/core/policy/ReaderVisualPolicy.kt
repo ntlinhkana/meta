@@ -5,9 +5,10 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.Page
-import java.util.Locale
 
 val LocalPageColorFilter = compositionLocalOf<ColorFilter?> { null }
 val LocalAdaptiveScanRescueEnabled = compositionLocalOf { false }
@@ -345,34 +346,82 @@ object ReaderVisualPolicy {
         return lastContentIdx.coerceAtLeast(0)
     }
 
-    private val TRAILING_PART_REGEX = Regex(
-        """^(.*?)(?:\s*[-–—:·]?\s*(?:ch(?:apter)?\.?|part|vol(?:ume)?\.?|ep(?:isode)?\.?|#|第)?\s*)(\d{1,3})(?:\s*[話章巻部篇]|\)|\])?\s*$""",
-        RegexOption.IGNORE_CASE
+    data class AdjacentSeriesParts(
+        val previousPart: GallerySummary? = null,
+        val previousPartNumber: Int? = null,
+        val nextPart: GallerySummary? = null,
+        val nextPartNumber: Int? = null
     )
-    private val BRACKET_PREFIX_REGEX = Regex("""^\s*(?:\[[^\]]*\]|\([^\)]*\))\s*""")
-    private val TRAILING_BRACKET_REGEX = Regex("""\s*(?:\[[^\]]*\]|\([^\)]*\))\s*$""")
-    private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}]+""")
 
-    private fun extractSeriesStemAndPart(rawTitle: String): Pair<String, Int>? {
-        var cleaned = rawTitle.trim()
-        while (true) {
-            val next = BRACKET_PREFIX_REGEX.replaceFirst(cleaned, "").trim()
-            if (next == cleaned || next.isEmpty()) break
-            cleaned = next
+    fun detectAdjacentSeriesParts(
+        anchor: GalleryDetail,
+        candidates: List<GallerySummary>,
+        preferredLanguage: Language = Language.ALL,
+        offlineIds: Set<Int> = emptySet()
+    ): AdjacentSeriesParts {
+        if (candidates.isEmpty()) return AdjacentSeriesParts()
+        val anchorPart = SeriesStemPolicy.extractBestPartNumber(
+            titleJapanese = anchor.titleJapanese,
+            titlePretty = anchor.titlePretty,
+            titleEnglish = anchor.titleEnglish
+        )
+        val anchorLang = anchor.language.takeIf { it != Language.UNKNOWN && it != Language.ALL }
+        val userLang = preferredLanguage.takeIf { it != Language.UNKNOWN && it != Language.ALL }
+
+        class Pick(val summary: GallerySummary, val part: Int, val confidence: Double)
+
+        fun editionRank(p: Pick): Int {
+            var score = 0
+            if (anchorLang != null && p.summary.language == anchorLang) score += 8
+            if (userLang != null && p.summary.language == userLang) score += 4
+            if (p.summary.isLocal || p.summary.id in offlineIds) score += 2
+            return score
         }
-        while (true) {
-            val next = TRAILING_BRACKET_REGEX.replaceFirst(cleaned, "").trim()
-            if (next == cleaned || next.isEmpty()) break
-            cleaned = next
+
+        fun isBetter(cand: Pick, cur: Pick): Boolean {
+            val r = editionRank(cand) - editionRank(cur)
+            if (r != 0) return r > 0
+            val c = cand.confidence.compareTo(cur.confidence)
+            if (c != 0) return c > 0
+            return cand.summary.id > cur.summary.id
         }
-        val match = TRAILING_PART_REGEX.matchEntire(cleaned) ?: return null
-        val stem = match.groupValues[1]
-            .lowercase(Locale.ROOT)
-            .replace(NON_ALNUM_REGEX, " ")
-            .trim()
-        if (stem.length < 3) return null
-        val num = match.groupValues[2].toIntOrNull() ?: return null
-        return stem to num
+
+        val bestByPart = HashMap<Int, Pick>(8)
+        for (cand in candidates) {
+            if (anchor.id > 0 && cand.id == anchor.id) continue
+            if (!anchor.localFolderPath.isNullOrBlank() && cand.localFolderPath == anchor.localFolderPath) continue
+            val match = SeriesStemPolicy.matchSeriesSibling(anchor, cand)
+            if (!match.isSeries) continue
+            val candPart = match.candidatePart ?: continue
+            if (anchorPart != null && candPart == anchorPart) continue
+            val pick = Pick(cand, candPart, match.confidence)
+            val prev = bestByPart[candPart]
+            if (prev == null || isBetter(pick, prev)) {
+                bestByPart[candPart] = pick
+            }
+        }
+        if (bestByPart.isEmpty()) return AdjacentSeriesParts()
+
+        var bestPrev: Pick? = null
+        var bestNext: Pick? = null
+        val effectiveAnchorPart = anchorPart ?: 1
+        for ((part, pick) in bestByPart) {
+            if (anchorPart != null && part < anchorPart) {
+                if (bestPrev == null || part > bestPrev.part) {
+                    bestPrev = pick
+                }
+            } else if (part > effectiveAnchorPart) {
+                if (bestNext == null || part < bestNext.part) {
+                    bestNext = pick
+                }
+            }
+        }
+        return AdjacentSeriesParts(
+            previousPart = bestPrev?.summary,
+            previousPartNumber = bestPrev?.part,
+            nextPart = bestNext?.summary,
+            nextPartNumber = bestNext?.part
+        )
     }
 
     fun detectNextPartCandidate(
@@ -381,21 +430,26 @@ object ReaderVisualPolicy {
         candidates: List<GallerySummary>
     ): GallerySummary? {
         if (candidates.isEmpty()) return null
-        val (curStem, curPart) = extractSeriesStemAndPart(currentTitle) ?: return null
+        val curParsed = SeriesStemPolicy.extractSeriesStemAndPart(currentTitle)
+        val curPart = curParsed.partNumber ?: return null
+        if (curParsed.seriesStem.length < 3) return null
         val targetNext = curPart + 1
         var exactNext: GallerySummary? = null
         var closestHigher: Pair<Int, GallerySummary>? = null
         for (cand in candidates) {
             if (cand.id == currentGalleryId) continue
-            val parsed = extractSeriesStemAndPart(cand.title) ?: continue
-            if (parsed.first == curStem) {
-                if (parsed.second == targetNext) {
+            val parsed = SeriesStemPolicy.extractSeriesStemAndPart(
+                cand.titlePretty.ifBlank { cand.titleEnglish.ifBlank { cand.title } }
+            )
+            val candPart = parsed.partNumber ?: continue
+            if (parsed.seriesStem == curParsed.seriesStem) {
+                if (candPart == targetNext) {
                     exactNext = cand
                     break
-                } else if (parsed.second > curPart) {
+                } else if (candPart > curPart) {
                     val prevBest = closestHigher
-                    if (prevBest == null || parsed.second < prevBest.first) {
-                        closestHigher = parsed.second to cand
+                    if (prevBest == null || candPart < prevBest.first) {
+                        closestHigher = candPart to cand
                     }
                 }
             }

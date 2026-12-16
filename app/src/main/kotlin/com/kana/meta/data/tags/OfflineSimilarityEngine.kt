@@ -8,11 +8,11 @@ import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.RelatedQueryPlanner
+import com.kana.meta.core.policy.SeriesStemPolicy
 import com.kana.meta.data.nativebridge.PascalEngine
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.sqrt
 
@@ -36,12 +36,14 @@ object OfflineSimilarityEngine {
     private const val MMR_DIVERSITY = 0.32f
     private const val MMR_POOL_CAP = 48
     private const val MIN_REL_SCORE = 0.075f
-    private val BRACKET_OR_PAREN_REGEX = Regex("""\[[^\]]*\]|\([^\)]*\)""")
-    private val TRAILING_PART_REGEX = Regex("""(?:\b(?:part|ch|chapter|vol|ep|episode)\s*)?(\d{1,4})\s*$""")
 
     fun encodeExternalFields(detail: GalleryDetail, preferredTitle: TitleType = TitleType.PRETTY): Pair<ByteArray, IntArray> {
         val fields = Array(CompactGalleryCorpus.FIELD_COUNT) { "" }
-        fields[CompactGalleryCorpus.FIELD_TITLE] = detail.displayTitle(preferredTitle)
+        fields[CompactGalleryCorpus.FIELD_TITLE] = GallerySummary.combineSearchTitles(
+            detail.titlePretty,
+            detail.titleEnglish,
+            detail.titleJapanese
+        ).ifBlank { detail.displayTitle(preferredTitle) }
         fields[CompactGalleryCorpus.FIELD_ARTIST] = detail.tags.forType(TagType.ARTIST).joinToString(" | ") { it.name }
         fields[CompactGalleryCorpus.FIELD_GROUP] = detail.tags.forType(TagType.GROUP).joinToString(" | ") { it.name }
         fields[CompactGalleryCorpus.FIELD_PARODY] = detail.tags.forType(TagType.PARODY).joinToString(" | ") { it.name }
@@ -241,30 +243,12 @@ object OfflineSimilarityEngine {
         return if (entries.size > topK) entries.subList(0, topK) else entries
     }
 
-    private fun extractTitleStemAndChapter(rawTitle: String): Pair<String, Int> {
-        val stripped = BRACKET_OR_PAREN_REGEX.replace(rawTitle, " ")
-            .lowercase(Locale.ROOT)
-            .replace(Regex("""[-_:~.#/]+"""), " ")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-        if (stripped.isEmpty()) return "" to -1
-        val match = TRAILING_PART_REGEX.find(stripped)
-        if (match != null) {
-            val chap = match.groupValues.getOrNull(1)?.toIntOrNull() ?: -1
-            val stem = stripped.substring(0, match.range.first).trim()
-            if (stem.length >= 4) {
-                return stem to chap
-            }
-        }
-        return stripped to -1
-    }
-
     private fun fieldMultiplierFor(type: TagType, lowerName: String): Float = when (type) {
         TagType.ARTIST -> 4.20f
         TagType.GROUP -> 3.20f
         TagType.CHARACTER -> 3.30f
         TagType.PARODY -> if (lowerName == "original") 0.14f else 3.00f
-        TagType.TAG -> if (RelatedQueryPlanner.isBoilerplateName(lowerName)) 0.04f else 1.65f
+        TagType.TAG -> if (RelatedQueryPlanner.isBoilerplateName(lowerName)) 0.04f else 2.05f
         TagType.CATEGORY -> 0.08f
         TagType.LANGUAGE -> 0.04f
         else -> 0f
@@ -323,6 +307,7 @@ object OfflineSimilarityEngine {
         }
 
         val weightSqByKey = HashMap<String, Float>(docFreq.size * 2)
+        val nonMegaContentKeys = HashSet<String>(docFreq.size)
         for ((key, df) in docFreq) {
             val colon = key.indexOf(':')
             val typeId = key.substring(0, colon).toIntOrNull() ?: TagType.TAG.id
@@ -353,6 +338,9 @@ object OfflineSimilarityEngine {
             }
             val w = mult * localIdf * globalFactor
             weightSqByKey[key] = w * w
+            if (type == TagType.TAG && mult > 1.0f && globalFactor >= 0.25f) {
+                nonMegaContentKeys.add(key)
+            }
         }
 
         val anchorKeys = buildEntityKeys(anchorDetail.tags)
@@ -361,11 +349,12 @@ object OfflineSimilarityEngine {
             anchorNormSq += weightSqByKey[k] ?: 1.5f
         }
         val anchorNorm = if (anchorNormSq > 0f) sqrt(anchorNormSq) else 0f
-        val (anchorStem, anchorChap) = extractTitleStemAndChapter(anchorDetail.displayTitle(preferredTitle))
         val anchorArtists = anchorDetail.tags.forType(TagType.ARTIST).mapTo(HashSet()) { it.name.lowercase(Locale.ROOT) }
         val anchorGroups = anchorDetail.tags.forType(TagType.GROUP).mapTo(HashSet()) { it.name.lowercase(Locale.ROOT) }
         val anchorParodies = anchorDetail.tags.forType(TagType.PARODY)
             .mapNotNullTo(HashSet()) { t -> t.name.lowercase(Locale.ROOT).takeIf { it != "original" } }
+        val anchorCharacters = anchorDetail.tags.forType(TagType.CHARACTER)
+            .mapTo(HashSet()) { it.name.lowercase(Locale.ROOT) }
 
         val itemNorms = FloatArray(n)
         for (i in 0 until n) {
@@ -376,7 +365,7 @@ object OfflineSimilarityEngine {
             itemNorms[i] = if (sq > 0f) sqrt(sq) else 0f
         }
 
-        class SeriesPick(val item: LocalGalleryItem, val score: Int)
+        class SeriesPick(val item: LocalGalleryItem, val summary: GallerySummary, val partNumber: Int?, val score: Double)
         class SimCand(val idx: Int, val item: LocalGalleryItem, val rel: Float, var selected: Boolean = false)
 
         val seriesPicks = ArrayList<SeriesPick>()
@@ -390,64 +379,56 @@ object OfflineSimilarityEngine {
                 continue
             }
 
+            val candSummary = item.toSummary()
+            if (SeriesStemPolicy.isSameEditionTranslation(anchorDetail, candSummary)) {
+                continue
+            }
+
             val sameCreator = item.tags.forType(TagType.ARTIST).any { it.name.lowercase(Locale.ROOT) in anchorArtists } ||
                 item.tags.forType(TagType.GROUP).any { it.name.lowercase(Locale.ROOT) in anchorGroups }
             val sameParody = item.tags.forType(TagType.PARODY).any { it.name.lowercase(Locale.ROOT) in anchorParodies }
+            val sameChar = item.tags.forType(TagType.CHARACTER).any { it.name.lowercase(Locale.ROOT) in anchorCharacters }
 
-            var matchedSeries = false
-            if (maxSeries > 0 && anchorStem.length >= 5) {
-                val (candStem, candChap) = extractTitleStemAndChapter(item.title)
-                if (candStem.length >= 5) {
-                    val minL = minOf(anchorStem.length, candStem.length)
-                    val maxL = maxOf(anchorStem.length, candStem.length)
-                    val sScore = when {
-                        anchorStem == candStem && (sameCreator || sameParody || anchorStem.length >= 10) -> {
-                            var sc = 10_000 + (if (sameCreator) 2500 else 0) + (if (sameParody) 1000 else 0)
-                            if (anchorChap >= 0 && candChap >= 0 && anchorChap != candChap) {
-                                sc += 1500 - abs(candChap - anchorChap) * 20
-                            }
-                            sc
-                        }
-                        (sameCreator || sameParody) && minL >= 9 && maxL <= minL + 18 &&
-                            (anchorStem.startsWith(candStem) || candStem.startsWith(anchorStem)) ->
-                            if (sameCreator) 10_400 else 9_200
-                        maxL - minL <= 2 && (sameCreator || sameParody || minL >= 14) -> {
-                            val allow = if (minL >= 11) 2 else 1
-                            val aBytes = anchorStem.toByteArray(StandardCharsets.UTF_8)
-                            val bBytes = candStem.toByteArray(StandardCharsets.UTF_8)
-                            val dist = HybridFuzzyCore.osaDistance(aBytes, 0, aBytes.size, bBytes, 0, bBytes.size, allow)
-                            if (dist in 0..allow) 9_000 - dist * 700 + (if (sameCreator) 2200 else 0) else 0
-                        }
-                        else -> 0
-                    }
-                    if (sScore > 0) {
-                        matchedSeries = true
-                        seriesPicks.add(SeriesPick(item, sScore))
-                    }
+            if (maxSeries > 0) {
+                val serMatch = SeriesStemPolicy.matchSeriesSibling(anchorDetail, candSummary)
+                if (serMatch.isSeries) {
+                    seriesPicks.add(SeriesPick(item, candSummary, serMatch.candidatePart, serMatch.confidence))
+                    continue
                 }
             }
-            if (matchedSeries) continue
 
             if (anchorNorm > 1e-6f && itemNorms[i] > 1e-6f) {
                 var dot = 0f
+                var nonMegaShared = 0
                 for (k in itemEntitySets[i]) {
                     if (k in anchorKeys) {
                         dot += weightSqByKey[k] ?: 1.5f
+                        if (k in nonMegaContentKeys) nonMegaShared++
                     }
                 }
                 if (dot > 0f) {
-                    var rel = dot / (anchorNorm * itemNorms[i])
-                    if (sameCreator) rel += 0.08f
-                    if (sameParody) rel += 0.05f
-                    if (rel >= MIN_REL_SCORE) {
-                        simPool.add(SimCand(i, item, rel))
+                    val cosine = dot / (anchorNorm * itemNorms[i])
+                    val passesGate = sameCreator ||
+                        ((sameParody || sameChar) && cosine >= 0.14f) ||
+                        (nonMegaShared >= 2 && cosine >= 0.24f)
+                    if (passesGate) {
+                        var rel = cosine
+                        if (sameCreator) rel += 0.08f
+                        if (sameParody) rel += 0.05f
+                        if (rel >= MIN_REL_SCORE) {
+                            simPool.add(SimCand(i, item, rel))
+                        }
                     }
                 }
             }
         }
 
-        seriesPicks.sortByDescending { it.score }
-        val seriesOut = seriesPicks.take(maxSeries.coerceAtLeast(0)).map { it.item.toSummary() }
+        seriesPicks.sortWith(
+            compareBy<SeriesPick> { it.partNumber == null }
+                .thenBy { it.partNumber ?: Int.MAX_VALUE }
+                .thenByDescending { it.score }
+        )
+        val seriesOut = seriesPicks.take(maxSeries.coerceAtLeast(0)).map { it.summary.withPreferredTitle(preferredTitle) }
 
         simPool.sortByDescending { it.rel }
         val topPool = if (simPool.size > MMR_POOL_CAP) simPool.subList(0, MMR_POOL_CAP) else simPool

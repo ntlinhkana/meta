@@ -988,6 +988,69 @@ object SeriesStemPolicy {
         return sameCreator to sameParody
     }
 
+    fun isSameEditionTranslation(
+        anchor: GalleryDetail,
+        candidate: GallerySummary
+    ): Boolean {
+        val (sameCreator, _) = checkCreatorAndParodyOverlap(anchor.tags.allTags, candidate.tags.allTags)
+        val anchorPart = extractBestPartNumber(anchor.titleJapanese, anchor.titlePretty, anchor.titleEnglish)
+        val candPart = extractBestPartNumber(
+            candidate.titleJapanese,
+            candidate.titlePretty,
+            candidate.titleEnglish,
+            candidate.title
+        )
+        return isSameEditionTranslation(
+            anchorJp = anchor.titleJapanese,
+            anchorPretty = anchor.titlePretty,
+            anchorEng = anchor.titleEnglish,
+            anchorPages = anchor.pageCount.coerceAtLeast(anchor.pages.size),
+            anchorPart = anchorPart,
+            candJp = candidate.titleJapanese,
+            candPretty = candidate.titlePretty.ifBlank { candidate.title },
+            candEng = candidate.titleEnglish,
+            candPages = candidate.pageCount,
+            candPart = candPart,
+            sameCreator = sameCreator
+        )
+    }
+
+    fun matchSeriesSibling(
+        anchor: GalleryDetail,
+        candidate: GallerySummary
+    ): SeriesMatchResult = matchSeriesSibling(
+        anchorTitleJp = anchor.titleJapanese,
+        anchorTitlePretty = anchor.titlePretty,
+        anchorTitleEng = anchor.titleEnglish,
+        anchorPages = anchor.pageCount.coerceAtLeast(anchor.pages.size),
+        anchorTags = anchor.tags.allTags,
+        candTitleJp = candidate.titleJapanese,
+        candTitlePretty = candidate.titlePretty,
+        candTitleEng = candidate.titleEnglish,
+        candFallbackTitle = candidate.title,
+        candPages = candidate.pageCount,
+        candTags = candidate.tags.allTags
+    )
+
+    fun matchSeriesSiblingTitles(
+        anchorTitle: String,
+        anchorTags: Collection<Tag>?,
+        candidateTitle: String,
+        candidateTags: Collection<Tag>?
+    ): SeriesMatchResult = matchSeriesSibling(
+        anchorTitleJp = "",
+        anchorTitlePretty = anchorTitle,
+        anchorTitleEng = "",
+        anchorPages = 0,
+        anchorTags = anchorTags,
+        candTitleJp = "",
+        candTitlePretty = candidateTitle,
+        candTitleEng = "",
+        candFallbackTitle = candidateTitle,
+        candPages = 0,
+        candTags = candidateTags
+    )
+
     fun hasUncensoredMarker(summary: GallerySummary): Boolean {
         for (t in summary.tags.forType(TagType.TAG)) {
             val low = t.name.trim().lowercase(Locale.ROOT)

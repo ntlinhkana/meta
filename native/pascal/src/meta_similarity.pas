@@ -54,6 +54,7 @@ type
     ItemIdx: LongInt;
     GalleryId: LongInt;
     Score: LongInt;
+    ChapterNum: LongInt;
   end;
 
   TSimCand = record
@@ -85,59 +86,58 @@ begin
 {$endif}
 end;
 
-function BytesEqualLiteral(LowerBuf: PByte; Off, Len: LongInt; const Lit: AnsiString): Boolean; inline;
+function MatchInPipeList(LowerBuf: PByte; Off, Len: LongInt; ListPtr: PAnsiChar): Boolean;
+var
+  P, S, K: LongInt;
+  Eq: Boolean;
 begin
-  Result := (Len = Length(Lit)) and (Len > 0) and
-    (CompareByte(LowerBuf[Off], PByte(PAnsiChar(Lit))^, Len) = 0);
+  Result := False;
+  if (Len <= 0) or (ListPtr = nil) then
+    Exit(False);
+  P := 0;
+  while ListPtr[P] <> #0 do
+  begin
+    S := P;
+    while (ListPtr[P] <> #0) and (ListPtr[P] <> '|') do
+      Inc(P);
+    if P - S = Len then
+    begin
+      Eq := True;
+      for K := 0 to Len - 1 do
+      begin
+        if LowerBuf[Off + K] <> Byte(ListPtr[S + K]) then
+        begin
+          Eq := False;
+          Break;
+        end;
+      end;
+      if Eq then
+        Exit(True);
+    end;
+    if ListPtr[P] = '|' then
+      Inc(P);
+  end;
 end;
 
 function IsOriginalParody(LowerBuf: PByte; Off, Len: LongInt): Boolean; inline;
 begin
-  Result := BytesEqualLiteral(LowerBuf, Off, Len, 'original');
+  Result := MatchInPipeList(LowerBuf, Off, Len, 'original');
 end;
 
 function IsBoilerplateOrFormatTag(LowerBuf: PByte; Off, Len: LongInt): Boolean;
 begin
-  Result :=
-    BytesEqualLiteral(LowerBuf, Off, Len, 'translated') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'english') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'japanese') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'chinese') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'rewrite') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'digital') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'incomplete') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'sample') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'replaced') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'mosaic censorship') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'full censorship') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'uncensored');
+  Result := MatchInPipeList(
+    LowerBuf, Off, Len,
+    'translated|english|japanese|chinese|rewrite|digital|incomplete|sample|replaced|mosaic censorship|full censorship|uncensored'
+  );
 end;
 
 function IsKnownMegaGenericTag(LowerBuf: PByte; Off, Len: LongInt): Boolean;
 begin
-  Result :=
-    BytesEqualLiteral(LowerBuf, Off, Len, 'big breasts') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'sole female') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'sole male') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'nakadashi') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'group') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'stockings') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'blowjob') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'schoolgirl uniform') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'full color') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'anal') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'defloration') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'glasses') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'lolicon') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'shotacon') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'ahegao') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'paizuri') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'rape') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'x-ray') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'femdom') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'multi-work series') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'story arc') or
-    BytesEqualLiteral(LowerBuf, Off, Len, 'tankoubon');
+  Result := MatchInPipeList(
+    LowerBuf, Off, Len,
+    'big breasts|sole female|sole male|nakadashi|group|stockings|blowjob|schoolgirl uniform|full color|anal|defloration|glasses|lolicon|shotacon|ahegao|paizuri|rape|x-ray|femdom|multi-work series|story arc|tankoubon'
+  );
 end;
 
 function GalleryFieldToTagType(FieldIdx: Byte): Byte; inline;
@@ -170,7 +170,7 @@ begin
       if IsBoilerplateOrFormatTag(LowerBuf, Off, Len) then
         Result := 0.04
       else
-        Result := 1.65;
+        Result := 2.05;
     META_GF_CATEGORY: Result := 0.08;
     META_GF_LANGUAGE: Result := 0.04;
   else
@@ -233,12 +233,118 @@ begin
     Result := 1.0;
 end;
 
+function MatchRawBytes(Buf: PByte; Pos, Lim: LongInt; Pat: PAnsiChar; PatLen: LongInt): Boolean;
+var
+  K: LongInt;
+begin
+  if (Pos < 0) or (Pos + PatLen > Lim) then
+    Exit(False);
+  for K := 0 to PatLen - 1 do
+    if Buf[Pos + K] <> Byte(Pat[K]) then
+      Exit(False);
+  Result := True;
+end;
+
+function IsJpCounter3(Buf: PByte; Pos, Lim: LongInt): Boolean;
+var
+  B0, B1, B2: Byte;
+begin
+  if Pos + 3 > Lim then
+    Exit(False);
+  B0 := Buf[Pos];
+  B1 := Buf[Pos + 1];
+  B2 := Buf[Pos + 2];
+  Result :=
+    ((B0 = $E8) and (B1 = $A9) and (B2 = $B1)) or
+    ((B0 = $E7) and (B1 = $AB) and (B2 = $A0)) or
+    ((B0 = $E5) and (B1 = $B7) and (B2 = $BB)) or
+    ((B0 = $E9) and (B1 = $83) and (B2 = $A8)) or
+    ((B0 = $E5) and (B1 = $9B) and (B2 = $9E)) or
+    ((B0 = $E7) and (B1 = $AF) and (B2 = $87));
+end;
+
+function ParseAsciiPartInt(Buf: PByte; S, E: LongInt): LongInt;
+var
+  Idx, Acc: LongInt;
+begin
+  if (S >= E) or (E - S > 4) then
+    Exit(-1);
+  Acc := 0;
+  for Idx := S to E - 1 do
+  begin
+    if (Buf[Idx] < Ord('0')) or (Buf[Idx] > Ord('9')) then
+      Exit(-1);
+    Acc := Acc * 10 + (LongInt(Buf[Idx]) - Ord('0'));
+  end;
+  if (Acc >= 1) and (Acc <= 199) then
+    Result := Acc
+  else
+    Result := -1;
+end;
+
+function ParseRomanToken(Buf: PByte; S, E: LongInt): LongInt;
+const
+  ROMAN_LIST: PAnsiChar = 'i|ii|iii|iv|v|vi|vii|viii|ix|x';
+var
+  P, St, K, Idx, Len: LongInt;
+  Eq: Boolean;
+begin
+  Len := E - S;
+  Result := -1;
+  if (Len <= 0) or (Len > 4) then
+    Exit(-1);
+  P := 0;
+  Idx := 1;
+  while ROMAN_LIST[P] <> #0 do
+  begin
+    St := P;
+    while (ROMAN_LIST[P] <> #0) and (ROMAN_LIST[P] <> '|') do
+      Inc(P);
+    if P - St = Len then
+    begin
+      Eq := True;
+      for K := 0 to Len - 1 do
+        if Buf[S + K] <> Byte(ROMAN_LIST[St + K]) then
+        begin
+          Eq := False;
+          Break;
+        end;
+      if Eq then
+        Exit(Idx);
+    end;
+    Inc(Idx);
+    if ROMAN_LIST[P] = '|' then
+      Inc(P);
+  end;
+end;
+
+function HasLatinPartPrefixAttached(Buf: PByte; S, E: LongInt; out Val: LongInt): Boolean;
+var
+  DPos: LongInt;
+begin
+  Val := -1;
+  Result := False;
+  if E - S < 3 then
+    Exit(False);
+  DPos := S;
+  while (DPos < E) and ((Buf[DPos] < Ord('0')) or (Buf[DPos] > Ord('9'))) do
+    Inc(DPos);
+  if (DPos <= S) or (DPos >= E) then
+    Exit(False);
+  if not MatchInPipeList(Buf, S, DPos - S, 'part|vol|ch|ep|pt|no|chapter|volume') then
+    Exit(False);
+  Val := ParseAsciiPartInt(Buf, DPos, E);
+  Result := Val > 0;
+end;
+
 procedure ExtractNormalizedStem(Src: PByte; StartOff, RawLen: LongInt; out Stem: TTitleStem);
+const
+  SEP_MARK = $1F;
 var
   Work: array[0..255] of Byte;
-  WLen, I, DepthSq, DepthPar, EndTrim, NumVal, NumDigits, P: LongInt;
-  B, Low: Byte;
-  PrevSpace: Boolean;
+  WLen, I, Depth, EndTrim, NumVal, NumDigits, P, TokS, TokE, ScanEnd, K, OutLen: LongInt;
+  B, B1, B2, Low: Byte;
+  PrevSpace, FoundPart: Boolean;
 begin
   Stem.Len := 0;
   Stem.ChapterNum := -1;
@@ -247,48 +353,117 @@ begin
   if RawLen > 256 then
     RawLen := 256;
 
-  { Strip bracketed prefixes/metadata tags while keeping core title text }
   WLen := 0;
-  DepthSq := 0;
-  DepthPar := 0;
+  Depth := 0;
   PrevSpace := True;
-  for I := 0 to RawLen - 1 do
+  I := 0;
+  while I < RawLen do
   begin
     B := Src[StartOff + I];
     if B = Ord('|') then
       Break;
-    if B = Ord('[') then
+
+    if (B >= $E0) and (I + 2 < RawLen) then
     begin
-      Inc(DepthSq);
+      B1 := Src[StartOff + I + 1];
+      B2 := Src[StartOff + I + 2];
+      if ((B = $E3) and (B1 = $80) and ((B2 = $90) or (B2 = $88) or (B2 = $8A) or (B2 = $8C))) or
+         ((B = $EF) and (B1 = $BC) and ((B2 = $88) or (B2 = $BB))) then
+      begin
+        Inc(Depth);
+        Inc(I, 3);
+        Continue;
+      end;
+      if ((B = $E3) and (B1 = $80) and ((B2 = $91) or (B2 = $89) or (B2 = $8B) or (B2 = $8D))) or
+         ((B = $EF) and (B1 = $BC) and ((B2 = $89) or (B2 = $BD))) then
+      begin
+        if Depth > 0 then Dec(Depth);
+        Inc(I, 3);
+        Continue;
+      end;
+      if Depth > 0 then
+      begin
+        Inc(I, 3);
+        Continue;
+      end;
+      if (B = $E3) and (B1 = $80) and (B2 = $80) then
+      begin
+        if (not PrevSpace) and (WLen < 255) then begin Work[WLen] := Ord(' '); Inc(WLen); PrevSpace := True; end;
+        Inc(I, 3);
+        Continue;
+      end;
+      if (B = $EF) and (B1 = $BC) and (B2 >= $90) and (B2 <= $99) then
+      begin
+        if WLen < 255 then begin Work[WLen] := Ord('0') + (B2 - $90); Inc(WLen); PrevSpace := False; end;
+        Inc(I, 3);
+        Continue;
+      end;
+      if (B = $EF) and (B1 = $BC) and (B2 >= $A1) and (B2 <= $BA) then
+      begin
+        if WLen < 255 then begin Work[WLen] := Ord('a') + (B2 - $A1); Inc(WLen); PrevSpace := False; end;
+        Inc(I, 3);
+        Continue;
+      end;
+      if (B = $EF) and (B1 = $BD) and (B2 >= $81) and (B2 <= $9A) then
+      begin
+        if WLen < 255 then begin Work[WLen] := Ord('a') + (B2 - $81); Inc(WLen); PrevSpace := False; end;
+        Inc(I, 3);
+        Continue;
+      end;
+      if (B = $E2) and (B1 = $91) and (B2 >= $A0) and (B2 <= $B3) then
+      begin
+        NumVal := LongInt(B2 - $A0) + 1;
+        if (not PrevSpace) and (WLen < 255) then begin Work[WLen] := Ord(' '); Inc(WLen); end;
+        if (NumVal >= 10) and (WLen < 255) then begin Work[WLen] := Ord('0') + (NumVal div 10); Inc(WLen); end;
+        if WLen < 255 then begin Work[WLen] := Ord('0') + (NumVal mod 10); Inc(WLen); end;
+        if WLen < 255 then begin Work[WLen] := Ord(' '); Inc(WLen); end;
+        PrevSpace := True;
+        Inc(I, 3);
+        Continue;
+      end;
+      if ((B = $EF) and (B1 = $BC) and (B2 = $9A)) or
+         ((B = $EF) and (B1 = $BD) and (B2 = $9E)) or
+         ((B = $E3) and (B1 = $83) and (B2 = $BB)) or
+         ((B = $E2) and (B1 = $80) and ((B2 = $93) or (B2 = $94))) then
+      begin
+        if (not PrevSpace) and (WLen < 255) then begin Work[WLen] := Ord(' '); Inc(WLen); end;
+        if WLen < 255 then begin Work[WLen] := SEP_MARK; Inc(WLen); end;
+        if WLen < 255 then begin Work[WLen] := Ord(' '); Inc(WLen); end;
+        PrevSpace := True;
+        Inc(I, 3);
+        Continue;
+      end;
+    end;
+
+    if (B = Ord('[')) or (B = Ord('(')) or (B = Ord('{')) then
+    begin
+      Inc(Depth);
+      Inc(I);
       Continue;
     end;
-    if B = Ord(']') then
+    if (B = Ord(']')) or (B = Ord(')')) or (B = Ord('}')) then
     begin
-      if DepthSq > 0 then Dec(DepthSq);
+      if Depth > 0 then Dec(Depth);
+      Inc(I);
       Continue;
     end;
-    if B = Ord('(') then
+    if Depth > 0 then
     begin
-      Inc(DepthPar);
+      Inc(I);
       Continue;
     end;
-    if B = Ord(')') then
-    begin
-      if DepthPar > 0 then Dec(DepthPar);
-      Continue;
-    end;
-    if (DepthSq > 0) or (DepthPar > 0) then
-      Continue;
 
     Low := MetaFuzzyLowerByte(B);
-    if (Low <= 32) or (Low in [Ord('-'), Ord('_'), Ord(':'), Ord('~'), Ord('.'), Ord('#'), Ord('/')]) then
+    if (Low = Ord('-')) or (Low = Ord(':')) or (Low = Ord('~')) then
     begin
-      if (not PrevSpace) and (WLen < 255) then
-      begin
-        Work[WLen] := Ord(' ');
-        Inc(WLen);
-        PrevSpace := True;
-      end;
+      if (not PrevSpace) and (WLen < 255) then begin Work[WLen] := Ord(' '); Inc(WLen); end;
+      if WLen < 255 then begin Work[WLen] := SEP_MARK; Inc(WLen); end;
+      if WLen < 255 then begin Work[WLen] := Ord(' '); Inc(WLen); end;
+      PrevSpace := True;
+    end
+    else if (Low <= 32) or (Low in [Ord('_'), Ord('.'), Ord('#'), Ord('/')]) then
+    begin
+      if (not PrevSpace) and (WLen < 255) then begin Work[WLen] := Ord(' '); Inc(WLen); PrevSpace := True; end;
     end
     else if WLen < 255 then
     begin
@@ -296,62 +471,168 @@ begin
       Inc(WLen);
       PrevSpace := False;
     end;
+    Inc(I);
   end;
 
-  while (WLen > 0) and (Work[WLen - 1] = Ord(' ')) do
+  while (WLen > 0) and ((Work[WLen - 1] = Ord(' ')) or (Work[WLen - 1] = SEP_MARK)) do
     Dec(WLen);
 
-  { Extract trailing chapter/part number if present }
   EndTrim := WLen;
-  if EndTrim >= 2 then
+  FoundPart := False;
+
+  { 1. Japanese part markers anywhere after prefix }
+  I := 4;
+  while (I < WLen) and (not FoundPart) do
   begin
-    P := EndTrim - 1;
-    NumDigits := 0;
-    while (P >= 0) and (Work[P] >= Ord('0')) and (Work[P] <= Ord('9')) and (NumDigits < 4) do
+    if MatchRawBytes(@Work[0], I, WLen, #$E5#$AE#$8C#$E7#$B5#$90#$E7#$B7#$A8, 9) then
     begin
-      Dec(P);
-      Inc(NumDigits);
+      Stem.ChapterNum := 4; EndTrim := I; FoundPart := True;
+    end
+    else if MatchRawBytes(@Work[0], I, WLen, #$E5#$89#$8D#$E7#$B7#$A8, 6) or
+            MatchRawBytes(@Work[0], I, WLen, #$E4#$B8#$8A#$E5#$B7#$BB, 6) then
+    begin
+      Stem.ChapterNum := 1; EndTrim := I; FoundPart := True;
+    end
+    else if MatchRawBytes(@Work[0], I, WLen, #$E4#$B8#$AD#$E7#$B7#$A8, 6) or
+            MatchRawBytes(@Work[0], I, WLen, #$E4#$B8#$AD#$E5#$B7#$BB, 6) then
+    begin
+      Stem.ChapterNum := 2; EndTrim := I; FoundPart := True;
+    end
+    else if MatchRawBytes(@Work[0], I, WLen, #$E5#$BE#$8C#$E7#$B7#$A8, 6) or
+            MatchRawBytes(@Work[0], I, WLen, #$E4#$B8#$8B#$E5#$B7#$BB, 6) then
+    begin
+      Stem.ChapterNum := 3; EndTrim := I; FoundPart := True;
+    end
+    else if MatchRawBytes(@Work[0], I, WLen, #$E7#$AC#$AC, 3) then
+    begin
+      P := I + 3;
+      while (P < WLen) and (Work[P] = Ord(' ')) do Inc(P);
+      TokS := P;
+      while (P < WLen) and (Work[P] >= Ord('0')) and (Work[P] <= Ord('9')) do Inc(P);
+      NumVal := ParseAsciiPartInt(@Work[0], TokS, P);
+      if (NumVal > 0) and IsJpCounter3(@Work[0], P, WLen) then
+      begin
+        Stem.ChapterNum := NumVal; EndTrim := I; FoundPart := True;
+      end;
+    end
+    else if MatchRawBytes(@Work[0], I, WLen, #$E3#$81#$9D#$E3#$81#$AE, 6) then
+    begin
+      P := I + 6;
+      while (P < WLen) and (Work[P] = Ord(' ')) do Inc(P);
+      TokS := P;
+      while (P < WLen) and (Work[P] >= Ord('0')) and (Work[P] <= Ord('9')) do Inc(P);
+      NumVal := ParseAsciiPartInt(@Work[0], TokS, P);
+      if NumVal > 0 then
+      begin
+        Stem.ChapterNum := NumVal; EndTrim := I; FoundPart := True;
+      end;
+    end
+    else if (Work[I] >= Ord('0')) and (Work[I] <= Ord('9')) then
+    begin
+      P := I;
+      while (P < WLen) and (Work[P] >= Ord('0')) and (Work[P] <= Ord('9')) do Inc(P);
+      NumVal := ParseAsciiPartInt(@Work[0], I, P);
+      if (NumVal > 0) and IsJpCounter3(@Work[0], P, WLen) then
+      begin
+        Stem.ChapterNum := NumVal; EndTrim := I; FoundPart := True;
+      end;
     end;
-    if (NumDigits > 0) and ((P < 0) or (Work[P] = Ord(' '))) then
+    Inc(I);
+  end;
+
+  { 2. Trailing Japanese single-kanji 上/中/下 }
+  if (not FoundPart) and (WLen >= 7) and
+     ((Work[WLen - 4] = Ord(' ')) or (Work[WLen - 4] = SEP_MARK)) and
+     (Work[WLen - 3] = $E4) and (Work[WLen - 2] = $B8) then
+  begin
+    if Work[WLen - 1] = $8A then begin Stem.ChapterNum := 1; EndTrim := WLen - 4; FoundPart := True; end
+    else if Work[WLen - 1] = $AD then begin Stem.ChapterNum := 2; EndTrim := WLen - 4; FoundPart := True; end
+    else if Work[WLen - 1] = $8B then begin Stem.ChapterNum := 3; EndTrim := WLen - 4; FoundPart := True; end;
+  end;
+
+  { 3. Explicit Latin part/vol/ch/ep markers & standalone numbers/Romans }
+  if not FoundPart then
+  begin
+    I := 0;
+    while (I < WLen) and (not FoundPart) do
     begin
-      NumVal := 0;
-      for I := P + 1 to EndTrim - 1 do
-        NumVal := NumVal * 10 + (LongInt(Work[I]) - Ord('0'));
-      Stem.ChapterNum := NumVal;
-      EndTrim := P;
-      while (EndTrim > 0) and (Work[EndTrim - 1] = Ord(' ')) do
-        Dec(EndTrim);
-
-      { Strip trailing part / ch / vol / ep marker token }
-      if (EndTrim >= 5) and (Work[EndTrim - 5] = Ord(' ')) and
-         (Work[EndTrim - 4] = Ord('p')) and (Work[EndTrim - 3] = Ord('a')) and
-         (Work[EndTrim - 2] = Ord('r')) and (Work[EndTrim - 1] = Ord('t')) then
-        Dec(EndTrim, 5)
-      else if (EndTrim >= 4) and (Work[EndTrim - 4] = Ord(' ')) and
-              (Work[EndTrim - 3] = Ord('v')) and (Work[EndTrim - 2] = Ord('o')) and
-              (Work[EndTrim - 1] = Ord('l')) then
-        Dec(EndTrim, 4)
-      else if (EndTrim >= 3) and (Work[EndTrim - 3] = Ord(' ')) and
-              (Work[EndTrim - 2] = Ord('c')) and (Work[EndTrim - 1] = Ord('h')) then
-        Dec(EndTrim, 3)
-      else if (EndTrim >= 3) and (Work[EndTrim - 3] = Ord(' ')) and
-              (Work[EndTrim - 2] = Ord('e')) and (Work[EndTrim - 1] = Ord('p')) then
-        Dec(EndTrim, 3);
-
-      while (EndTrim > 0) and (Work[EndTrim - 1] = Ord(' ')) do
-        Dec(EndTrim);
+      while (I < WLen) and ((Work[I] = Ord(' ')) or (Work[I] = SEP_MARK)) do Inc(I);
+      if I >= WLen then Break;
+      TokS := I;
+      while (I < WLen) and (Work[I] <> Ord(' ')) and (Work[I] <> SEP_MARK) do Inc(I);
+      TokE := I;
+      if TokS >= 4 then
+      begin
+        if HasLatinPartPrefixAttached(@Work[0], TokS, TokE, NumVal) then
+        begin
+          Stem.ChapterNum := NumVal; EndTrim := TokS; FoundPart := True;
+        end
+        else if MatchInPipeList(@Work[0], TokS, TokE - TokS, 'part|vol|ch|ep|pt|no|chapter|volume') then
+        begin
+          P := TokE;
+          while (P < WLen) and ((Work[P] = Ord(' ')) or (Work[P] = SEP_MARK)) do Inc(P);
+          ScanEnd := P;
+          while (ScanEnd < WLen) and (Work[ScanEnd] <> Ord(' ')) and (Work[ScanEnd] <> SEP_MARK) do Inc(ScanEnd);
+          NumVal := ParseAsciiPartInt(@Work[0], P, ScanEnd);
+          if NumVal < 0 then NumVal := ParseRomanToken(@Work[0], P, ScanEnd);
+          if NumVal > 0 then begin Stem.ChapterNum := NumVal; EndTrim := TokS; FoundPart := True; end;
+        end
+        else
+        begin
+          P := TokE;
+          while (P < WLen) and (Work[P] = Ord(' ')) do Inc(P);
+          if (P >= WLen) or (Work[P] = SEP_MARK) then
+          begin
+            NumVal := ParseAsciiPartInt(@Work[0], TokS, TokE);
+            if NumVal < 0 then NumVal := ParseRomanToken(@Work[0], TokS, TokE);
+            if NumVal > 0 then begin Stem.ChapterNum := NumVal; EndTrim := TokS; FoundPart := True; end;
+          end;
+        end;
+      end;
     end;
   end;
 
+  { 4. Digits directly attached to trailing CJK token (e.g., 秘密の夏休み4) }
+  if (not FoundPart) and (WLen >= 5) then
+  begin
+    P := WLen;
+    NumDigits := 0;
+    while (P > 0) and (Work[P - 1] >= Ord('0')) and (Work[P - 1] <= Ord('9')) and (NumDigits < 3) do
+    begin
+      Dec(P); Inc(NumDigits);
+    end;
+    if (NumDigits > 0) and (P >= 4) and (Work[P - 1] >= $80) then
+    begin
+      NumVal := ParseAsciiPartInt(@Work[0], P, WLen);
+      if NumVal > 0 then begin Stem.ChapterNum := NumVal; EndTrim := P; end;
+    end;
+  end;
+
+  while (EndTrim > 0) and ((Work[EndTrim - 1] = Ord(' ')) or (Work[EndTrim - 1] = SEP_MARK)) do
+    Dec(EndTrim);
   if EndTrim < 4 then
     EndTrim := WLen;
-  if EndTrim > MAX_STEM_LEN then
-    EndTrim := MAX_STEM_LEN;
-  if EndTrim > 0 then
+
+  OutLen := 0;
+  PrevSpace := True;
+  for K := 0 to EndTrim - 1 do
   begin
-    Move(Work[0], Stem.Buf[0], EndTrim);
-    Stem.Len := EndTrim;
+    B := Work[K];
+    if (B = Ord(' ')) or (B = SEP_MARK) then
+    begin
+      if (not PrevSpace) and (OutLen < MAX_STEM_LEN) then
+      begin
+        Stem.Buf[OutLen] := Ord(' '); Inc(OutLen); PrevSpace := True;
+      end;
+    end
+    else if OutLen < MAX_STEM_LEN then
+    begin
+      Stem.Buf[OutLen] := B; Inc(OutLen); PrevSpace := False;
+    end;
   end;
+  while (OutLen > 0) and (Stem.Buf[OutLen - 1] = Ord(' ')) do
+    Dec(OutLen);
+  Stem.Len := OutLen;
 end;
 
 function MatchExternalSegmentToPool(
@@ -417,6 +698,9 @@ begin
   if (AnchorStem.Len = CandStem.Len) and
      (CompareByte(AnchorStem.Buf[0], CandStem.Buf[0], AnchorStem.Len) = 0) then
   begin
+    if (AnchorStem.ChapterNum >= 0) and (CandStem.ChapterNum >= 0) and
+       (CandStem.ChapterNum = AnchorStem.ChapterNum) then
+      Exit(-1);
     if SameCreator or SameParody or (AnchorStem.Len >= 10) then
     begin
       Result := 10000;
@@ -539,15 +823,16 @@ var
   AnchorFlags: PByte;
   StampBuf: PWord;
   StampGen: Word;
-  I, F, K, StartIdx, CountVal, PoolId, AnchorIdx: LongInt;
+  I, F, K, A, StartIdx, CountVal, PoolId, AnchorIdx, AnchorStemCount, NonMegaSharedTags: LongInt;
   Pos, SegEnd, TStart, TEnd, FStart, FEnd: LongInt;
   AnchorPoolCount: LongInt;
-  AnchorNormSq, AnchorNorm, Mult, Idf, W, WSq, NormSq, DotSum, RelScore: Single;
-  AnchorStem, CandStem: TTitleStem;
+  AnchorNormSq, AnchorNorm, Mult, Idf, Damp, W, WSq, NormSq, DotSum, Cosine, RelScore: Single;
+  AnchorStems: array[0..2] of TTitleStem;
+  CandStem: TTitleStem;
   Rec: PGalleryFieldRec;
   PE: PGalleryPoolEntry;
-  SameCreator, SameParody, IsSeries: Boolean;
-  SeriesScore, SeriesCount, PoolTopCount, BestIdx, PickStep: LongInt;
+  SameCreator, SameParody, SameChar, IsSeries, IsSamePartEdition, PassesGate, DupStem: Boolean;
+  SeriesScore, BestSeriesScore, BestCandChap, SeriesCount, PoolTopCount, BestIdx, PickStep: LongInt;
   SeriesPool: array[0..META_SIM_MAX_RESULTS - 1] of TSeriesCand;
   SimPool: array[0..MMR_POOL_CAP - 1] of TSimCand;
   MaxRedundancy, PairSim, MmrVal, BestMmr: Single;
@@ -606,14 +891,17 @@ begin
       else
       begin
         Idf := Ln((View.Count + 1.0) / (DocFreq[I] + 0.5)) + 1.0;
-        W := Mult * Sqrt(Idf) * ComputeGlobalDampingFactor(
+        Damp := ComputeGlobalDampingFactor(
           PE^.FieldIdx,
           View.LowerBytes,
           PE^.Off,
           LongInt(PE^.Len),
           PE^.Mask
         );
+        W := Mult * Sqrt(Idf) * Damp;
         WeightsSq[I] := W * W;
+        if (PE^.FieldIdx = META_GF_TAG) and (Mult > 1.0) and (Damp >= 0.25) then
+          AnchorFlags[I] := AnchorFlags[I] or 2;
       end;
     end;
 
@@ -651,20 +939,27 @@ begin
         ItemNorms[I] := 0.0;
     end;
 
-    AnchorStem.Len := 0;
-    AnchorStem.ChapterNum := -1;
+    AnchorStemCount := 0;
     AnchorPoolCount := 0;
 
     if AnchorIdx >= 0 then
     begin
       Rec := @View.Recs[AnchorIdx];
-      if Rec^.RefCount[META_GF_TITLE] > 0 then
+      CountVal := Rec^.RefCount[META_GF_TITLE];
+      StartIdx := Rec^.RefStart[META_GF_TITLE];
+      for K := 0 to CountVal - 1 do
       begin
-        PoolId := View.PoolRefs[Rec^.RefStart[META_GF_TITLE]];
+        if AnchorStemCount >= 3 then Break;
+        PoolId := View.PoolRefs[StartIdx + K];
         if (PoolId >= 0) and (PoolId < View.PoolCount) then
         begin
           PE := @View.Pool[PoolId];
-          ExtractNormalizedStem(View.OrigBytes, PE^.Off, PE^.Len, AnchorStem);
+          ExtractNormalizedStem(View.OrigBytes, PE^.Off, PE^.Len, CandStem);
+          if CandStem.Len >= 4 then
+          begin
+            AnchorStems[AnchorStemCount] := CandStem;
+            Inc(AnchorStemCount);
+          end;
         end;
       end;
       for F := 1 to META_GALLERY_FIELD_COUNT - 1 do
@@ -674,9 +969,9 @@ begin
         for K := 0 to CountVal - 1 do
         begin
           PoolId := View.PoolRefs[StartIdx + K];
-          if (PoolId >= 0) and (PoolId < View.PoolCount) and (AnchorFlags[PoolId] = 0) then
+          if (PoolId >= 0) and (PoolId < View.PoolCount) and ((AnchorFlags[PoolId] and 1) = 0) then
           begin
-            AnchorFlags[PoolId] := 1;
+            AnchorFlags[PoolId] := AnchorFlags[PoolId] or 1;
             Inc(AnchorPoolCount);
           end;
         end;
@@ -687,8 +982,37 @@ begin
     begin
       FStart := FieldOffsets[META_GF_TITLE];
       FEnd := FieldOffsets[META_GF_TITLE + 1];
-      if (AnchorStem.Len < 4) and (FEnd > FStart) and (FStart >= 0) then
-        ExtractNormalizedStem(FieldsConcatUtf8, FStart, FEnd - FStart, AnchorStem);
+      if (FStart >= 0) and (FEnd > FStart) and (AnchorStemCount < 3) then
+      begin
+        Pos := FStart;
+        while (Pos < FEnd) and (AnchorStemCount < 3) do
+        begin
+          SegEnd := Pos;
+          while (SegEnd < FEnd) and (FieldsConcatUtf8[SegEnd] <> Ord('|')) do
+            Inc(SegEnd);
+          if SegEnd > Pos then
+          begin
+            ExtractNormalizedStem(FieldsConcatUtf8, Pos, SegEnd - Pos, CandStem);
+            if CandStem.Len >= 4 then
+            begin
+              DupStem := False;
+              for A := 0 to AnchorStemCount - 1 do
+                if (AnchorStems[A].Len = CandStem.Len) and
+                   (CompareByte(AnchorStems[A].Buf[0], CandStem.Buf[0], CandStem.Len) = 0) then
+                begin
+                  DupStem := True;
+                  Break;
+                end;
+              if not DupStem then
+              begin
+                AnchorStems[AnchorStemCount] := CandStem;
+                Inc(AnchorStemCount);
+              end;
+            end;
+          end;
+          Pos := SegEnd + 1;
+        end;
+      end;
 
       for F := 1 to META_GALLERY_FIELD_COUNT - 1 do
       begin
@@ -711,9 +1035,9 @@ begin
           if TEnd > TStart then
           begin
             PoolId := MatchExternalSegmentToPool(View, Byte(F), FieldsConcatUtf8 + TStart, TEnd - TStart);
-            if (PoolId >= 0) and (AnchorFlags[PoolId] = 0) then
+            if (PoolId >= 0) and ((AnchorFlags[PoolId] and 1) = 0) then
             begin
-              AnchorFlags[PoolId] := 1;
+              AnchorFlags[PoolId] := AnchorFlags[PoolId] or 1;
               Inc(AnchorPoolCount);
             end;
           end;
@@ -727,7 +1051,7 @@ begin
     begin
       for I := 0 to View.PoolCount - 1 do
       begin
-        if AnchorFlags[I] <> 0 then
+        if (AnchorFlags[I] and 1) <> 0 then
           AnchorNormSq := AnchorNormSq + WeightsSq[I];
       end;
     end;
@@ -748,6 +1072,8 @@ begin
       DotSum := 0.0;
       SameCreator := False;
       SameParody := False;
+      SameChar := False;
+      NonMegaSharedTags := 0;
 
       for F := 1 to META_GALLERY_FIELD_COUNT - 1 do
       begin
@@ -756,49 +1082,79 @@ begin
         for K := 0 to CountVal - 1 do
         begin
           PoolId := View.PoolRefs[StartIdx + K];
-          if (PoolId >= 0) and (PoolId < View.PoolCount) and (AnchorFlags[PoolId] <> 0) then
+          if (PoolId >= 0) and (PoolId < View.PoolCount) and ((AnchorFlags[PoolId] and 1) <> 0) then
           begin
             WSq := WeightsSq[PoolId];
             DotSum := DotSum + WSq;
             if (F = META_GF_ARTIST) or (F = META_GF_GROUP) then
               SameCreator := True
             else if (F = META_GF_PARODY) and (WSq > 1.5) then
-              SameParody := True;
+              SameParody := True
+            else if F = META_GF_CHARACTER then
+              SameChar := True
+            else if (F = META_GF_TAG) and ((AnchorFlags[PoolId] and 2) <> 0) then
+              Inc(NonMegaSharedTags);
           end;
         end;
       end;
 
       IsSeries := False;
-      if (MaxSeries > 0) and (AnchorStem.Len >= 5) and (Rec^.RefCount[META_GF_TITLE] > 0) then
+      IsSamePartEdition := False;
+      if (MaxSeries > 0) and (AnchorStemCount > 0) and (Rec^.RefCount[META_GF_TITLE] > 0) then
       begin
-        PoolId := View.PoolRefs[Rec^.RefStart[META_GF_TITLE]];
-        if (PoolId >= 0) and (PoolId < View.PoolCount) then
+        BestSeriesScore := 0;
+        BestCandChap := -1;
+        CountVal := Rec^.RefCount[META_GF_TITLE];
+        if CountVal > 3 then CountVal := 3;
+        StartIdx := Rec^.RefStart[META_GF_TITLE];
+        for K := 0 to CountVal - 1 do
         begin
-          PE := @View.Pool[PoolId];
-          ExtractNormalizedStem(View.OrigBytes, PE^.Off, PE^.Len, CandStem);
-          SeriesScore := ScoreSeriesMatch(AnchorStem, CandStem, SameCreator, SameParody);
-          if SeriesScore > 0 then
+          PoolId := View.PoolRefs[StartIdx + K];
+          if (PoolId >= 0) and (PoolId < View.PoolCount) then
           begin
-            IsSeries := True;
-            if SeriesCount < META_SIM_MAX_RESULTS then
+            PE := @View.Pool[PoolId];
+            ExtractNormalizedStem(View.OrigBytes, PE^.Off, PE^.Len, CandStem);
+            if CandStem.Len >= 5 then
             begin
-              SeriesPool[SeriesCount].ItemIdx := I;
-              SeriesPool[SeriesCount].GalleryId := View.Ids[I];
-              SeriesPool[SeriesCount].Score := SeriesScore;
-              Inc(SeriesCount);
-            end
-            else
-            begin
-              WorstPos := 0;
-              for K := 1 to SeriesCount - 1 do
-                if SeriesPool[K].Score < SeriesPool[WorstPos].Score then
-                  WorstPos := K;
-              if SeriesScore > SeriesPool[WorstPos].Score then
+              for A := 0 to AnchorStemCount - 1 do
               begin
-                SeriesPool[WorstPos].ItemIdx := I;
-                SeriesPool[WorstPos].GalleryId := View.Ids[I];
-                SeriesPool[WorstPos].Score := SeriesScore;
+                SeriesScore := ScoreSeriesMatch(AnchorStems[A], CandStem, SameCreator, SameParody);
+                if SeriesScore < 0 then
+                  IsSamePartEdition := True
+                else if SeriesScore > BestSeriesScore then
+                begin
+                  BestSeriesScore := SeriesScore;
+                  BestCandChap := CandStem.ChapterNum;
+                end;
               end;
+            end;
+          end;
+        end;
+        if IsSamePartEdition then
+          Continue;
+        if BestSeriesScore > 0 then
+        begin
+          IsSeries := True;
+          if SeriesCount < META_SIM_MAX_RESULTS then
+          begin
+            SeriesPool[SeriesCount].ItemIdx := I;
+            SeriesPool[SeriesCount].GalleryId := View.Ids[I];
+            SeriesPool[SeriesCount].Score := BestSeriesScore;
+            SeriesPool[SeriesCount].ChapterNum := BestCandChap;
+            Inc(SeriesCount);
+          end
+          else
+          begin
+            WorstPos := 0;
+            for K := 1 to SeriesCount - 1 do
+              if SeriesPool[K].Score < SeriesPool[WorstPos].Score then
+                WorstPos := K;
+            if BestSeriesScore > SeriesPool[WorstPos].Score then
+            begin
+              SeriesPool[WorstPos].ItemIdx := I;
+              SeriesPool[WorstPos].GalleryId := View.Ids[I];
+              SeriesPool[WorstPos].Score := BestSeriesScore;
+              SeriesPool[WorstPos].ChapterNum := BestCandChap;
             end;
           end;
         end;
@@ -809,54 +1165,68 @@ begin
 
       if (AnchorNorm > 1.0e-6) and (ItemNorms[I] > 1.0e-6) and (DotSum > 0.0) then
       begin
-        RelScore := DotSum / (AnchorNorm * ItemNorms[I]);
-        if SameCreator then
-          RelScore := RelScore + 0.08;
-        if SameParody then
-          RelScore := RelScore + 0.05;
-        if RelScore >= MIN_REL_SCORE then
+        Cosine := DotSum / (AnchorNorm * ItemNorms[I]);
+        PassesGate :=
+          SameCreator or
+          ((SameParody or SameChar) and (Cosine >= 0.14)) or
+          ((NonMegaSharedTags >= 2) and (Cosine >= 0.24));
+        if PassesGate then
         begin
-          if PoolTopCount < MMR_POOL_CAP then
+          RelScore := Cosine;
+          if SameCreator then
+            RelScore := RelScore + 0.08;
+          if SameParody then
+            RelScore := RelScore + 0.05;
+          if RelScore >= MIN_REL_SCORE then
           begin
-            SimPool[PoolTopCount].ItemIdx := I;
-            SimPool[PoolTopCount].GalleryId := View.Ids[I];
-            SimPool[PoolTopCount].Relevance := RelScore;
-            SimPool[PoolTopCount].Selected := False;
-            Inc(PoolTopCount);
-          end
-          else
-          begin
-            WorstPos := 0;
-            WorstRel := SimPool[0].Relevance;
-            for K := 1 to PoolTopCount - 1 do
+            if PoolTopCount < MMR_POOL_CAP then
             begin
-              if SimPool[K].Relevance < WorstRel then
+              SimPool[PoolTopCount].ItemIdx := I;
+              SimPool[PoolTopCount].GalleryId := View.Ids[I];
+              SimPool[PoolTopCount].Relevance := RelScore;
+              SimPool[PoolTopCount].Selected := False;
+              Inc(PoolTopCount);
+            end
+            else
+            begin
+              WorstPos := 0;
+              WorstRel := SimPool[0].Relevance;
+              for K := 1 to PoolTopCount - 1 do
               begin
-                WorstRel := SimPool[K].Relevance;
-                WorstPos := K;
+                if SimPool[K].Relevance < WorstRel then
+                begin
+                  WorstRel := SimPool[K].Relevance;
+                  WorstPos := K;
+                end;
               end;
-            end;
-            if RelScore > WorstRel then
-            begin
-              SimPool[WorstPos].ItemIdx := I;
-              SimPool[WorstPos].GalleryId := View.Ids[I];
-              SimPool[WorstPos].Relevance := RelScore;
-              SimPool[WorstPos].Selected := False;
+              if RelScore > WorstRel then
+              begin
+                SimPool[WorstPos].ItemIdx := I;
+                SimPool[WorstPos].GalleryId := View.Ids[I];
+                SimPool[WorstPos].Relevance := RelScore;
+                SimPool[WorstPos].Selected := False;
+              end;
             end;
           end;
         end;
       end;
     end;
 
-    { Sort Series candidates descending by Score }
+    { Sort Series candidates naturally by part number ascending, then Score descending }
     for I := 0 to SeriesCount - 2 do
       for K := I + 1 to SeriesCount - 1 do
-        if SeriesPool[K].Score > SeriesPool[I].Score then
+      begin
+        if ((SeriesPool[K].ChapterNum >= 0) and (SeriesPool[I].ChapterNum < 0)) or
+           ((SeriesPool[K].ChapterNum >= 0) and (SeriesPool[I].ChapterNum >= 0) and
+            (SeriesPool[K].ChapterNum < SeriesPool[I].ChapterNum)) or
+           ((SeriesPool[K].ChapterNum = SeriesPool[I].ChapterNum) and
+            (SeriesPool[K].Score > SeriesPool[I].Score)) then
         begin
           SwapSeries := SeriesPool[I];
           SeriesPool[I] := SeriesPool[K];
           SeriesPool[K] := SwapSeries;
         end;
+      end;
 
     if (OutSeriesIds <> nil) and (MaxSeries > 0) then
     begin

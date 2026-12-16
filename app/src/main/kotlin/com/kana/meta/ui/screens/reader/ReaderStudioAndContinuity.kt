@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -800,7 +801,10 @@ fun ReaderContinuityCard(
     onReadGalleryNow: (GallerySummary) -> Unit,
     onOpenGalleryDetail: (GallerySummary) -> Unit,
     onFinishAndExit: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    previousPartCandidate: GallerySummary? = null,
+    previousPartNumber: Int? = null,
+    nextPartNumber: Int? = null
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -933,7 +937,7 @@ fun ReaderContinuityCard(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "DETECTED NEXT PART",
+                        text = if (nextPartNumber != null) "NEXT PART · PART $nextPartNumber" else "DETECTED NEXT PART",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = fluent.accent
@@ -993,7 +997,10 @@ fun ReaderContinuityCard(
                             ),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Read Next Part", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (nextPartNumber != null) "Read Part $nextPartNumber" else "Read Next Part",
+                                fontWeight = FontWeight.SemiBold
+                            )
                             Spacer(Modifier.width(4.dp))
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
@@ -1003,6 +1010,106 @@ fun ReaderContinuityCard(
                         }
                         OutlinedButton(
                             onClick = { onOpenGalleryDetail(nextPartCandidate) },
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Details")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (previousPartCandidate != null) {
+            val prevLocalCover = localCoverPathsById[previousPartCandidate.id]?.takeIf { it.isNotBlank() }?.let(::File)
+            val prevReq = remember(context, previousPartCandidate.id, previousPartCandidate.thumbnailUrl, prevLocalCover?.path) {
+                ImageRequest.Builder(context)
+                    .data(prevLocalCover ?: previousPartCandidate.thumbnailUrl)
+                    .diskCachePolicy(if (prevLocalCover != null) CachePolicy.DISABLED else CachePolicy.ENABLED)
+                    .crossfade(false)
+                    .build()
+            }
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = fluent.surfaceElevated,
+                border = BorderStroke(1.dp, fluent.borderStrong)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = if (previousPartNumber != null) "PREVIOUS PART · PART $previousPartNumber" else "PREVIOUS PART",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AsyncImage(
+                            model = prevReq,
+                            contentDescription = previousPartCandidate.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .width(54.dp)
+                                .height(76.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = previousPartCandidate.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val prevMetaBits = buildString {
+                                if (previousPartCandidate.pageCount > 0) append("${previousPartCandidate.pageCount}P")
+                                if (prevLocalCover != null || previousPartCandidate.isLocal) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append("Offline")
+                                }
+                            }
+                            if (prevMetaBits.isNotEmpty()) {
+                                Text(
+                                    text = prevMetaBits,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = fluent.textSecondary
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onReadGalleryNow(previousPartCandidate) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (previousPartNumber != null) "Read Part $previousPartNumber" else "Read Previous Part",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onOpenGalleryDetail(previousPartCandidate) },
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text("Details")

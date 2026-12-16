@@ -251,7 +251,7 @@ fun ReaderScreen(
 
     var isFavorited by remember(galleryId) { mutableStateOf(false) }
     var isCompletedStatus by remember(galleryId) { mutableStateOf(false) }
-    var nextPartCandidate by remember(galleryId) { mutableStateOf<GallerySummary?>(null) }
+    var adjacentSeriesParts by remember(galleryId) { mutableStateOf(ReaderVisualPolicy.AdjacentSeriesParts()) }
     var similarInLibrary by remember(galleryId) { mutableStateOf<List<GallerySummary>>(emptyList()) }
     var onEndContinuitySlot by remember(galleryId) { mutableStateOf(false) }
 
@@ -496,16 +496,29 @@ fun ReaderScreen(
                 maxSeries = 6,
                 maxSimilar = 6
             )
-            val combinedSeriesAndOnline = ArrayList<GallerySummary>(offlineRecs.seriesInLibrary.size + d.related.size)
-            combinedSeriesAndOnline.addAll(offlineRecs.seriesInLibrary)
-            for (r in d.related) {
-                if (r.id > 0 && r.id != d.id) combinedSeriesAndOnline.add(r)
+            val cachedOnlineExpanded = container.relatedBlendedRepository.getCachedExpandedOnlineForGallery(d.id)
+            val combinedSeriesAndOnline = ArrayList<GallerySummary>(
+                offlineRecs.seriesInLibrary.size + cachedOnlineExpanded.size + d.related.size
+            )
+            val seenSeriesCandIds = HashSet<Int>(16)
+            for (s in offlineRecs.seriesInLibrary) {
+                if (s.id <= 0 || seenSeriesCandIds.add(s.id)) combinedSeriesAndOnline.add(s)
             }
-            val detectedSequel = ReaderVisualPolicy.detectNextPartCandidate(
-                currentGalleryId = d.id,
-                currentTitle = d.displayTitle(settings.titleType),
-                candidates = combinedSeriesAndOnline
-            ) ?: offlineRecs.seriesInLibrary.firstOrNull()
+            for (c in cachedOnlineExpanded) {
+                if (c.id > 0 && c.id != d.id && seenSeriesCandIds.add(c.id)) combinedSeriesAndOnline.add(c)
+            }
+            for (r in d.related) {
+                if (r.id > 0 && r.id != d.id && seenSeriesCandIds.add(r.id)) combinedSeriesAndOnline.add(r)
+            }
+            val offlineIdSet = offlineItems.mapNotNullTo(HashSet(offlineItems.size)) { it.id.takeIf { id -> id > 0 } }
+            val detectedAdjacent = ReaderVisualPolicy.detectAdjacentSeriesParts(
+                anchor = d,
+                candidates = combinedSeriesAndOnline,
+                preferredLanguage = settings.feedLanguage,
+                offlineIds = offlineIdSet
+            )
+            val effectiveNext = detectedAdjacent.nextPart
+            val effectivePrev = detectedAdjacent.previousPart
 
             val avoidedIds = if (settings.removeAvoidedGalleries) {
                 runSuspendCatching { container.database.getAvoidedTags(settings.useAccountTags) }
@@ -517,11 +530,13 @@ fun ReaderScreen(
             val rankedOut = ArrayList<GallerySummary>(4)
             val seenIds = HashSet<Int>(16).apply {
                 if (d.id > 0) add(d.id)
-                if (detectedSequel != null && detectedSequel.id > 0) add(detectedSequel.id)
+                if (effectiveNext != null && effectiveNext.id > 0) add(effectiveNext.id)
+                if (effectivePrev != null && effectivePrev.id > 0) add(effectivePrev.id)
             }
             for (s in offlineRecs.seriesInLibrary) {
                 if (rankedOut.size >= 4) break
-                if (detectedSequel != null && s.localFolderPath != null && s.localFolderPath == detectedSequel.localFolderPath) continue
+                if (effectiveNext != null && s.localFolderPath != null && s.localFolderPath == effectiveNext.localFolderPath) continue
+                if (effectivePrev != null && s.localFolderPath != null && s.localFolderPath == effectivePrev.localFolderPath) continue
                 if (avoidedIds.isNotEmpty() && s.tags.hasAnyId(avoidedIds)) continue
                 if (s.id <= 0 || seenIds.add(s.id)) rankedOut.add(s)
             }
@@ -537,7 +552,10 @@ fun ReaderScreen(
                     sourceLanguage = d.language,
                     userOnlyLanguage = settings.feedLanguage,
                     globalAvoidedTags = emptyList(),
-                    globalCountLookup = container.tagSearchIndex::lookupGlobalCount
+                    globalCountLookup = container.tagSearchIndex::lookupGlobalCount,
+                    anchorTitleJapanese = d.titleJapanese,
+                    anchorTitlePretty = d.titlePretty,
+                    anchorTitleEnglish = d.titleEnglish
                 )
                 val extraOnline = RelatedQueryPlanner.filterAndRankCandidates(
                     plan = plan,
@@ -546,7 +564,8 @@ fun ReaderScreen(
                     removeAvoided = false,
                     idOf = { it.id },
                     languageOf = { it.language },
-                    tagsOf = { it.tags.allTags }
+                    tagsOf = { it.tags.allTags },
+                    enforceRelevanceGate = true
                 )
                 for (r in extraOnline) {
                     if (rankedOut.size >= 4) break
@@ -555,7 +574,7 @@ fun ReaderScreen(
                 }
             }
 
-            nextPartCandidate = detectedSequel
+            adjacentSeriesParts = detectedAdjacent
             similarInLibrary = rankedOut
         }
     }
@@ -1117,7 +1136,10 @@ fun ReaderScreen(
             totalPages = pages.size,
             isFavorited = isFavorited,
             isCompletedStatus = isCompletedStatus,
-            nextPartCandidate = nextPartCandidate,
+            nextPartCandidate = adjacentSeriesParts.nextPart,
+            previousPartCandidate = adjacentSeriesParts.previousPart,
+            previousPartNumber = adjacentSeriesParts.previousPartNumber,
+            nextPartNumber = adjacentSeriesParts.nextPartNumber,
             similarInLibrary = similarInLibrary,
             localCoverPathsById = localCoverPathsById,
             onToggleFavorite = ::toggleCurrentGalleryFavorite,

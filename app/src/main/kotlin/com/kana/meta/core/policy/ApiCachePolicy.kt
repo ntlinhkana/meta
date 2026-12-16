@@ -101,7 +101,7 @@ object ApiCachePolicy {
         galleryId: Int,
         feedLanguage: Language,
         tagSignature: String
-    ): String = "related_expanded:$galleryId|l=${feedLanguage.name}|t=$tagSignature"
+    ): String = "related_expanded_v2:$galleryId|l=${feedLanguage.name}|t=$tagSignature"
 
     fun diskFileNameForKey(rawKey: String, prefix: String): String {
         val md = SHA256_DIGEST.get()!!

@@ -11,6 +11,7 @@ import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.ApiCachePolicy
 import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.RelatedQueryPlanner
+import com.kana.meta.core.policy.SeriesStemPolicy
 import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.cache.MetaApiCache
 import com.kana.meta.data.db.MetaDatabase
@@ -57,6 +58,17 @@ class RelatedBlendedRepository(
 
     fun clearMemory() {
         sessionExpandedPool.clear()
+    }
+
+    fun getCachedExpandedOnlineForGallery(galleryId: Int): List<GallerySummary> {
+        if (galleryId <= 0) return emptyList()
+        val prefix = "related_expanded_v2:$galleryId|"
+        for ((k, v) in sessionExpandedPool) {
+            if (k.startsWith(prefix) && v.isNotEmpty()) {
+                return v
+            }
+        }
+        return emptyList()
     }
 
     fun isInRateLimitCooldown(): Boolean {
@@ -134,7 +146,11 @@ class RelatedBlendedRepository(
             sourceLanguage = anchor.language,
             userOnlyLanguage = feedLanguage,
             globalAvoidedTags = avoidedTags,
-            globalCountLookup = tagSearchIndex::lookupGlobalCount
+            globalCountLookup = tagSearchIndex::lookupGlobalCount,
+            anchorTitleJapanese = anchor.titleJapanese,
+            anchorTitlePretty = anchor.titlePretty,
+            anchorTitleEnglish = anchor.titleEnglish,
+            includeSeriesTierZero = true
         )
 
         val combinedOnlineRaw = ArrayList<GallerySummary>(cachedExpanded.first.size + rawSeeds.size + anchor.related.size)
@@ -147,72 +163,72 @@ class RelatedBlendedRepository(
             }
         }
 
+        val offlineById = HashMap<Int, LocalGalleryItem>(offlineLibrary.size)
+        for (loc in offlineLibrary) {
+            if (loc.id > 0) offlineById[loc.id] = loc
+        }
+
+        val onlineSeriesMatches = HashMap<Int, com.kana.meta.core.policy.SeriesMatchResult>()
         val filteredOnline = ArrayList<GallerySummary>(combinedOnlineRaw.size)
         for (g in combinedOnlineRaw) {
             val isAv = RelatedQueryPlanner.hasAvoidedTag(plan, g.tags.allTags)
             if (removeAvoided && isAv) continue
-            filteredOnline.add(g)
-        }
-
-        val anchorTitle = anchor.displayTitle(titleType)
-        val onlineSeriesIds = HashSet<Int>()
-        for (g in filteredOnline) {
-            if (RelatedQueryPlanner.isTitleSeriesMatch(anchorTitle, anchor.tags.allTags, g.title, g.tags.allTags)) {
-                onlineSeriesIds.add(g.id)
+            if (SeriesStemPolicy.isSameEditionTranslation(anchor, g)) continue
+            val serMatch = SeriesStemPolicy.matchSeriesSibling(anchor, g)
+            if (serMatch.isSeries) {
+                onlineSeriesMatches[g.id] = serMatch
+                filteredOnline.add(g)
+                continue
             }
+            if (!RelatedQueryPlanner.passesRelevanceGate(plan, g.tags.allTags, isSeriesMatch = false)) {
+                continue
+            }
+            filteredOnline.add(g)
         }
 
         val rankedOnline = RelatedQueryPlanner.rerankWithMmr(
             plan = plan,
             candidates = filteredOnline,
-            seriesPredicate = { it.id in onlineSeriesIds },
+            seriesPredicate = { it.id in onlineSeriesMatches },
             lambda = RelatedQueryPlanner.ONLINE_MMR_LAMBDA,
             mmrWindow = 64,
             languageOf = { it.language },
             tagsOf = { it.tags.allTags }
         )
 
-        val offlineById = HashMap<Int, LocalGalleryItem>(offlineLibrary.size)
-        for (loc in offlineLibrary) {
-            if (loc.id > 0) offlineById[loc.id] = loc
-        }
-
-        val seriesEntries = ArrayList<BlendedRelatedEntry>(offlineRecs.seriesInLibrary.size + onlineSeriesIds.size)
-        val seriesSeenIds = HashSet<Int>()
-        val seriesSeenPaths = HashSet<String>()
-
+        val rawSeriesPool = ArrayList<Pair<GallerySummary, Boolean>>(
+            offlineRecs.seriesInLibrary.size + onlineSeriesMatches.size
+        )
         for (ser in offlineRecs.seriesInLibrary) {
-            val isAv = RelatedQueryPlanner.hasAvoidedTag(plan, ser.tags.allTags)
-            if (removeAvoided && isAv) continue
-            if (anchor.id > 0 && ser.id == anchor.id) continue
-            if (!anchor.localFolderPath.isNullOrBlank() && ser.localFolderPath == anchor.localFolderPath) continue
-            val pathKey = ser.localFolderPath.orEmpty()
-            if (ser.id > 0 && !seriesSeenIds.add(ser.id)) continue
-            if (ser.id <= 0 && pathKey.isNotEmpty() && !seriesSeenPaths.add(pathKey)) continue
-            seriesEntries.add(
-                BlendedRelatedEntry(
-                    summary = ser.withPreferredTitle(titleType),
-                    isOffline = true,
-                    isSeries = true,
-                    relationBadge = "Series",
-                    isAvoided = isAv
-                )
-            )
+            rawSeriesPool.add(ser to true)
         }
         for (onl in rankedOnline) {
-            if (onl.id !in onlineSeriesIds) continue
-            if (!seriesSeenIds.add(onl.id)) continue
-            val isAv = RelatedQueryPlanner.hasAvoidedTag(plan, onl.tags.allTags)
-            val savedOff = onl.id in offlineById
-            seriesEntries.add(
-                BlendedRelatedEntry(
-                    summary = onl,
-                    isOffline = savedOff,
-                    isSeries = true,
-                    relationBadge = "Series",
-                    isAvoided = isAv
-                )
-            )
+            if (onl.id in onlineSeriesMatches) {
+                rawSeriesPool.add(onl to (onl.id in offlineById))
+            }
+        }
+
+        val seriesEntries = orderAndDeduplicateSeries(
+            anchor = anchor,
+            rawCandidates = rawSeriesPool,
+            feedLanguage = feedLanguage,
+            plan = plan,
+            removeAvoided = removeAvoided,
+            titleType = titleType
+        )
+
+        val seriesSeenIds = HashSet<Int>(seriesEntries.size * 2)
+        val seriesSeenPaths = HashSet<String>(seriesEntries.size)
+        for (entry in seriesEntries) {
+            if (entry.summary.id > 0) seriesSeenIds.add(entry.summary.id)
+            entry.summary.localFolderPath?.takeIf { it.isNotBlank() }?.let { seriesSeenPaths.add(it) }
+        }
+        for (onlId in onlineSeriesMatches.keys) {
+            seriesSeenIds.add(onlId)
+        }
+        for (ser in offlineRecs.seriesInLibrary) {
+            if (ser.id > 0) seriesSeenIds.add(ser.id)
+            ser.localFolderPath?.takeIf { it.isNotBlank() }?.let { seriesSeenPaths.add(it) }
         }
 
         val mergedNonSeriesRaw = ArrayList<Pair<GallerySummary, Boolean>>(
@@ -226,6 +242,7 @@ class RelatedBlendedRepository(
             if (removeAvoided && isAv) continue
             if (anchor.id > 0 && sim.id == anchor.id) continue
             if (!anchor.localFolderPath.isNullOrBlank() && sim.localFolderPath == anchor.localFolderPath) continue
+            if (SeriesStemPolicy.isSameEditionTranslation(anchor, sim)) continue
             val pathKey = sim.localFolderPath.orEmpty()
             if (sim.id > 0 && !nonSeriesSeenIds.add(sim.id)) continue
             if (sim.id <= 0 && pathKey.isNotEmpty() && !nonSeriesSeenPaths.add(pathKey)) continue
@@ -268,27 +285,26 @@ class RelatedBlendedRepository(
         allBlended.addAll(seriesEntries)
         allBlended.addAll(nonSeriesEntries)
 
-        val offlineOnly = ArrayList<BlendedRelatedEntry>(offlineRecs.seriesInLibrary.size + offlineRecs.similarInLibrary.size)
+        val offlineSeriesOrdered = orderAndDeduplicateSeries(
+            anchor = anchor,
+            rawCandidates = offlineRecs.seriesInLibrary.map { it to true },
+            feedLanguage = feedLanguage,
+            plan = plan,
+            removeAvoided = removeAvoided,
+            titleType = titleType
+        )
+        val offlineOnly = ArrayList<BlendedRelatedEntry>(offlineSeriesOrdered.size + offlineRecs.similarInLibrary.size)
         val offSeen = HashSet<String>()
-        for (ser in offlineRecs.seriesInLibrary) {
-            val isAv = RelatedQueryPlanner.hasAvoidedTag(plan, ser.tags.allTags)
-            if (removeAvoided && isAv) continue
-            val k = if (ser.id > 0) "id:${ser.id}" else "p:${ser.localFolderPath}"
+        for (entry in offlineSeriesOrdered) {
+            val k = if (entry.summary.id > 0) "id:${entry.summary.id}" else "p:${entry.summary.localFolderPath}"
             if (offSeen.add(k)) {
-                offlineOnly.add(
-                    BlendedRelatedEntry(
-                        summary = ser.withPreferredTitle(titleType),
-                        isOffline = true,
-                        isSeries = true,
-                        relationBadge = "Series",
-                        isAvoided = isAv
-                    )
-                )
+                offlineOnly.add(entry)
             }
         }
         for (sim in offlineRecs.similarInLibrary) {
             val isAv = RelatedQueryPlanner.hasAvoidedTag(plan, sim.tags.allTags)
             if (removeAvoided && isAv) continue
+            if (SeriesStemPolicy.isSameEditionTranslation(anchor, sim)) continue
             val k = if (sim.id > 0) "id:${sim.id}" else "p:${sim.localFolderPath}"
             if (offSeen.add(k)) {
                 val badge = RelatedQueryPlanner.describeRelationBadge(
@@ -309,21 +325,33 @@ class RelatedBlendedRepository(
             }
         }
 
-        val onlineOnly = rankedOnline.map { onl ->
-            val isSer = onl.id in onlineSeriesIds
+        val onlineSeriesOrdered = orderAndDeduplicateSeries(
+            anchor = anchor,
+            rawCandidates = rankedOnline.filter { it.id in onlineSeriesMatches }.map { it to (it.id in offlineById) },
+            feedLanguage = feedLanguage,
+            plan = plan,
+            removeAvoided = removeAvoided,
+            titleType = titleType
+        )
+        val onlineOnly = ArrayList<BlendedRelatedEntry>(rankedOnline.size)
+        onlineOnly.addAll(onlineSeriesOrdered)
+        for (onl in rankedOnline) {
+            if (onl.id in onlineSeriesMatches) continue
             val isOff = onl.id in offlineById
             val isAv = RelatedQueryPlanner.hasAvoidedTag(plan, onl.tags.allTags)
-            BlendedRelatedEntry(
-                summary = onl,
-                isOffline = isOff,
-                isSeries = isSer,
-                relationBadge = RelatedQueryPlanner.describeRelationBadge(
-                    anchor = anchor,
-                    candidate = onl,
-                    isSeriesMatch = isSer,
-                    isOfflineSaved = isOff
-                ),
-                isAvoided = isAv
+            onlineOnly.add(
+                BlendedRelatedEntry(
+                    summary = onl,
+                    isOffline = isOff,
+                    isSeries = false,
+                    relationBadge = RelatedQueryPlanner.describeRelationBadge(
+                        anchor = anchor,
+                        candidate = onl,
+                        isSeriesMatch = false,
+                        isOfflineSaved = isOff
+                    ),
+                    isAvoided = isAv
+                )
             )
         }
 
@@ -348,9 +376,7 @@ class RelatedBlendedRepository(
         useAccountTags: Boolean,
         removeAvoided: Boolean
     ): BlendedRelatedSnapshot? {
-        if (anchor.id <= 0) return null
-        if (currentSnapshot.hasExpandedOnline) return null
-        if (currentSnapshot.allBlendedItems.size >= DETAIL_PREVIEW_MIN_ITEMS) return null
+        if (!shouldIdleExpandDetail(anchor, currentSnapshot)) return null
         if (!networkMonitor.isOnline || isInRateLimitCooldown()) return null
 
         runSuspendCatching { tagSearchIndex.ensureLoaded() }
@@ -370,10 +396,13 @@ class RelatedBlendedRepository(
             removeAvoided = removeAvoided,
             titleType = titleType,
             globalCountLookup = tagSearchIndex::lookupGlobalCount,
-            allowInteractiveChallenge = false
+            allowInteractiveChallenge = false,
+            anchorDetail = anchor
         )
+        val needsSeriesExpansion = currentSnapshot.seriesItems.size < DETAIL_SERIES_EXPAND_MIN_ITEMS &&
+            SeriesStemPolicy.looksLikeNumberedSeriesWork(anchor)
         val expandedBatch = try {
-            pager.loadNextPage(maxRequests = 1)
+            pager.loadNextPage(maxRequests = if (needsSeriesExpansion) 2 else 1)
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {
@@ -420,7 +449,8 @@ class RelatedBlendedRepository(
             removeAvoided = removeAvoided,
             titleType = titleType,
             globalCountLookup = tagSearchIndex::lookupGlobalCount,
-            allowInteractiveChallenge = true
+            allowInteractiveChallenge = true,
+            anchorDetail = anchor
         )
         return pager to tagSig
     }
@@ -442,6 +472,127 @@ class RelatedBlendedRepository(
     companion object {
         const val DETAIL_IDLE_EXPAND_DELAY_MS: Long = 800L
         const val DETAIL_PREVIEW_MIN_ITEMS: Int = 8
+        const val DETAIL_SERIES_EXPAND_MIN_ITEMS: Int = 3
         private const val RATE_LIMIT_COOLDOWN_MS: Long = 45_000L
+
+        fun shouldIdleExpandDetail(
+            anchor: GalleryDetail,
+            snapshot: BlendedRelatedSnapshot
+        ): Boolean {
+            if (anchor.id <= 0 || snapshot.hasExpandedOnline) return false
+            if (snapshot.allBlendedItems.size < DETAIL_PREVIEW_MIN_ITEMS) return true
+            return snapshot.seriesItems.size < DETAIL_SERIES_EXPAND_MIN_ITEMS &&
+                SeriesStemPolicy.looksLikeNumberedSeriesWork(anchor)
+        }
+
+        fun orderAndDeduplicateSeries(
+            anchor: GalleryDetail,
+            rawCandidates: List<Pair<GallerySummary, Boolean>>,
+            feedLanguage: Language,
+            plan: RelatedQueryPlanner.Plan,
+            removeAvoided: Boolean,
+            titleType: TitleType
+        ): List<BlendedRelatedEntry> {
+            if (rawCandidates.isEmpty()) return emptyList()
+            class CandidateSlot(
+                val summary: GallerySummary,
+                val isOffline: Boolean,
+                val isAvoided: Boolean,
+                val partNumber: Int?,
+                val confidence: Double
+            )
+
+            val byPart = LinkedHashMap<Int, CandidateSlot>(8)
+            val unnumbered = ArrayList<CandidateSlot>(4)
+            val seenUnnumberedKeys = HashSet<String>(8)
+            val anchorLang = anchor.language.takeIf { it != Language.UNKNOWN && it != Language.ALL }
+            val userLang = feedLanguage.takeIf { it != Language.UNKNOWN && it != Language.ALL }
+
+            fun editionPriority(slot: CandidateSlot): Int {
+                var p = 0
+                if (anchorLang != null && slot.summary.language == anchorLang) p += 8
+                if (userLang != null && slot.summary.language == userLang) p += 4
+                if (slot.isOffline) p += 2
+                return p
+            }
+
+            fun isBetterEdition(cand: CandidateSlot, cur: CandidateSlot): Boolean {
+                val pDiff = editionPriority(cand) - editionPriority(cur)
+                if (pDiff != 0) return pDiff > 0
+                val cDiff = cand.confidence.compareTo(cur.confidence)
+                if (cDiff != 0) return cDiff > 0
+                return cand.summary.id > cur.summary.id
+            }
+
+            for ((rawSum, isOff) in rawCandidates) {
+                if (anchor.id > 0 && rawSum.id == anchor.id) continue
+                if (!anchor.localFolderPath.isNullOrBlank() && rawSum.localFolderPath == anchor.localFolderPath) continue
+                val isAv = RelatedQueryPlanner.hasAvoidedTag(plan, rawSum.tags.allTags)
+                if (removeAvoided && isAv) continue
+                if (SeriesStemPolicy.isSameEditionTranslation(anchor, rawSum)) continue
+
+                val match = SeriesStemPolicy.matchSeriesSibling(anchor, rawSum)
+                val partNum = match.candidatePart ?: SeriesStemPolicy.extractBestPartNumber(
+                    titleJapanese = rawSum.titleJapanese,
+                    titlePretty = rawSum.titlePretty,
+                    titleEnglish = rawSum.titleEnglish,
+                    fallbackTitle = rawSum.title
+                )
+                val anchorPart = match.anchorPart ?: SeriesStemPolicy.extractBestPartNumber(
+                    titleJapanese = anchor.titleJapanese,
+                    titlePretty = anchor.titlePretty,
+                    titleEnglish = anchor.titleEnglish
+                )
+                if (anchorPart != null && partNum != null && anchorPart == partNum) continue
+
+                val normalized = rawSum.withPreferredTitle(titleType)
+                val slot = CandidateSlot(
+                    summary = normalized,
+                    isOffline = isOff,
+                    isAvoided = isAv,
+                    partNumber = partNum,
+                    confidence = if (match.isSeries) match.confidence else 0.70
+                )
+
+                if (partNum != null) {
+                    val prev = byPart[partNum]
+                    if (prev == null || isBetterEdition(slot, prev)) {
+                        byPart[partNum] = slot
+                    }
+                } else {
+                    val k = if (normalized.id > 0) "id:${normalized.id}" else "p:${normalized.localFolderPath.orEmpty()}"
+                    if (k != "p:" && seenUnnumberedKeys.add(k)) {
+                        unnumbered.add(slot)
+                    }
+                }
+            }
+
+            val numberedSorted = byPart.values.sortedBy { it.partNumber ?: Int.MAX_VALUE }
+            val unnumberedSorted = unnumbered.sortedBy { it.summary.id }
+            val out = ArrayList<BlendedRelatedEntry>(numberedSorted.size + unnumberedSorted.size)
+            for (slot in numberedSorted) {
+                out.add(
+                    BlendedRelatedEntry(
+                        summary = slot.summary,
+                        isOffline = slot.isOffline,
+                        isSeries = true,
+                        relationBadge = "Part ${slot.partNumber}",
+                        isAvoided = slot.isAvoided
+                    )
+                )
+            }
+            for (slot in unnumberedSorted) {
+                out.add(
+                    BlendedRelatedEntry(
+                        summary = slot.summary,
+                        isOffline = slot.isOffline,
+                        isSeries = true,
+                        relationBadge = "Series",
+                        isAvoided = slot.isAvoided
+                    )
+                )
+            }
+            return out
+        }
     }
 }

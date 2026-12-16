@@ -16,6 +16,7 @@ import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.RelatedQueryPlanner
+import com.kana.meta.core.policy.SeriesStemPolicy
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.InteractiveChallengePolicy
@@ -127,17 +128,24 @@ class RelatedGalleryPager(
     private val removeAvoided: Boolean,
     private val titleType: TitleType,
     private val globalCountLookup: (com.kana.meta.core.model.TagType, String) -> Int = { _, _ -> 0 },
-    private val allowInteractiveChallenge: Boolean = true
+    private val allowInteractiveChallenge: Boolean = true,
+    private val anchorDetail: GalleryDetail? = null
 ) {
     private val mutex = Mutex()
     private val seenIds = HashSet<Int>()
+    private var resolvedAnchor: GalleryDetail? = anchorDetail
+    private var validEmittedCount: Int = 0
     var plan: RelatedQueryPlanner.Plan = RelatedQueryPlanner.buildPlan(
         sourceGalleryId = sourceGalleryId,
         sourceTags = initialSourceTags,
         sourceLanguage = sourceLanguage,
         userOnlyLanguage = userOnlyLanguage,
         globalAvoidedTags = globalAvoidedTags,
-        globalCountLookup = globalCountLookup
+        globalCountLookup = globalCountLookup,
+        anchorTitleJapanese = anchorDetail?.titleJapanese.orEmpty(),
+        anchorTitlePretty = anchorDetail?.titlePretty.orEmpty(),
+        anchorTitleEnglish = anchorDetail?.titleEnglish.orEmpty(),
+        includeSeriesTierZero = true
     )
         private set
     private var seedQueue = ArrayDeque(initialSeeds)
@@ -151,6 +159,26 @@ class RelatedGalleryPager(
         for (id in ids) {
             if (id > 0) seenIds.add(id)
         }
+    }
+
+    private fun filterBatch(candidates: List<GallerySummary>): List<GallerySummary> {
+        val anchor = resolvedAnchor
+        val cleaned = if (anchor != null) {
+            candidates.filterNot { cand -> SeriesStemPolicy.isSameEditionTranslation(anchor, cand) }
+        } else {
+            candidates
+        }
+        return RelatedQueryPlanner.filterAndRankCandidates(
+            plan = plan,
+            candidates = cleaned,
+            seenIds = seenIds,
+            removeAvoided = removeAvoided,
+            idOf = { it.id },
+            languageOf = { it.language },
+            tagsOf = { it.tags.allTags },
+            enforceRelevanceGate = true,
+            isSeriesOf = { cand -> anchor != null && SeriesStemPolicy.matchSeriesSibling(anchor, cand).isSeries }
+        )
     }
 
     suspend fun loadNextPage(maxRequests: Int = 2): List<GallerySummary> = mutex.withLock {
@@ -171,6 +199,9 @@ class RelatedGalleryPager(
                 null
             }
             online?.let {
+                if (resolvedAnchor == null) {
+                    resolvedAnchor = it
+                }
                 if (it.related.isNotEmpty()) {
                     for (r in it.related) seedQueue.addLast(r)
                 }
@@ -181,7 +212,11 @@ class RelatedGalleryPager(
                         sourceLanguage = it.language,
                         userOnlyLanguage = userOnlyLanguage,
                         globalAvoidedTags = globalAvoidedTags,
-                        globalCountLookup = globalCountLookup
+                        globalCountLookup = globalCountLookup,
+                        anchorTitleJapanese = it.titleJapanese,
+                        anchorTitlePretty = it.titlePretty,
+                        anchorTitleEnglish = it.titleEnglish,
+                        includeSeriesTierZero = true
                     )
                 }
             }
@@ -190,22 +225,20 @@ class RelatedGalleryPager(
         if (seedQueue.isNotEmpty()) {
             val rawSeeds = mutableListOf<GallerySummary>()
             while (seedQueue.isNotEmpty()) rawSeeds.add(seedQueue.removeFirst())
-            val ranked = RelatedQueryPlanner.filterAndRankCandidates(
-                plan = plan,
-                candidates = rawSeeds,
-                seenIds = seenIds,
-                removeAvoided = removeAvoided,
-                idOf = { it.id },
-                languageOf = { it.language },
-                tagsOf = { it.tags.allTags }
-            )
+            val ranked = filterBatch(rawSeeds)
             batch.addAll(ranked)
+            validEmittedCount += ranked.size
         }
 
         var requestsMade = 0
         val effectiveMaxReq = maxRequests.coerceIn(1, 3)
         while (batch.size < 20 && tierIndex < plan.tiers.size && requestsMade < effectiveMaxReq) {
             val tier = plan.tiers[tierIndex]
+            if (tier.tierNumber >= 4 && validEmittedCount >= 10) {
+                tierIndex++
+                tierPage = 1
+                continue
+            }
             if (tierPage > tier.maxPages) {
                 tierIndex++
                 tierPage = 1
@@ -216,20 +249,13 @@ class RelatedGalleryPager(
             val feed = api.searchGalleries(
                 rawQuery = tier.query,
                 page = tierPage,
-                sort = SortType.POPULAR_ALL_TIME,
+                sort = tier.sort,
                 titleType = titleType,
                 allowInteractiveChallenge = allowInteractiveChallenge
             )
-            val ranked = RelatedQueryPlanner.filterAndRankCandidates(
-                plan = plan,
-                candidates = feed.galleries,
-                seenIds = seenIds,
-                removeAvoided = removeAvoided,
-                idOf = { it.id },
-                languageOf = { it.language },
-                tagsOf = { it.tags.allTags }
-            )
+            val ranked = filterBatch(feed.galleries)
             batch.addAll(ranked)
+            validEmittedCount += ranked.size
             if (tierPage >= feed.totalPages || feed.galleries.isEmpty()) {
                 tierIndex++
                 tierPage = 1

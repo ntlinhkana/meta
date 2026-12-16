@@ -382,7 +382,7 @@ fun RelatedGalleriesScreen(
                     if (offlineSeriesEntries.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }, key = "off_series_hdr") {
                             Text(
-                                text = "Series in Your Library (${offlineSeriesEntries.size})",
+                                text = "Series in Library (Parts · ${offlineSeriesEntries.size})",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = fluent.textPrimary,
@@ -542,6 +542,12 @@ fun RelatedGalleriesScreen(
                         } else null,
                         onDismiss = { errorMessage = null }
                     )
+                    val activeSeriesEntries = remember(activeGridEntries) {
+                        activeGridEntries.filter { it.isSeries }
+                    }
+                    val activeNonSeriesEntries = remember(activeGridEntries) {
+                        activeGridEntries.filter { !it.isSeries }
+                    }
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
                         state = gridState,
@@ -550,15 +556,86 @@ fun RelatedGalleriesScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        if (activeSeriesEntries.isNotEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "blend_ser_hdr", contentType = "section_header") {
+                                Text(
+                                    text = "Series (Parts · ${activeSeriesEntries.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.textPrimary,
+                                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                                )
+                            }
+                            items(
+                                items = activeSeriesEntries,
+                                key = { entry ->
+                                    val g = entry.summary
+                                    "blend_ser_${g.localFolderPath ?: g.id}"
+                                },
+                                contentType = { "gallery_card" }
+                            ) { entry ->
+                                val gallery = entry.summary
+                                val localCover = if (entry.isOffline) gallery.thumbnailUrl else localCovers[gallery.id]
+                                val isSavedLocal = entry.isOffline || localCover != null
+                                val savedResume = if (gallery.id > 0) {
+                                    resumeById[gallery.id] ?: 0
+                                } else {
+                                    archiveResumeByPath[gallery.localFolderPath.orEmpty()] ?: 0
+                                }
+                                val isAvoidedCard = entry.isAvoided && !settings.removeAvoidedGalleries
+                                FluentGalleryCard(
+                                    gallery = gallery,
+                                    showTitles = settings.showTitles,
+                                    isAvoided = isAvoidedCard,
+                                    isDownloaded = isSavedLocal,
+                                    localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                    resumePage = savedResume,
+                                    relationBadge = entry.relationBadge ?: "Series",
+                                    isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
+                                    onResumeClick = if (onOpenReaderDirect != null) {
+                                        {
+                                            val lp = gallery.localFolderPath
+                                                ?: (if (gallery.id > 0) container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath else null)
+                                            onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), lp)
+                                        }
+                                    } else null,
+                                    onLongClickWithBounds = { bounds ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        val lp = gallery.localFolderPath
+                                            ?: (if (gallery.id > 0) container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath else null)
+                                        contextMenuTarget = GalleryContextMenuTarget(
+                                            gallery = gallery,
+                                            anchorBoundsInRoot = bounds,
+                                            localPath = lp,
+                                            isDownloaded = isSavedLocal,
+                                            localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                            isFavorite = gallery.id > 0 && gallery.id in favIdsSnapshot,
+                                            resumePage = savedResume,
+                                            showTitles = settings.showTitles,
+                                            relationBadge = entry.relationBadge ?: "Series",
+                                            isAvoided = isAvoidedCard
+                                        )
+                                    },
+                                    onClick = { onOpenGallery(gallery) }
+                                )
+                            }
+                            if (activeNonSeriesEntries.isNotEmpty()) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "blend_rel_hdr", contentType = "section_header") {
+                                    Text(
+                                        text = "More Related (${activeNonSeriesEntries.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.textPrimary,
+                                        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                                    )
+                                }
+                            }
+                        }
                         items(
-                            items = activeGridEntries,
+                            items = activeNonSeriesEntries,
                             key = { entry ->
                                 val g = entry.summary
-                                when {
-                                    entry.isSeries -> "blend_ser_${g.localFolderPath ?: g.id}"
-                                    entry.isOffline -> "blend_off_${g.localFolderPath ?: g.id}"
-                                    else -> "blend_on_${g.id}"
-                                }
+                                if (entry.isOffline) "blend_off_${g.localFolderPath ?: g.id}" else "blend_on_${g.id}"
                             },
                             contentType = { "gallery_card" }
                         ) { entry ->
