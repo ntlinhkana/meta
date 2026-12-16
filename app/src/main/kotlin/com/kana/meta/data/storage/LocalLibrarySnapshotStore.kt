@@ -421,7 +421,7 @@ class LocalLibrarySnapshotStore(
                     out.writeInt(FORMAT_VERSION)
                     out.writeInt(entries.size)
                     for (entry in entries) {
-                        writeString(out, entry.dirPath)
+                        writeString(out, entry.dirPath, MAX_STRING_BYTES)
                         out.writeLong(entry.dirMtimeSec)
                         out.writeLong(entry.nomediaMtimeSec)
                         out.writeLong(entry.totalSizeBytes.coerceAtLeast(0L))
@@ -431,12 +431,12 @@ class LocalLibrarySnapshotStore(
                         out.writeInt(entry.favoriteCount)
                         out.writeInt(entry.expectedTotalPages)
                         out.writeByte(if (entry.hasNomediaMetadata) 1 else 0)
-                        writeString(out, entry.titlePretty)
-                        writeString(out, entry.titleEnglish)
-                        writeString(out, entry.titleJapanese)
-                        writeString(out, entry.coverRelativeName)
+                        writeString(out, entry.titlePretty, MAX_STRING_BYTES)
+                        writeString(out, entry.titleEnglish, MAX_STRING_BYTES)
+                        writeString(out, entry.titleJapanese, MAX_STRING_BYTES)
+                        writeString(out, entry.coverRelativeName, MAX_FILENAME_BYTES)
 
-                        val pCount = minOf(entry.pageRelativeNames.size, entry.pageNumbers.size)
+                        val pCount = minOf(entry.pageRelativeNames.size, entry.pageNumbers.size, MAX_PAGES_PER_ENTRY)
                         out.writeInt(pCount)
                         for (p in 0 until pCount) {
                             out.writeInt(entry.pageNumbers[p])
@@ -444,16 +444,18 @@ class LocalLibrarySnapshotStore(
                             val h = if (p < entry.pageHeights.size) entry.pageHeights[p].coerceIn(0, 65535) else 0
                             out.writeShort(w)
                             out.writeShort(h)
-                            writeString(out, entry.pageRelativeNames[p])
+                            writeString(out, entry.pageRelativeNames[p], MAX_FILENAME_BYTES)
                         }
 
                         val allTags = entry.tags.allTags
-                        out.writeInt(allTags.size)
-                        for (tag in allTags) {
+                        val tCount = minOf(allTags.size, MAX_TAGS_PER_ENTRY)
+                        out.writeInt(tCount)
+                        for (t in 0 until tCount) {
+                            val tag = allTags[t]
                             out.writeInt(tag.id)
                             out.writeByte(tag.type.id)
                             out.writeInt(tag.count)
-                            writeString(out, tag.name)
+                            writeString(out, tag.name, MAX_FILENAME_BYTES)
                         }
                     }
                     out.writeInt(SNAPSHOT_END_MAGIC)
@@ -503,14 +505,25 @@ class LocalLibrarySnapshotStore(
         runCatching { snapshotFile.delete() }
     }
 
-    private fun writeString(out: DataOutputStream, value: String) {
+    private fun writeString(out: DataOutputStream, value: String, maxBytes: Int) {
         if (value.isEmpty()) {
             out.writeInt(0)
             return
         }
-        val bytes = value.toByteArray(StandardCharsets.UTF_8)
-        out.writeInt(bytes.size)
-        out.write(bytes)
+        val rawBytes = value.toByteArray(StandardCharsets.UTF_8)
+        if (rawBytes.size <= maxBytes) {
+            out.writeInt(rawBytes.size)
+            out.write(rawBytes)
+            return
+        }
+        var clampedLen = maxBytes
+        while (clampedLen > 0 && (rawBytes[clampedLen].toInt() and 0xC0) == 0x80) {
+            clampedLen--
+        }
+        out.writeInt(clampedLen)
+        if (clampedLen > 0) {
+            out.write(rawBytes, 0, clampedLen)
+        }
     }
 
     private fun readString(input: DataInputStream, maxLen: Int): String {

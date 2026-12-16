@@ -1363,7 +1363,7 @@ class MainShellViewModel(
         var reclaimedBytes = 0L
         withContext(Dispatchers.IO) {
             for (item in targets) {
-                ArchiveDocumentEngine.closePdfSession(item.folderPath)
+                ArchiveDocumentEngine.closeSessionsSync(item.folderPath)
                 val targetFile = File(item.folderPath)
                 val existed = targetFile.exists()
                 val approxBytes = item.totalSizeBytes.coerceAtLeast(0L)

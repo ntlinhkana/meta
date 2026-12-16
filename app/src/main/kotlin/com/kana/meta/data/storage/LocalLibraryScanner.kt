@@ -63,7 +63,8 @@ enum class DownloadRootStatus(val code: Int) {
 data class RootSubdirFingerprint(
     val dirPath: String,
     val dirName: String,
-    val mtimeSec: Long
+    val mtimeSec: Long,
+    val fileSizeBytes: Long = 0L
 )
 
 data class RootDirProbeResult(
@@ -151,7 +152,7 @@ class LocalLibraryScanner(
                 val out = ArrayList<RootSubdirFingerprint>()
                 for (entryPath in stream) {
                     val child = entryPath.toFile()
-                    if (child.isDirectory) {
+                    if (child.isDirectory && !child.name.startsWith(".")) {
                         val mtimeMs = child.lastModified()
                         val mtimeSec = if (mtimeMs > 0L) mtimeMs / 1000L else 0L
                         out.add(
@@ -197,7 +198,7 @@ class LocalLibraryScanner(
             } else {
                 val out = ArrayList<RootSubdirFingerprint>(children.size)
                 for (child in children) {
-                    if (child.isDirectory) {
+                    if (child.isDirectory && !child.name.startsWith(".")) {
                         val mtimeMs = child.lastModified()
                         val mtimeSec = if (mtimeMs > 0L) mtimeMs / 1000L else 0L
                         out.add(
@@ -223,14 +224,47 @@ class LocalLibraryScanner(
         return probeRootSubdirs(rootDir).subdirs
     }
 
-    private fun listArchiveFilesInDirs(dirs: List<File>): List<RootSubdirFingerprint> {
-        if (dirs.isEmpty()) return emptyList()
+    private fun listArchiveFilesInDirs(
+        dirs: List<File>,
+        probedRootPaths: MutableSet<String>,
+        rootProbesOut: MutableList<RootDirProbeResult>,
+        deniedRootPrefixesOut: MutableList<String>
+    ): Pair<List<RootSubdirFingerprint>, Boolean> {
+        if (dirs.isEmpty()) return emptyList<RootSubdirFingerprint>() to false
         val seenPaths = LinkedHashSet<String>()
         val out = ArrayList<RootSubdirFingerprint>()
+        var sawDenied = false
         for (dir in dirs) {
-            val readable = runCatching { dir.isDirectory && dir.canRead() }.getOrDefault(false)
-            if (!readable) continue
-            val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
+            val cleanRoot = dir.absolutePath.trimEnd('/', '\\')
+            val alreadyProbed = cleanRoot in probedRootPaths
+            val exists = runCatching { dir.exists() }.getOrDefault(false)
+            if (!exists) {
+                if (!alreadyProbed && probedRootPaths.add(cleanRoot)) {
+                    rootProbesOut.add(RootDirProbeResult(cleanRoot, DownloadRootStatus.MISSING, 2, emptyList()))
+                }
+                continue
+            }
+            val isDir = runCatching { dir.isDirectory }.getOrDefault(false)
+            if (!isDir) {
+                if (!alreadyProbed && probedRootPaths.add(cleanRoot)) {
+                    rootProbesOut.add(RootDirProbeResult(cleanRoot, DownloadRootStatus.MISSING, 20, emptyList()))
+                }
+                continue
+            }
+            val children = try {
+                if (!dir.canRead()) null else dir.listFiles()
+            } catch (_: SecurityException) {
+                null
+            }
+            if (children == null) {
+                sawDenied = true
+                deniedRootPrefixesOut.add(cleanRoot)
+                if (!alreadyProbed && probedRootPaths.add(cleanRoot)) {
+                    rootProbesOut.add(RootDirProbeResult(cleanRoot, DownloadRootStatus.ACCESS_DENIED, 13, emptyList()))
+                }
+                continue
+            }
+            val dirArchives = ArrayList<RootSubdirFingerprint>()
             for (child in children) {
                 if (!child.isFile) continue
                 val name = child.name
@@ -240,17 +274,28 @@ class LocalLibraryScanner(
                 if (seenPaths.add(absPath)) {
                     val mtimeMs = child.lastModified()
                     val mtimeSec = if (mtimeMs > 0L) mtimeMs / 1000L else 0L
-                    out.add(
-                        RootSubdirFingerprint(
-                            dirPath = absPath,
-                            dirName = name,
-                            mtimeSec = mtimeSec
-                        )
+                    val fp = RootSubdirFingerprint(
+                        dirPath = absPath,
+                        dirName = name,
+                        mtimeSec = mtimeSec,
+                        fileSizeBytes = child.length().coerceAtLeast(0L)
                     )
+                    out.add(fp)
+                    dirArchives.add(fp)
                 }
             }
+            if (!alreadyProbed && probedRootPaths.add(cleanRoot)) {
+                rootProbesOut.add(
+                    RootDirProbeResult(
+                        rootPath = cleanRoot,
+                        status = if (dirArchives.isNotEmpty()) DownloadRootStatus.OK_WITH_ENTRIES else DownloadRootStatus.OK_EMPTY,
+                        errno = 0,
+                        subdirs = dirArchives
+                    )
+                )
+            }
         }
-        return out
+        return out to sawDenied
     }
 
     suspend fun scanIncremental(
@@ -269,9 +314,11 @@ class LocalLibraryScanner(
         val deniedRootPrefixes = ArrayList<String>()
         var hadAccessDenied = false
 
+        val probedRootPaths = HashSet<String>(downloadDirs.size + extraArchiveDirs.size + 4)
         for (rootDir in downloadDirs) {
             val probe = probeRootSubdirs(rootDir)
             rootProbes.add(probe)
+            probedRootPaths.add(probe.rootPath.trimEnd('/', '\\'))
             if (probe.status == DownloadRootStatus.ACCESS_DENIED) {
                 hadAccessDenied = true
                 deniedRootPrefixes.add(probe.rootPath.trimEnd('/', '\\'))
@@ -287,7 +334,15 @@ class LocalLibraryScanner(
             addAll(downloadDirs)
             addAll(extraArchiveDirs)
         }
-        val liveArchiveFingerprints = listArchiveFilesInDirs(archiveCandidateDirs)
+        val (liveArchiveFingerprints, archiveDenied) = listArchiveFilesInDirs(
+            dirs = archiveCandidateDirs,
+            probedRootPaths = probedRootPaths,
+            rootProbesOut = rootProbes,
+            deniedRootPrefixesOut = deniedRootPrefixes
+        )
+        if (archiveDenied) {
+            hadAccessDenied = true
+        }
 
         val livePathSet = HashSet<String>((liveFingerprints.size + liveArchiveFingerprints.size) * 2)
         for (fp in liveFingerprints) {
@@ -348,9 +403,11 @@ class LocalLibraryScanner(
             val prev = existingByPath[afp.dirPath]
             val coverOk = prev != null && prev.coverRelativeName.isNotEmpty() &&
                 File(prev.coverRelativeName).let { it.isFile && it.length() > 0L }
+            val sizeOk = prev != null && (afp.fileSizeBytes <= 0L || prev.totalSizeBytes == afp.fileSizeBytes)
             if (prev != null &&
                 !forceFullVerify &&
                 coverOk &&
+                sizeOk &&
                 prev.dirMtimeSec > 0L &&
                 afp.mtimeSec > 0L &&
                 prev.dirMtimeSec == afp.mtimeSec &&
@@ -500,7 +557,11 @@ class LocalLibraryScanner(
         val cacheKey = FolderCacheKey(path, preferredTitle)
         if (mtime > 0L) {
             val cached = synchronized(cacheLock) { folderCache[cacheKey] }
-            if (cached != null && cached.folderMtime == mtime && cached.nomediaLength == length) {
+            val coverValid = cached != null && (
+                cached.snapshot.coverRelativeName.isEmpty() ||
+                    File(cached.snapshot.coverRelativeName).let { it.isFile && it.length() > 0L }
+                )
+            if (cached != null && coverValid && cached.folderMtime == mtime && cached.nomediaLength == length) {
                 return ScannedLocalFolder(item = cached.item, snapshot = cached.snapshot)
             }
         }
@@ -1008,7 +1069,17 @@ class LocalLibraryScanner(
                 put("tags", tagsJson)
             }
             val nomedia = File(folder, ".nomedia")
-            nomedia.writeText(root.toString(), StandardCharsets.UTF_8)
+            val tmpNomedia = File(folder, ".nomedia.tmp")
+            try {
+                tmpNomedia.writeText(root.toString(), StandardCharsets.UTF_8)
+                if (!tmpNomedia.renameTo(nomedia)) {
+                    nomedia.writeText(root.toString(), StandardCharsets.UTF_8)
+                    runCatching { tmpNomedia.delete() }
+                }
+            } catch (t: Throwable) {
+                runCatching { tmpNomedia.delete() }
+                throw t
+            }
             if (detail.id > 0) {
                 File(folder, ".${detail.id}").createNewFile()
             }

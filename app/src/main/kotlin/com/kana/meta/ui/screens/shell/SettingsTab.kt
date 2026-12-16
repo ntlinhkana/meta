@@ -1852,11 +1852,7 @@ fun SettingsTab(
             onDismiss = { showClearCacheConfirm = false },
             onConfirm = {
                 scope.launch {
-                    withContext(Dispatchers.IO) {
-                        container.apiCache.clearAll()
-                    }
-                    container.storageTree.clearImageCache()
-                    container.cacheHygieneManager.sweepAllTempAndOrphansNow()
+                    container.clearAllManagedCaches()
                     cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
                     breakdownRefreshNonce++
                     viewModel.showToast("Cache cleared")

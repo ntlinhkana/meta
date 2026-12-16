@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okio.Buffer
@@ -58,6 +59,7 @@ import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import java.util.zip.ZipFile
 import kotlin.concurrent.read
@@ -387,14 +389,18 @@ object ArchiveDocumentEngine {
     private const val MAX_ZOOM_RENDER_HEIGHT_PX = 2200
     private const val MAX_TEMP_ARCHIVE_PAGES = 24
     private const val MAX_IN_MEMORY_ENTRY_BYTES = 32L * 1024L * 1024L
+    private const val MAX_MATERIALIZED_ENTRY_BYTES = 128L * 1024L * 1024L
+    private const val MAX_METADATA_ENTRY_BYTES = 4L * 1024L * 1024L
     private val TRAILING_BRACKET_ID_REGEX = Regex("""\[#?(\d{1,8})\]\s*$""")
     private val BRACKET_ID_REGEX = Regex("""(?:\[|\()(\d{5,7})(?:\]|\))""")
 
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val tempSeq = AtomicLong(0L)
 
     private class PdfSession(
         val filePath: String,
         val fileMtime: Long,
+        val fileLength: Long,
         val pfd: ParcelFileDescriptor,
         val renderer: PdfRenderer
     ) {
@@ -414,6 +420,7 @@ object ArchiveDocumentEngine {
     private class ZipSession(
         val filePath: String,
         val fileMtime: Long,
+        val fileLength: Long,
         val zipFile: ZipFile
     ) {
         val ioLock = ReentrantReadWriteLock()
@@ -451,13 +458,15 @@ object ArchiveDocumentEngine {
     }
 
     private fun acquireZipSession(archiveFile: File): ZipSession? {
-        if (!archiveFile.isFile || archiveFile.length() <= 16L) return null
+        if (!archiveFile.isFile) return null
+        val length = archiveFile.length()
+        if (length <= 16L) return null
         val path = archiveFile.absolutePath
         val mtime = archiveFile.lastModified()
         var toClose: ZipSession? = null
         synchronized(zipPoolLock) {
             val existing = zipPool[path]
-            if (existing != null && !existing.closed && existing.fileMtime == mtime) {
+            if (existing != null && !existing.closed && existing.fileMtime == mtime && existing.fileLength == length) {
                 return existing
             }
             if (existing != null) {
@@ -468,35 +477,50 @@ object ArchiveDocumentEngine {
         toClose?.let(::scheduleZipSessionClose)
 
         val created = try {
-            ZipSession(path, mtime, ZipFile(archiveFile))
+            ZipSession(path, mtime, length, ZipFile(archiveFile))
         } catch (_: Throwable) {
             return null
         }
 
         var evicted: ZipSession? = null
+        var replaced: ZipSession? = null
         synchronized(zipPoolLock) {
             val race = zipPool[path]
-            if (race != null && !race.closed && race.fileMtime == mtime) {
+            if (race != null && !race.closed && race.fileMtime == mtime && race.fileLength == length) {
                 scheduleZipSessionClose(created)
                 return race
             }
-            if (zipPool.size >= MAX_OPEN_ZIP_SESSIONS) {
+            if (!zipPool.containsKey(path) && zipPool.size >= MAX_OPEN_ZIP_SESSIONS) {
                 val eldestKey = zipPool.keys.firstOrNull()
                 if (eldestKey != null) {
                     evicted = zipPool.remove(eldestKey)
                 }
             }
-            zipPool[path] = created
+            val prev = zipPool.put(path, created)
+            if (prev != null && prev !== created) {
+                replaced = prev
+            }
         }
         evicted?.let(::scheduleZipSessionClose)
+        replaced?.let(::scheduleZipSessionClose)
         return created
     }
 
     private inline fun <T> withPooledZip(archiveFile: File, block: (ZipFile) -> T): T? {
-        val session = acquireZipSession(archiveFile) ?: return null
-        return session.ioLock.read {
-            if (session.closed) null else block(session.zipFile)
+        repeat(2) {
+            val session = acquireZipSession(archiveFile) ?: return null
+            var closedObserved = false
+            val res = session.ioLock.read {
+                if (session.closed) {
+                    closedObserved = true
+                    null
+                } else {
+                    block(session.zipFile)
+                }
+            }
+            if (!closedObserved) return res
         }
+        return null
     }
 
     fun detectContainerFormat(path: String): LocalContainerFormat {
@@ -538,6 +562,55 @@ object ArchiveDocumentEngine {
         removedZip?.let(::scheduleZipSessionClose)
     }
 
+    fun closeSessionsSync(filePath: String) {
+        val removedPdf = synchronized(pdfPoolLock) { pdfPool.remove(filePath) }
+        val removedZip = synchronized(zipPoolLock) { zipPool.remove(filePath) }
+        removedZip?.closeQuietly()
+        if (removedPdf != null) {
+            runCatching {
+                runBlocking {
+                    removedPdf.renderMutex.withLock {
+                        removedPdf.closeQuietly()
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearTempPages(cacheDir: File) {
+        val tempDir = File(cacheDir, "meta_archive_pages")
+        synchronized(tempFileLock) {
+            if (!tempDir.isDirectory) return
+            tempDir.listFiles()?.forEach { child ->
+                if (child.isFile && !child.name.endsWith(".tmp")) {
+                    runCatching { child.delete() }
+                }
+            }
+        }
+    }
+
+    fun pruneOrphanArchiveCovers(coverRootDir: File, liveCoverPaths: Set<String>): Int {
+        val coverDir = File(coverRootDir, "meta_archive_covers")
+        if (!coverDir.isDirectory) return 0
+        val files = coverDir.listFiles() ?: return 0
+        val now = System.currentTimeMillis()
+        var deleted = 0
+        for (f in files) {
+            if (!f.isFile) continue
+            val name = f.name
+            if (name.endsWith(".tmp")) {
+                if ((now - f.lastModified()) >= 60_000L && runCatching { f.delete() }.getOrDefault(false)) {
+                    deleted++
+                }
+                continue
+            }
+            if (f.absolutePath !in liveCoverPaths && runCatching { f.delete() }.getOrDefault(false)) {
+                deleted++
+            }
+        }
+        return deleted
+    }
+
     fun closeAllPdfSessions() {
         val allPdf = synchronized(pdfPoolLock) {
             val copy = pdfPool.values.toList()
@@ -558,13 +631,15 @@ object ArchiveDocumentEngine {
     }
 
     private fun acquirePdfSession(pdfFile: File): PdfSession? {
-        if (!pdfFile.isFile || pdfFile.length() <= 16L) return null
+        if (!pdfFile.isFile) return null
+        val length = pdfFile.length()
+        if (length <= 16L) return null
         val path = pdfFile.absolutePath
         val mtime = pdfFile.lastModified()
         var toClose: PdfSession? = null
         synchronized(pdfPoolLock) {
             val existing = pdfPool[path]
-            if (existing != null && !existing.closed && existing.fileMtime == mtime) {
+            if (existing != null && !existing.closed && existing.fileMtime == mtime && existing.fileLength == length) {
                 return existing
             }
             if (existing != null) {
@@ -582,46 +657,60 @@ object ArchiveDocumentEngine {
                 runCatching { pfd.close() }
                 throw t
             }
-            PdfSession(path, mtime, pfd, renderer)
+            PdfSession(path, mtime, length, pfd, renderer)
         } catch (_: Throwable) {
             return null
         }
 
         var evicted: PdfSession? = null
+        var replaced: PdfSession? = null
         synchronized(pdfPoolLock) {
             val race = pdfPool[path]
-            if (race != null && !race.closed && race.fileMtime == mtime) {
+            if (race != null && !race.closed && race.fileMtime == mtime && race.fileLength == length) {
                 schedulePdfSessionClose(created)
                 return race
             }
-            if (pdfPool.size >= MAX_OPEN_PDF_SESSIONS) {
+            if (!pdfPool.containsKey(path) && pdfPool.size >= MAX_OPEN_PDF_SESSIONS) {
                 val eldestKey = pdfPool.keys.firstOrNull()
                 if (eldestKey != null) {
                     evicted = pdfPool.remove(eldestKey)
                 }
             }
-            pdfPool[path] = created
+            val prev = pdfPool.put(path, created)
+            if (prev != null && prev !== created) {
+                replaced = prev
+            }
         }
         evicted?.let(::schedulePdfSessionClose)
+        replaced?.let(::schedulePdfSessionClose)
         return created
     }
 
     suspend fun probePdfPageSize(pdfFile: File, pageZeroBased: Int): Pair<Int, Int>? {
-        val session = acquirePdfSession(pdfFile) ?: return null
-        return session.renderMutex.withLock {
-            if (session.closed || pageZeroBased !in 0 until session.renderer.pageCount) {
-                return@withLock null
-            }
-            try {
-                session.renderer.openPage(pageZeroBased).use { page ->
-                    val w = page.width
-                    val h = page.height
-                    if (w > 0 && h > 0) w to h else null
+        repeat(2) {
+            val session = acquirePdfSession(pdfFile) ?: return null
+            var closedObserved = false
+            val res = session.renderMutex.withLock {
+                if (session.closed) {
+                    closedObserved = true
+                    return@withLock null
                 }
-            } catch (_: Throwable) {
-                null
+                if (pageZeroBased !in 0 until session.renderer.pageCount) {
+                    return@withLock null
+                }
+                try {
+                    session.renderer.openPage(pageZeroBased).use { page ->
+                        val w = page.width
+                        val h = page.height
+                        if (w > 0 && h > 0) w to h else null
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
             }
+            if (!closedObserved) return res
         }
+        return null
     }
 
     suspend fun renderPdfPageBitmap(
@@ -630,33 +719,48 @@ object ArchiveDocumentEngine {
         maxWidthPx: Int,
         maxHeightPx: Int
     ): Bitmap? {
-        val session = acquirePdfSession(pdfFile) ?: return null
-        return session.renderMutex.withLock {
-            if (session.closed || pageZeroBased !in 0 until session.renderer.pageCount) {
-                return@withLock null
-            }
-            var bmp: Bitmap? = null
-            try {
-                session.renderer.openPage(pageZeroBased).use { page ->
-                    val pw = page.width.coerceAtLeast(1)
-                    val ph = page.height.coerceAtLeast(1)
-                    val boundW = maxWidthPx.coerceIn(128, 3072)
-                    val boundH = maxHeightPx.coerceIn(128, 3840)
-                    val scale = min(boundW.toFloat() / pw.toFloat(), boundH.toFloat() / ph.toFloat())
-                        .coerceIn(0.10f, 4.0f)
-                    val targetW = (pw * scale).roundToInt().coerceIn(1, boundW)
-                    val targetH = (ph * scale).roundToInt().coerceIn(1, boundH)
-                    val created = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                    created.eraseColor(Color.WHITE)
-                    bmp = created
-                    page.render(created, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    created
+        repeat(2) {
+            val session = acquirePdfSession(pdfFile) ?: return null
+            var closedObserved = false
+            val res = session.renderMutex.withLock {
+                if (session.closed) {
+                    closedObserved = true
+                    return@withLock null
                 }
-            } catch (_: Throwable) {
-                bmp?.let { if (!it.isRecycled) it.recycle() }
-                null
+                if (pageZeroBased !in 0 until session.renderer.pageCount) {
+                    return@withLock null
+                }
+                var bmp: Bitmap? = null
+                try {
+                    session.renderer.openPage(pageZeroBased).use { page ->
+                        val pw = page.width.coerceAtLeast(1)
+                        val ph = page.height.coerceAtLeast(1)
+                        val boundW = maxWidthPx.coerceIn(128, 3072)
+                        val boundH = maxHeightPx.coerceIn(128, 3840)
+                        val scale = min(boundW.toFloat() / pw.toFloat(), boundH.toFloat() / ph.toFloat())
+                            .coerceIn(0.005f, 4.0f)
+                        val targetW = (pw * scale).roundToInt().coerceIn(1, boundW)
+                        val targetH = (ph * scale).roundToInt().coerceIn(1, boundH)
+                        val created = try {
+                            Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                        } catch (_: OutOfMemoryError) {
+                            val halfW = (targetW / 2).coerceAtLeast(1)
+                            val halfH = (targetH / 2).coerceAtLeast(1)
+                            Bitmap.createBitmap(halfW, halfH, Bitmap.Config.ARGB_8888)
+                        }
+                        created.eraseColor(Color.WHITE)
+                        bmp = created
+                        page.render(created, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        created
+                    }
+                } catch (_: Throwable) {
+                    bmp?.let { if (!it.isRecycled) it.recycle() }
+                    null
+                }
             }
+            if (!closedObserved) return res
         }
+        return null
     }
 
     suspend fun renderPdfZoomViewport(
@@ -670,72 +774,99 @@ object ArchiveDocumentEngine {
         fillWidthLayout: Boolean
     ): Bitmap? {
         if (viewportWidth < 32 || viewportHeight < 32 || scale <= 1.50f) return null
-        val session = acquirePdfSession(pdfFile) ?: return null
-        return session.renderMutex.withLock {
-            if (session.closed || pageZeroBased !in 0 until session.renderer.pageCount) {
-                return@withLock null
-            }
-            var bmp: Bitmap? = null
-            try {
-                session.renderer.openPage(pageZeroBased).use { page ->
-                    val pw = page.width.coerceAtLeast(1).toFloat()
-                    val ph = page.height.coerceAtLeast(1).toFloat()
-                    val downFactorX = MAX_ZOOM_RENDER_WIDTH_PX.toFloat() / viewportWidth.toFloat()
-                    val downFactorY = MAX_ZOOM_RENDER_HEIGHT_PX.toFloat() / viewportHeight.toFloat()
-                    val downFactor = min(1f, min(downFactorX, downFactorY))
-                    val vw = (viewportWidth.toFloat() * downFactor).roundToInt().coerceIn(1, MAX_ZOOM_RENDER_WIDTH_PX)
-                    val vh = (viewportHeight.toFloat() * downFactor).roundToInt().coerceIn(1, MAX_ZOOM_RENDER_HEIGHT_PX)
+        repeat(2) {
+            val session = acquirePdfSession(pdfFile) ?: return null
+            var closedObserved = false
+            val res = session.renderMutex.withLock {
+                if (session.closed) {
+                    closedObserved = true
+                    return@withLock null
+                }
+                if (pageZeroBased !in 0 until session.renderer.pageCount) {
+                    return@withLock null
+                }
+                var bmp: Bitmap? = null
+                try {
+                    session.renderer.openPage(pageZeroBased).use { page ->
+                        val pw = page.width.coerceAtLeast(1).toFloat()
+                        val ph = page.height.coerceAtLeast(1).toFloat()
+                        val downFactorX = MAX_ZOOM_RENDER_WIDTH_PX.toFloat() / viewportWidth.toFloat()
+                        val downFactorY = MAX_ZOOM_RENDER_HEIGHT_PX.toFloat() / viewportHeight.toFloat()
+                        var effectiveDownFactor = min(1f, min(downFactorX, downFactorY))
+                        var vw = (viewportWidth.toFloat() * effectiveDownFactor).roundToInt().coerceIn(1, MAX_ZOOM_RENDER_WIDTH_PX)
+                        var vh = (viewportHeight.toFloat() * effectiveDownFactor).roundToInt().coerceIn(1, MAX_ZOOM_RENDER_HEIGHT_PX)
 
-                    val pageRatio = pw / ph
-                    val fitW: Float
-                    val fitH: Float
-                    val fitLeft: Float
-                    val fitTop: Float
-                    if (fillWidthLayout) {
-                        fitW = viewportWidth.toFloat()
-                        fitH = fitW / pageRatio
-                        fitLeft = 0f
-                        fitTop = 0f
-                    } else {
-                        val viewRatio = viewportWidth.toFloat() / viewportHeight.toFloat()
-                        if (pageRatio >= viewRatio) {
+                        val pageRatio = pw / ph
+                        val fitW: Float
+                        val fitH: Float
+                        val fitLeft: Float
+                        val fitTop: Float
+                        if (fillWidthLayout) {
                             fitW = viewportWidth.toFloat()
                             fitH = fitW / pageRatio
                             fitLeft = 0f
-                            fitTop = (viewportHeight - fitH) * 0.5f
-                        } else {
-                            fitH = viewportHeight.toFloat()
-                            fitW = fitH * pageRatio
-                            fitLeft = (viewportWidth - fitW) * 0.5f
                             fitTop = 0f
+                        } else {
+                            val viewRatio = viewportWidth.toFloat() / viewportHeight.toFloat()
+                            if (pageRatio >= viewRatio) {
+                                fitW = viewportWidth.toFloat()
+                                fitH = fitW / pageRatio
+                                fitLeft = 0f
+                                fitTop = (viewportHeight - fitH) * 0.5f
+                            } else {
+                                fitH = viewportHeight.toFloat()
+                                fitW = fitH * pageRatio
+                                fitLeft = (viewportWidth - fitW) * 0.5f
+                                fitTop = 0f
+                            }
                         }
-                    }
 
-                    val created = try {
-                        Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888)
-                    } catch (_: OutOfMemoryError) {
-                        Bitmap.createBitmap(vw, vh, Bitmap.Config.RGB_565)
-                    }
-                    created.eraseColor(Color.WHITE)
-                    bmp = created
+                        val created = try {
+                            Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888)
+                        } catch (_: OutOfMemoryError) {
+                            effectiveDownFactor *= 0.5f
+                            vw = (viewportWidth.toFloat() * effectiveDownFactor).roundToInt().coerceIn(1, MAX_ZOOM_RENDER_WIDTH_PX)
+                            vh = (viewportHeight.toFloat() * effectiveDownFactor).roundToInt().coerceIn(1, MAX_ZOOM_RENDER_HEIGHT_PX)
+                            Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888)
+                        }
+                        created.eraseColor(Color.WHITE)
+                        bmp = created
 
-                    val matrix = Matrix().apply {
-                        val sx = (fitW / pw) * scale * downFactor
-                        val sy = (fitH / ph) * scale * downFactor
-                        postScale(sx, sy)
-                        postTranslate(
-                            (fitLeft * scale + offsetX) * downFactor,
-                            (fitTop * scale + offsetY) * downFactor
-                        )
+                        val matrix = Matrix().apply {
+                            val sx = (fitW / pw) * scale * effectiveDownFactor
+                            val sy = (fitH / ph) * scale * effectiveDownFactor
+                            postScale(sx, sy)
+                            postTranslate(
+                                (fitLeft * scale + offsetX) * effectiveDownFactor,
+                                (fitTop * scale + offsetY) * effectiveDownFactor
+                            )
+                        }
+                        page.render(created, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        created
                     }
-                    page.render(created, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    created
+                } catch (_: Throwable) {
+                    bmp?.let { if (!it.isRecycled) it.recycle() }
+                    null
                 }
-            } catch (_: Throwable) {
-                bmp?.let { if (!it.isRecycled) it.recycle() }
-                null
             }
+            if (!closedObserved) return res
         }
+        return null
+    }
+
+    private fun readStreamBounded(input: InputStream, maxBytes: Long): ByteArray? {
+        val out = ByteArrayOutputStream(minOf(maxBytes, 64L * 1024L).toInt().coerceAtLeast(1024))
+        val buf = ByteArray(32 * 1024)
+        var total = 0L
+        while (true) {
+            val r = input.read(buf)
+            if (r < 0) break
+            if (r == 0) continue
+            total += r
+            if (total > maxBytes) return null
+            out.write(buf, 0, r)
+        }
+        return out.toByteArray()
     }
 
     suspend fun openArchivePageStream(uriString: String): Pair<InputStream, String>? {
@@ -749,7 +880,7 @@ object ArchiveDocumentEngine {
                     withPooledZip(archive) { zf ->
                         val entry = zf.getEntry(parsed.entryName) ?: return@withPooledZip null
                         if (entry.size > MAX_IN_MEMORY_ENTRY_BYTES) return@withPooledZip null
-                        zf.getInputStream(entry).use { it.readBytes() }
+                        zf.getInputStream(entry).use { readStreamBounded(it, MAX_IN_MEMORY_ENTRY_BYTES) }
                     }
                 } catch (_: Throwable) {
                     null
@@ -773,8 +904,10 @@ object ArchiveDocumentEngine {
 
     suspend fun materializeTempPageFile(cacheDir: File, uriString: String): File? {
         val parsed = ArchivePageUri.parse(uriString) ?: return null
+        val archive = File(parsed.filePath)
+        if (!archive.isFile) return null
         val tempDir = File(cacheDir, "meta_archive_pages").apply { mkdirs() }
-        val hash = sha1Hex(uriString)
+        val hash = sha1Hex("$uriString|${archive.lastModified()}|${archive.length()}")
         return when (parsed) {
             is ParsedArchiveUri.ZipEntryRef -> {
                 val ext = SavedImageConfig.normalizeExtension(parsed.entryName)
@@ -783,9 +916,7 @@ object ArchiveDocumentEngine {
                     outFile.setLastModified(System.currentTimeMillis())
                     return outFile
                 }
-                val archive = File(parsed.filePath)
-                if (!archive.isFile) return null
-                val tmp = File(tempDir, "$hash.$ext.tmp")
+                val tmp = File(tempDir, "$hash.$ext.${tempSeq.incrementAndGet()}.tmp")
                 val ok = try {
                     withPooledZip(archive) { zf ->
                         val entry = zf.getEntry(parsed.entryName) ?: return@withPooledZip false
@@ -796,8 +927,11 @@ object ArchiveDocumentEngine {
                                 while (true) {
                                     val r = input.read(buf)
                                     if (r <= 0) break
-                                    out.write(buf, 0, r)
                                     total += r
+                                    if (total > MAX_MATERIALIZED_ENTRY_BYTES) {
+                                        return@withPooledZip false
+                                    }
+                                    out.write(buf, 0, r)
                                 }
                                 out.flush()
                                 total > 0L
@@ -825,8 +959,8 @@ object ArchiveDocumentEngine {
                     outFile.setLastModified(System.currentTimeMillis())
                     return outFile
                 }
-                val bmp = renderPdfPageBitmap(File(parsed.filePath), parsed.pageZeroBased, 512, 768) ?: return null
-                val tmp = File(tempDir, "$hash.png.tmp")
+                val bmp = renderPdfPageBitmap(archive, parsed.pageZeroBased, 512, 768) ?: return null
+                val tmp = File(tempDir, "$hash.png.${tempSeq.incrementAndGet()}.tmp")
                 val ok = try {
                     BufferedOutputStream(FileOutputStream(tmp), 32 * 1024).use { out ->
                         bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
@@ -889,7 +1023,11 @@ object ArchiveDocumentEngine {
                 overLimit = true
                 return@withPooledZip null
             }
-            zf.getInputStream(entry).use { it.readBytes() }
+            val read = zf.getInputStream(entry).use { readStreamBounded(it, maxInMemoryBytes) }
+            if (read == null) {
+                overLimit = true
+            }
+            read
         }
         return if (!found) {
             null to false
@@ -965,8 +1103,10 @@ object ArchiveDocumentEngine {
 
                 if (nomediaEntryName != null) {
                     val rawJson = runCatching {
-                        zf.getInputStream(zf.getEntry(nomediaEntryName)).use {
-                            it.readBytes().toString(StandardCharsets.UTF_8)
+                        val nomEntry = zf.getEntry(nomediaEntryName) ?: return@runCatching ""
+                        if (nomEntry.size > MAX_METADATA_ENTRY_BYTES) return@runCatching ""
+                        zf.getInputStream(nomEntry).use { input ->
+                            readStreamBounded(input, MAX_METADATA_ENTRY_BYTES)?.toString(StandardCharsets.UTF_8).orEmpty()
                         }
                     }.getOrDefault("").trim()
                     if (rawJson.startsWith("{")) {
@@ -1024,7 +1164,11 @@ object ArchiveDocumentEngine {
                     val knownNoXml = noXmlSentinels?.get(absPath) == mtimeSec
                     if (!knownNoXml) {
                         val parsedCi = runCatching {
-                            zf.getInputStream(zf.getEntry(comicInfoEntryName)).use { ComicInfoXmlCodec.parse(it) }
+                            val ciEntry = zf.getEntry(comicInfoEntryName) ?: return@runCatching null
+                            if (ciEntry.size > MAX_METADATA_ENTRY_BYTES) return@runCatching null
+                            val ciBytes = zf.getInputStream(ciEntry).use { readStreamBounded(it, MAX_METADATA_ENTRY_BYTES) }
+                                ?: return@runCatching null
+                            ByteArrayInputStream(ciBytes).use { ComicInfoXmlCodec.parse(it) }
                         }.getOrNull()
                         if (parsedCi != null) {
                             if (galleryId <= 0 && parsedCi.galleryId > 0) galleryId = parsedCi.galleryId
@@ -1046,8 +1190,10 @@ object ArchiveDocumentEngine {
                     runCatching {
                         val firstEntry = zf.getEntry(imageEntries[0])
                         if (firstEntry != null && firstEntry.size <= MAX_IN_MEMORY_ENTRY_BYTES) {
-                            val rawBytes = zf.getInputStream(firstEntry).use { it.readBytes() }
-                            writeDownsampledCoverJpeg(rawBytes, coverFile)
+                            val rawBytes = zf.getInputStream(firstEntry).use { readStreamBounded(it, MAX_IN_MEMORY_ENTRY_BYTES) }
+                            if (rawBytes != null && rawBytes.isNotEmpty()) {
+                                writeDownsampledCoverJpeg(rawBytes, coverFile)
+                            }
                         }
                     }
                 }
@@ -1111,16 +1257,27 @@ object ArchiveDocumentEngine {
                 firstW = firstPage.width.coerceIn(1, 65535)
                 firstH = firstPage.height.coerceIn(1, 65535)
                 if (needCover) {
-                    val scale = (380f / firstW.toFloat()).coerceIn(0.2f, 2.0f)
-                    val cw = (firstW * scale).roundToInt().coerceAtLeast(1)
-                    val ch = (firstH * scale).roundToInt().coerceAtLeast(1)
+                    val scale = min(380f / firstW.toFloat(), 760f / firstH.toFloat()).coerceIn(0.01f, 2.0f)
+                    val cw = (firstW * scale).roundToInt().coerceIn(1, 512)
+                    val ch = (firstH * scale).roundToInt().coerceIn(1, 1024)
                     val bmp = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
+                    val tmpCover = File(coverDir, "${coverFile.name}.${tempSeq.incrementAndGet()}.tmp")
                     try {
                         bmp.eraseColor(Color.WHITE)
                         firstPage.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        BufferedOutputStream(FileOutputStream(coverFile), 16 * 1024).use { out ->
+                        val compressed = BufferedOutputStream(FileOutputStream(tmpCover), 16 * 1024).use { out ->
                             bmp.compress(Bitmap.CompressFormat.JPEG, 86, out)
                         }
+                        if (compressed) {
+                            if (!tmpCover.renameTo(coverFile)) {
+                                runCatching { tmpCover.copyTo(coverFile, overwrite = true) }
+                                runCatching { tmpCover.delete() }
+                            }
+                        } else {
+                            runCatching { tmpCover.delete() }
+                        }
+                    } catch (_: Throwable) {
+                        runCatching { tmpCover.delete() }
                     } finally {
                         if (!bmp.isRecycled) bmp.recycle()
                     }
@@ -1207,8 +1364,21 @@ object ArchiveDocumentEngine {
                 decoded
             }
             try {
-                BufferedOutputStream(FileOutputStream(destFile), 16 * 1024).use { out ->
-                    outBmp.compress(Bitmap.CompressFormat.JPEG, 86, out)
+                val tmp = File(destFile.parentFile, "${destFile.name}.${tempSeq.incrementAndGet()}.tmp")
+                val compressed = try {
+                    BufferedOutputStream(FileOutputStream(tmp), 16 * 1024).use { out ->
+                        outBmp.compress(Bitmap.CompressFormat.JPEG, 86, out)
+                    }
+                } catch (_: Throwable) {
+                    false
+                }
+                if (compressed) {
+                    if (!tmp.renameTo(destFile)) {
+                        runCatching { tmp.copyTo(destFile, overwrite = true) }
+                        runCatching { tmp.delete() }
+                    }
+                } else {
+                    runCatching { tmp.delete() }
                 }
             } finally {
                 if (outBmp !== decoded && !outBmp.isRecycled) outBmp.recycle()
@@ -1268,7 +1438,8 @@ object ArchiveDocumentEngine {
     }
 
     private fun pruneDirectoryLru(dir: File, maxFiles: Int) {
-        val files = dir.listFiles() ?: return
+        val raw = dir.listFiles() ?: return
+        val files = raw.filter { it.isFile && !it.name.endsWith(".tmp") }.toMutableList()
         if (files.size <= maxFiles) return
         files.sortBy { it.lastModified() }
         val drop = files.size - maxFiles
@@ -1370,6 +1541,7 @@ class ArchiveResumeStore(
 
     private val lock = Any()
     private val writeMutex = Mutex()
+    private val saveGeneration = AtomicLong(0L)
     private val _pagesByPath = MutableStateFlow<Map<String, Int>>(loadSync())
     val pagesByPath: StateFlow<Map<String, Int>> = _pagesByPath.asStateFlow()
 
@@ -1379,15 +1551,20 @@ class ArchiveResumeStore(
     }
 
     fun reloadFromDisk() {
-        val loaded = loadSync()
-        synchronized(lock) {
-            _pagesByPath.value = loaded
+        saveGeneration.incrementAndGet()
+        runBlocking {
+            writeMutex.withLock {
+                val loaded = loadSync()
+                synchronized(lock) {
+                    _pagesByPath.value = loaded
+                }
+            }
         }
     }
 
     fun setResumePage(archivePath: String?, pageOneBased: Int) {
         if (archivePath.isNullOrBlank() || pageOneBased <= 0) return
-        val snapshot = synchronized(lock) {
+        val gen = synchronized(lock) {
             if (_pagesByPath.value[archivePath] == pageOneBased) return
             val next = LinkedHashMap(_pagesByPath.value)
             next[archivePath] = pageOneBased
@@ -1396,11 +1573,13 @@ class ArchiveResumeStore(
                 next.remove(firstKey)
             }
             _pagesByPath.value = next
-            HashMap(next)
+            saveGeneration.incrementAndGet()
         }
         scope.launch {
             writeMutex.withLock {
-                saveSync(snapshot)
+                if (gen < saveGeneration.get()) return@withLock
+                val latest = synchronized(lock) { LinkedHashMap(_pagesByPath.value) }
+                saveSync(latest)
             }
         }
     }

@@ -65,6 +65,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 class MetaContainer private constructor(val appContext: Context) {
@@ -327,6 +328,7 @@ class MetaContainer private constructor(val appContext: Context) {
             scanner = localScanner,
             settingsStore = settingsStore,
             snapshotStore = localSnapshotStore,
+            archiveCoverRootDirProvider = { appContext.filesDir },
             onItemsChanged = { items -> gallerySearchIndex.indexLocalGalleries(items) }
         )
     }
@@ -346,18 +348,38 @@ class MetaContainer private constructor(val appContext: Context) {
             settingsStore = settingsStore,
             searchHistoryStore = searchHistoryStore,
             storageTree = storageTree,
-            onAfterRestoreExtensions = { reloadAllExtensionStoresFromDisk() }
+            onEnsureDefaultStatuses = { db -> databaseHelper.seedDefaultStatuses(db) },
+            onAfterRestoreExtensions = { savePathChanged -> reloadAllExtensionStoresFromDisk(savePathChanged) }
         )
     }
 
-    fun reloadAllExtensionStoresFromDisk() {
+    fun reloadAllExtensionStoresFromDisk(savePathChanged: Boolean = false) {
         runCatching { galleryNotesStore.reloadFromDisk() }
         runCatching { readingAnalyticsStore.reloadFromDisk() }
         runCatching { archiveResumeStore.reloadFromDisk() }
         runCatching { randomHistoryStore.reloadFromDisk() }
         runCatching { readerOverridesStore.reloadFromDisk() }
+        galleryDetailCache.clear()
+        tagSearchIndex.invalidate()
         refreshResumeMapAsync()
         notifyTagFiltersChanged()
+        downloadRepository.restorePendingFromDatabase()
+        if (savePathChanged) {
+            localLibraryIndex.onSavePathChanged()
+        }
+    }
+
+    suspend fun clearAllManagedCaches() = withContext(Dispatchers.IO) {
+        apiCache.clearAll()
+        ArchiveDocumentEngine.clearTempPages(appContext.cacheDir)
+        if (httpProviderLazy.isInitialized()) {
+            runCatching { httpProviderLazy.value.imageLoader.memoryCache?.clear() }
+            runCatching { httpProviderLazy.value.imageLoader.diskCache?.clear() }
+        } else {
+            runCatching { File(appContext.cacheDir, "coil_image_cache").deleteRecursively() }
+        }
+        storageTree.clearImageCache()
+        cacheHygieneManager.sweepAllTempAndOrphansNow()
     }
     val cacheHygieneManager: CacheHygieneManager by lazy {
         CacheHygieneManager(

@@ -378,8 +378,13 @@ class DownloadRepository(
                 val detail = cachedDetails[galleryId]?.takeIf { hasCompleteRemotePageUrls(it, it.pageCount) }
                     ?: database.getGalleryById(galleryId)?.takeIf { hasCompleteRemotePageUrls(it, it.pageCount) }
                     ?: api.fetchGalleryDetail(galleryId)
+                if (canceledIds.contains(galleryId)) return@launch
                 cachedDetails[galleryId] = detail
                 database.addPendingDownload(detail, -1, -1)
+                if (canceledIds.contains(galleryId)) {
+                    runSuspendCatching { database.removePendingDownload(galleryId) }
+                    return@launch
+                }
                 _downloads.update { current ->
                     val prev = current[galleryId] ?: return@update current
                     current + (galleryId to prev.copy(
@@ -561,6 +566,32 @@ class DownloadRepository(
         _downloads.update { it - galleryId }
         scope.launch {
             runSuspendCatching { database.removePendingDownload(galleryId) }
+            runCatching { cleanupCanceledArtifacts(galleryId) }
+        }
+    }
+
+    private fun cleanupCanceledArtifacts(galleryId: Int) {
+        if (galleryId <= 0) return
+        val dlDir = storageTree.downloadFolder
+        if (dlDir.isDirectory) {
+            val stagingDir = File(dlDir, ".staging_$galleryId")
+            if (stagingDir.exists()) {
+                runCatching { stagingDir.deleteRecursively() }
+            }
+            val token = "[$galleryId]"
+            dlDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.endsWith(".part", ignoreCase = true) && f.name.contains(token)) {
+                    runCatching { f.delete() }
+                }
+            }
+        }
+        val existingFolder = storageTree.findGalleryFolder(galleryId, null)
+        if (existingFolder != null && existingFolder.isDirectory) {
+            existingFolder.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.endsWith(".part", ignoreCase = true)) {
+                    runCatching { f.delete() }
+                }
+            }
         }
     }
 
@@ -681,6 +712,19 @@ class DownloadRepository(
         val id = detail.id
         val recordExpected = if (id > 0) localLibraryIndex?.getRecord(id)?.expectedTotalPages ?: 0 else 0
         val expectedTotal = maxOf(detail.pages.size, detail.pageCount, recordExpected)
+        val activeState = if (id > 0) _downloads.value[id] else null
+        if (activeState != null &&
+            (activeState.status == DownloadStatus.DOWNLOADING || activeState.status == DownloadStatus.NOT_STARTED)
+        ) {
+            return@withContext GalleryVerifyRepairResult(
+                verifiedIntactPages = activeState.downloadedPages,
+                expectedTotalPages = expectedTotal.coerceAtLeast(activeState.totalPages),
+                corruptDeletedCount = 0,
+                missingCount = (expectedTotal - activeState.downloadedPages).coerceAtLeast(0),
+                repairQueued = false,
+                message = "Download is active — pause it before verifying"
+            )
+        }
         val containerFile = localPathOverride?.takeIf { it.isNotBlank() }?.let(::File)
             ?: (if (id > 0) localLibraryIndex?.getRecord(id)?.directory else null)
             ?: (if (id > 0) storageTree.findGalleryContainer(id, detail.displayTitle(settingsStore.current.titleType)) else null)
@@ -697,6 +741,7 @@ class DownloadRepository(
                     message = "Verified archive ${containerFile.name} intact"
                 )
             } else {
+                ArchiveDocumentEngine.closeSessionsSync(containerFile.absolutePath)
                 try {
                     containerFile.delete()
                 } catch (_: SecurityException) {
@@ -867,9 +912,11 @@ class DownloadRepository(
         onForegroundProgress: ((String, String, Int, Int) -> Unit)?
     ) {
         val id = entry.galleryId
+        if (canceledIds.contains(id)) return
         val detail = cachedDetails[id]?.takeIf { hasCompleteRemotePageUrls(it, it.pageCount) } ?: try {
             val resolved = database.getGalleryById(id)?.takeIf { hasCompleteRemotePageUrls(it, it.pageCount) }
                 ?: api.fetchGalleryDetail(id)
+            if (canceledIds.contains(id)) return
             runSuspendCatching { database.addPendingDownload(resolved, entry.rangeStart, entry.rangeEnd) }
             resolved
         } catch (ce: CancellationException) {
@@ -888,6 +935,7 @@ class DownloadRepository(
             }
             return
         }
+        if (canceledIds.contains(id)) return
         cachedDetails[id] = detail
 
         storageTree.ensureDirectories()
@@ -1034,81 +1082,104 @@ class DownloadRepository(
             notifications.notifySafe(notifId, n)
         }
 
-        publishProgress(force = true)
-
         val anyFailed = AtomicBoolean(false)
-        if (pendingPages.isNotEmpty()) {
-            val queueLock = Any()
-            val remainingQueue = ArrayDeque<Page>(pendingPages)
-            val workers = DownloadConcurrencyPolicy.resolveWorkerCount(pendingPages.size)
+        try {
+            publishProgress(force = true)
 
-            fun pollNextPage(): Page? = synchronized(queueLock) {
-                if (remainingQueue.isEmpty()) return null
-                val demandIdx = readerDemandZeroBasedPage[id]?.get() ?: -1
-                if (demandIdx >= 0) {
-                    val windowEnd = demandIdx + 5
-                    val prioIdx = remainingQueue.indexOfFirst { p -> p.index in demandIdx..windowEnd }
-                    if (prioIdx >= 0) {
-                        return remainingQueue.removeAt(prioIdx)
+            if (pendingPages.isNotEmpty()) {
+                val queueLock = Any()
+                val remainingQueue = ArrayDeque<Page>(pendingPages)
+                val workers = DownloadConcurrencyPolicy.resolveWorkerCount(pendingPages.size)
+
+                fun pollNextPage(): Page? = synchronized(queueLock) {
+                    if (remainingQueue.isEmpty()) return null
+                    val demandIdx = readerDemandZeroBasedPage[id]?.get() ?: -1
+                    if (demandIdx >= 0) {
+                        val windowEnd = demandIdx + 5
+                        val prioIdx = remainingQueue.indexOfFirst { p -> p.index in demandIdx..windowEnd }
+                        if (prioIdx >= 0) {
+                            return remainingQueue.removeAt(prioIdx)
+                        }
                     }
+                    remainingQueue.removeFirst()
                 }
-                remainingQueue.removeFirst()
-            }
 
-            coroutineScope {
-                val jobs = ArrayList<Job>(workers)
-                repeat(workers) {
-                    jobs.add(
-                        launch(Dispatchers.IO) {
-                            while (true) {
-                                if (pausedIds.contains(id) || canceledIds.contains(id)) break
-                                if (!hasMinimumFreeStorage(folder)) {
-                                    lastErrorRef.set(LOW_STORAGE_ERROR_MESSAGE)
-                                    pausedIds.add(id)
-                                    anyFailed.set(true)
-                                    cancelActiveCallsFor(id)
-                                    break
-                                }
-                                val pageItem = pollNextPage() ?: break
-                                when (val outcome = downloadSinglePage(folder, pageItem, id) { delta ->
-                                    bytesDownloadedThisRun.addAndGet(delta)
-                                }) {
-                                    is PageOutcome.Saved -> {
-                                        localLibraryIndex?.onPageDownloaded(
-                                            galleryId = id,
-                                            folder = folder,
-                                            pageNumberOneBased = pageItem.index + 1,
-                                            pageFile = outcome.file,
-                                            expectedTotalPages = detail.pageCount
-                                        )
-                                        val done = doneCounter.incrementAndGet()
-                                        publishProgress(force = done >= totalCount)
+                coroutineScope {
+                    val jobs = ArrayList<Job>(workers)
+                    repeat(workers) {
+                        jobs.add(
+                            launch(Dispatchers.IO) {
+                                while (true) {
+                                    if (pausedIds.contains(id) || canceledIds.contains(id)) break
+                                    if (!hasMinimumFreeStorage(folder)) {
+                                        lastErrorRef.set(LOW_STORAGE_ERROR_MESSAGE)
+                                        pausedIds.add(id)
+                                        anyFailed.set(true)
+                                        cancelActiveCallsFor(id)
+                                        break
                                     }
-                                    is PageOutcome.Failed -> {
-                                        if (!pausedIds.contains(id) && !canceledIds.contains(id)) {
-                                            anyFailed.set(true)
-                                            lastErrorRef.compareAndSet(null, outcome.reason)
-                                            if (outcome.fatalUpstreamMissing) {
-                                                pausedIds.add(id)
-                                                cancelActiveCallsFor(id)
-                                                break
+                                    val pageItem = pollNextPage() ?: break
+                                    when (val outcome = downloadSinglePage(folder, pageItem, id) { delta ->
+                                        bytesDownloadedThisRun.addAndGet(delta)
+                                    }) {
+                                        is PageOutcome.Saved -> {
+                                            localLibraryIndex?.onPageDownloaded(
+                                                galleryId = id,
+                                                folder = folder,
+                                                pageNumberOneBased = pageItem.index + 1,
+                                                pageFile = outcome.file,
+                                                expectedTotalPages = detail.pageCount
+                                            )
+                                            val done = doneCounter.incrementAndGet()
+                                            publishProgress(force = done >= totalCount)
+                                        }
+                                        is PageOutcome.Failed -> {
+                                            if (!pausedIds.contains(id) && !canceledIds.contains(id)) {
+                                                anyFailed.set(true)
+                                                lastErrorRef.compareAndSet(null, outcome.reason)
+                                                if (outcome.fatalUpstreamMissing) {
+                                                    pausedIds.add(id)
+                                                    cancelActiveCallsFor(id)
+                                                    break
+                                                }
                                             }
                                         }
+                                        PageOutcome.Interrupted -> Unit
                                     }
-                                    PageOutcome.Interrupted -> Unit
                                 }
                             }
-                        }
-                    )
+                        )
+                    }
+                    jobs.joinAll()
                 }
-                jobs.joinAll()
             }
+        } catch (ce: CancellationException) {
+            cancelActiveCallsFor(id)
+            if (!canceledIds.contains(id)) {
+                pausedIds.add(id)
+                _downloads.update { map ->
+                    val cur = map[id] ?: return@update map
+                    map + (id to cur.copy(
+                        status = DownloadStatus.PAUSED,
+                        downloadedPages = maxOf(cur.downloadedPages, doneCounter.get()),
+                        totalPages = totalCount,
+                        bytesPerSecond = 0L,
+                        etaSeconds = -1
+                    ))
+                }
+            }
+            throw ce
+        } finally {
+            activeCalls.remove(id)
+            notifications.cancel(notifId)
         }
 
-        activeCalls.remove(id)
-        notifications.cancel(notifId)
-
         if (canceledIds.contains(id)) {
+            folder.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.endsWith(".part", ignoreCase = true)) {
+                    runCatching { f.delete() }
+                }
+            }
             cachedDetails.remove(id)
             runSuspendCatching { database.removePendingDownload(id) }
             _downloads.update { it - id }
@@ -1193,9 +1264,11 @@ class DownloadRepository(
         val bytesDownloadedThisRun = AtomicLong(0L)
         val lastPublishMs = AtomicLong(0L)
         val lastErrorRef = AtomicReference<String?>(null)
+        val lastReportedDone = AtomicInteger(0)
 
         fun publishArchiveProgress(doneUnits: Int, force: Boolean = false) {
             val clamped = doneUnits.coerceIn(0, totalCount)
+            lastReportedDone.set(clamped)
             val now = SystemClock.elapsedRealtime()
             if (!force && clamped < totalCount) {
                 val prev = lastPublishMs.get()
@@ -1256,156 +1329,169 @@ class DownloadRepository(
             notifications.notifySafe(notifId, n)
         }
 
-        publishArchiveProgress(0, force = true)
+        try {
+            publishArchiveProgress(0, force = true)
 
-        var officialStreamSucceeded = false
-        if (isFullGallery && !stagingDir.isDirectory && !pausedIds.contains(id) && !canceledIds.contains(id)) {
-            val signedUrl = api.requestGalleryArchiveDownloadUrl(id, ext)
-            if (!signedUrl.isNullOrBlank()) {
-                officialStreamSucceeded = streamOfficialArchiveToFile(
-                    galleryId = id,
-                    signedUrl = signedUrl,
-                    partFile = streamPartFile,
-                    finalFile = finalArchiveFile,
-                    totalPages = totalCount,
-                    onBytesRead = { delta -> bytesDownloadedThisRun.addAndGet(delta) },
-                    onProgressPages = { estPages -> publishArchiveProgress(estPages) }
-                )
-            }
-        }
-
-        if (!officialStreamSucceeded && !pausedIds.contains(id) && !canceledIds.contains(id)) {
-            stagingDir.mkdirs()
-            val doneCounter = AtomicInteger(0)
-            val existingFiles = HashMap<String, Long>()
-            stagingDir.listFiles()?.forEach { f ->
-                if (f.isFile) existingFiles[f.name] = f.length()
-            }
-            val pendingPages = ArrayList<Page>(totalCount)
-            for (page in targetPages) {
-                val pExt = SavedImageConfig.normalizeExtension(page.imageUrl)
-                val fileName = formatPageFileName(page.index + 1, pExt)
-                val existingLen = existingFiles[fileName] ?: 0L
-                if (existingLen > 32L && verifyImageFile(File(stagingDir, fileName), pExt)) {
-                    doneCounter.incrementAndGet()
-                } else {
-                    if (existingLen > 0L) runCatching { File(stagingDir, fileName).delete() }
-                    pendingPages.add(page)
+            var officialStreamSucceeded = false
+            if (isFullGallery && !stagingDir.isDirectory && !pausedIds.contains(id) && !canceledIds.contains(id)) {
+                val signedUrl = api.requestGalleryArchiveDownloadUrl(id, ext)
+                if (!signedUrl.isNullOrBlank()) {
+                    officialStreamSucceeded = streamOfficialArchiveToFile(
+                        galleryId = id,
+                        signedUrl = signedUrl,
+                        partFile = streamPartFile,
+                        finalFile = finalArchiveFile,
+                        totalPages = totalCount,
+                        lastErrorRef = lastErrorRef,
+                        onBytesRead = { delta -> bytesDownloadedThisRun.addAndGet(delta) },
+                        onProgressPages = { estPages -> publishArchiveProgress(estPages) }
+                    )
                 }
             }
-            publishArchiveProgress(doneCounter.get(), force = true)
 
-            val anyFailed = AtomicBoolean(false)
-            if (pendingPages.isNotEmpty()) {
-                val workers = DownloadConcurrencyPolicy.resolveWorkerCount(pendingPages.size)
-                val cursor = AtomicInteger(0)
-                coroutineScope {
-                    val jobs = ArrayList<Job>(workers)
-                    repeat(workers) {
-                        jobs.add(
-                            launch(Dispatchers.IO) {
-                                while (true) {
-                                    if (pausedIds.contains(id) || canceledIds.contains(id)) break
-                                    if (!hasMinimumFreeStorage(stagingDir)) {
-                                        lastErrorRef.set(LOW_STORAGE_ERROR_MESSAGE)
-                                        pausedIds.add(id)
-                                        anyFailed.set(true)
-                                        cancelActiveCallsFor(id)
-                                        break
-                                    }
-                                    val idx = cursor.getAndIncrement()
-                                    if (idx >= pendingPages.size) break
-                                    val pageItem = pendingPages[idx]
-                                    when (val outcome = downloadSinglePage(stagingDir, pageItem, id) { delta ->
-                                        bytesDownloadedThisRun.addAndGet(delta)
-                                    }) {
-                                        is PageOutcome.Saved -> {
-                                            val done = doneCounter.incrementAndGet()
-                                            publishArchiveProgress(done, force = done >= totalCount)
+            if (!officialStreamSucceeded && !pausedIds.contains(id) && !canceledIds.contains(id)) {
+                stagingDir.mkdirs()
+                val doneCounter = AtomicInteger(0)
+                val existingFiles = HashMap<String, Long>()
+                stagingDir.listFiles()?.forEach { f ->
+                    if (f.isFile) existingFiles[f.name] = f.length()
+                }
+                val pendingPages = ArrayList<Page>(totalCount)
+                for (page in targetPages) {
+                    val pExt = SavedImageConfig.normalizeExtension(page.imageUrl)
+                    val fileName = formatPageFileName(page.index + 1, pExt)
+                    val existingLen = existingFiles[fileName] ?: 0L
+                    if (existingLen > 32L && verifyImageFile(File(stagingDir, fileName), pExt)) {
+                        doneCounter.incrementAndGet()
+                    } else {
+                        if (existingLen > 0L) runCatching { File(stagingDir, fileName).delete() }
+                        pendingPages.add(page)
+                    }
+                }
+                publishArchiveProgress(doneCounter.get(), force = true)
+
+                val anyFailed = AtomicBoolean(false)
+                if (pendingPages.isNotEmpty()) {
+                    val workers = DownloadConcurrencyPolicy.resolveWorkerCount(pendingPages.size)
+                    val cursor = AtomicInteger(0)
+                    coroutineScope {
+                        val jobs = ArrayList<Job>(workers)
+                        repeat(workers) {
+                            jobs.add(
+                                launch(Dispatchers.IO) {
+                                    while (true) {
+                                        if (pausedIds.contains(id) || canceledIds.contains(id)) break
+                                        if (!hasMinimumFreeStorage(stagingDir)) {
+                                            lastErrorRef.set(LOW_STORAGE_ERROR_MESSAGE)
+                                            pausedIds.add(id)
+                                            anyFailed.set(true)
+                                            cancelActiveCallsFor(id)
+                                            break
                                         }
-                                        is PageOutcome.Failed -> {
-                                            if (!pausedIds.contains(id) && !canceledIds.contains(id)) {
-                                                anyFailed.set(true)
-                                                lastErrorRef.compareAndSet(null, outcome.reason)
-                                                if (outcome.fatalUpstreamMissing) {
-                                                    pausedIds.add(id)
-                                                    cancelActiveCallsFor(id)
-                                                    break
+                                        val idx = cursor.getAndIncrement()
+                                        if (idx >= pendingPages.size) break
+                                        val pageItem = pendingPages[idx]
+                                        when (val outcome = downloadSinglePage(stagingDir, pageItem, id) { delta ->
+                                            bytesDownloadedThisRun.addAndGet(delta)
+                                        }) {
+                                            is PageOutcome.Saved -> {
+                                                val done = doneCounter.incrementAndGet()
+                                                publishArchiveProgress(done, force = done >= totalCount)
+                                            }
+                                            is PageOutcome.Failed -> {
+                                                if (!pausedIds.contains(id) && !canceledIds.contains(id)) {
+                                                    anyFailed.set(true)
+                                                    lastErrorRef.compareAndSet(null, outcome.reason)
+                                                    if (outcome.fatalUpstreamMissing) {
+                                                        pausedIds.add(id)
+                                                        cancelActiveCallsFor(id)
+                                                        break
+                                                    }
                                                 }
                                             }
+                                            PageOutcome.Interrupted -> Unit
                                         }
-                                        PageOutcome.Interrupted -> Unit
                                     }
                                 }
-                            }
-                        )
+                            )
+                        }
+                        jobs.joinAll()
                     }
-                    jobs.joinAll()
                 }
-            }
 
-            if (canceledIds.contains(id)) {
-                activeCalls.remove(id)
-                notifications.cancel(notifId)
+                if (canceledIds.contains(id)) {
+                    runCatching { stagingDir.deleteRecursively() }
+                    runCatching { streamPartFile.delete() }
+                    cachedDetails.remove(id)
+                    runSuspendCatching { database.removePendingDownload(id) }
+                    _downloads.update { it - id }
+                    return
+                }
+
+                if (pausedIds.contains(id) || anyFailed.get() || doneCounter.get() < totalCount) {
+                    pausedIds.add(id)
+                    val surfacedErr = lastErrorRef.get() ?: if (anyFailed.get()) {
+                        "Archive download interrupted (${doneCounter.get()}/$totalCount staged). Tap Retry to resume."
+                    } else null
+                    _downloads.update { map ->
+                        val cur = map[id] ?: return@update map
+                        map + (id to cur.copy(
+                            status = DownloadStatus.PAUSED,
+                            downloadedPages = doneCounter.get(),
+                            totalPages = totalCount,
+                            bytesPerSecond = 0L,
+                            etaSeconds = -1,
+                            errorMessage = surfacedErr
+                        ))
+                    }
+                    return
+                }
+
+                val packedOk = packStagedFolderToStoredArchive(
+                    stagingDir = stagingDir,
+                    targetPages = targetPages,
+                    detail = detail,
+                    titleType = titleType,
+                    partFile = streamPartFile,
+                    finalFile = finalArchiveFile
+                )
+                if (!packedOk) {
+                    pausedIds.add(id)
+                    _downloads.update { map ->
+                        val cur = map[id] ?: return@update map
+                        map + (id to cur.copy(
+                            status = DownloadStatus.PAUSED,
+                            downloadedPages = doneCounter.get(),
+                            totalPages = totalCount,
+                            bytesPerSecond = 0L,
+                            etaSeconds = -1,
+                            errorMessage = "Could not pack archive (check available disk space)"
+                        ))
+                    }
+                    return
+                }
                 runCatching { stagingDir.deleteRecursively() }
-                runCatching { streamPartFile.delete() }
-                cachedDetails.remove(id)
-                runSuspendCatching { database.removePendingDownload(id) }
-                _downloads.update { it - id }
-                return
             }
-
-            if (pausedIds.contains(id) || anyFailed.get() || doneCounter.get() < totalCount) {
-                activeCalls.remove(id)
-                notifications.cancel(notifId)
-                pausedIds.add(id)
-                val surfacedErr = lastErrorRef.get() ?: if (anyFailed.get()) {
-                    "Archive download interrupted (${doneCounter.get()}/$totalCount staged). Tap Retry to resume."
-                } else null
-                _downloads.update { map ->
-                    val cur = map[id] ?: return@update map
-                    map + (id to cur.copy(
-                        status = DownloadStatus.PAUSED,
-                        downloadedPages = doneCounter.get(),
-                        totalPages = totalCount,
-                        bytesPerSecond = 0L,
-                        etaSeconds = -1,
-                        errorMessage = surfacedErr
-                    ))
-                }
-                return
-            }
-
-            val packedOk = packStagedFolderToStoredArchive(
-                stagingDir = stagingDir,
-                targetPages = targetPages,
-                detail = detail,
-                titleType = titleType,
-                partFile = streamPartFile,
-                finalFile = finalArchiveFile
-            )
-            if (!packedOk) {
-                activeCalls.remove(id)
-                notifications.cancel(notifId)
+        } catch (ce: CancellationException) {
+            cancelActiveCallsFor(id)
+            if (!canceledIds.contains(id)) {
                 pausedIds.add(id)
                 _downloads.update { map ->
                     val cur = map[id] ?: return@update map
                     map + (id to cur.copy(
                         status = DownloadStatus.PAUSED,
-                        downloadedPages = doneCounter.get(),
+                        downloadedPages = maxOf(cur.downloadedPages, lastReportedDone.get()),
                         totalPages = totalCount,
                         bytesPerSecond = 0L,
-                        etaSeconds = -1,
-                        errorMessage = "Could not pack archive (check available disk space)"
+                        etaSeconds = -1
                     ))
                 }
-                return
             }
-            runCatching { stagingDir.deleteRecursively() }
+            throw ce
+        } finally {
+            activeCalls.remove(id)
+            notifications.cancel(notifId)
         }
-
-        activeCalls.remove(id)
-        notifications.cancel(notifId)
 
         if (canceledIds.contains(id)) {
             runCatching { streamPartFile.delete() }
@@ -1417,9 +1503,15 @@ class DownloadRepository(
         }
         if (pausedIds.contains(id) || !finalArchiveFile.isFile) {
             pausedIds.add(id)
+            val errMsg = lastErrorRef.get()
             _downloads.update { map ->
                 val cur = map[id] ?: return@update map
-                map + (id to cur.copy(status = DownloadStatus.PAUSED, bytesPerSecond = 0L, etaSeconds = -1))
+                map + (id to cur.copy(
+                    status = DownloadStatus.PAUSED,
+                    bytesPerSecond = 0L,
+                    etaSeconds = -1,
+                    errorMessage = errMsg ?: cur.errorMessage
+                ))
             }
             return
         }
@@ -1452,6 +1544,7 @@ class DownloadRepository(
         partFile: File,
         finalFile: File,
         totalPages: Int,
+        lastErrorRef: AtomicReference<String?>,
         onBytesRead: (Long) -> Unit,
         onProgressPages: (Int) -> Unit
     ): Boolean {
@@ -1479,7 +1572,13 @@ class DownloadRepository(
                     return false
                 }
                 if (!resp.isSuccessful) return false
-                val appendMode = resp.code == 206 && existingOffset > 0L
+                val contentRange = resp.header("Content-Range")?.trim().orEmpty()
+                val appendMode = resp.code == 206 && existingOffset > 0L &&
+                    contentRange.startsWith("bytes $existingOffset-", ignoreCase = true)
+                if (resp.code == 206 && existingOffset > 0L && !appendMode) {
+                    runCatching { partFile.delete() }
+                    return false
+                }
                 val baseBytes = if (appendMode) existingOffset else 0L
                 val bodyLen = resp.body.contentLength()
                 val totalBytes = if (bodyLen > 0L) baseBytes + bodyLen else -1L
@@ -1497,8 +1596,11 @@ class DownloadRepository(
                             if (++chunksSinceSpaceCheck >= 16) {
                                 chunksSinceSpaceCheck = 0
                                 if (!hasMinimumFreeStorage(partFile.parentFile ?: partFile)) {
+                                    lastErrorRef.compareAndSet(null, LOW_STORAGE_ERROR_MESSAGE)
+                                    pausedIds.add(galleryId)
                                     call.cancel()
                                     out.flush()
+                                    runCatching { partFile.delete() }
                                     return false
                                 }
                             }
@@ -1524,10 +1626,13 @@ class DownloadRepository(
                 runCatching { partFile.delete() }
                 return false
             }
-            if (finalFile.exists()) finalFile.delete()
+            ArchiveDocumentEngine.closeSessionsSync(finalFile.absolutePath)
             if (!partFile.renameTo(finalFile)) {
-                partFile.copyTo(finalFile, overwrite = true)
-                partFile.delete()
+                if (finalFile.exists()) finalFile.delete()
+                if (!partFile.renameTo(finalFile)) {
+                    partFile.copyTo(finalFile, overwrite = true)
+                    partFile.delete()
+                }
             }
             return finalFile.isFile && finalFile.length() > 32L
         } catch (ce: CancellationException) {
@@ -1568,6 +1673,7 @@ class DownloadRepository(
     ): Boolean {
         return try {
             val buf = ByteArray(IO_BUFFER_BYTES)
+            var writtenPages = 0
             ZipOutputStream(BufferedOutputStream(FileOutputStream(partFile), IO_BUFFER_BYTES)).use { zos ->
                 zos.setMethod(ZipOutputStream.STORED)
                 zos.setLevel(Deflater.NO_COMPRESSION)
@@ -1584,12 +1690,20 @@ class DownloadRepository(
                     val pageFile = File(stagingDir, fileName)
                     if (!pageFile.isFile || pageFile.length() <= 0L) continue
                     writeStoredFileEntry(zos, fileName, pageFile, buf)
+                    writtenPages++
                 }
             }
-            if (finalFile.exists()) finalFile.delete()
+            if (writtenPages < targetPages.size) {
+                runCatching { partFile.delete() }
+                return false
+            }
+            ArchiveDocumentEngine.closeSessionsSync(finalFile.absolutePath)
             if (!partFile.renameTo(finalFile)) {
-                partFile.copyTo(finalFile, overwrite = true)
-                partFile.delete()
+                if (finalFile.exists()) finalFile.delete()
+                if (!partFile.renameTo(finalFile)) {
+                    partFile.copyTo(finalFile, overwrite = true)
+                    partFile.delete()
+                }
             }
             finalFile.isFile && finalFile.length() > 32L
         } catch (t: Throwable) {
@@ -1658,7 +1772,15 @@ class DownloadRepository(
                         lastReason = "Page ${page.index + 1} failed (HTTP ${resp.code})"
                         throw java.io.IOException(lastReason)
                     }
-                    val appendMode = resp.code == 206 && resumeOffset > 0L
+                    val contentRange = resp.header("Content-Range")?.trim().orEmpty()
+                    val appendMode = resp.code == 206 && resumeOffset > 0L &&
+                        contentRange.startsWith("bytes $resumeOffset-", ignoreCase = true)
+                    if (resp.code == 206 && resumeOffset > 0L && !appendMode) {
+                        runCatching { partFile.delete() }
+                        skipBackoffOnce = true
+                        lastReason = "Resetting mismatched partial range for Page ${page.index + 1}"
+                        return@use
+                    }
                     val buf = ByteArray(IO_BUFFER_BYTES)
                     resp.body.byteStream().use { input ->
                         BufferedOutputStream(FileOutputStream(partFile, appendMode), IO_BUFFER_BYTES).use { out ->
@@ -1683,6 +1805,9 @@ class DownloadRepository(
                     continue
                 }
                 if (verifyImageFile(partFile, ext)) {
+                    if (partFile.renameTo(finalFile)) {
+                        return PageOutcome.Saved(finalFile)
+                    }
                     if (finalFile.exists()) finalFile.delete()
                     if (partFile.renameTo(finalFile)) {
                         return PageOutcome.Saved(finalFile)
@@ -1961,22 +2086,24 @@ class MetaExportWorker(
         val fileStem = if (local.id > 0) "$sanitized [${local.id}]" else sanitized
         val notifId = container.notifications.nextId()
 
-        try {
-            val outFile = when (format) {
-                GalleryExportFormat.PDF -> {
-                    storage.pdfFolder.mkdirs()
-                    File(storage.pdfFolder, "$fileStem.pdf")
-                }
-                GalleryExportFormat.CBZ -> {
-                    storage.zipFolder.mkdirs()
-                    File(storage.zipFolder, "$fileStem.cbz")
-                }
-                GalleryExportFormat.ZIP -> {
-                    storage.zipFolder.mkdirs()
-                    File(storage.zipFolder, "$fileStem.zip")
-                }
+        val outFile = when (format) {
+            GalleryExportFormat.PDF -> {
+                storage.pdfFolder.mkdirs()
+                File(storage.pdfFolder, "$fileStem.pdf")
             }
+            GalleryExportFormat.CBZ -> {
+                storage.zipFolder.mkdirs()
+                File(storage.zipFolder, "$fileStem.cbz")
+            }
+            GalleryExportFormat.ZIP -> {
+                storage.zipFolder.mkdirs()
+                File(storage.zipFolder, "$fileStem.zip")
+            }
+        }
+        val tmpOut = File(outFile.parentFile, "${outFile.name}.${System.currentTimeMillis()}.tmp")
 
+        try {
+            var writtenPages = 0
             if (format == GalleryExportFormat.PDF) {
                 val doc = PdfDocument()
                 try {
@@ -2009,15 +2136,19 @@ class MetaExportWorker(
                             null
                         } ?: return@forEachIndexed
                         try {
-                            val pageInfo = PdfDocument.PageInfo.Builder(bmp.width, bmp.height, idx + 1).create()
+                            val pageInfo = PdfDocument.PageInfo.Builder(bmp.width, bmp.height, writtenPages + 1).create()
                             val pdfPage = doc.startPage(pageInfo)
                             pdfPage.canvas.drawBitmap(bmp, 0f, 0f, null)
                             doc.finishPage(pdfPage)
+                            writtenPages++
                         } finally {
                             if (!bmp.isRecycled) bmp.recycle()
                         }
                     }
-                    BufferedOutputStream(FileOutputStream(outFile), EXPORT_BUFFER_BYTES).use { out ->
+                    if (writtenPages <= 0) {
+                        return@withContext Result.failure()
+                    }
+                    BufferedOutputStream(FileOutputStream(tmpOut), EXPORT_BUFFER_BYTES).use { out ->
                         doc.writeTo(out)
                         out.flush()
                     }
@@ -2026,7 +2157,7 @@ class MetaExportWorker(
                 }
             } else {
                 val buf = ByteArray(EXPORT_BUFFER_BYTES)
-                ZipOutputStream(BufferedOutputStream(FileOutputStream(outFile), EXPORT_BUFFER_BYTES)).use { zos ->
+                ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpOut), EXPORT_BUFFER_BYTES)).use { zos ->
                     zos.setMethod(ZipOutputStream.STORED)
                     zos.setLevel(Deflater.NO_COMPRESSION)
                     local.detail?.let { det ->
@@ -2041,12 +2172,26 @@ class MetaExportWorker(
                             if (bytes.isEmpty()) continue
                             val entryName = String.format(Locale.US, "%03d.%s", page.index + 1, opened.second)
                             DownloadRepository.writeStoredBytesEntry(zos, entryName, bytes)
+                            writtenPages++
                         } else {
                             val f = File(rawPath)
                             if (!f.isFile || f.length() <= 0L) continue
                             DownloadRepository.writeStoredFileEntry(zos, f.name, f, buf)
+                            writtenPages++
                         }
                     }
+                }
+                if (writtenPages <= 0) {
+                    return@withContext Result.failure()
+                }
+            }
+
+            ArchiveDocumentEngine.closeSessionsSync(outFile.absolutePath)
+            if (!tmpOut.renameTo(outFile)) {
+                if (outFile.exists()) outFile.delete()
+                if (!tmpOut.renameTo(outFile)) {
+                    tmpOut.copyTo(outFile, overwrite = true)
+                    tmpOut.delete()
                 }
             }
 
@@ -2081,6 +2226,8 @@ class MetaExportWorker(
         } catch (e: Exception) {
             MetaLog.e("Export failed for $folderPath", e)
             Result.failure()
+        } finally {
+            if (tmpOut.exists()) runCatching { tmpOut.delete() }
         }
     }
 

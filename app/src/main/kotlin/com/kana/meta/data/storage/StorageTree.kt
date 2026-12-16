@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 class StorageTree(
     private val appContext: Context,
@@ -17,13 +18,16 @@ class StorageTree(
 ) {
     private class DirIndex(
         val lastModified: Long,
+        val generation: Long,
         val byId: HashMap<Int, File>,
         val byLowerName: HashMap<String, File>
     )
 
     private val dirIndexCache = ConcurrentHashMap<String, DirIndex>()
+    private val dirIndexGeneration = AtomicLong(0L)
 
     fun invalidateDirectoryCache(dir: File? = null) {
+        dirIndexGeneration.incrementAndGet()
         if (dir == null) {
             dirIndexCache.clear()
         } else {
@@ -154,6 +158,11 @@ class StorageTree(
         }
         addUniqueIfReadable(zipFolder)
         addUniqueIfReadable(pdfFolder)
+        for (root in getDiagnosticCandidateRoots()) {
+            val main = mainFolderForRoot(root)
+            addUniqueIfReadable(File(main, "ZIP"))
+            addUniqueIfReadable(File(main, "PDF"))
+        }
         val extPath = settingsStore.current.externalArchivesPath.trim()
         if (extPath.isNotEmpty()) {
             val extDir = File(extPath)
@@ -227,40 +236,46 @@ class StorageTree(
 
     private fun findInDownloadDir(dir: File, galleryId: Int, fallbackTitle: String?): File? {
         if (!dir.isDirectory) return null
-        val index = getOrBuildDirIndex(dir) ?: return null
-        if (galleryId > 0) {
-            val hit = index.byId[galleryId]
-            if (hit != null && hit.isDirectory) {
-                return hit
+        repeat(2) {
+            val index = getOrBuildDirIndex(dir) ?: return null
+            var sawStale = false
+            if (galleryId > 0) {
+                val hit = index.byId[galleryId]
+                if (hit != null && hit.isDirectory) {
+                    return hit
+                }
+                if (hit != null) {
+                    sawStale = true
+                }
             }
-            if (hit != null) {
-                invalidateDirectoryCache(dir)
+            if (!fallbackTitle.isNullOrBlank()) {
+                val hit = index.byLowerName[fallbackTitle.lowercase(Locale.ROOT)]
+                if (hit != null && hit.isDirectory) {
+                    return hit
+                }
+                if (hit != null) {
+                    sawStale = true
+                }
             }
-        }
-        if (!fallbackTitle.isNullOrBlank()) {
-            val hit = index.byLowerName[fallbackTitle.lowercase(Locale.ROOT)]
-            if (hit != null && hit.isDirectory) {
-                return hit
-            }
-            if (hit != null) {
-                invalidateDirectoryCache(dir)
-            }
+            if (!sawStale) return null
+            invalidateDirectoryCache(dir)
         }
         return null
     }
 
     private fun getOrBuildDirIndex(dir: File): DirIndex? {
         val key = dir.absolutePath.trimEnd('/', '\\')
+        val genBefore = dirIndexGeneration.get()
         val mtime = dir.lastModified()
         val cached = dirIndexCache[key]
-        if (cached != null && mtime > 0L && cached.lastModified == mtime) {
+        if (cached != null && mtime > 0L && cached.lastModified == mtime && cached.generation == genBefore) {
             return cached
         }
         val children = dir.listFiles() ?: return null
         val byId = HashMap<Int, File>(children.size)
         val byLowerName = HashMap<String, File>(children.size)
         for (sub in children) {
-            if (!sub.isDirectory) continue
+            if (!sub.isDirectory || sub.name.startsWith(".")) continue
             byLowerName[sub.name.lowercase(Locale.ROOT)] = sub
             val entryNames = sub.list() ?: continue
             for (entryName in entryNames) {
@@ -271,8 +286,10 @@ class StorageTree(
                 }
             }
         }
-        val built = DirIndex(mtime, byId, byLowerName)
-        dirIndexCache[key] = built
+        val built = DirIndex(mtime, genBefore, byId, byLowerName)
+        if (dirIndexGeneration.get() == genBefore) {
+            dirIndexCache[key] = built
+        }
         return built
     }
 
@@ -326,7 +343,7 @@ class StorageTree(
     suspend fun clearImageCache() = withContext(Dispatchers.IO) {
         val cache = appContext.cacheDir
         cache.listFiles()?.forEach { child ->
-            if (child.name in CLEARABLE_CACHE_DIRS) {
+            if (child.name in CLEARABLE_RAW_CACHE_DIRS) {
                 child.deleteRecursively()
             }
         }
@@ -350,6 +367,10 @@ class StorageTree(
             "meta_api_cache",
             "shared_pages",
             "meta_archive_pages"
+        )
+        private val CLEARABLE_RAW_CACHE_DIRS: Set<String> = setOf(
+            "image_manager_disk_cache",
+            "shared_pages"
         )
 
         fun mainFolderForRoot(root: File): File {

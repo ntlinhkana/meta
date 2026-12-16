@@ -163,7 +163,7 @@ class EntriesDatabaseHelper(private val appContext: Context) :
         }
     }
 
-    private fun seedDefaultStatuses(db: SQLiteDatabase) {
+    internal fun seedDefaultStatuses(db: SQLiteDatabase) {
         val statuses = listOf(
             appContext.getString(R.string.default_status_1) to (Color.BLUE and 0x00FFFFFF or 0x7F000000),
             appContext.getString(R.string.default_status_2) to (Color.GREEN and 0x00FFFFFF or 0x7F000000),

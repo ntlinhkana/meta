@@ -58,9 +58,11 @@ class CacheHygieneManager(
         }
 
         val protectedIds = runCatching { protectedDownloadIdsProvider() }.getOrDefault(emptySet())
+        val stagedBackupBytes = measureStagedBackupBytes(cacheDir, minAgeMillis = 0L)
         val tempBytes = storageTree.recursiveSize(File(cacheDir, "shared_pages")) +
             storageTree.recursiveSize(storageTree.updateFolder) +
-            measureOrphanStagingBytes(protectedIds, minAgeMillis = 0L)
+            measureOrphanStagingBytes(protectedIds, minAgeMillis = 0L) +
+            stagedBackupBytes
 
         StorageBreakdownSnapshot(
             offlineLibraryBytes = offlineBytes,
@@ -131,6 +133,12 @@ class CacheHygieneManager(
         }
         appContext.filesDir.listFiles()?.forEach { f ->
             if (f.isFile && f.name.endsWith(".tmp") && (now - f.lastModified()) >= 60_000L) {
+                deleteTracked(f)
+            }
+        }
+        val backupStageMaxAge = if (otaMaxAgeMs <= 0L) 60_000L else 3600_000L
+        cacheDir.listFiles()?.forEach { f ->
+            if (f.isFile && isStagedBackupTempFile(f.name) && (now - f.lastModified()) >= backupStageMaxAge) {
                 deleteTracked(f)
             }
         }
@@ -222,6 +230,26 @@ class CacheHygieneManager(
             } else if (child.isFile && (name.endsWith(".part") || name.endsWith(".tmp"))) {
                 val matchesProtected = protectedIds.any { id -> name.contains("[$id]") }
                 if (!matchesProtected) sum += child.length()
+            }
+        }
+        return sum
+    }
+
+    private fun isStagedBackupTempFile(name: String): Boolean {
+        return name.endsWith(".zip", ignoreCase = true) && (
+            name.startsWith("meta_import_preview_") ||
+                name.startsWith("meta_import_stage_") ||
+                name.startsWith("meta_backup_stage_") ||
+                name.startsWith("meta_autobackup_stage_")
+            )
+    }
+
+    private fun measureStagedBackupBytes(cacheDir: File, minAgeMillis: Long): Long {
+        val now = System.currentTimeMillis()
+        var sum = 0L
+        cacheDir.listFiles()?.forEach { f ->
+            if (f.isFile && isStagedBackupTempFile(f.name) && (now - f.lastModified()) >= minAgeMillis) {
+                sum += f.length()
             }
         }
         return sum

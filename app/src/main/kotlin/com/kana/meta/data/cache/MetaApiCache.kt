@@ -73,6 +73,8 @@ class MetaApiCache(
     @Volatile
     private var feedInvalidatedSeq: Long = 0L
     @Volatile
+    private var relatedInvalidatedSeq: Long = 0L
+    @Volatile
     private var allInvalidatedSeq: Long = 0L
 
     private val diskWriterExecutor: ExecutorService? = if (asyncDiskWrites) {
@@ -102,8 +104,14 @@ class MetaApiCache(
                 storedAtMs = mem.storedAtMs
             )
         }
+        val seqBefore = seqGenerator.get()
+        val fileName = ApiCachePolicy.diskFileNameForKey(key, PREFIX_FEED)
         val disk = readEnvelope(key, PREFIX_FEED, ::decodeFeedPage) ?: return CacheLookup(null, CacheFreshness.MISS)
-        synchronized(feedLock) { feedL1[key] = disk }
+        synchronized(feedLock) {
+            if (feedL1[key] == null && !isWriteSupersededOrInvalidated(fileName, PREFIX_FEED, seqBefore)) {
+                feedL1[key] = disk
+            }
+        }
         return CacheLookup(
             value = disk.value,
             freshness = ApiCachePolicy.evaluateFreshness(disk.storedAtMs, now, ttlMs),
@@ -113,8 +121,11 @@ class MetaApiCache(
 
     fun putFeed(key: String, feedPage: FeedPage) {
         val now = clockMs()
-        synchronized(feedLock) { feedL1[key] = TimedEntry(feedPage, now) }
-        writeEnvelope(key, PREFIX_FEED, now, encodeFeedPage(feedPage))
+        val seq = synchronized(feedLock) {
+            feedL1[key] = TimedEntry(feedPage, now)
+            seqGenerator.incrementAndGet()
+        }
+        writeEnvelope(key, PREFIX_FEED, now, encodeFeedPage(feedPage), seq)
     }
 
     fun getDetail(galleryId: Int): CacheLookup<GalleryDetail> {
@@ -129,9 +140,15 @@ class MetaApiCache(
                 storedAtMs = mem.storedAtMs
             )
         }
+        val seqBefore = seqGenerator.get()
+        val fileName = ApiCachePolicy.diskFileNameForKey(key, PREFIX_DETAIL)
         val disk = readEnvelope(key, PREFIX_DETAIL, ::decodeGalleryDetail)
             ?: return CacheLookup(null, CacheFreshness.MISS)
-        synchronized(detailLock) { detailL1[key] = disk }
+        synchronized(detailLock) {
+            if (detailL1[key] == null && !isWriteSupersededOrInvalidated(fileName, PREFIX_DETAIL, seqBefore)) {
+                detailL1[key] = disk
+            }
+        }
         return CacheLookup(
             value = disk.value,
             freshness = ApiCachePolicy.evaluateFreshness(disk.storedAtMs, now, ttlMs),
@@ -143,8 +160,11 @@ class MetaApiCache(
         if (detail.id <= 0 || detail.isLocal) return
         val key = ApiCachePolicy.buildDetailCacheKey(detail.id)
         val now = clockMs()
-        synchronized(detailLock) { detailL1[key] = TimedEntry(detail, now) }
-        writeEnvelope(key, PREFIX_DETAIL, now, encodeGalleryDetail(detail))
+        val seq = synchronized(detailLock) {
+            detailL1[key] = TimedEntry(detail, now)
+            seqGenerator.incrementAndGet()
+        }
+        writeEnvelope(key, PREFIX_DETAIL, now, encodeGalleryDetail(detail), seq)
     }
 
     fun getComments(galleryId: Int, page: Int): CacheLookup<CommentsPage> {
@@ -159,9 +179,15 @@ class MetaApiCache(
                 storedAtMs = mem.storedAtMs
             )
         }
+        val seqBefore = seqGenerator.get()
+        val fileName = ApiCachePolicy.diskFileNameForKey(key, PREFIX_COMMENTS)
         val disk = readEnvelope(key, PREFIX_COMMENTS, ::decodeCommentsPage)
             ?: return CacheLookup(null, CacheFreshness.MISS)
-        synchronized(commentsLock) { commentsL1[key] = disk }
+        synchronized(commentsLock) {
+            if (commentsL1[key] == null && !isWriteSupersededOrInvalidated(fileName, PREFIX_COMMENTS, seqBefore)) {
+                commentsL1[key] = disk
+            }
+        }
         return CacheLookup(
             value = disk.value,
             freshness = ApiCachePolicy.evaluateFreshness(disk.storedAtMs, now, ttlMs),
@@ -173,8 +199,11 @@ class MetaApiCache(
         if (galleryId <= 0) return
         val key = ApiCachePolicy.buildCommentsCacheKey(galleryId, page)
         val now = clockMs()
-        synchronized(commentsLock) { commentsL1[key] = TimedEntry(commentsPage, now) }
-        writeEnvelope(key, PREFIX_COMMENTS, now, encodeCommentsPage(commentsPage))
+        val seq = synchronized(commentsLock) {
+            commentsL1[key] = TimedEntry(commentsPage, now)
+            seqGenerator.incrementAndGet()
+        }
+        writeEnvelope(key, PREFIX_COMMENTS, now, encodeCommentsPage(commentsPage), seq)
     }
 
     fun getRelated(galleryId: Int): CacheLookup<List<GallerySummary>> {
@@ -189,9 +218,15 @@ class MetaApiCache(
                 storedAtMs = mem.storedAtMs
             )
         }
+        val seqBefore = seqGenerator.get()
+        val fileName = ApiCachePolicy.diskFileNameForKey(key, PREFIX_RELATED)
         val disk = readEnvelope(key, PREFIX_RELATED, ::decodeRelatedList)
             ?: return CacheLookup(null, CacheFreshness.MISS)
-        synchronized(relatedLock) { relatedL1[key] = disk }
+        synchronized(relatedLock) {
+            if (relatedL1[key] == null && !isWriteSupersededOrInvalidated(fileName, PREFIX_RELATED, seqBefore)) {
+                relatedL1[key] = disk
+            }
+        }
         return CacheLookup(
             value = disk.value,
             freshness = ApiCachePolicy.evaluateFreshness(disk.storedAtMs, now, ttlMs),
@@ -203,8 +238,11 @@ class MetaApiCache(
         if (galleryId <= 0) return
         val key = ApiCachePolicy.buildRelatedCacheKey(galleryId)
         val now = clockMs()
-        synchronized(relatedLock) { relatedL1[key] = TimedEntry(related, now) }
-        writeEnvelope(key, PREFIX_RELATED, now, encodeRelatedList(related))
+        val seq = synchronized(relatedLock) {
+            relatedL1[key] = TimedEntry(related, now)
+            seqGenerator.incrementAndGet()
+        }
+        writeEnvelope(key, PREFIX_RELATED, now, encodeRelatedList(related), seq)
     }
 
     fun getExpandedRelated(
@@ -223,9 +261,15 @@ class MetaApiCache(
                 storedAtMs = mem.storedAtMs
             )
         }
+        val seqBefore = seqGenerator.get()
+        val fileName = ApiCachePolicy.diskFileNameForKey(key, PREFIX_RELATED_EXPANDED)
         val disk = readEnvelope(key, PREFIX_RELATED_EXPANDED, ::decodeRelatedList)
             ?: return CacheLookup(null, CacheFreshness.MISS)
-        synchronized(relatedLock) { relatedL1[key] = disk }
+        synchronized(relatedLock) {
+            if (relatedL1[key] == null && !isWriteSupersededOrInvalidated(fileName, PREFIX_RELATED_EXPANDED, seqBefore)) {
+                relatedL1[key] = disk
+            }
+        }
         return CacheLookup(
             value = disk.value,
             freshness = ApiCachePolicy.evaluateFreshness(disk.storedAtMs, now, ttlMs),
@@ -242,12 +286,19 @@ class MetaApiCache(
         if (galleryId <= 0) return
         val key = ApiCachePolicy.buildExpandedRelatedCacheKey(galleryId, feedLanguage, tagSignature)
         val now = clockMs()
-        synchronized(relatedLock) { relatedL1[key] = TimedEntry(related, now) }
-        writeEnvelope(key, PREFIX_RELATED_EXPANDED, now, encodeRelatedList(related))
+        val seq = synchronized(relatedLock) {
+            relatedL1[key] = TimedEntry(related, now)
+            seqGenerator.incrementAndGet()
+        }
+        writeEnvelope(key, PREFIX_RELATED_EXPANDED, now, encodeRelatedList(related), seq)
     }
 
     fun invalidateAllRelated() {
-        synchronized(relatedLock) { relatedL1.clear() }
+        val seq = synchronized(relatedLock) {
+            relatedL1.clear()
+            seqGenerator.incrementAndGet()
+        }
+        relatedInvalidatedSeq = seq
         val iter = pendingWrites.entries.iterator()
         while (iter.hasNext()) {
             val prefix = iter.next().value.prefix
@@ -418,6 +469,7 @@ class MetaApiCache(
     private fun isWriteSupersededOrInvalidated(fileName: String, prefix: String, seq: Long): Boolean {
         if (seq <= allInvalidatedSeq) return true
         if (prefix == PREFIX_FEED && seq <= feedInvalidatedSeq) return true
+        if ((prefix == PREFIX_RELATED || prefix == PREFIX_RELATED_EXPANDED) && seq <= relatedInvalidatedSeq) return true
         val entrySeq = entryInvalidatedSeq[fileName]
         return entrySeq != null && seq <= entrySeq
     }
@@ -440,16 +492,24 @@ class MetaApiCache(
         }
     }
 
-    private fun writeEnvelope(rawKey: String, prefix: String, storedAtMs: Long, payload: JSONObject) {
+    private fun writeEnvelope(
+        rawKey: String,
+        prefix: String,
+        storedAtMs: Long,
+        payload: JSONObject,
+        seq: Long = seqGenerator.incrementAndGet()
+    ) {
         val fileName = ApiCachePolicy.diskFileNameForKey(rawKey, prefix)
-        val seq = seqGenerator.incrementAndGet()
         val executor = diskWriterExecutor
         if (executor == null) {
             persistEnvelopeToDisk(fileName, prefix, rawKey, storedAtMs, payload, seq)
             return
         }
         val pending = PendingDiskWrite(fileName, prefix, rawKey, storedAtMs, payload, seq)
-        pendingWrites[fileName] = pending
+        val installed = pendingWrites.compute(fileName) { _, cur ->
+            if (cur != null && cur.seq > seq) cur else pending
+        }
+        if (installed !== pending) return
         runCatching {
             executor.execute {
                 try {
@@ -485,10 +545,10 @@ class MetaApiCache(
         val count = writeCounter.incrementAndGet()
         diskRwLock.write {
             if (isWriteSupersededOrInvalidated(fileName, prefix, seq)) return
-            val written = runCatching {
+            val target = File(diskDir, fileName)
+            val tmp = File(diskDir, "$fileName.$count.tmp")
+            val written = try {
                 if (!diskDir.exists()) diskDir.mkdirs()
-                val target = File(diskDir, fileName)
-                val tmp = File(diskDir, "$fileName.$count.tmp")
                 tmp.writeBytes(bytes)
                 if (!tmp.renameTo(target)) {
                     target.delete()
@@ -499,7 +559,11 @@ class MetaApiCache(
                 }
                 target.setLastModified(storedAtMs)
                 true
-            }.getOrDefault(false)
+            } catch (_: Throwable) {
+                false
+            } finally {
+                if (tmp.exists()) runCatching { tmp.delete() }
+            }
             if (written) {
                 synchronized(indexLock) {
                     ensureDiskIndexLoadedLocked()
@@ -521,6 +585,20 @@ class MetaApiCache(
         }
     }
 
+    private fun purgeCorruptDiskEntry(fileName: String) {
+        diskRwLock.write {
+            runCatching { File(diskDir, fileName).delete() }
+            synchronized(indexLock) {
+                if (diskIndexLoaded) {
+                    val removed = diskIndex.remove(fileName)
+                    if (removed != null) {
+                        totalDiskBytes = (totalDiskBytes - removed.sizeBytes).coerceAtLeast(0L)
+                    }
+                }
+            }
+        }
+    }
+
     private fun <T> readEnvelope(
         rawKey: String,
         prefix: String,
@@ -536,27 +614,37 @@ class MetaApiCache(
                 TimedEntry(decoder(pending.payload), pending.storedAtMs)
             }.getOrNull()
         }
+        var sawFileOnDisk = false
         val rawText = diskRwLock.read {
             val file = File(diskDir, fileName)
-            if (!file.isFile) return null
-            val fileBytes = runCatching { file.readBytes() }.getOrNull() ?: return null
-            val decodedBytes = MetaLz4Codec.decompressAuto(fileBytes) ?: return null
-            val text = runCatching { String(decodedBytes, StandardCharsets.UTF_8) }.getOrNull() ?: return null
-            val now = clockMs()
-            synchronized(indexLock) {
-                diskIndex[fileName]?.lastAccessedMs = now
-            }
-            text
+            if (!file.isFile) return@read null
+            sawFileOnDisk = true
+            val fileBytes = runCatching { file.readBytes() }.getOrNull() ?: return@read null
+            val decodedBytes = runCatching { MetaLz4Codec.decompressAuto(fileBytes) }.getOrNull() ?: return@read null
+            runCatching { String(decodedBytes, StandardCharsets.UTF_8) }.getOrNull()
         }
-        return runCatching {
+        if (rawText == null) {
+            if (sawFileOnDisk) purgeCorruptDiskEntry(fileName)
+            return null
+        }
+        val parsed = runCatching {
             val env = JSONObject(rawText)
-            if (env.optInt("v", 0) != ENVELOPE_VERSION) return null
-            if (env.optString("k") != rawKey) return null
+            if (env.optInt("v", 0) != ENVELOPE_VERSION) return@runCatching null
+            if (env.optString("k") != rawKey) return@runCatching null
             val storedAt = env.optLong("t", 0L)
-            if (storedAt <= 0L) return null
-            val payload = env.optJSONObject("p") ?: return null
+            if (storedAt <= 0L) return@runCatching null
+            val payload = env.optJSONObject("p") ?: return@runCatching null
             TimedEntry(decoder(payload), storedAt)
         }.getOrNull()
+        if (parsed == null) {
+            purgeCorruptDiskEntry(fileName)
+            return null
+        }
+        val now = clockMs()
+        synchronized(indexLock) {
+            diskIndex[fileName]?.lastAccessedMs = now
+        }
+        return parsed
     }
 
     private fun encodeFeedPage(fp: FeedPage): JSONObject {
@@ -617,7 +705,11 @@ class MetaApiCache(
             statusName = if (obj.has("statusName") && !obj.isNull("statusName")) obj.optString("statusName") else null,
             statusColorArgb = if (obj.has("statusColor") && !obj.isNull("statusColor")) obj.optInt("statusColor") else null,
             isLocal = obj.optBoolean("isLocal", false),
-            localFolderPath = if (obj.has("localPath") && !obj.isNull("localPath")) obj.optString("localPath") else null,
+            localFolderPath = if (obj.has("localPath") && !obj.isNull("localPath")) {
+                obj.optString("localPath").takeIf { it.isNotBlank() }
+            } else {
+                null
+            },
             needsHydration = obj.optBoolean("needsHydration", false),
             searchTitles = obj.optString("searchTitles", ""),
             titlePretty = obj.optString("tp", ""),
@@ -679,7 +771,11 @@ class MetaApiCache(
                     thumbUrl = if (po.has("t") && !po.isNull("t")) po.optString("t") else null,
                     width = po.optInt("w", 0),
                     height = po.optInt("h", 0),
-                    localPath = if (po.has("lp") && !po.isNull("lp")) po.optString("lp") else null
+                    localPath = if (po.has("lp") && !po.isNull("lp")) {
+                        po.optString("lp").takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
                 )
             )
         }
@@ -707,7 +803,11 @@ class MetaApiCache(
             related = related,
             onlineFavorite = obj.optBoolean("onlineFav", false),
             isLocal = obj.optBoolean("isLocal", false),
-            localFolderPath = if (obj.has("localPath") && !obj.isNull("localPath")) obj.optString("localPath") else null,
+            localFolderPath = if (obj.has("localPath") && !obj.isNull("localPath")) {
+                obj.optString("localPath").takeIf { it.isNotBlank() }
+            } else {
+                null
+            },
             maxSize = Size(obj.optInt("maxW", 0), obj.optInt("maxH", 0)),
             minSize = Size(obj.optInt("minW", 0), obj.optInt("minH", 0))
         )

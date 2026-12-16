@@ -23,6 +23,7 @@ import com.kana.meta.data.archive.ArchiveResumeStore
 import com.kana.meta.data.db.MetaDatabase
 import com.kana.meta.data.prefs.AutoBackupFrequency
 import com.kana.meta.data.prefs.GalleryNotesAndBookmarksStore
+import com.kana.meta.data.prefs.RandomHistoryCodec
 import com.kana.meta.data.prefs.RandomHistoryStore
 import com.kana.meta.data.prefs.ReaderOverridesStore
 import com.kana.meta.data.prefs.ReadingAnalyticsStore
@@ -37,6 +38,7 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.BufferedWriter
+import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
@@ -54,7 +56,6 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipException
 import java.util.zip.ZipFile
-import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 enum class BackupRestoreMode(val label: String, val subtitle: String) {
@@ -107,7 +108,8 @@ class BackupManager(
     private val settingsStore: SettingsStore,
     private val searchHistoryStore: SearchHistoryStore,
     private val storageTree: StorageTree? = null,
-    private val onAfterRestoreExtensions: (() -> Unit)? = null
+    private val onEnsureDefaultStatuses: ((SQLiteDatabase) -> Unit)? = null,
+    private val onAfterRestoreExtensions: ((savePathChanged: Boolean) -> Unit)? = null
 ) {
     private val exportedTables = listOf(
         "Gallery",
@@ -121,6 +123,19 @@ class BackupManager(
         "Resume",
         "Status",
         "StatusManga"
+    )
+    private val replaceClearOrder = listOf(
+        "StatusManga",
+        "Favorite",
+        "FavoriteSyncBaseline",
+        "Downloads",
+        "GalleryTags",
+        "History",
+        "Resume",
+        "Bookmark",
+        "Status",
+        "Gallery",
+        "Tags"
     )
     private val exportedTableSet = exportedTables.toHashSet()
 
@@ -203,17 +218,20 @@ class BackupManager(
 
     suspend fun exportAutoBackupNow(isPreRestoreSnapshot: Boolean = false): BackupOperationResult =
         withContext(Dispatchers.IO) {
-            val stagingFile = File(appContext.cacheDir, "meta_autobackup_stage_${System.currentTimeMillis()}.zip")
+            val backupDir = resolveBackupDirectory()
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val prefix = if (isPreRestoreSnapshot) PRE_RESTORE_PREFIX else AUTO_BACKUP_PREFIX
+            val finalFile = File(backupDir, "${prefix}${stamp}.zip")
+            val stageParent = if (backupDir.isDirectory && backupDir.canWrite()) backupDir else appContext.cacheDir
+            val stagingFile = File(stageParent, ".${prefix}${stamp}_${System.currentTimeMillis()}.tmp")
             try {
                 writeAndValidateBackupZip(stagingFile)
-                val backupDir = resolveBackupDirectory()
-                val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                val prefix = if (isPreRestoreSnapshot) PRE_RESTORE_PREFIX else AUTO_BACKUP_PREFIX
-                val finalFile = File(backupDir, "${prefix}${stamp}.zip")
-                if (finalFile.exists()) finalFile.delete()
                 if (!stagingFile.renameTo(finalFile)) {
-                    stagingFile.copyTo(finalFile, overwrite = true)
-                    stagingFile.delete()
+                    if (finalFile.exists()) finalFile.delete()
+                    if (!stagingFile.renameTo(finalFile)) {
+                        stagingFile.copyTo(finalFile, overwrite = true)
+                        stagingFile.delete()
+                    }
                 }
                 if (!validateBackupZipFile(finalFile)) {
                     runCatching { finalFile.delete() }
@@ -239,7 +257,7 @@ class BackupManager(
                 MetaLog.e("Auto-backup export failed", t)
                 BackupOperationResult(false, t.message ?: "Auto-backup failed")
             } finally {
-                runCatching { stagingFile.delete() }
+                if (stagingFile.exists()) runCatching { stagingFile.delete() }
             }
         }
 
@@ -414,19 +432,22 @@ class BackupManager(
                     reader.endObject()
                 }
                 val extEntry = zf.getEntry(EXTENSIONS_ENTRY_NAME)
-                if (extEntry != null && extEntry.size in 2L..(16L * 1024L * 1024L)) {
+                if (extEntry != null && extEntry.size <= MAX_JSON_ENTRY_BYTES) {
                     zf.getInputStream(extEntry).use { extIn ->
-                        val extText = extIn.readBytes().toString(StandardCharsets.UTF_8)
-                        val filesObj = JSONObject(extText).optJSONObject("files")
-                        if (filesObj != null) {
-                            notesCount = parseJsonPayloadArrayLength(
-                                filesObj.opt(GalleryNotesAndBookmarksStore.FILE_NAME),
-                                "items"
-                            )
-                            insightsDays = parseJsonPayloadArrayLength(
-                                filesObj.opt(ReadingAnalyticsStore.FILE_NAME),
-                                "days"
-                            )
+                        val extBytes = readStreamBounded(extIn, MAX_JSON_ENTRY_BYTES)
+                        if (extBytes != null && extBytes.size >= 2) {
+                            val extText = extBytes.toString(StandardCharsets.UTF_8)
+                            val filesObj = JSONObject(extText).optJSONObject("files")
+                            if (filesObj != null) {
+                                notesCount = parseJsonPayloadArrayLength(
+                                    filesObj.opt(GalleryNotesAndBookmarksStore.FILE_NAME),
+                                    "items"
+                                )
+                                insightsDays = parseJsonPayloadArrayLength(
+                                    filesObj.opt(ReadingAnalyticsStore.FILE_NAME),
+                                    "days"
+                                )
+                            }
                         }
                     }
                 }
@@ -581,6 +602,21 @@ class BackupManager(
         }
     }
 
+    private fun readStreamBounded(input: InputStream, maxBytes: Long): ByteArray? {
+        val out = ByteArrayOutputStream(minOf(maxBytes, 64L * 1024L).toInt().coerceAtLeast(1024))
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val r = input.read(buf)
+            if (r < 0) break
+            if (r == 0) continue
+            total += r
+            if (total > maxBytes) return null
+            out.write(buf, 0, r)
+        }
+        return out.toByteArray()
+    }
+
     private suspend fun importValidatedZipFile(
         zipFile: File,
         mode: BackupRestoreMode,
@@ -592,36 +628,62 @@ class BackupManager(
                 message = "Invalid or corrupted backup ZIP (missing valid Database.json)"
             )
         }
-        if (createPreRestoreSnapshot) {
-            runCatching { exportAutoBackupNow(isPreRestoreSnapshot = true) }
-        }
 
-        var tableCount = 0
         var settingsJson: JSONObject? = null
         var scrapedJson: JSONObject? = null
         var extensionsJson: JSONObject? = null
-
-        ZipInputStream(BufferedInputStream(FileInputStream(zipFile), STREAM_BUFFER_BYTES)).use { zis ->
-            var entry: ZipEntry? = zis.nextEntry
-            while (entry != null) {
-                when (entry.name) {
-                    "Database.json" -> {
-                        tableCount = database.runWrite { d ->
-                            importDatabaseJsonStream(d, zis, mode)
-                        }
-                    }
-                    "Settings.json" -> {
-                        settingsJson = JSONObject(zis.readBytes().toString(StandardCharsets.UTF_8))
-                    }
-                    "ScrapedTags.json" -> {
-                        scrapedJson = JSONObject(zis.readBytes().toString(StandardCharsets.UTF_8))
-                    }
-                    EXTENSIONS_ENTRY_NAME -> {
-                        extensionsJson = JSONObject(zis.readBytes().toString(StandardCharsets.UTF_8))
-                    }
+        try {
+            ZipFile(zipFile).use { zf ->
+                zf.getEntry("Settings.json")?.let { e ->
+                    val raw = zf.getInputStream(e).use { readStreamBounded(it, MAX_JSON_ENTRY_BYTES) }
+                        ?: throw IOException("Settings.json exceeds maximum backup size")
+                    settingsJson = JSONObject(raw.toString(StandardCharsets.UTF_8))
                 }
-                zis.closeEntry()
-                entry = zis.nextEntry
+                zf.getEntry("ScrapedTags.json")?.let { e ->
+                    val raw = zf.getInputStream(e).use { readStreamBounded(it, MAX_JSON_ENTRY_BYTES) }
+                        ?: throw IOException("ScrapedTags.json exceeds maximum backup size")
+                    scrapedJson = JSONObject(raw.toString(StandardCharsets.UTF_8))
+                }
+                zf.getEntry(EXTENSIONS_ENTRY_NAME)?.let { e ->
+                    val raw = zf.getInputStream(e).use { readStreamBounded(it, MAX_JSON_ENTRY_BYTES) }
+                        ?: throw IOException("$EXTENSIONS_ENTRY_NAME exceeds maximum backup size")
+                    extensionsJson = JSONObject(raw.toString(StandardCharsets.UTF_8))
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            return BackupOperationResult(
+                success = false,
+                message = "Backup validation failed before restore: ${mapBackupReadError(t)}"
+            )
+        }
+
+        if (createPreRestoreSnapshot) {
+            val safetyResult = try {
+                exportAutoBackupNow(isPreRestoreSnapshot = true)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                BackupOperationResult(false, t.message ?: "Safety snapshot failed")
+            }
+            if (!safetyResult.success && mode == BackupRestoreMode.REPLACE) {
+                return BackupOperationResult(
+                    success = false,
+                    message = "Pre-restore safety snapshot failed (${safetyResult.message}) — Replace All aborted with zero changes"
+                )
+            }
+        }
+
+        val oldSavePath = settingsStore.current.savePath
+        var tableCount = 0
+        ZipFile(zipFile).use { zf ->
+            val dbEntry = zf.getEntry("Database.json")
+                ?: return BackupOperationResult(false, "Backup ZIP is missing Database.json")
+            zf.getInputStream(dbEntry).use { raw ->
+                tableCount = database.runWrite { d ->
+                    importDatabaseJsonStream(d, raw, mode)
+                }
             }
         }
 
@@ -635,7 +697,8 @@ class BackupManager(
         extensionsJson?.let {
             importMetaExtensionsJson(it, mode)
         }
-        onAfterRestoreExtensions?.invoke()
+        val savePathChanged = settingsStore.current.savePath != oldSavePath
+        onAfterRestoreExtensions?.invoke(savePathChanged)
 
         val modeWord = if (mode == BackupRestoreMode.MERGE) "Merged" else "Restored"
         return BackupOperationResult(
@@ -755,31 +818,152 @@ class BackupManager(
                     for ((p, pg) in byPath) {
                         outArr.put(JSONObject().put("path", p).put("page", pg))
                     }
-                    JSONObject().put("items", outArr).toString()
+                    JSONObject().put("version", 1).put("items", outArr).toString()
                 }
                 GalleryNotesAndBookmarksStore.FILE_NAME -> {
-                    val curObj = JSONObject(existingRaw)
-                    val incObj = JSONObject(incomingRaw)
-                    val curItems = curObj.optJSONArray("items") ?: JSONArray()
-                    val incItems = incObj.optJSONArray("items") ?: JSONArray()
+                    val curItems = JSONObject(existingRaw).optJSONArray("items") ?: JSONArray()
+                    val incItems = JSONObject(incomingRaw).optJSONArray("items") ?: JSONArray()
                     val byKey = LinkedHashMap<String, JSONObject>()
-                    for (i in 0 until incItems.length()) {
-                        val o = incItems.optJSONObject(i) ?: continue
-                        val k = o.optString("key")
-                        if (k.isNotEmpty()) byKey[k] = o
-                    }
                     for (i in 0 until curItems.length()) {
                         val o = curItems.optJSONObject(i) ?: continue
-                        val k = o.optString("key")
+                        val k = o.optString("key").trim()
+                        if (k.isNotEmpty()) byKey[k] = o
+                    }
+                    for (i in 0 until incItems.length()) {
+                        val inc = incItems.optJSONObject(i) ?: continue
+                        val k = inc.optString("key").trim()
                         if (k.isEmpty()) continue
                         val prev = byKey[k]
-                        if (prev == null || o.optLong("updatedAt", 0L) >= prev.optLong("updatedAt", 0L)) {
-                            byKey[k] = o
+                        if (prev == null) {
+                            byKey[k] = inc
+                        } else {
+                            val prevUpdated = maxOf(prev.optLong("updatedAtMs", 0L), prev.optLong("updatedAt", 0L))
+                            val incUpdated = maxOf(inc.optLong("updatedAtMs", 0L), inc.optLong("updatedAt", 0L))
+                            val mergedBm = LinkedHashMap<Int, JSONObject>()
+                            val prevBmArr = prev.optJSONArray("bookmarks")
+                            if (prevBmArr != null) {
+                                for (j in 0 until prevBmArr.length()) {
+                                    val b = prevBmArr.optJSONObject(j) ?: continue
+                                    val pg = b.optInt("page", 0)
+                                    if (pg > 0) mergedBm[pg] = b
+                                }
+                            }
+                            val incBmArr = inc.optJSONArray("bookmarks")
+                            if (incBmArr != null) {
+                                for (j in 0 until incBmArr.length()) {
+                                    val b = incBmArr.optJSONObject(j) ?: continue
+                                    val pg = b.optInt("page", 0)
+                                    if (pg <= 0) continue
+                                    val oldB = mergedBm[pg]
+                                    if (oldB == null || incUpdated >= prevUpdated || oldB.optString("label").isBlank()) {
+                                        mergedBm[pg] = b
+                                    }
+                                }
+                            }
+                            val sortedBmArr = JSONArray()
+                            for (pg in mergedBm.keys.sorted()) {
+                                mergedBm[pg]?.let(sortedBmArr::put)
+                            }
+                            val prevNote = prev.optString("note").trim()
+                            val incNote = inc.optString("note").trim()
+                            val bestNote = when {
+                                incNote.isNotEmpty() && (prevNote.isEmpty() || incUpdated >= prevUpdated) -> incNote
+                                else -> prevNote
+                            }
+                            val gid = inc.optInt("galleryId", 0).takeIf { it > 0 } ?: prev.optInt("galleryId", 0)
+                            byKey[k] = JSONObject()
+                                .put("key", k)
+                                .put("galleryId", gid)
+                                .put("note", bestNote)
+                                .put("updatedAtMs", maxOf(prevUpdated, incUpdated))
+                                .put("bookmarks", sortedBmArr)
                         }
                     }
                     val outArr = JSONArray()
                     for (v in byKey.values) outArr.put(v)
-                    JSONObject().put("items", outArr).toString()
+                    JSONObject().put("version", 1).put("items", outArr).toString()
+                }
+                ReadingAnalyticsStore.FILE_NAME -> {
+                    val curObj = JSONObject(existingRaw)
+                    val incObj = JSONObject(incomingRaw)
+                    val daysMap = LinkedHashMap<String, Triple<Long, Int, Int>>()
+                    fun mergeDayArr(arr: JSONArray?) {
+                        if (arr == null) return
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val date = o.optString("date").trim()
+                            if (date.isEmpty()) continue
+                            val sec = o.optLong("activeSeconds", 0L).coerceAtLeast(0L)
+                            val pgs = o.optInt("pagesTurned", 0).coerceAtLeast(0)
+                            val sess = o.optInt("sessionsCount", 0).coerceAtLeast(0)
+                            val prev = daysMap[date]
+                            daysMap[date] = if (prev == null) {
+                                Triple(sec, pgs, sess)
+                            } else {
+                                Triple(maxOf(prev.first, sec), maxOf(prev.second, pgs), maxOf(prev.third, sess))
+                            }
+                        }
+                    }
+                    mergeDayArr(curObj.optJSONArray("days"))
+                    mergeDayArr(incObj.optJSONArray("days"))
+                    val compIds = LinkedHashSet<Int>()
+                    fun mergeComp(arr: JSONArray?) {
+                        if (arr == null) return
+                        for (i in 0 until arr.length()) {
+                            val id = arr.optInt(i, 0)
+                            if (id > 0) compIds.add(id)
+                        }
+                    }
+                    mergeComp(curObj.optJSONArray("completedIds"))
+                    mergeComp(incObj.optJSONArray("completedIds"))
+                    val outDays = JSONArray()
+                    for ((date, stats) in daysMap) {
+                        outDays.put(
+                            JSONObject()
+                                .put("date", date)
+                                .put("activeSeconds", stats.first)
+                                .put("pagesTurned", stats.second)
+                                .put("sessionsCount", stats.third)
+                        )
+                    }
+                    val outComp = JSONArray()
+                    for (id in compIds) outComp.put(id)
+                    JSONObject()
+                        .put("version", 1)
+                        .put("days", outDays)
+                        .put("completedIds", outComp)
+                        .toString()
+                }
+                RandomHistoryStore.FILE_NAME -> {
+                    val curItems = RandomHistoryCodec.decodeJson(existingRaw)
+                    val incItems = RandomHistoryCodec.decodeJson(incomingRaw)
+                    val combined = ArrayList<com.kana.meta.data.prefs.RandomHistoryItem>(RandomHistoryCodec.MAX_ITEMS)
+                    val seen = HashSet<Int>()
+                    for (item in (curItems + incItems).sortedByDescending { it.rolledAtMs }) {
+                        if (seen.add(item.id)) {
+                            combined.add(item)
+                            if (combined.size >= RandomHistoryCodec.MAX_ITEMS) break
+                        }
+                    }
+                    RandomHistoryCodec.encodeJson(combined)
+                }
+                ReaderOverridesStore.FILE_NAME -> {
+                    val curArr = JSONObject(existingRaw).optJSONArray("items") ?: JSONArray()
+                    val incArr = JSONObject(incomingRaw).optJSONArray("items") ?: JSONArray()
+                    val byId = LinkedHashMap<Int, JSONObject>()
+                    for (i in 0 until incArr.length()) {
+                        val o = incArr.optJSONObject(i) ?: continue
+                        val id = o.optInt("id", -1)
+                        if (id > 0) byId[id] = o
+                    }
+                    for (i in 0 until curArr.length()) {
+                        val o = curArr.optJSONObject(i) ?: continue
+                        val id = o.optInt("id", -1)
+                        if (id > 0) byId[id] = o
+                    }
+                    val outArr = JSONArray()
+                    for (v in byId.values) outArr.put(v)
+                    JSONObject().put("version", 1).put("items", outArr).toString()
                 }
                 else -> existingRaw
             }
@@ -850,6 +1034,35 @@ class BackupManager(
         }
     }
 
+    private data class ColumnSchema(
+        val name: String,
+        val notNull: Boolean,
+        val hasDefault: Boolean,
+        val typeUpper: String
+    ) {
+        fun fallbackDefaultValue(): Any {
+            return when {
+                typeUpper.contains("INT") -> 0L
+                typeUpper.contains("REAL") || typeUpper.contains("FLOA") || typeUpper.contains("DOUB") -> 0.0
+                else -> ""
+            }
+        }
+    }
+
+    private fun readTableSchema(db: SQLiteDatabase, table: String): LinkedHashMap<String, ColumnSchema> {
+        val out = LinkedHashMap<String, ColumnSchema>(12)
+        db.rawQuery("PRAGMA table_info(`$table`)", null).use { c ->
+            while (c.moveToNext()) {
+                val name = c.getString(1) ?: continue
+                val typeUpper = (c.getString(2) ?: "").uppercase(Locale.ROOT)
+                val notNull = c.getInt(3) != 0
+                val hasDefault = !c.isNull(4)
+                out[name] = ColumnSchema(name, notNull, hasDefault, typeUpper)
+            }
+        }
+        return out
+    }
+
     private fun importDatabaseJsonStream(
         db: SQLiteDatabase,
         input: InputStream,
@@ -859,6 +1072,11 @@ class BackupManager(
         val reader = JsonReader(BufferedReader(InputStreamReader(input, StandardCharsets.UTF_8), STREAM_BUFFER_BYTES))
         db.beginTransaction()
         try {
+            if (mode == BackupRestoreMode.REPLACE) {
+                for (clearTable in replaceClearOrder) {
+                    db.delete(clearTable, null, null)
+                }
+            }
             reader.beginObject()
             while (reader.hasNext()) {
                 val table = reader.nextName()
@@ -866,13 +1084,18 @@ class BackupManager(
                     reader.skipValue()
                     continue
                 }
-                if (mode == BackupRestoreMode.REPLACE) {
-                    db.delete(table, null, null)
-                }
                 importTableRowsStream(db, table, reader, mode)
                 count++
             }
             reader.endObject()
+            if (mode == BackupRestoreMode.REPLACE) {
+                val statusCount = db.rawQuery("SELECT COUNT(*) FROM `Status`", null).use { c ->
+                    if (c.moveToFirst()) c.getInt(0) else 0
+                }
+                if (statusCount == 0) {
+                    onEnsureDefaultStatuses?.invoke(db)
+                }
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -914,6 +1137,8 @@ class BackupManager(
             preloadExistingLongColumnMap(db, "Favorite", "id_gallery", "time")
         } else null
 
+        val tableSchema = readTableSchema(db, table)
+        val requiredNoDefaultCols = tableSchema.values.filter { it.notNull && !it.hasDefault }
         val stmtCache = HashMap<String, SQLiteStatement>(4)
         val cols = ArrayList<String>(16)
         val vals = ArrayList<Any?>(16)
@@ -931,11 +1156,12 @@ class BackupManager(
                 reader.beginObject()
                 while (reader.hasNext()) {
                     val col = reader.nextName()
-                    if (!isSafeIdentifier(col)) {
+                    val colSchema = if (isSafeIdentifier(col)) tableSchema[col] else null
+                    if (colSchema == null) {
                         reader.skipValue()
                         continue
                     }
-                    val value: Any? = when (reader.peek()) {
+                    val rawValue: Any? = when (reader.peek()) {
                         JsonToken.NULL -> {
                             reader.nextNull()
                             null
@@ -951,6 +1177,11 @@ class BackupManager(
                             null
                         }
                     }
+                    val value = if (rawValue == null && colSchema.notNull) {
+                        colSchema.fallbackDefaultValue()
+                    } else {
+                        rawValue
+                    }
                     cols.add(col)
                     vals.add(value)
                     if (sigBuilder.isNotEmpty()) sigBuilder.append(',')
@@ -958,6 +1189,14 @@ class BackupManager(
                 }
                 reader.endObject()
                 if (cols.isEmpty()) continue
+                for (req in requiredNoDefaultCols) {
+                    if (req.name !in cols) {
+                        cols.add(req.name)
+                        vals.add(req.fallbackDefaultValue())
+                        if (sigBuilder.isNotEmpty()) sigBuilder.append(',')
+                        sigBuilder.append(req.name)
+                    }
+                }
 
                 var useInsertIgnore = false
                 if (isMerge) {
@@ -1091,6 +1330,9 @@ class BackupManager(
     private fun importPrefsJson(prefs: SharedPreferences, root: JSONObject, merge: Boolean) {
         val existingKeys = if (merge) prefs.all.keys else emptySet()
         val editor = prefs.edit()
+        if (!merge) {
+            editor.clear()
+        }
         val keys = root.keys()
         while (keys.hasNext()) {
             val k = keys.next()
@@ -1123,7 +1365,7 @@ class BackupManager(
                 }
             }
         }
-        editor.apply()
+        editor.commit()
     }
 
     private fun writeZipJsonEntry(zos: ZipOutputStream, name: String, json: JSONObject) {
@@ -1134,6 +1376,7 @@ class BackupManager(
 
     companion object {
         private const val STREAM_BUFFER_BYTES = 32 * 1024
+        private const val MAX_JSON_ENTRY_BYTES = 16L * 1024L * 1024L
         const val EXTENSIONS_ENTRY_NAME: String = "MetaExtensions.json"
         const val AUTO_BACKUP_PREFIX: String = "Meta_AutoBackup_"
         const val PRE_RESTORE_PREFIX: String = "Meta_PreRestore_"
