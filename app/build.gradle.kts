@@ -363,6 +363,7 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     implementation("androidx.core:core-splashscreen:1.2.0")
     implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.webkit:webkit:1.13.0")
 
     implementation("com.squareup.okhttp3:okhttp:5.4.0")
     implementation("com.github.franmontiel:PersistentCookieJar:v1.0.1")

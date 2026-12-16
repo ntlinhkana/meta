@@ -31,6 +31,7 @@ import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
@@ -44,6 +45,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.ConnectException
+import java.net.ProxySelector
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
@@ -147,6 +149,8 @@ class HttpClientProvider(
     private val appContext: Context,
     private val authStore: MetaAuthStore,
     private val challengeBridge: CloudflareChallengeBridge,
+    private val customDns: Dns = Dns.SYSTEM,
+    private val customProxySelector: ProxySelector? = null,
     private val onSessionRejected: () -> Unit,
     private val onSessionRefreshed: (AuthSessionPayload) -> Unit = {}
 ) {
@@ -167,7 +171,10 @@ class HttpClientProvider(
         )
     }
 
-    private val sharedApiConnectionPool: ConnectionPool by lazy { ConnectionPool(12, 5, TimeUnit.MINUTES) }
+    private val sharedApiConnectionPoolLazy = lazy { ConnectionPool(12, 5, TimeUnit.MINUTES) }
+    private val sharedApiConnectionPool: ConnectionPool by sharedApiConnectionPoolLazy
+    private val sharedImageConnectionPoolLazy = lazy { ConnectionPool(24, 5, TimeUnit.MINUTES) }
+    private val sharedImageConnectionPool: ConnectionPool by sharedImageConnectionPoolLazy
     private val refreshCoordinator: AuthRefreshCoordinator = AuthRefreshCoordinator()
 
     val authRefreshClient: OkHttpClient by lazy { buildAuthRefreshClient() }
@@ -175,10 +182,21 @@ class HttpClientProvider(
     val imageClient: OkHttpClient by lazy { buildImageClient() }
     val imageLoader: ImageLoader by lazy { buildCoilImageLoader() }
 
+    fun evictAllConnections() {
+        if (sharedApiConnectionPoolLazy.isInitialized()) {
+            runCatching { sharedApiConnectionPool.evictAll() }
+        }
+        if (sharedImageConnectionPoolLazy.isInitialized()) {
+            runCatching { sharedImageConnectionPool.evictAll() }
+        }
+    }
+
     private fun buildAuthRefreshClient(): OkHttpClient {
         return OkHttpClient.Builder()
             .connectionPool(sharedApiConnectionPool)
             .cookieJar(cookieJar)
+            .dns(customDns)
+            .apply { customProxySelector?.let { proxySelector(it) } }
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
@@ -202,6 +220,8 @@ class HttpClientProvider(
             .dispatcher(dispatcher)
             .connectionPool(sharedApiConnectionPool)
             .cookieJar(cookieJar)
+            .dns(customDns)
+            .apply { customProxySelector?.let { proxySelector(it) } }
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
@@ -220,8 +240,10 @@ class HttpClientProvider(
         }
         return OkHttpClient.Builder()
             .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
+            .connectionPool(sharedImageConnectionPool)
             .cookieJar(cookieJar)
+            .dns(customDns)
+            .apply { customProxySelector?.let { proxySelector(it) } }
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .addInterceptor { chain ->

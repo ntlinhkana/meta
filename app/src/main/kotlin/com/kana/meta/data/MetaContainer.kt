@@ -25,6 +25,7 @@ import com.kana.meta.data.download.DownloadRepository
 import com.kana.meta.data.download.MetaNotificationHelper
 import com.kana.meta.data.network.CloudflareChallengeBridge
 import com.kana.meta.data.network.HttpClientProvider
+import com.kana.meta.data.network.MetaDpiBypassManager
 import com.kana.meta.data.network.NetworkMonitor
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.network.TransportKind
@@ -265,11 +266,13 @@ class MetaContainer private constructor(val appContext: Context) {
     }
     val loginManager: LoginManager by loginManagerLazy
 
-    val httpProvider: HttpClientProvider by lazy {
+    private val httpProviderLazy = lazy {
         HttpClientProvider(
             appContext = appContext,
             authStore = authStore,
             challengeBridge = cloudflareBridge,
+            customDns = dpiBypassManager.dohDns,
+            customProxySelector = dpiBypassManager.okHttpProxySelector,
             onSessionRejected = {
                 if (loginManagerLazy.isInitialized()) {
                     loginManager.onSessionExpiredFromInterceptor()
@@ -282,6 +285,15 @@ class MetaContainer private constructor(val appContext: Context) {
             }
         )
     }
+    val dpiBypassManager: MetaDpiBypassManager = MetaDpiBypassManager(
+        settingsStore = settingsStore,
+        onRoutingChanged = {
+            if (httpProviderLazy.isInitialized()) {
+                httpProviderLazy.value.evictAllConnections()
+            }
+        }
+    )
+    val httpProvider: HttpClientProvider by httpProviderLazy
 
     val api: NhentaiApi by lazy {
         NhentaiApi(
@@ -522,7 +534,15 @@ class MetaContainer private constructor(val appContext: Context) {
 
     private fun observeFavoriteQueueReplayTriggers() {
         appScope.launch {
+            var lastTransport: TransportKind? = null
             networkMonitor.transport.collect { kind ->
+                if (lastTransport != null && lastTransport != kind) {
+                    dpiBypassManager.dohDns.clearCache()
+                    if (httpProviderLazy.isInitialized()) {
+                        httpProviderLazy.value.evictAllConnections()
+                    }
+                }
+                lastTransport = kind
                 if (kind != TransportKind.OFFLINE && loginManager.accountState.value.canSyncFavorites) {
                     favoriteSyncEngine.replayPendingAsync()
                 }
@@ -581,6 +601,7 @@ class MetaContainer private constructor(val appContext: Context) {
 
     private fun runStartupChecks() {
         appScope.launch {
+            dpiBypassManager.applyCurrentSettings()
             refreshResumeMapAsync()
             localLibraryIndex.hydrateSnapshotAsync()
             val pathUpgraded = try {

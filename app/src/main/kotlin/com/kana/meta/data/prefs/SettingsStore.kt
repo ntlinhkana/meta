@@ -11,6 +11,8 @@ import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.DohProvider
+import com.kana.meta.core.policy.IspBypassMode
 import com.kana.meta.core.policy.LibraryDisplayMode
 import com.kana.meta.core.policy.LibraryGroupBy
 import com.kana.meta.core.policy.LauncherIconPreset
@@ -153,7 +155,11 @@ data class MetaSettingsSnapshot(
     val pinLockGracePeriod: PinLockGracePeriod = PinLockGracePeriod.SECONDS_30,
     val reduceMotion: Boolean = false,
     val dismissedOtaVersionCode: Int = -1,
-    val dismissedOtaCommitSha: String = ""
+    val dismissedOtaCommitSha: String = "",
+    val ispBypassEnabled: Boolean = false,
+    val ispBypassMode: IspBypassMode = IspBypassMode.AUTO,
+    val ispBypassAutoResolvedMode: IspBypassMode = IspBypassMode.TLS_RECORD_SPLIT,
+    val dohProvider: DohProvider = DohProvider.CLOUDFLARE
 ) {
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
@@ -850,6 +856,31 @@ class SettingsStore(private val appContext: Context) {
         }
     }
 
+    fun setIspBypassEnabled(enabled: Boolean) {
+        if (current.ispBypassEnabled == enabled) return
+        prefs.edit().putBoolean(KEY_ISP_BYPASS_ENABLED, enabled).apply()
+        _state.update { it.copy(ispBypassEnabled = enabled) }
+    }
+
+    fun setIspBypassMode(mode: IspBypassMode) {
+        if (current.ispBypassMode == mode) return
+        prefs.edit().putInt(KEY_ISP_BYPASS_MODE, mode.storageKey).apply()
+        _state.update { it.copy(ispBypassMode = mode) }
+    }
+
+    fun setIspBypassAutoResolvedMode(mode: IspBypassMode) {
+        val concrete = if (mode == IspBypassMode.AUTO) IspBypassMode.TLS_RECORD_SPLIT else mode
+        if (current.ispBypassAutoResolvedMode == concrete) return
+        prefs.edit().putInt(KEY_ISP_BYPASS_AUTO_RESOLVED_MODE, concrete.storageKey).apply()
+        _state.update { it.copy(ispBypassAutoResolvedMode = concrete) }
+    }
+
+    fun setDohProvider(provider: DohProvider) {
+        if (current.dohProvider == provider) return
+        prefs.edit().putInt(KEY_DOH_PROVIDER, provider.storageKey).apply()
+        _state.update { it.copy(dohProvider = provider) }
+    }
+
     fun defaultStorageRoot(): String {
         cachedExternalFilesRoot?.let { return it }
         val probed = runCatching { appContext.getExternalFilesDir(null)?.absolutePath }.getOrNull()
@@ -1033,7 +1064,17 @@ class SettingsStore(private val appContext: Context) {
             ),
             reduceMotion = readBooleanFrom(all, KEY_REDUCE_MOTION, false),
             dismissedOtaVersionCode = readIntFrom(all, KEY_DISMISSED_OTA_VERSION_CODE, -1),
-            dismissedOtaCommitSha = readStringFrom(all, KEY_DISMISSED_OTA_COMMIT_SHA, "")?.trim().orEmpty()
+            dismissedOtaCommitSha = readStringFrom(all, KEY_DISMISSED_OTA_COMMIT_SHA, "")?.trim().orEmpty(),
+            ispBypassEnabled = readBooleanFrom(all, KEY_ISP_BYPASS_ENABLED, false),
+            ispBypassMode = IspBypassMode.fromStorageKey(
+                readIntFrom(all, KEY_ISP_BYPASS_MODE, IspBypassMode.AUTO.storageKey)
+            ),
+            ispBypassAutoResolvedMode = IspBypassMode.fromStorageKey(
+                readIntFrom(all, KEY_ISP_BYPASS_AUTO_RESOLVED_MODE, IspBypassMode.TLS_RECORD_SPLIT.storageKey)
+            ).let { if (it == IspBypassMode.AUTO) IspBypassMode.TLS_RECORD_SPLIT else it },
+            dohProvider = DohProvider.fromStorageKey(
+                readIntFrom(all, KEY_DOH_PROVIDER, DohProvider.CLOUDFLARE.storageKey)
+            )
         )
     }
 
@@ -1179,6 +1220,10 @@ class SettingsStore(private val appContext: Context) {
         const val KEY_REDUCE_MOTION: String = "meta_reduce_motion"
         const val KEY_DISMISSED_OTA_VERSION_CODE: String = "meta_dismissed_ota_version_code"
         const val KEY_DISMISSED_OTA_COMMIT_SHA: String = "meta_dismissed_ota_commit_sha"
+        const val KEY_ISP_BYPASS_ENABLED: String = "meta_isp_bypass_enabled"
+        const val KEY_ISP_BYPASS_MODE: String = "meta_isp_bypass_mode"
+        const val KEY_ISP_BYPASS_AUTO_RESOLVED_MODE: String = "meta_isp_bypass_auto_resolved_mode"
+        const val KEY_DOH_PROVIDER: String = "meta_doh_provider"
         const val DEFAULT_RECEIVE_BETA_UPDATES: Boolean = false
     }
 }

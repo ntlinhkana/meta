@@ -95,6 +95,9 @@ import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.CustomShortcutCropShape
+import com.kana.meta.core.policy.DohProvider
+import com.kana.meta.core.policy.IspBypassMode
+import com.kana.meta.core.policy.IspBypassPolicy
 import com.kana.meta.core.policy.LauncherIconController
 import com.kana.meta.core.policy.LauncherIconPreset
 import com.kana.meta.core.policy.OtaUpdatePolicy
@@ -1381,9 +1384,125 @@ fun SettingsTab(
                 }
             }
 
-            if (sectionMatches("Data Usage")) {
+            if (sectionMatches("Data Usage") || sectionMatches("Network")) {
                 item(key = "sec_network") {
+                    val ispRuntime by container.dpiBypassManager.runtimeStatus.collectAsState()
+                    val effectiveIspMode = IspBypassPolicy.resolveEffectiveMode(
+                        configuredMode = settings.ispBypassMode,
+                        autoResolvedMode = settings.ispBypassAutoResolvedMode
+                    )
                     SettingsSectionCard(title = "Data Usage & Network") {
+                        SettingsToggleRow(
+                            title = "Built-in ISP Bypass (DoH + DPI)",
+                            subtitle = if (settings.ispBypassEnabled) {
+                                val modeText = if (settings.ispBypassMode == IspBypassMode.AUTO) {
+                                    "Auto (${effectiveIspMode.displayLabel})"
+                                } else {
+                                    effectiveIspMode.displayLabel
+                                }
+                                "Active · $modeText · ${settings.dohProvider.displayLabel}"
+                            } else {
+                                "Bypass ISP DNS poisoning & SNI blocks without a VPN (routes nhentai & Turnstile only)"
+                            },
+                            checked = settings.ispBypassEnabled,
+                            onCheckedChange = { enabled ->
+                                container.settingsStore.setIspBypassEnabled(enabled)
+                                scope.launch(Dispatchers.IO) {
+                                    container.dpiBypassManager.applyCurrentSettings()
+                                }
+                                viewModel.showToast(
+                                    if (enabled) "Built-in ISP Bypass enabled (${effectiveIspMode.shortLabel})"
+                                    else "Built-in ISP Bypass disabled"
+                                )
+                            }
+                        )
+                        AnimatedVisibility(
+                            visible = settings.ispBypassEnabled || ispRuntime.isTesting,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SettingsSubheading("Desync Strategy")
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    IspBypassMode.entries.forEach { mode ->
+                                        FluentChip(
+                                            label = mode.displayLabel,
+                                            selected = settings.ispBypassMode == mode,
+                                            onClick = {
+                                                container.settingsStore.setIspBypassMode(mode)
+                                                scope.launch(Dispatchers.IO) {
+                                                    container.dpiBypassManager.applyCurrentSettings()
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                                SettingsSubheading("Encrypted DNS (DoH)")
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    DohProvider.entries.forEach { provider ->
+                                        FluentChip(
+                                            label = provider.displayLabel,
+                                            selected = settings.dohProvider == provider,
+                                            onClick = {
+                                                container.settingsStore.setDohProvider(provider)
+                                                scope.launch(Dispatchers.IO) {
+                                                    container.dpiBypassManager.onDohProviderChanged()
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (ispRuntime.isTesting) return@OutlinedButton
+                                    scope.launch {
+                                        val result = container.dpiBypassManager.testAndAutoSelect(
+                                            userAgent = container.httpProvider.userAgent
+                                        )
+                                        viewModel.showToast(result.summary)
+                                    }
+                                },
+                                enabled = !ispRuntime.isTesting,
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(if (ispRuntime.isTesting) "Testing..." else "Test & Auto-Select")
+                            }
+                            val statusLine = ispRuntime.lastProbeSummary
+                                ?: if (ispRuntime.proxyPort > 0) {
+                                    "Loopback active · WebView ${if (ispRuntime.webViewProxyApplied) "synced" else "direct"}"
+                                } else {
+                                    "Probes DoH -> TLS Record -> TCP Split -> OOB"
+                                }
+                            Text(
+                                text = statusLine,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fluent.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        SettingsDivider()
                         SettingsSubheading("Wi-Fi Image Quality")
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             DataUsageType.entries.forEach { usage ->
