@@ -36,7 +36,7 @@ object OfflineSimilarityEngine {
     private const val MMR_DIVERSITY = 0.32f
     private const val MMR_POOL_CAP = 48
     private const val MIN_REL_SCORE = 0.075f
-    private val BRACKET_OR_PAREN_REGEX = Regex("""\[[^\]]*]|\([^)]*\)""")
+    private val BRACKET_OR_PAREN_REGEX = Regex("""\[[^\]]*\]|\([^\)]*\)""")
     private val TRAILING_PART_REGEX = Regex("""(?:\b(?:part|ch|chapter|vol|ep|episode)\s*)?(\d{1,4})\s*$""")
 
     fun encodeExternalFields(detail: GalleryDetail, preferredTitle: TitleType = TitleType.PRETTY): Pair<ByteArray, IntArray> {

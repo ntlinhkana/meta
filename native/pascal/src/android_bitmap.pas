@@ -1,6 +1,7 @@
 unit android_bitmap;
 
 {$mode objfpc}{$H+}
+{$IMPLICITEXCEPTIONS OFF}
 
 interface
 

@@ -5,13 +5,16 @@ import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.Page
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.util.MetaLog
 import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.archive.ArchivePageUri
 import com.kana.meta.data.prefs.SettingsStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +23,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -108,9 +112,11 @@ class LocalLibraryIndex(
     )
 
     private val stateLock = Any()
+    private val hydrateLock = Any()
     private val scanMutex = Mutex()
     private val snapshotPersistMutex = Mutex()
     private val persistGeneration = AtomicLong(0L)
+    private val storageReadyGate = CompletableDeferred<Unit>()
 
     private val _records = MutableStateFlow<Map<Int, LocalGalleryRecord>>(emptyMap())
     val records: StateFlow<Map<Int, LocalGalleryRecord>> = _records.asStateFlow()
@@ -150,6 +156,10 @@ class LocalLibraryIndex(
         }
     }
 
+    fun markStorageReconciled() {
+        storageReadyGate.complete(Unit)
+    }
+
     fun hydrateSnapshotAsync() {
         if (hasHydratedFromSnapshot) return
         scope.launch {
@@ -162,6 +172,7 @@ class LocalLibraryIndex(
             if (hasCompletedInitialScan || activeScanJob?.isActive == true) return
             activeScanJob = scope.launch {
                 hydrateSnapshotIfNeeded()
+                withTimeoutOrNull(1500L) { storageReadyGate.await() }
                 rescanInternal(forceFullVerify = false, userInitiated = false)
             }
         }
@@ -172,6 +183,7 @@ class LocalLibraryIndex(
             if (activeScanJob?.isActive == true) return
             activeScanJob = scope.launch {
                 hydrateSnapshotIfNeeded()
+                withTimeoutOrNull(1500L) { storageReadyGate.await() }
                 rescanInternal(forceFullVerify = false, userInitiated = false)
             }
         }
@@ -182,6 +194,9 @@ class LocalLibraryIndex(
             activeScanJob?.cancel()
             activeScanJob = scope.launch {
                 hydrateSnapshotIfNeeded()
+                if (!userInitiated) {
+                    withTimeoutOrNull(1500L) { storageReadyGate.await() }
+                }
                 rescanInternal(forceFullVerify = forceFullVerify, userInitiated = userInitiated)
             }
         }
@@ -197,44 +212,60 @@ class LocalLibraryIndex(
 
     private fun hydrateSnapshotIfNeeded() {
         if (hasHydratedFromSnapshot) return
-        val store = snapshotStore ?: run {
-            hasHydratedFromSnapshot = true
-            return
-        }
-        val entries = runCatching { store.loadEntries() }.getOrDefault(emptyList())
-        val fileBytes = runCatching { store.snapshotFileSizeBytes() }.getOrDefault(0L)
-        if (entries.isEmpty()) {
-            hasHydratedFromSnapshot = true
-            _diagnostics.value = _diagnostics.value.copy(
-                snapshotEntryCount = 0,
-                snapshotFileBytes = fileBytes
-            )
-            return
-        }
-        val titleType = titleTypeProvider()
-        val hydratedItems = ArrayList<LocalGalleryItem>(entries.size)
-        for (entry in entries) {
-            hydratedItems.add(entry.toLocalGalleryItem(titleType))
-        }
-        val rebuiltRecords = buildRecordsMap(hydratedItems, entries, trustPreScanned = true)
-        synchronized(stateLock) {
+        var notifyTarget: List<LocalGalleryItem>? = null
+        synchronized(hydrateLock) {
             if (hasHydratedFromSnapshot) return
-            snapshotByPath = LinkedHashMap<String, LocalLibrarySnapshotEntry>(entries.size * 2).apply {
-                for (e in entries) put(e.dirPath, e)
+            val store = snapshotStore ?: run {
+                hasHydratedFromSnapshot = true
+                return
             }
-            _records.value = rebuiltRecords
-            _downloadedIds.value = rebuiltRecords.keys.toSet()
-            _coverPathsById.value = buildCoverPathsMap(rebuiltRecords)
-            _items.value = hydratedItems
-            _hasHydratedOrScanned.value = true
-            hasHydratedFromSnapshot = true
+            val entries = try {
+                store.loadEntries()
+            } catch (t: Throwable) {
+                MetaLog.w("LocalLibrary", "hydrateSnapshotIfNeeded loadEntries threw", t)
+                emptyList()
+            }
+            val fileBytes = runCatching { store.snapshotFileSizeBytes() }.getOrDefault(0L)
+            if (entries.isEmpty()) {
+                hasHydratedFromSnapshot = true
+                _diagnostics.value = _diagnostics.value.copy(
+                    snapshotEntryCount = 0,
+                    snapshotFileBytes = fileBytes
+                )
+                return
+            }
+            val titleType = titleTypeProvider()
+            val hydratedItems = ArrayList<LocalGalleryItem>(entries.size)
+            for (entry in entries) {
+                hydratedItems.add(entry.toLocalGalleryItem(titleType))
+            }
+            val rebuiltRecords = buildRecordsMap(hydratedItems, entries, trustPreScanned = true)
+            synchronized(stateLock) {
+                if (hasHydratedFromSnapshot) return
+                snapshotByPath = LinkedHashMap<String, LocalLibrarySnapshotEntry>(entries.size * 2).apply {
+                    for (e in entries) put(e.dirPath, e)
+                }
+                _records.value = rebuiltRecords
+                _downloadedIds.value = rebuiltRecords.keys.toSet()
+                _coverPathsById.value = buildCoverPathsMap(rebuiltRecords)
+                _items.value = hydratedItems
+                _hasHydratedOrScanned.value = true
+                hasHydratedFromSnapshot = true
+            }
+            _diagnostics.value = _diagnostics.value.copy(
+                snapshotEntryCount = entries.size,
+                snapshotFileBytes = fileBytes,
+                indexedGalleryCount = hydratedItems.size
+            )
+            MetaLog.i(
+                "LocalLibrary",
+                "Hydrated ${hydratedItems.size} offline galleries (${rebuiltRecords.size} ID records) from snapshot (${fileBytes}B)"
+            )
+            notifyTarget = hydratedItems
         }
-        _diagnostics.value = _diagnostics.value.copy(
-            snapshotEntryCount = entries.size,
-            snapshotFileBytes = fileBytes,
-            indexedGalleryCount = hydratedItems.size
-        )
-        runCatching { onItemsChanged(hydratedItems) }
+        notifyTarget?.let { items ->
+            runCatching { onItemsChanged(items) }
+        }
     }
 
     private suspend fun rescanInternal(
@@ -273,7 +304,8 @@ class LocalLibraryIndex(
                 )
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                MetaLog.w("LocalLibrary", "scanIncremental failed; preserving existing snapshot", t)
                 null
             } ?: run {
                 val snapNow = currentSnapshotMap()
@@ -283,6 +315,23 @@ class LocalLibraryIndex(
                     mutated = false,
                     scannedFolderCount = 0
                 )
+            }
+
+            if (result.rootProbes.isNotEmpty()) {
+                val probeSummary = result.rootProbes.joinToString(" | ") { p ->
+                    "${p.rootPath}:${p.status.name}(errno=${p.errno},count=${p.subdirs.size})"
+                }
+                if (result.hadAccessDeniedError || (result.entries.isEmpty() && baseSnapshot.isEmpty())) {
+                    MetaLog.w(
+                        "LocalLibrary",
+                        "Scan probes (force=$forceFullVerify, user=$userInitiated, base=${baseSnapshot.size}, found=${result.entries.size}): $probeSummary"
+                    )
+                } else {
+                    MetaLog.i(
+                        "LocalLibrary",
+                        "Scan probes (force=$forceFullVerify, user=$userInitiated, base=${baseSnapshot.size}, found=${result.entries.size}, mutated=${result.mutated}): $probeSummary"
+                    )
+                }
             }
 
             val latestSnapshot = currentSnapshotMap()
@@ -308,6 +357,10 @@ class LocalLibraryIndex(
                 (!userInitiated || !allProbedRootsConfirmedEmpty)
 
             if (preventCatastrophicWipe) {
+                MetaLog.w(
+                    "LocalLibrary",
+                    "Catastrophic wipe prevented: keeping ${_items.value.size} items / ${effectiveBaseSnapshot.size} snapshot entries (user=$userInitiated, denied=${result.hadAccessDeniedError}, unverifiedRoot=$anyPreviousRootUnverified)"
+                )
                 synchronized(stateLock) {
                     hasCompletedInitialScan = true
                     _hasHydratedOrScanned.value = true
@@ -349,7 +402,10 @@ class LocalLibraryIndex(
             )
 
             val store = snapshotStore
-            if (store != null && (result.mutated || baseSnapshot.isEmpty() || forceFullVerify)) {
+            val shouldPersistSnapshot = store != null &&
+                (result.mutated || (baseSnapshot.isEmpty() && result.entries.isNotEmpty()) || forceFullVerify) &&
+                (result.entries.isNotEmpty() || (userInitiated && allProbedRootsConfirmedEmpty))
+            if (shouldPersistSnapshot) {
                 val gen = persistGeneration.incrementAndGet()
                 persistSnapshotSerialized(store, result.entries, gen)
             }
@@ -702,10 +758,14 @@ class LocalLibraryIndex(
         store: LocalLibrarySnapshotStore,
         entries: List<LocalLibrarySnapshotEntry>,
         generation: Long
-    ) {
+    ) = withContext(Dispatchers.IO + NonCancellable) {
         snapshotPersistMutex.withLock {
-            if (generation < persistGeneration.get()) return
-            runCatching { store.saveEntries(entries) }
+            if (generation < persistGeneration.get()) return@withLock
+            try {
+                store.saveEntries(entries)
+            } catch (t: Throwable) {
+                MetaLog.w("LocalLibrary", "persistSnapshotSerialized failed for ${entries.size} entries", t)
+            }
             val bytes = runCatching { store.snapshotFileSizeBytes() }.getOrDefault(0L)
             _diagnostics.value = _diagnostics.value.copy(
                 snapshotEntryCount = entries.size,

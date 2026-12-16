@@ -1,6 +1,7 @@
 unit meta_fuzzy_core;
 
 {$mode objfpc}{$H+}
+{$IMPLICITEXCEPTIONS OFF}
 
 interface
 

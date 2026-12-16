@@ -1,6 +1,7 @@
 unit meta_fuzzy_galleries;
 
 {$mode objfpc}{$H+}
+{$IMPLICITEXCEPTIONS OFF}
 
 interface
 
@@ -51,6 +52,7 @@ type
     OrigBytes: PByte;
   end;
 
+procedure MetaGalleryEnsureInitialized;
 procedure MetaGalleryClearCorpus(CorpusId: LongInt);
 procedure MetaGalleryClearAll;
 function MetaGalleryCorpusCount(CorpusId: LongInt): LongInt;
@@ -185,6 +187,11 @@ begin
     Exit;
   FillChar(FSlots[0], SizeOf(FSlots), 0);
   FSlotsInitialized := True;
+end;
+
+procedure MetaGalleryEnsureInitialized;
+begin
+  EnsureSlots;
 end;
 
 function RawAlloc(Bytes: PtrUInt): Pointer; inline;

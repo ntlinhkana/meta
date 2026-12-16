@@ -1,6 +1,7 @@
 unit jni_minimal;
 
 {$mode objfpc}{$H+}
+{$IMPLICITEXCEPTIONS OFF}
 
 interface
 

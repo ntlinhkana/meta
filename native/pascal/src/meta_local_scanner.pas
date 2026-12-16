@@ -1,6 +1,7 @@
 unit meta_local_scanner;
 
 {$mode objfpc}{$H+}
+{$IMPLICITEXCEPTIONS OFF}
 
 interface
 

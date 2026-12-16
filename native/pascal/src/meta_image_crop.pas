@@ -1,6 +1,7 @@
 unit meta_image_crop;
 
 {$mode objfpc}{$H+}
+{$IMPLICITEXCEPTIONS OFF}
 
 interface
 
@@ -475,18 +476,15 @@ begin
     Exit(False);
   if MetaBitmapLockPixels(Env, JBitmap, Pixels) <> ANDROID_BITMAP_RESULT_SUCCESS then
     Exit(False);
-  try
-    Result := MetaAnalyzePixelBufferCrop(
-      PByte(Pixels),
-      LongInt(Info.width),
-      LongInt(Info.height),
-      LongInt(Info.stride),
-      Info.format,
-      Res
-    );
-  finally
-    MetaBitmapUnlockPixels(Env, JBitmap);
-  end;
+  Result := MetaAnalyzePixelBufferCrop(
+    PByte(Pixels),
+    LongInt(Info.width),
+    LongInt(Info.height),
+    LongInt(Info.stride),
+    Info.format,
+    Res
+  );
+  MetaBitmapUnlockPixels(Env, JBitmap);
 end;
 
 end.

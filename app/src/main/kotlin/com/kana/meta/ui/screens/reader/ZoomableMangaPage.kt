@@ -569,6 +569,7 @@ fun ZoomableMangaPage(
             if (newSize != viewportSize) viewportSize = newSize
         }
         .onGloballyPositioned { coords ->
+            if (!coords.isAttached) return@onGloballyPositioned
             val rect = coords.boundsInWindow()
             windowLeftPx = rect.left
             val plan = tallPlan ?: return@onGloballyPositioned
@@ -1227,7 +1228,9 @@ fun DoublePairMangaSpread(
                 if (sz != viewportSize) viewportSize = sz
             }
             .onGloballyPositioned { coords ->
-                windowLeftPx = coords.boundsInWindow().left
+                if (coords.isAttached) {
+                    windowLeftPx = coords.boundsInWindow().left
+                }
             }
             .pointerInput(galleryId, firstPage.index, secondPage.index, rtlOrder, tapZoneLayout, tapInvertMode, navigateToPan) {
                 var lastArmedTapUptimeMs = -1000L
@@ -1671,7 +1674,9 @@ fun WebtoonZoomContainer(
                 if (sz != viewportSize) viewportSize = sz
             }
             .onGloballyPositioned { coords ->
-                windowLeftPx = coords.boundsInWindow().left
+                if (coords.isAttached) {
+                    windowLeftPx = coords.boundsInWindow().left
+                }
             }
             .pointerInput(pageCount, hasTopSpacerItem, tapZoneLayout, tapInvertMode) {
                 var lastArmedTapUptimeMs = -1000L

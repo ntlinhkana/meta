@@ -1,6 +1,7 @@
 unit meta_sha256;
 
 {$mode objfpc}{$H+}
+{$IMPLICITEXCEPTIONS OFF}
 
 interface
 

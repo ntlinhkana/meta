@@ -1,6 +1,7 @@
 unit meta_lz4;
 
 {$mode objfpc}{$H+}
+{$IMPLICITEXCEPTIONS OFF}
 
 interface
 
@@ -231,136 +232,154 @@ begin
   if Table = nil then
     Exit(0);
 
-  try
-    FillByte(Table^, SizeOf(TLz4HashTable), $FF);
-    Anchor := 0;
-    Pos := 0;
-    DstPos := 0;
-    MatchLimit := SrcLen - LZ4_LAST_LITERALS;
-    SearchLimit := SrcLen - LZ4_MFLIMIT;
+  FillByte(Table^, SizeOf(TLz4HashTable), $FF);
+  Anchor := 0;
+  Pos := 0;
+  DstPos := 0;
+  MatchLimit := SrcLen - LZ4_LAST_LITERALS;
+  SearchLimit := SrcLen - LZ4_MFLIMIT;
 
-    Seq := ReadLe32(Src);
-    InsertTwoWayPos(Table, HashSeq4(Seq) * 2, 0);
-    Pos := 1;
-    StepShift := 6;
+  Seq := ReadLe32(Src);
+  InsertTwoWayPos(Table, HashSeq4(Seq) * 2, 0);
+  Pos := 1;
+  StepShift := 6;
 
-    while Pos <= SearchLimit do
+  while Pos <= SearchLimit do
+  begin
+    Seq := ReadLe32(Src + Pos);
+    Bucket := HashSeq4(Seq) * 2;
+    MatchLen := FindBestTwoWayMatch(Src, Pos, MatchLimit, Seq, Bucket, Table, MatchRef);
+    InsertTwoWayPos(Table, Bucket, Pos);
+
+    if MatchLen < LZ4_MIN_MATCH then
     begin
-      Seq := ReadLe32(Src + Pos);
-      Bucket := HashSeq4(Seq) * 2;
-      MatchLen := FindBestTwoWayMatch(Src, Pos, MatchLimit, Seq, Bucket, Table, MatchRef);
-      InsertTwoWayPos(Table, Bucket, Pos);
+      Step := 1 + ((Pos - Anchor) shr StepShift);
+      Inc(Pos, Step);
+      Continue;
+    end;
 
-      if MatchLen < LZ4_MIN_MATCH then
+    { 1-byte lazy match evaluation when current match is modest }
+    if (MatchLen < 64) and (Pos + 1 <= SearchLimit) then
+    begin
+      NextSeq := ReadLe32(Src + Pos + 1);
+      NextBucket := HashSeq4(NextSeq) * 2;
+      LazyLen := FindBestTwoWayMatch(Src, Pos + 1, MatchLimit, NextSeq, NextBucket, Table, LazyRef);
+      if LazyLen >= MatchLen + 2 then
       begin
-        Step := 1 + ((Pos - Anchor) shr StepShift);
-        Inc(Pos, Step);
-        Continue;
-      end;
-
-      { 1-byte lazy match evaluation when current match is modest }
-      if (MatchLen < 64) and (Pos + 1 <= SearchLimit) then
-      begin
-        NextSeq := ReadLe32(Src + Pos + 1);
-        NextBucket := HashSeq4(NextSeq) * 2;
-        LazyLen := FindBestTwoWayMatch(Src, Pos + 1, MatchLimit, NextSeq, NextBucket, Table, LazyRef);
-        if LazyLen >= MatchLen + 2 then
-        begin
-          InsertTwoWayPos(Table, NextBucket, Pos + 1);
-          Inc(Pos);
-          MatchLen := LazyLen;
-          MatchRef := LazyRef;
-        end;
-      end;
-
-      { Backwards match extension into pending literal range }
-      while (Pos > Anchor) and (MatchRef > 0) and (Src[Pos - 1] = Src[MatchRef - 1]) do
-      begin
-        Dec(Pos);
-        Dec(MatchRef);
-        Inc(MatchLen);
-      end;
-
-      LitLen := Pos - Anchor;
-      MatchExtra := MatchLen - LZ4_MIN_MATCH;
-      if LitLen >= 15 then
-        TokenByte := Byte(15 shl 4)
-      else
-        TokenByte := Byte(LitLen shl 4);
-      if MatchExtra >= 15 then
-        TokenByte := TokenByte or $0F
-      else
-        TokenByte := TokenByte or Byte(MatchExtra);
-
-      if DstPos >= DstCap then
-        Exit(0);
-      TokenPos := DstPos;
-      Dst[TokenPos] := TokenByte;
-      Inc(DstPos);
-
-      if LitLen >= 15 then
-      begin
-        Rem := LitLen - 15;
-        while Rem >= 255 do
-        begin
-          if DstPos >= DstCap then
-            Exit(0);
-          Dst[DstPos] := 255;
-          Inc(DstPos);
-          Dec(Rem, 255);
-        end;
-        if DstPos >= DstCap then
-          Exit(0);
-        Dst[DstPos] := Byte(Rem);
-        Inc(DstPos);
-      end;
-
-      if LitLen > 0 then
-      begin
-        if DstPos + LitLen > DstCap then
-          Exit(0);
-        Move(Src[Anchor], Dst[DstPos], LitLen);
-        Inc(DstPos, LitLen);
-      end;
-
-      Offset := Pos - MatchRef;
-      if (Offset <= 0) or (Offset > LZ4_MAX_DISTANCE) or (DstPos + 2 > DstCap) then
-        Exit(0);
-      Dst[DstPos] := Byte(Offset and $FF);
-      Dst[DstPos + 1] := Byte((Offset shr 8) and $FF);
-      Inc(DstPos, 2);
-
-      if MatchExtra >= 15 then
-      begin
-        Rem := MatchExtra - 15;
-        while Rem >= 255 do
-        begin
-          if DstPos >= DstCap then
-            Exit(0);
-          Dst[DstPos] := 255;
-          Inc(DstPos);
-          Dec(Rem, 255);
-        end;
-        if DstPos >= DstCap then
-          Exit(0);
-        Dst[DstPos] := Byte(Rem);
-        Inc(DstPos);
-      end;
-
-      Inc(Pos, MatchLen);
-      Anchor := Pos;
-
-      if (Pos - 2 >= 0) and (Pos - 2 <= SearchLimit) then
-      begin
-        NextSeq := ReadLe32(Src + Pos - 2);
-        InsertTwoWayPos(Table, HashSeq4(NextSeq) * 2, Pos - 2);
+        InsertTwoWayPos(Table, NextBucket, Pos + 1);
+        Inc(Pos);
+        MatchLen := LazyLen;
+        MatchRef := LazyRef;
       end;
     end;
 
-    Result := EmitFinalLiterals(Src, Anchor, SrcLen - Anchor, Dst, DstPos, DstCap);
-  finally
-    Lz4Free(Table);
+    { Backwards match extension into pending literal range }
+    while (Pos > Anchor) and (MatchRef > 0) and (Src[Pos - 1] = Src[MatchRef - 1]) do
+    begin
+      Dec(Pos);
+      Dec(MatchRef);
+      Inc(MatchLen);
+    end;
+
+    LitLen := Pos - Anchor;
+    MatchExtra := MatchLen - LZ4_MIN_MATCH;
+    if LitLen >= 15 then
+      TokenByte := Byte(15 shl 4)
+    else
+      TokenByte := Byte(LitLen shl 4);
+    if MatchExtra >= 15 then
+      TokenByte := TokenByte or $0F
+    else
+      TokenByte := TokenByte or Byte(MatchExtra);
+
+    if DstPos >= DstCap then
+    begin
+      Lz4Free(Table);
+      Exit(0);
+    end;
+    TokenPos := DstPos;
+    Dst[TokenPos] := TokenByte;
+    Inc(DstPos);
+
+    if LitLen >= 15 then
+    begin
+      Rem := LitLen - 15;
+      while Rem >= 255 do
+      begin
+        if DstPos >= DstCap then
+        begin
+          Lz4Free(Table);
+          Exit(0);
+        end;
+        Dst[DstPos] := 255;
+        Inc(DstPos);
+        Dec(Rem, 255);
+      end;
+      if DstPos >= DstCap then
+      begin
+        Lz4Free(Table);
+        Exit(0);
+      end;
+      Dst[DstPos] := Byte(Rem);
+      Inc(DstPos);
+    end;
+
+    if LitLen > 0 then
+    begin
+      if DstPos + LitLen > DstCap then
+      begin
+        Lz4Free(Table);
+        Exit(0);
+      end;
+      Move(Src[Anchor], Dst[DstPos], LitLen);
+      Inc(DstPos, LitLen);
+    end;
+
+    Offset := Pos - MatchRef;
+    if (Offset <= 0) or (Offset > LZ4_MAX_DISTANCE) or (DstPos + 2 > DstCap) then
+    begin
+      Lz4Free(Table);
+      Exit(0);
+    end;
+    Dst[DstPos] := Byte(Offset and $FF);
+    Dst[DstPos + 1] := Byte((Offset shr 8) and $FF);
+    Inc(DstPos, 2);
+
+    if MatchExtra >= 15 then
+    begin
+      Rem := MatchExtra - 15;
+      while Rem >= 255 do
+      begin
+        if DstPos >= DstCap then
+        begin
+          Lz4Free(Table);
+          Exit(0);
+        end;
+        Dst[DstPos] := 255;
+        Inc(DstPos);
+        Dec(Rem, 255);
+      end;
+      if DstPos >= DstCap then
+      begin
+        Lz4Free(Table);
+        Exit(0);
+      end;
+      Dst[DstPos] := Byte(Rem);
+      Inc(DstPos);
+    end;
+
+    Inc(Pos, MatchLen);
+    Anchor := Pos;
+
+    if (Pos - 2 >= 0) and (Pos - 2 <= SearchLimit) then
+    begin
+      NextSeq := ReadLe32(Src + Pos - 2);
+      InsertTwoWayPos(Table, HashSeq4(NextSeq) * 2, Pos - 2);
+    end;
   end;
+
+  Result := EmitFinalLiterals(Src, Anchor, SrcLen - Anchor, Dst, DstPos, DstCap);
+  Lz4Free(Table);
 end;
 
 function MetaLz4Decompress(

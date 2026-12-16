@@ -514,6 +514,7 @@ class MetaContainer private constructor(val appContext: Context) {
     private var startupStorageReconciled: Boolean = false
 
     init {
+        localLibraryIndex.hydrateSnapshotAsync()
         networkMonitor.start()
         observeFavoriteQueueReplayTriggers()
         runStartupChecks()
@@ -596,8 +597,13 @@ class MetaContainer private constructor(val appContext: Context) {
                 localScanner.invalidateCache()
             }
             runCatching { storageTree.ensureDirectories() }
+            localLibraryIndex.markStorageReconciled()
             runCatching { notifications.ensureChannels() }
-            localLibraryIndex.warmUpAsync()
+            if (pathUpgraded) {
+                localLibraryIndex.rescanAsync(forceFullVerify = false, userInitiated = false)
+            } else {
+                localLibraryIndex.warmUpAsync()
+            }
 
             val hasOnboardingKey = settingsStore.hasExplicitOnboardingKey()
             val hasLastVersion = settingsStore.hasLastVersion()

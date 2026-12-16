@@ -873,7 +873,7 @@ class SettingsStore(private val appContext: Context) {
                 File(rawSavePath).let { it.exists() && it.canRead() }
             }.getOrDefault(false)
         } else {
-            false
+            rawSavePath != null
         }
         val effectiveSavePath = OnboardingDefaults.resolveSafeSavePath(
             savedPath = rawSavePath,

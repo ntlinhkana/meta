@@ -1,6 +1,7 @@
 package com.kana.meta.data.storage
 
 import android.content.Context
+import android.os.SystemClock
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.Page
@@ -259,31 +260,39 @@ class LocalLibrarySnapshotStore(
     fun loadEntries(): List<LocalLibrarySnapshotEntry> {
         synchronized(ioLock) {
             if (!snapshotFile.isFile || snapshotFile.length() < 12L) {
+                val len = if (snapshotFile.exists()) snapshotFile.length() else -1L
+                MetaLog.i("LocalLibrary", "Snapshot file absent or empty on load (bytes=$len)")
                 return emptyList()
             }
+            val startMs = SystemClock.elapsedRealtime()
             return try {
                 val rawFileBytes = snapshotFile.readBytes()
                 val decodedBytes = MetaLz4Codec.decompressAuto(rawFileBytes) ?: run {
+                    MetaLog.w("LocalLibrary", "Snapshot LZ4 decompression returned null (rawBytes=${rawFileBytes.size}); discarding")
                     discardCorruptLocked()
                     return emptyList()
                 }
                 if (decodedBytes.size < 12) {
+                    MetaLog.w("LocalLibrary", "Snapshot decoded payload too short (${decodedBytes.size}B); discarding")
                     discardCorruptLocked()
                     return emptyList()
                 }
                 DataInputStream(ByteArrayInputStream(decodedBytes)).use { input ->
                     val magic = input.readInt()
                     if (magic != SNAPSHOT_MAGIC) {
+                        MetaLog.w("LocalLibrary", "Snapshot header magic mismatch (0x${Integer.toHexString(magic)}); discarding")
                         discardCorruptLocked()
                         return emptyList()
                     }
                     val version = input.readInt()
                     if (version != FORMAT_VERSION_V1 && version != FORMAT_VERSION) {
+                        MetaLog.w("LocalLibrary", "Unsupported snapshot version ($version); discarding")
                         discardCorruptLocked()
                         return emptyList()
                     }
                     val entryCount = input.readInt()
                     if (entryCount < 0 || entryCount > MAX_ENTRIES) {
+                        MetaLog.w("LocalLibrary", "Invalid snapshot entryCount ($entryCount); discarding")
                         discardCorruptLocked()
                         return emptyList()
                     }
@@ -379,13 +388,19 @@ class LocalLibrarySnapshotStore(
                     }
                     val endMagic = input.readInt()
                     if (endMagic != SNAPSHOT_END_MAGIC) {
+                        MetaLog.w("LocalLibrary", "Snapshot footer magic mismatch (0x${Integer.toHexString(endMagic)}); discarding")
                         discardCorruptLocked()
                         return emptyList()
                     }
+                    val elapsedMs = SystemClock.elapsedRealtime() - startMs
+                    MetaLog.i(
+                        "LocalLibrary",
+                        "Loaded snapshot v$version: entries=${out.size}/$entryCount, fileBytes=${rawFileBytes.size}, decodedBytes=${decodedBytes.size}, ${elapsedMs}ms"
+                    )
                     out
                 }
             } catch (t: Throwable) {
-                MetaLog.w("Discarding corrupt local library snapshot", t)
+                MetaLog.w("LocalLibrary", "Discarding corrupt local library snapshot", t)
                 discardCorruptLocked()
                 emptyList()
             }
@@ -444,10 +459,13 @@ class LocalLibrarySnapshotStore(
                     out.writeInt(SNAPSHOT_END_MAGIC)
                     out.flush()
                 }
-                val compressedPayload = MetaLz4Codec.compressFrame(rawBuffer.toByteArray())
-                BufferedOutputStream(FileOutputStream(tmpFile), 32768).use { fileOut ->
+                val rawBytes = rawBuffer.toByteArray()
+                val compressedPayload = MetaLz4Codec.compressFrame(rawBytes)
+                FileOutputStream(tmpFile).use { fos ->
+                    val fileOut = BufferedOutputStream(fos, 32768)
                     fileOut.write(compressedPayload)
                     fileOut.flush()
+                    runCatching { fos.fd.sync() }
                 }
                 if (!tmpFile.renameTo(snapshotFile)) {
                     if (snapshotFile.exists()) {
@@ -458,8 +476,12 @@ class LocalLibrarySnapshotStore(
                         tmpFile.delete()
                     }
                 }
+                MetaLog.i(
+                    "LocalLibrary",
+                    "Saved snapshot v$FORMAT_VERSION: entries=${entries.size}, rawBytes=${rawBytes.size}, fileBytes=${snapshotFile.length()}"
+                )
             } catch (t: Throwable) {
-                MetaLog.w("Failed saving local library snapshot", t)
+                MetaLog.w("LocalLibrary", "Failed saving local library snapshot", t)
                 runCatching { tmpFile.delete() }
             }
         }

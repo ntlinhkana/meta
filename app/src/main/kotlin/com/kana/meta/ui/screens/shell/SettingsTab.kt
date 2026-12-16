@@ -2357,7 +2357,15 @@ private fun DeveloperDiagnosticsSheet(
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
     var rootBytesByPath by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    var lastCrashLog by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        lastCrashLog = withContext(Dispatchers.IO) {
+            com.kana.meta.core.util.CrashCaptureHandler.readLastCrashLog(context)
+        }
+    }
 
     LaunchedEffect(libDiagnostics.lastScanEpochMillis, libDiagnostics.roots, indexedLocalItems) {
         val populatedPaths = libDiagnostics.roots
@@ -2436,6 +2444,10 @@ private fun DeveloperDiagnosticsSheet(
                             appendLine("CacheSize: ${FormattingUtils.formatByteSize(cacheSizeBytes)}")
                             appendLine("Auth: signedIn=$accountSignedIn, apiKeyValid=$accountHasApiKey")
                             appendLine("NativeEngine: $nativeDiagnosticSummary")
+                            if (!lastCrashLog.isNullOrBlank()) {
+                                appendLine()
+                                appendLine(lastCrashLog)
+                            }
                         }
                         try {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -2550,6 +2562,101 @@ private fun DeveloperDiagnosticsSheet(
                 onSweepTempAndOrphans = onSweepTemp,
                 onClearApiCacheOnly = onClearApiCacheOnly
             )
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = fluent.sunken,
+                border = BorderStroke(1.dp, if (!lastCrashLog.isNullOrBlank()) fluent.danger else fluent.border)
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Last Crash Log",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (!lastCrashLog.isNullOrBlank()) fluent.danger else fluent.textPrimary
+                        )
+                        Text(
+                            text = if (!lastCrashLog.isNullOrBlank()) "Captured" else "None",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (!lastCrashLog.isNullOrBlank()) fluent.danger else fluent.textTertiary
+                        )
+                    }
+                    val capturedLog = lastCrashLog
+                    if (capturedLog.isNullOrBlank()) {
+                        Text(
+                            text = "No uncaught crash recorded in meta_last_crash.txt.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = fluent.textSecondary
+                        )
+                    } else {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 180.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            color = fluent.surface,
+                            border = BorderStroke(1.dp, fluent.border)
+                        ) {
+                            Text(
+                                text = capturedLog,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                color = fluent.textPrimary,
+                                modifier = Modifier
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(8.dp)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    try {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("Meta Crash Log", capturedLog))
+                                        onToast("Crash log copied to clipboard")
+                                    } catch (_: Throwable) {
+                                        onToast("Could not access system clipboard")
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = fluent.accent,
+                                    contentColor = fluent.onAccent
+                                )
+                            ) {
+                                Text("Copy Crash Log", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    lastCrashLog = null
+                                    scope.launch(Dispatchers.IO) {
+                                        com.kana.meta.core.util.CrashCaptureHandler.clearLastCrashLog(context)
+                                    }
+                                    onToast("Cleared saved crash log")
+                                },
+                                modifier = Modifier.weight(0.7f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Clear", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
             Spacer(Modifier.height(8.dp))
         }
     }

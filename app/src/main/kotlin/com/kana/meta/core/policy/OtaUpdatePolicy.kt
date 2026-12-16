@@ -51,7 +51,7 @@ object OtaUpdatePolicy {
         "objects.githubusercontent.com",
         "release-assets.githubusercontent.com"
     )
-    private val COMMIT_SHA_PREFIX_REGEX = Regex("^\\[[0-9a-fA-F]{6,12}]\\s*")
+    private val COMMIT_SHA_PREFIX_REGEX = Regex("^\\[[0-9a-fA-F]{6,12}\\]\\s*")
     private val HEADING_PREFIX_REGEX = Regex("^#{1,6}\\s*")
     private val BULLET_PREFIX_REGEX = Regex("^(?:[•\\-*+]\\s+)+")
     private val CONVENTIONAL_PREFIX_REGEX =

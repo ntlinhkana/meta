@@ -1,6 +1,7 @@
 unit meta_library_stats;
 
 {$mode objfpc}{$H+}
+{$IMPLICITEXCEPTIONS OFF}
 
 interface
 
@@ -199,8 +200,7 @@ begin
   if Counts = nil then
     Exit(False);
 
-  try
-    FillChar(Counts^, PtrUInt(View.PoolCount) * SizeOf(LongInt), 0);
+  FillChar(Counts^, PtrUInt(View.PoolCount) * SizeOf(LongInt), 0);
     for I := 0 to View.Count - 1 do
     begin
       Rec := @View.Recs[I];
@@ -294,21 +294,25 @@ begin
         end;
 
     if not BufWriteI32(OutBuf, TopCount) then
+    begin
+      MetaStatsBufFree(OutBuf);
+      StatsFree(Counts);
       Exit(False);
+    end;
     for I := 0 to TopCount - 1 do
     begin
       PEA := @View.Pool[TopArr[I].PoolId];
-      if not BufWriteI32(OutBuf, TopArr[I].Count) then
+      if (not BufWriteI32(OutBuf, TopArr[I].Count)) or
+         (not BufWriteU16(OutBuf, PEA^.Len)) or
+         (not BufWriteBytes(OutBuf, View.OrigBytes + PEA^.Off, PEA^.Len)) then
+      begin
+        MetaStatsBufFree(OutBuf);
+        StatsFree(Counts);
         Exit(False);
-      if not BufWriteU16(OutBuf, PEA^.Len) then
-        Exit(False);
-      if not BufWriteBytes(OutBuf, View.OrigBytes + PEA^.Off, PEA^.Len) then
-        Exit(False);
+      end;
     end;
     Result := True;
-  finally
     StatsFree(Counts);
-  end;
 end;
 
 end.

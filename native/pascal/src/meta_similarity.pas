@@ -1,6 +1,7 @@
 unit meta_similarity;
 
 {$mode objfpc}{$H+}
+{$IMPLICITEXCEPTIONS OFF}
 
 interface
 
@@ -584,10 +585,9 @@ begin
     Exit(False);
   end;
 
-  try
-    FillChar(DocFreq^, PtrUInt(View.PoolCount) * SizeOf(LongInt), 0);
-    FillChar(AnchorFlags^, PtrUInt(View.PoolCount), 0);
-    FillChar(StampBuf^, PtrUInt(View.PoolCount) * SizeOf(Word), 0);
+  FillChar(DocFreq^, PtrUInt(View.PoolCount) * SizeOf(LongInt), 0);
+  FillChar(AnchorFlags^, PtrUInt(View.PoolCount), 0);
+  FillChar(StampBuf^, PtrUInt(View.PoolCount) * SizeOf(Word), 0);
     StampGen := 0;
 
     for I := 0 to View.RefTotal - 1 do
@@ -915,14 +915,12 @@ begin
       end;
     end;
 
-    Result := True;
-  finally
-    SimFree(StampBuf);
-    SimFree(AnchorFlags);
-    SimFree(ItemNorms);
-    SimFree(WeightsSq);
-    SimFree(DocFreq);
-  end;
+  Result := True;
+  SimFree(StampBuf);
+  SimFree(AnchorFlags);
+  SimFree(ItemNorms);
+  SimFree(WeightsSq);
+  SimFree(DocFreq);
 end;
 
 end.

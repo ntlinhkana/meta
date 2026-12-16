@@ -1,6 +1,8 @@
 package com.kana.meta
 
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -14,33 +16,58 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import com.kana.meta.core.policy.DeepLinkParser
 import com.kana.meta.core.policy.DeepLinkTarget
 import com.kana.meta.core.policy.LauncherIconController
+import com.kana.meta.core.util.CrashCaptureHandler
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.AppUpdateSheet
 import com.kana.meta.ui.components.GlobalImeDismissHost
 import com.kana.meta.ui.components.InstantStatusPillHost
 import com.kana.meta.ui.navigation.MetaNavHost
 import com.kana.meta.ui.screens.auth.CloudflareChallengeOverlay
+import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.MetaTheme
 import com.kana.meta.ui.theme.resolveRawFluentTokens
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 class MainActivity : AppCompatActivity() {
@@ -129,6 +156,10 @@ class MainActivity : AppCompatActivity() {
                 AppUpdateOverlayHost(
                     container = container,
                     activity = this
+                )
+                LastSessionCrashDialogHost(
+                    container = container,
+                    context = this
                 )
             }
         }
@@ -309,4 +340,108 @@ private fun AppUpdateOverlayHost(
             onCancelDownload = { container.appUpdateManager.cancelDownload() }
         )
     }
+}
+
+@Composable
+private fun LastSessionCrashDialogHost(
+    container: MetaContainer,
+    context: Context
+) {
+    val fluent = LocalFluentColors.current
+    val scope = rememberCoroutineScope()
+    val isSessionLocked by container.isSessionLocked.collectAsState()
+    var crashReport by remember { mutableStateOf<String?>(null) }
+    var dismissedInSession by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val loaded = withContext(Dispatchers.IO) {
+            CrashCaptureHandler.readLastCrashLog(context)
+        }
+        crashReport = loaded
+    }
+
+    val activeReport = crashReport
+    if (isSessionLocked || dismissedInSession || activeReport.isNullOrBlank()) return
+
+    fun clearAndDismiss() {
+        dismissedInSession = true
+        crashReport = null
+        scope.launch(Dispatchers.IO) {
+            CrashCaptureHandler.clearLastCrashLog(context)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { clearAndDismiss() },
+        containerColor = fluent.surfaceElevated,
+        titleContentColor = fluent.textPrimary,
+        textContentColor = fluent.textSecondary,
+        title = {
+            Text(
+                text = "Meta crashed during your last session",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = fluent.textPrimary
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "A local crash trace was saved before exit. Copy it to share the exact stacktrace, or dismiss to delete the log.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = fluent.textSecondary
+                )
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = fluent.sunken,
+                    border = BorderStroke(1.dp, fluent.border)
+                ) {
+                    Text(
+                        text = activeReport,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = fluent.textPrimary,
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(10.dp)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val copied = try {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        if (cm != null) {
+                            cm.setPrimaryClip(ClipData.newPlainText("Meta Crash Log", activeReport))
+                            true
+                        } else {
+                            false
+                        }
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    container.statusFeedback.show(
+                        if (copied) "Crash log copied to clipboard" else "Could not access system clipboard"
+                    )
+                },
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = fluent.accent,
+                    contentColor = fluent.onAccent
+                )
+            ) {
+                Text("Copy Crash Log")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { clearAndDismiss() }) {
+                Text("Dismiss", color = fluent.textSecondary)
+            }
+        }
+    )
 }

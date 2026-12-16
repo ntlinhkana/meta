@@ -240,6 +240,22 @@ def audit_android_elf(readobj: str, objdump: str, so_path: str, abi: str, min_al
         raise RuntimeError(f"{abi}: forbidden TEXTREL relocation in {so_path}")
 
     disasm = subprocess.check_output([objdump, "-d", so_path], text=True)
+    current_fn = ""
+    for raw_line in disasm.splitlines():
+        hdr_m = re.match(r"^[0-9a-f]+\s+<([^>]+)>:\s*$", raw_line, re.I)
+        if hdr_m:
+            current_fn = hdr_m.group(1)
+            continue
+        if current_fn and re.match(
+            r"^(?:META_|JNI_OnLoad$|Java_com_kana_meta_|JNI_MINIMAL_|ANDROID_BITMAP_)",
+            current_fn,
+            re.I,
+        ):
+            if "fpc_pushexceptaddr" in raw_line or "fpc_popaddrstack" in raw_line or "fpc_safecallhandler" in raw_line:
+                raise RuntimeError(
+                    f"{abi}: forbidden non-threadsafe FPC exception frame call in {current_fn}: {raw_line.strip()}"
+                )
+
     if abi == "arm64-v8a":
         for nr, reason in FORBIDDEN_ARM64_SYSCALLS.items():
             pat = re.compile(rf"mov\s+x0,\s*#0x{nr:x}\b.*\n\s*[0-9a-f]+:\s+[0-9a-f]+\s+bl\b", re.I)

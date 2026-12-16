@@ -1,6 +1,7 @@
 unit meta_fuzzy_tags;
 
 {$mode objfpc}{$H+}
+{$IMPLICITEXCEPTIONS OFF}
 
 interface
 

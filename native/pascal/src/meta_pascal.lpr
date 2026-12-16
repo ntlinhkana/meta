@@ -1,6 +1,7 @@
 library meta_pascal;
 
 {$mode objfpc}{$H+}
+{$IMPLICITEXCEPTIONS OFF}
 
 uses
   jni_minimal,
@@ -33,6 +34,8 @@ const
 
 function JNI_OnLoad(VM: PJavaVM; Reserved: Pointer): jint; cdecl;
 begin
+  MetaFuzzyCoreEnsureLuts;
+  MetaGalleryEnsureInitialized;
   if (VM = nil) and (Reserved = nil) then
     Exit(JNI_VERSION_1_6);
   Result := JNI_VERSION_1_6;

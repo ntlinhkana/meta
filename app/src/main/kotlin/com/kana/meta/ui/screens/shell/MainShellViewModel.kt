@@ -225,6 +225,16 @@ class MainShellViewModel(
                 MainShellTab.SETTINGS -> Unit
             }
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            val usable = runCatching {
+                container.storageTree.getUsableStorageRoots().map { it.absolutePath }
+            }.getOrDefault(emptyList())
+            if (usable.isNotEmpty()) {
+                _downloadedState.update { prev ->
+                    if (prev.availableFolders.isNotEmpty()) prev else prev.copy(availableFolders = usable.toImmutableList())
+                }
+            }
+        }
         viewModelScope.launch {
             combine(
                 container.localLibraryIndex.items,
@@ -234,29 +244,24 @@ class MainShellViewModel(
                 Triple(items, hasHydrated, isScanning)
             }.collectLatest { (items, hasHydrated, isScanning) ->
                 if (_downloadedState.value.selectedFolder != null) return@collectLatest
-                val folders = if (_downloadedState.value.availableFolders.isEmpty()) {
-                    withContext(Dispatchers.IO) {
-                        container.storageTree.getUsableStorageRoots().map { it.absolutePath }
-                    }
-                } else {
-                    _downloadedState.value.availableFolders
-                }
+                val currentState = _downloadedState.value
+                val unmaterializedNonEmpty = currentState.items.isEmpty() &&
+                    items.isNotEmpty() &&
+                    currentState.query.isBlank() &&
+                    !currentState.filterState.isActive
                 val itemsChanged = lastAppliedIndexItems == null ||
-                    (items !== lastAppliedIndexItems && items != lastAppliedIndexItems)
+                    (items !== lastAppliedIndexItems && items != lastAppliedIndexItems) ||
+                    unmaterializedNonEmpty
                 if (!itemsChanged) {
                     _downloadedState.update { prev ->
                         prev.copy(
                             totalUnfilteredCount = items.size,
-                            availableFolders = folders.toImmutableList(),
                             backgroundSyncing = isScanning,
-                            loadedOnce = prev.loadedOnce || hasHydrated
+                            loadedOnce = prev.loadedOnce || hasHydrated || items.isNotEmpty()
                         )
                     }
                     return@collectLatest
                 }
-                lastAppliedIndexItems = items
-                allScannedLocalItems = items
-                val currentState = _downloadedState.value
                 val resolved = withContext(Dispatchers.Default) {
                     resolveLocalItems(
                         items = items,
@@ -266,6 +271,8 @@ class MainShellViewModel(
                         randomSeed = currentState.randomSeed
                     )
                 }
+                allScannedLocalItems = items
+                lastAppliedIndexItems = items
                 _downloadedState.update { prev ->
                     if (prev.selectedFolder != null) return@update prev
                     val nextSelected = if (prev.selectedPaths.isEmpty()) {
@@ -277,7 +284,6 @@ class MainShellViewModel(
                     prev.copy(
                         items = resolved.toImmutableList(),
                         totalUnfilteredCount = items.size,
-                        availableFolders = folders.toImmutableList(),
                         backgroundSyncing = isScanning,
                         loadedOnce = prev.loadedOnce || hasHydrated || items.isNotEmpty(),
                         selectedPaths = nextSelected
@@ -296,10 +302,23 @@ class MainShellViewModel(
             var lastLang = container.settingsStore.current.feedLanguage
             var lastDefaultSort = container.settingsStore.current.defaultSortType
             var lastTitleType = container.settingsStore.current.titleType
+            var lastSavePath = container.settingsStore.current.savePath
             container.settingsStore.state.collect { snap ->
                 val langChanged = snap.feedLanguage != lastLang
                 val defaultSortChanged = snap.defaultSortType != lastDefaultSort
                 val titleTypeChanged = snap.titleType != lastTitleType
+                val savePathChanged = snap.savePath != lastSavePath
+                if (savePathChanged) {
+                    lastSavePath = snap.savePath
+                    val refreshedFolders = withContext(Dispatchers.IO) {
+                        runCatching {
+                            container.storageTree.getUsableStorageRoots().map { it.absolutePath }
+                        }.getOrDefault(emptyList())
+                    }
+                    if (refreshedFolders.isNotEmpty()) {
+                        _downloadedState.update { it.copy(availableFolders = refreshedFolders.toImmutableList()) }
+                    }
+                }
                 if (langChanged) {
                     lastLang = snap.feedLanguage
                 }

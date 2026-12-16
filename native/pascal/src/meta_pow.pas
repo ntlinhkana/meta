@@ -1,6 +1,7 @@
 unit meta_pow;
 
 {$mode objfpc}{$H+}
+{$IMPLICITEXCEPTIONS OFF}
 
 interface
 

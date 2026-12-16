@@ -2314,14 +2314,42 @@ private fun PagePreviewThumb(
     }
 }
 
-private val BRACKETED_METADATA_REGEX = Regex("""\[[^\]]*]|\([^\)]*\)|\{[^}]*}|【[^】]*】|［[^］]*］|（[^）]*）""")
 private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
+private fun stripBracketedMetadataSegments(raw: String): String {
+    if (raw.isEmpty()) return ""
+    val sb = StringBuilder(raw.length)
+    var i = 0
+    val len = raw.length
+    while (i < len) {
+        val closeTarget = when (raw[i]) {
+            '[' -> ']'
+            '(' -> ')'
+            '{' -> '}'
+            '【' -> '】'
+            '［' -> '］'
+            '（' -> '）'
+            else -> '\u0000'
+        }
+        if (closeTarget != '\u0000') {
+            val closeIdx = raw.indexOf(closeTarget, startIndex = i + 1)
+            if (closeIdx > i) {
+                sb.append(' ')
+                i = closeIdx + 1
+                continue
+            }
+        }
+        sb.append(raw[i])
+        i++
+    }
+    return sb.toString()
+}
 
 private fun extractCoreWorkTitleStem(detail: GalleryDetail, displayTitle: String): String {
     val candidates = listOf(detail.titlePretty, displayTitle, detail.titleEnglish, detail.titleJapanese)
     for (raw in candidates) {
         if (raw.isBlank()) continue
-        val stripped = BRACKETED_METADATA_REGEX.replace(raw, " ")
+        val stripped = stripBracketedMetadataSegments(raw)
             .replace("\"", " ")
             .replace("\\", " ")
             .trim(' ', '-', '|', '~', ':', '/', '·')

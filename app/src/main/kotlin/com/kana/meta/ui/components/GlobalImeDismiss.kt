@@ -79,6 +79,7 @@ fun Modifier.registerFocusedTextFieldBounds(): Modifier = composed {
 
     this
         .onGloballyPositioned { coords ->
+            if (!coords.isAttached) return@onGloballyPositioned
             val rect = coords.boundsInRoot()
             state.lastBounds = rect
             if (state.isFocused) {

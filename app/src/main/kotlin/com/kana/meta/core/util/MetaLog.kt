@@ -14,7 +14,7 @@ inline fun <R> runSuspendCatching(block: () -> R): Result<R> {
 }
 
 object MetaLog {
-    private const val TAG = "MetaReader"
+    const val TAG: String = "MetaLog"
 
     fun d(message: String) {
         runCatching { Log.d(TAG, message) }
@@ -24,9 +24,20 @@ object MetaLog {
         runCatching { Log.i(TAG, message) }
     }
 
+    fun i(subsystem: String, message: String) {
+        runCatching { Log.i(TAG, "[$subsystem] $message") }
+    }
+
     fun w(message: String, throwable: Throwable? = null) {
         runCatching {
             if (throwable != null) Log.w(TAG, message, throwable) else Log.w(TAG, message)
+        }
+    }
+
+    fun w(subsystem: String, message: String, throwable: Throwable? = null) {
+        runCatching {
+            val formatted = "[$subsystem] $message"
+            if (throwable != null) Log.w(TAG, formatted, throwable) else Log.w(TAG, formatted)
         }
     }
 

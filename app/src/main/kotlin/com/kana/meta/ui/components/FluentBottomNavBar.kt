@@ -237,7 +237,7 @@ fun FluentBottomNavBar(
                 .align(Alignment.TopCenter)
                 .size(52.dp)
                 .onGloballyPositioned { coords ->
-                    if (onRandomButtonCenterChanged != null) {
+                    if (onRandomButtonCenterChanged != null && coords.isAttached) {
                         val pos = coords.positionInRoot()
                         onRandomButtonCenterChanged(
                             Offset(

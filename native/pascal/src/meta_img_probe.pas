@@ -1,6 +1,7 @@
 unit meta_img_probe;
 
 {$mode objfpc}{$H+}
+{$IMPLICITEXCEPTIONS OFF}
 
 interface
 
