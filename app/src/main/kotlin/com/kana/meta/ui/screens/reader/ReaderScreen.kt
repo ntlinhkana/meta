@@ -535,7 +535,8 @@ fun ReaderScreen(
                     sourceTags = d.tags.allTags,
                     sourceLanguage = d.language,
                     userOnlyLanguage = settings.feedLanguage,
-                    globalAvoidedTags = emptyList()
+                    globalAvoidedTags = emptyList(),
+                    globalCountLookup = container.tagSearchIndex::lookupGlobalCount
                 )
                 val extraOnline = RelatedQueryPlanner.filterAndRankCandidates(
                     plan = plan,

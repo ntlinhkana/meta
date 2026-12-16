@@ -111,7 +111,8 @@ object OfflineSimilarityEngine {
         localLookup: Map<Int, LocalGalleryItem>,
         preferredTitle: TitleType = TitleType.PRETTY,
         maxSeries: Int = 12,
-        maxSimilar: Int = 16
+        maxSimilar: Int = 16,
+        globalCountLookup: (TagType, String) -> Int = { _, _ -> 0 }
     ): OfflineSimilarityRecommendations {
         if (localItems.isEmpty() || (maxSeries <= 0 && maxSimilar <= 0)) {
             return OfflineSimilarityRecommendations()
@@ -153,7 +154,14 @@ object OfflineSimilarityEngine {
                 }
             }
         }
-        return recommendJvmFallback(anchorDetail, localItems, preferredTitle, maxSeries, maxSimilar)
+        return recommendJvmFallback(
+            anchorDetail = anchorDetail,
+            localItems = localItems,
+            preferredTitle = preferredTitle,
+            maxSeries = maxSeries,
+            maxSimilar = maxSimilar,
+            globalCountLookup = globalCountLookup
+        )
     }
 
     fun computeHistogramNativeOrFallback(
@@ -256,7 +264,7 @@ object OfflineSimilarityEngine {
         TagType.GROUP -> 3.20f
         TagType.CHARACTER -> 3.30f
         TagType.PARODY -> if (lowerName == "original") 0.14f else 3.00f
-        TagType.TAG -> if (lowerName in RelatedQueryPlanner.MEGA_GENERIC_TAGS) 0.22f else 1.65f
+        TagType.TAG -> if (RelatedQueryPlanner.isBoilerplateName(lowerName)) 0.04f else 1.65f
         TagType.CATEGORY -> 0.08f
         TagType.LANGUAGE -> 0.04f
         else -> 0f
@@ -282,7 +290,8 @@ object OfflineSimilarityEngine {
         localItems: List<LocalGalleryItem>,
         preferredTitle: TitleType,
         maxSeries: Int,
-        maxSimilar: Int
+        maxSimilar: Int,
+        globalCountLookup: (TagType, String) -> Int = { _, _ -> 0 }
     ): OfflineSimilarityRecommendations {
         val n = localItems.size
         val docFreq = HashMap<String, Int>(n * 6)
@@ -321,8 +330,10 @@ object OfflineSimilarityEngine {
             val name = key.substring(colon + 1)
             val mult = fieldMultiplierFor(type, name)
             val localIdf = sqrt((ln((n + 1.0) / (df + 0.5)) + 1.0)).toFloat()
-            val gCount = globalCountsByKey[key] ?: 0
-            val globalFactor = if (gCount > 0) {
+            val gCount = globalCountLookup(type, name).takeIf { it > 0 } ?: (globalCountsByKey[key] ?: 0)
+            val globalFactor = if (type == TagType.CATEGORY || type == TagType.LANGUAGE) {
+                0.25f
+            } else if (gCount > 0) {
                 val rawG = ln(580_001.0 / (gCount + 10.0)).coerceIn(0.18, 9.50)
                 val normG = (rawG / 4.20).toFloat()
                 if (type == TagType.TAG) {
@@ -335,6 +346,8 @@ object OfflineSimilarityEngine {
                 } else {
                     0.85f + 0.18f * normG
                 }
+            } else if (type == TagType.TAG && name in RelatedQueryPlanner.MEGA_GENERIC_TAGS) {
+                0.12f
             } else {
                 1.0f
             }

@@ -48,6 +48,7 @@ import com.kana.meta.data.storage.PageImageSaver
 import com.kana.meta.data.storage.StorageTree
 import com.kana.meta.data.sync.FavoriteSyncEngine
 import com.kana.meta.data.sync.LoginManager
+import com.kana.meta.data.sync.RelatedBlendedRepository
 import com.kana.meta.data.sync.MetaScrapeTagsWorker
 import com.kana.meta.data.sync.RandomGalleryPool
 import com.kana.meta.data.tags.PascalGallerySearchIndex
@@ -169,8 +170,12 @@ class MetaContainer private constructor(val appContext: Context) {
 
     fun notifyTagFiltersChanged() {
         apiCache.clearFeedMemoryOnly()
+        if (relatedBlendedRepositoryLazy.isInitialized()) {
+            relatedBlendedRepositoryLazy.value.clearMemory()
+        }
         appScope.launch {
             runSuspendCatching { apiCache.invalidateAllFeeds() }
+            runSuspendCatching { apiCache.invalidateAllRelated() }
         }
         _tagFilterRevision.update { it + 1L }
     }
@@ -181,7 +186,10 @@ class MetaContainer private constructor(val appContext: Context) {
         loadCorpus = { database.loadAllTagsCompact() },
         hydrateTagsByIds = { ids -> database.getTagsByIds(ids) }
     )
-    val gallerySearchIndex: PascalGallerySearchIndex = PascalGallerySearchIndex()
+    val gallerySearchIndex: PascalGallerySearchIndex = PascalGallerySearchIndex(
+        ensureTagIndexLoaded = { tagSearchIndex.ensureLoaded() },
+        globalCountLookup = { type, name -> tagSearchIndex.lookupGlobalCount(type, name) }
+    )
     val networkMonitor: NetworkMonitor = NetworkMonitor(appContext, settingsStore)
     val cloudflareBridge: CloudflareChallengeBridge = CloudflareChallengeBridge()
     val statusFeedback: StatusFeedbackController = StatusFeedbackController()
@@ -374,6 +382,18 @@ class MetaContainer private constructor(val appContext: Context) {
             localLibraryIndex = localLibraryIndex
         )
     }
+    private val relatedBlendedRepositoryLazy = lazy {
+        RelatedBlendedRepository(
+            api = api,
+            apiCache = apiCache,
+            database = database,
+            tagSearchIndex = tagSearchIndex,
+            gallerySearchIndex = gallerySearchIndex,
+            networkMonitor = networkMonitor
+        )
+    }
+    val relatedBlendedRepository: RelatedBlendedRepository by relatedBlendedRepositoryLazy
+
     val favoriteSyncEngine: FavoriteSyncEngine by lazy {
         FavoriteSyncEngine(
             database = database,
@@ -602,6 +622,9 @@ class MetaContainer private constructor(val appContext: Context) {
     private fun runStartupChecks() {
         appScope.launch {
             dpiBypassManager.applyCurrentSettings()
+            appScope.launch(Dispatchers.IO) {
+                runSuspendCatching { tagSearchIndex.ensureLoaded() }
+            }
             refreshResumeMapAsync()
             localLibraryIndex.hydrateSnapshotAsync()
             val pathUpgraded = try {

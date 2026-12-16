@@ -117,7 +117,15 @@ class PascalTagSearchIndex(
     @Volatile
     private var fallbackCorpus: FallbackPreparedCorpus? = null
 
+    @Volatile
+    private var globalCountTable: CompactGlobalCountLookup? = null
+
     val indexedCount: Int get() = countRef.get()
+
+    fun lookupGlobalCount(type: TagType, rawName: String): Int {
+        val table = globalCountTable ?: return 0
+        return table.lookup(type.id, rawName)
+    }
 
     fun invalidate() {
         requestedVersion.incrementAndGet()
@@ -140,9 +148,11 @@ class PascalTagSearchIndex(
                             PascalEngine.clearTagIndex()
                         }
                         fallbackCorpus = null
+                        globalCountTable = null
                         0
                     } else if (isNativeAvailable()) {
                         fallbackCorpus = null
+                        globalCountTable = CompactGlobalCountLookup.build(corpus)
                         PascalEngine.loadTagIndex(
                             ids = corpus.ids,
                             types = corpus.types,
@@ -153,6 +163,7 @@ class PascalTagSearchIndex(
                     } else {
                         val prepared = TagFuzzyScorer.prepare(corpus)
                         fallbackCorpus = prepared
+                        globalCountTable = CompactGlobalCountLookup.build(corpus)
                         prepared.size
                     }
                 }
@@ -227,6 +238,133 @@ class PascalTagSearchIndex(
             }
         }
         return ordered
+    }
+}
+
+internal class CompactGlobalCountLookup private constructor(
+    private val types: ByteArray,
+    private val counts: IntArray,
+    private val nameOffsets: IntArray,
+    private val nameBytes: ByteArray,
+    private val slots: IntArray,
+    private val mask: Int
+) {
+    fun lookup(typeId: Int, rawName: String): Int {
+        val trimmed = rawName.trim()
+        if (trimmed.isEmpty()) return 0
+        val queryBytes = trimmed.toByteArray(Charsets.UTF_8)
+        var exact = lookupExact(typeId, queryBytes)
+        if (exact > 0) return exact
+        if (typeId != TagType.TAG.id) {
+            exact = lookupExact(TagType.TAG.id, queryBytes)
+            if (exact > 0) return exact
+        }
+        return 0
+    }
+
+    private fun lookupExact(typeId: Int, queryBytes: ByteArray): Int {
+        val h = hashKey(typeId, queryBytes, 0, queryBytes.size)
+        var slot = h and mask
+        while (true) {
+            val idx = slots[slot]
+            if (idx < 0) return 0
+            if ((types[idx].toInt() and 0xFF) == typeId) {
+                val start = nameOffsets[idx]
+                val end = nameOffsets[idx + 1]
+                if (equalsIgnoreAsciiCase(nameBytes, start, end - start, queryBytes)) {
+                    return counts[idx]
+                }
+            }
+            slot = (slot + 1) and mask
+        }
+    }
+
+    companion object {
+        fun build(corpus: CompactTagCorpus): CompactGlobalCountLookup {
+            val n = corpus.size
+            var cap = 16
+            while (cap < n * 2) cap = cap shl 1
+            val slots = IntArray(cap) { -1 }
+            val mask = cap - 1
+            val types = corpus.types
+            val counts = corpus.counts
+            val offsets = corpus.nameOffsets
+            val bytes = corpus.nameBytes
+
+            for (i in 0 until n) {
+                val start = offsets[i]
+                val end = offsets[i + 1]
+                if (start < 0 || end <= start || end > bytes.size) continue
+                val typeId = types[i].toInt() and 0xFF
+                var slot = hashKey(typeId, bytes, start, end - start) and mask
+                while (true) {
+                    val existing = slots[slot]
+                    if (existing < 0) {
+                        slots[slot] = i
+                        break
+                    }
+                    if ((types[existing].toInt() and 0xFF) == typeId) {
+                        val eStart = offsets[existing]
+                        val eEnd = offsets[existing + 1]
+                        if (equalsIgnoreAsciiCaseSlice(bytes, eStart, eEnd - eStart, bytes, start, end - start)) {
+                            if (counts[i] > counts[existing]) {
+                                slots[slot] = i
+                            }
+                            break
+                        }
+                    }
+                    slot = (slot + 1) and mask
+                }
+            }
+            return CompactGlobalCountLookup(types, counts, offsets, bytes, slots, mask)
+        }
+
+        private fun hashKey(typeId: Int, buf: ByteArray, offset: Int, len: Int): Int {
+            var h = 0x811C9DC5.toInt()
+            h = (h xor (typeId and 0xFF)) * 0x01000193
+            for (i in 0 until len) {
+                var b = buf[offset + i].toInt() and 0xFF
+                if (b in 65..90) b += 32
+                h = (h xor b) * 0x01000193
+            }
+            return h
+        }
+
+        private fun equalsIgnoreAsciiCase(
+            a: ByteArray,
+            aOff: Int,
+            aLen: Int,
+            b: ByteArray
+        ): Boolean {
+            if (aLen != b.size) return false
+            for (i in 0 until aLen) {
+                var ca = a[aOff + i].toInt() and 0xFF
+                var cb = b[i].toInt() and 0xFF
+                if (ca in 65..90) ca += 32
+                if (cb in 65..90) cb += 32
+                if (ca != cb) return false
+            }
+            return true
+        }
+
+        private fun equalsIgnoreAsciiCaseSlice(
+            a: ByteArray,
+            aOff: Int,
+            aLen: Int,
+            b: ByteArray,
+            bOff: Int,
+            bLen: Int
+        ): Boolean {
+            if (aLen != bLen) return false
+            for (i in 0 until aLen) {
+                var ca = a[aOff + i].toInt() and 0xFF
+                var cb = b[bOff + i].toInt() and 0xFF
+                if (ca in 65..90) ca += 32
+                if (cb in 65..90) cb += 32
+                if (ca != cb) return false
+            }
+            return true
+        }
     }
 }
 

@@ -207,6 +207,72 @@ class MetaApiCache(
         writeEnvelope(key, PREFIX_RELATED, now, encodeRelatedList(related))
     }
 
+    fun getExpandedRelated(
+        galleryId: Int,
+        feedLanguage: Language,
+        tagSignature: String
+    ): CacheLookup<List<GallerySummary>> {
+        if (galleryId <= 0) return CacheLookup(null, CacheFreshness.MISS)
+        val key = ApiCachePolicy.buildExpandedRelatedCacheKey(galleryId, feedLanguage, tagSignature)
+        val now = clockMs()
+        val mem = synchronized(relatedLock) { relatedL1[key] }
+        if (mem != null) {
+            return CacheLookup(
+                value = mem.value,
+                freshness = ApiCachePolicy.evaluateFreshness(mem.storedAtMs, now, ttlMs),
+                storedAtMs = mem.storedAtMs
+            )
+        }
+        val disk = readEnvelope(key, PREFIX_RELATED_EXPANDED, ::decodeRelatedList)
+            ?: return CacheLookup(null, CacheFreshness.MISS)
+        synchronized(relatedLock) { relatedL1[key] = disk }
+        return CacheLookup(
+            value = disk.value,
+            freshness = ApiCachePolicy.evaluateFreshness(disk.storedAtMs, now, ttlMs),
+            storedAtMs = disk.storedAtMs
+        )
+    }
+
+    fun putExpandedRelated(
+        galleryId: Int,
+        feedLanguage: Language,
+        tagSignature: String,
+        related: List<GallerySummary>
+    ) {
+        if (galleryId <= 0) return
+        val key = ApiCachePolicy.buildExpandedRelatedCacheKey(galleryId, feedLanguage, tagSignature)
+        val now = clockMs()
+        synchronized(relatedLock) { relatedL1[key] = TimedEntry(related, now) }
+        writeEnvelope(key, PREFIX_RELATED_EXPANDED, now, encodeRelatedList(related))
+    }
+
+    fun invalidateAllRelated() {
+        synchronized(relatedLock) { relatedL1.clear() }
+        val iter = pendingWrites.entries.iterator()
+        while (iter.hasNext()) {
+            val prefix = iter.next().value.prefix
+            if (prefix == PREFIX_RELATED || prefix == PREFIX_RELATED_EXPANDED) {
+                iter.remove()
+            }
+        }
+        diskRwLock.write {
+            synchronized(indexLock) {
+                ensureDiskIndexLoadedLocked()
+                val relPrefix = "${PREFIX_RELATED}_"
+                val expPrefix = "${PREFIX_RELATED_EXPANDED}_"
+                val indexIter = diskIndex.entries.iterator()
+                while (indexIter.hasNext()) {
+                    val entry = indexIter.next()
+                    if (entry.key.startsWith(relPrefix) || entry.key.startsWith(expPrefix)) {
+                        runCatching { File(diskDir, entry.key).delete() }
+                        totalDiskBytes = (totalDiskBytes - entry.value.sizeBytes).coerceAtLeast(0L)
+                        indexIter.remove()
+                    }
+                }
+            }
+        }
+    }
+
     fun invalidateFeedKey(key: String) {
         synchronized(feedLock) { feedL1.remove(key) }
         deleteDiskEntry(key, PREFIX_FEED)
@@ -769,5 +835,6 @@ class MetaApiCache(
         private const val PREFIX_DETAIL: String = "d"
         private const val PREFIX_COMMENTS: String = "c"
         private const val PREFIX_RELATED: String = "r"
+        private const val PREFIX_RELATED_EXPANDED: String = "rx"
     }
 }

@@ -112,7 +112,8 @@ import com.kana.meta.data.download.PartialDownloadDiagnostic
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.prefs.GalleryAnnotation
 import com.kana.meta.data.prefs.GalleryNotesAndBookmarksStore
-import com.kana.meta.data.tags.OfflineSimilarityRecommendations
+import com.kana.meta.data.sync.BlendedRelatedSnapshot
+import com.kana.meta.data.sync.RelatedBlendedRepository
 import com.kana.meta.ui.components.AnimatedFavoriteHeartButton
 import com.kana.meta.ui.components.GalleryNotesAndBookmarksSheet
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
@@ -201,7 +202,8 @@ fun GalleryDetailScreen(
     var showRandomHistorySheet by remember { mutableStateOf(false) }
     var pendingJumpPage by remember { mutableStateOf<Int?>(null) }
     var shuffleFabVisible by remember { mutableStateOf(true) }
-    var offlineRecs by remember { mutableStateOf(OfflineSimilarityRecommendations()) }
+    val tagFilterRevision by container.tagFilterRevision.collectAsState()
+    var blendedRelated by remember { mutableStateOf(BlendedRelatedSnapshot(anchorId = 0)) }
 
     val gridState = rememberLazyGridState()
     val heroCoverVisible by remember(gridState) {
@@ -308,21 +310,53 @@ fun GalleryDetailScreen(
         }
     }
 
-    LaunchedEffect(currentDetail?.id, currentDetail?.localFolderPath, offlineItems, settings.titleType) {
+    LaunchedEffect(
+        currentDetail?.id,
+        currentDetail?.localFolderPath,
+        currentDetail?.tags,
+        uiState.related,
+        offlineItems,
+        settings.titleType,
+        settings.feedLanguage,
+        settings.useAccountTags,
+        settings.removeAvoidedGalleries,
+        tagFilterRevision
+    ) {
         val anchor = currentDetail
-        if (anchor == null || offlineItems.isEmpty()) {
-            offlineRecs = OfflineSimilarityRecommendations()
+        if (anchor == null) {
+            blendedRelated = BlendedRelatedSnapshot(anchorId = 0)
             return@LaunchedEffect
         }
-        offlineRecs = withContext(Dispatchers.Default) {
-            runSuspendCatching { container.tagSearchIndex.ensureLoaded() }
-            container.gallerySearchIndex.recommendFromLocalLibrary(
-                anchorDetail = anchor,
-                localItems = offlineItems,
-                preferredTitle = settings.titleType,
-                maxSeries = 12,
-                maxSimilar = 14
+        val computed = container.relatedBlendedRepository.computeBlended(
+            anchor = anchor,
+            rawSeeds = uiState.related,
+            offlineLibrary = offlineItems,
+            feedLanguage = settings.feedLanguage,
+            titleType = settings.titleType,
+            useAccountTags = settings.useAccountTags,
+            removeAvoided = settings.removeAvoidedGalleries,
+            maxSeries = 12,
+            maxSimilar = 14
+        )
+        blendedRelated = computed
+        if (!isRandomSession &&
+            anchor.id > 0 &&
+            !computed.hasExpandedOnline &&
+            computed.allBlendedItems.size < RelatedBlendedRepository.DETAIL_PREVIEW_MIN_ITEMS
+        ) {
+            kotlinx.coroutines.delay(RelatedBlendedRepository.DETAIL_IDLE_EXPAND_DELAY_MS)
+            val expanded = container.relatedBlendedRepository.maybeExpandDetailTierOne(
+                anchor = anchor,
+                currentSnapshot = computed,
+                offlineLibrary = offlineItems,
+                feedLanguage = settings.feedLanguage,
+                titleType = settings.titleType,
+                useAccountTags = settings.useAccountTags,
+                removeAvoided = settings.removeAvoidedGalleries
             )
+            if (expanded != null) {
+                blendedRelated = expanded
+            }
         }
     }
     val isFavorite = uiState.isFavorite
@@ -330,7 +364,6 @@ fun GalleryDetailScreen(
     val commentCount = uiState.commentCount
     val currentStatus = uiState.currentStatus
     val allStatuses = uiState.allStatuses
-    val related = uiState.related
     val loading = uiState.loading
     val errorMessage = uiState.errorMessage
     val shuffling = uiState.shuffling
@@ -435,25 +468,17 @@ fun GalleryDetailScreen(
                         val distinctPages = remember(shownDetail.pages) {
                             shownDetail.pages.distinctBy { it.index }
                         }
-                        val distinctRelated = remember(related) {
-                            related.distinctBy { it.id }
+                        val activeBlended = if (blendedRelated.anchorId == shownDetail.id) {
+                            blendedRelated
+                        } else {
+                            BlendedRelatedSnapshot(anchorId = shownDetail.id)
                         }
-                        val blendedRelatedItems = remember(offlineRecs.similarInLibrary, distinctRelated, shownDetail.id) {
-                            val seen = HashSet<Int>()
-                            val out = ArrayList<Pair<GallerySummary, Boolean>>(offlineRecs.similarInLibrary.size + distinctRelated.size)
-                            for (sim in offlineRecs.similarInLibrary) {
-                                if (sim.id > 0) seen.add(sim.id)
-                                out.add(sim to true)
-                            }
-                            for (rel in distinctRelated) {
-                                if (rel.id != shownDetail.id && (rel.id <= 0 || seen.add(rel.id))) {
-                                    out.add(rel to false)
-                                }
-                            }
-                            out
-                        }
-                        val totalRelatedCount = remember(offlineRecs.seriesInLibrary.size, blendedRelatedItems.size) {
-                            offlineRecs.seriesInLibrary.size + blendedRelatedItems.size
+                        val seriesItems = activeBlended.seriesItems
+                        val blendedRelatedItems = activeBlended.nonSeriesBlendedItems
+                        val expandedRelatedCount = if (activeBlended.hasExpandedOnline && activeBlended.allBlendedItems.size > 5) {
+                            activeBlended.allBlendedItems.size
+                        } else {
+                            0
                         }
 
                         LazyVerticalGrid(
@@ -637,7 +662,7 @@ fun GalleryDetailScreen(
                                     currentStatus = currentStatus,
                                     hasPendingDbDownload = uiState.hasPendingDbDownload,
                                     onDiskPageCount = uiState.onDiskPageCount,
-                                    relatedCount = totalRelatedCount,
+                                    relatedCount = expandedRelatedCount,
                                     commentCount = commentCount,
                                     onOpenStatus = { showStatusSheet = true },
                                     onMarkDownloadPending = { viewModel.markDownloadPending() },
@@ -649,7 +674,11 @@ fun GalleryDetailScreen(
                                         }
                                     },
                                     onRelated = {
-                                        onOpenRelated(shownDetail.id, displayTitle)
+                                        if (shownDetail.id > 0) {
+                                            onOpenRelated(shownDetail.id, displayTitle)
+                                        } else {
+                                            container.statusFeedback.show("External archive has no online gallery ID")
+                                        }
                                     },
                                     onComments = {
                                         onOpenComments(shownDetail.id, displayTitle)
@@ -810,7 +839,7 @@ fun GalleryDetailScreen(
                                 )
                             }
 
-                            if (offlineRecs.seriesInLibrary.isNotEmpty()) {
+                            if (seriesItems.isNotEmpty()) {
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "offline_series_section", contentType = "offline_series") {
                                     Column(
                                         modifier = Modifier
@@ -824,7 +853,7 @@ fun GalleryDetailScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text(
-                                                text = "Series in Your Library (${offlineRecs.seriesInLibrary.size})",
+                                                text = "Series & Sequels (${seriesItems.size})",
                                                 style = MaterialTheme.typography.titleMedium,
                                                 color = fluent.textPrimary
                                             )
@@ -836,10 +865,13 @@ fun GalleryDetailScreen(
                                         }
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                             items(
-                                                items = offlineRecs.seriesInLibrary,
-                                                key = { "off_ser_${it.localFolderPath ?: it.id}" },
+                                                items = seriesItems,
+                                                key = { "ser_${it.summary.localFolderPath ?: it.summary.id}" },
                                                 contentType = { "related_card" }
-                                            ) { item ->
+                                            ) { entry ->
+                                                val item = entry.summary
+                                                val relCover = if (entry.isOffline) item.thumbnailUrl else localCovers[item.id]
+                                                val isSavedLocal = entry.isOffline || relCover != null
                                                 val savedResume = if (item.id > 0) {
                                                     resumeById[item.id] ?: 0
                                                 } else {
@@ -849,15 +881,18 @@ fun GalleryDetailScreen(
                                                     gallery = item,
                                                     enableSharedCover = false,
                                                     showTitles = true,
-                                                    isDownloaded = true,
-                                                    localCoverPath = item.thumbnailUrl,
+                                                    isAvoided = entry.isAvoided && !settings.removeAvoidedGalleries,
+                                                    isDownloaded = isSavedLocal,
+                                                    localCoverPath = relCover?.takeIf { it.isNotEmpty() },
                                                     resumePage = savedResume,
-                                                    relationBadge = "Series",
+                                                    relationBadge = entry.relationBadge ?: "Series",
                                                     onResumeClick = {
+                                                        val lp = item.localFolderPath
+                                                            ?: (if (item.id > 0) container.localLibraryIndex.getRecord(item.id)?.directory?.absolutePath else null)
                                                         openReaderSafely(
                                                             item.id.coerceAtLeast(0),
                                                             savedResume.coerceAtLeast(1),
-                                                            item.localFolderPath,
+                                                            lp,
                                                             protectedJump = false
                                                         )
                                                     },
@@ -884,7 +919,7 @@ fun GalleryDetailScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text(
-                                                text = "Related & Similar (${blendedRelatedItems.size})",
+                                                text = "Related & Similar",
                                                 style = MaterialTheme.typography.titleMedium,
                                                 color = fluent.textPrimary
                                             )
@@ -897,36 +932,33 @@ fun GalleryDetailScreen(
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                             items(
                                                 items = blendedRelatedItems,
-                                                key = { (rel, isOff) -> if (isOff) "bl_off_${rel.localFolderPath ?: rel.id}" else "bl_on_${rel.id}" },
+                                                key = { entry ->
+                                                    if (entry.isOffline) "bl_off_${entry.summary.localFolderPath ?: entry.summary.id}"
+                                                    else "bl_on_${entry.summary.id}"
+                                                },
                                                 contentType = { "related_card" }
-                                            ) { (rel, isFromLibrary) ->
-                                                val relCover = if (isFromLibrary) {
+                                            ) { entry ->
+                                                val rel = entry.summary
+                                                val relCover = if (entry.isOffline) {
                                                     rel.thumbnailUrl
                                                 } else {
                                                     localCovers[rel.id]
                                                 }
-                                                val isSavedLocal = isFromLibrary || relCover != null
+                                                val isSavedLocal = entry.isOffline || relCover != null
                                                 val savedResume = if (rel.id > 0) {
                                                     resumeById[rel.id] ?: 0
                                                 } else {
                                                     archiveResumeByPath[rel.localFolderPath.orEmpty()] ?: 0
                                                 }
-                                                val badge = remember(shownDetail.id, rel.id, rel.localFolderPath, isSavedLocal) {
-                                                    RelatedQueryPlanner.describeRelationBadge(
-                                                        anchor = shownDetail,
-                                                        candidate = rel,
-                                                        isSeriesMatch = false,
-                                                        isOfflineSaved = isSavedLocal
-                                                    )
-                                                }
                                                 FluentGalleryCard(
                                                     gallery = rel,
                                                     enableSharedCover = false,
                                                     showTitles = true,
+                                                    isAvoided = entry.isAvoided && !settings.removeAvoidedGalleries,
                                                     isDownloaded = isSavedLocal,
                                                     localCoverPath = relCover?.takeIf { it.isNotEmpty() },
                                                     resumePage = savedResume,
-                                                    relationBadge = badge,
+                                                    relationBadge = entry.relationBadge,
                                                     onResumeClick = {
                                                         val lp = rel.localFolderPath
                                                             ?: (if (rel.id > 0) container.localLibraryIndex.getRecord(rel.id)?.directory?.absolutePath else null)
@@ -1760,7 +1792,7 @@ private fun ActionTilesRow(
                     modifier = Modifier.size(20.dp)
                 )
                 Text(
-                    text = if (relatedCount > 0) "Related ($relatedCount)" else "Related",
+                    text = if (relatedCount > 5) "Related ($relatedCount)" else "Related",
                     style = MaterialTheme.typography.labelSmall,
                     color = fluent.textPrimary,
                     maxLines = 1,

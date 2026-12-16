@@ -585,7 +585,7 @@ class GalleryDetailViewModel(
                 }
             }
         }
-        if (loaded.isLocal && loaded.related.isEmpty()) {
+        if (loaded.related.isEmpty()) {
             viewModelScope.launch {
                 val cachedRelated = withContext(Dispatchers.IO) {
                     container.apiCache.getRelated(loaded.id).value
@@ -600,6 +600,7 @@ class GalleryDetailViewModel(
                     }
                     return@launch
                 }
+                if (!loaded.isLocal) return@launch
                 try {
                     val online = container.api.fetchGalleryDetail(
                         id = loaded.id,
@@ -764,9 +765,6 @@ class GalleryDetailViewModel(
             runSuspendCatching {
                 if (!loaded.isLocal && loaded.pages.none { !it.localPath.isNullOrBlank() }) {
                     container.apiCache.putDetail(loaded)
-                    if (loaded.related.isNotEmpty()) {
-                        container.apiCache.putRelated(loaded.id, loaded.related)
-                    }
                 }
                 val incognito = container.incognitoActive.value
                 if (incognito) {

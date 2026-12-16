@@ -125,13 +125,21 @@ class RelatedGalleryPager(
     private val userOnlyLanguage: Language,
     private val globalAvoidedTags: List<Tag>,
     private val removeAvoided: Boolean,
-    private val titleType: TitleType
+    private val titleType: TitleType,
+    private val globalCountLookup: (com.kana.meta.core.model.TagType, String) -> Int = { _, _ -> 0 },
+    private val allowInteractiveChallenge: Boolean = true
 ) {
     private val mutex = Mutex()
     private val seenIds = HashSet<Int>()
-    private var plan: RelatedQueryPlanner.Plan = RelatedQueryPlanner.buildPlan(
-        sourceGalleryId, initialSourceTags, sourceLanguage, userOnlyLanguage, globalAvoidedTags
+    var plan: RelatedQueryPlanner.Plan = RelatedQueryPlanner.buildPlan(
+        sourceGalleryId = sourceGalleryId,
+        sourceTags = initialSourceTags,
+        sourceLanguage = sourceLanguage,
+        userOnlyLanguage = userOnlyLanguage,
+        globalAvoidedTags = globalAvoidedTags,
+        globalCountLookup = globalCountLookup
     )
+        private set
     private var seedQueue = ArrayDeque(initialSeeds)
     private var hydratedOnline: Boolean = initialSeeds.isNotEmpty() && initialSourceTags.isNotEmpty()
     private var tierIndex: Int = 0
@@ -139,14 +147,24 @@ class RelatedGalleryPager(
     var hasMore: Boolean = true
         private set
 
-    suspend fun loadNextPage(): List<GallerySummary> = mutex.withLock {
+    fun seedAlreadyShown(ids: Collection<Int>) {
+        for (id in ids) {
+            if (id > 0) seenIds.add(id)
+        }
+    }
+
+    suspend fun loadNextPage(maxRequests: Int = 2): List<GallerySummary> = mutex.withLock {
         if (!hasMore) return emptyList()
         val batch = mutableListOf<GallerySummary>()
 
         if (!hydratedOnline && sourceGalleryId > 0) {
             hydratedOnline = true
             val online = try {
-                api.fetchGalleryDetail(sourceGalleryId, includeRelatedAndFav = true)
+                api.fetchGalleryDetail(
+                    id = sourceGalleryId,
+                    includeRelatedAndFav = true,
+                    allowInteractiveChallenge = allowInteractiveChallenge
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -158,11 +176,12 @@ class RelatedGalleryPager(
                 }
                 if (plan.tiers.isEmpty() && !it.tags.isEmpty()) {
                     plan = RelatedQueryPlanner.buildPlan(
-                        sourceGalleryId,
-                        it.tags.allTags,
-                        it.language,
-                        userOnlyLanguage,
-                        globalAvoidedTags
+                        sourceGalleryId = sourceGalleryId,
+                        sourceTags = it.tags.allTags,
+                        sourceLanguage = it.language,
+                        userOnlyLanguage = userOnlyLanguage,
+                        globalAvoidedTags = globalAvoidedTags,
+                        globalCountLookup = globalCountLookup
                     )
                 }
             }
@@ -184,7 +203,8 @@ class RelatedGalleryPager(
         }
 
         var requestsMade = 0
-        while (batch.size < 20 && tierIndex < plan.tiers.size && requestsMade < 2) {
+        val effectiveMaxReq = maxRequests.coerceIn(1, 3)
+        while (batch.size < 20 && tierIndex < plan.tiers.size && requestsMade < effectiveMaxReq) {
             val tier = plan.tiers[tierIndex]
             if (tierPage > tier.maxPages) {
                 tierIndex++
@@ -197,7 +217,8 @@ class RelatedGalleryPager(
                 rawQuery = tier.query,
                 page = tierPage,
                 sort = SortType.POPULAR_ALL_TIME,
-                titleType = titleType
+                titleType = titleType,
+                allowInteractiveChallenge = allowInteractiveChallenge
             )
             val ranked = RelatedQueryPlanner.filterAndRankCandidates(
                 plan = plan,

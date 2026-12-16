@@ -97,7 +97,8 @@ class NhentaiApi(
         sort: SortType,
         titleType: TitleType,
         extraTags: List<Tag> = emptyList(),
-        ranges: Ranges? = null
+        ranges: Ranges? = null,
+        allowInteractiveChallenge: Boolean = true
     ): FeedPage {
         val parts = mutableListOf<String>()
         val trimmed = FormattingUtils.cleanLegacySearchHistoryEntry(rawQuery)
@@ -110,7 +111,12 @@ class NhentaiApi(
             .addQueryParameter("query", finalQuery)
             .addQueryParameter("page", page.coerceAtLeast(1).toString())
         sort.urlAddition?.let { urlBuilder.addQueryParameter("sort", it) }
-        return fetchGalleryList(urlBuilder.build().toString(), page, titleType)
+        return fetchGalleryList(
+            url = urlBuilder.build().toString(),
+            page = page,
+            titleType = titleType,
+            allowInteractiveChallenge = allowInteractiveChallenge
+        )
     }
 
     suspend fun fetchGalleryDetail(
@@ -592,9 +598,14 @@ class NhentaiApi(
         )
     }
 
-    private suspend fun fetchGalleryList(url: String, page: Int, titleType: TitleType): FeedPage =
+    private suspend fun fetchGalleryList(
+        url: String,
+        page: Int,
+        titleType: TitleType,
+        allowInteractiveChallenge: Boolean = true
+    ): FeedPage =
         withContext(Dispatchers.IO) {
-            val body = executeStringGet(url)
+            val body = executeStringGet(url, allowInteractiveChallenge = allowInteractiveChallenge)
             val root = JSONObject(body)
             val arr = root.optJSONArray("result") ?: JSONArray()
             val list = hydrateSummaryArray(arr, titleType)

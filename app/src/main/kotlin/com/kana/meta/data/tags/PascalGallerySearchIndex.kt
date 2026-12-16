@@ -280,7 +280,9 @@ class CompactGalleryCorpus(
 }
 
 class PascalGallerySearchIndex(
-    private val isNativeAvailable: () -> Boolean = { PascalEngine.isAvailable }
+    private val isNativeAvailable: () -> Boolean = { PascalEngine.isAvailable },
+    private val ensureTagIndexLoaded: suspend () -> Int = { 0 },
+    private val globalCountLookup: (com.kana.meta.core.model.TagType, String) -> Int = { _, _ -> 0 }
 ) {
     private class CorpusSlotState {
         val lock = Any()
@@ -445,18 +447,21 @@ class PascalGallerySearchIndex(
         maxSimilar: Int = 16
     ): OfflineSimilarityRecommendations = withContext(Dispatchers.Default) {
         if (localItems.isEmpty()) return@withContext OfflineSimilarityRecommendations()
+        com.kana.meta.core.util.runSuspendCatching { ensureTagIndexLoaded() }
         indexLocalGalleries(localItems)
         val slot = slots[CORPUS_DOWNLOADED]
-        val lookupSnapshot = synchronized(slot.lock) { slot.localLookup }
-        OfflineSimilarityEngine.recommendNativeOrFallback(
-            corpusId = CORPUS_DOWNLOADED,
-            anchorDetail = anchorDetail,
-            localItems = localItems,
-            localLookup = lookupSnapshot,
-            preferredTitle = preferredTitle,
-            maxSeries = maxSeries,
-            maxSimilar = maxSimilar
-        )
+        synchronized(slot.lock) {
+            OfflineSimilarityEngine.recommendNativeOrFallback(
+                corpusId = CORPUS_DOWNLOADED,
+                anchorDetail = anchorDetail,
+                localItems = localItems,
+                localLookup = slot.localLookup,
+                preferredTitle = preferredTitle,
+                maxSeries = maxSeries,
+                maxSimilar = maxSimilar,
+                globalCountLookup = globalCountLookup
+            )
+        }
     }
 
     suspend fun computeLocalEntityHistogram(
