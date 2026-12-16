@@ -10,6 +10,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+data class ScoredTag(
+    val tag: Tag,
+    val baseScore: Int
+)
+
 class CompactTagCorpus(
     val ids: IntArray,
     val types: ByteArray,
@@ -213,6 +218,70 @@ class PascalTagSearchIndex(
                 )
             }
         }
+    }
+
+    suspend fun searchTagIdsWithScores(
+        query: String,
+        type: TagType? = null,
+        minCount: Int = 0,
+        limit: Int = 36
+    ): IntArray {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty() || limit <= 0) {
+            return IntArray(0)
+        }
+        val count = ensureLoaded()
+        if (count <= 0) {
+            return IntArray(0)
+        }
+        val typeFilter = type?.id ?: -1
+        val queryUtf8 = trimmed.toByteArray(Charsets.UTF_8)
+        return withContext(Dispatchers.Default) {
+            if (isNativeAvailable()) {
+                PascalEngine.searchTagsWithScores(
+                    queryUtf8 = queryUtf8,
+                    typeFilter = typeFilter,
+                    minCount = minCount,
+                    limit = limit
+                )
+            } else {
+                val prepared = fallbackCorpus ?: return@withContext IntArray(0)
+                TagFuzzyScorer.searchWithScores(
+                    corpus = prepared,
+                    queryUtf8 = queryUtf8,
+                    typeFilter = typeFilter,
+                    minCount = minCount,
+                    limit = limit
+                )
+            }
+        }
+    }
+
+    suspend fun searchTagsWithScores(
+        query: String,
+        type: TagType? = null,
+        minCount: Int = 0,
+        limit: Int = 36
+    ): List<ScoredTag> {
+        val interleaved = searchTagIdsWithScores(query = query, type = type, minCount = minCount, limit = limit)
+        val pairs = interleaved.size / 2
+        if (pairs <= 0) {
+            return emptyList()
+        }
+        val idList = ArrayList<Int>(pairs)
+        for (i in 0 until pairs) {
+            idList.add(interleaved[i * 2])
+        }
+        val hydrated = hydrateTagsByIds(idList)
+        val ordered = ArrayList<ScoredTag>(pairs)
+        for (i in 0 until pairs) {
+            val id = interleaved[i * 2]
+            val tag = hydrated[id]
+            if (tag != null) {
+                ordered.add(ScoredTag(tag = tag, baseScore = interleaved[i * 2 + 1]))
+            }
+        }
+        return ordered
     }
 
     suspend fun searchTags(
@@ -547,6 +616,27 @@ internal object TagFuzzyScorer {
         minCount: Int,
         limit: Int
     ): IntArray {
+        return searchInternal(corpus, queryUtf8, typeFilter, minCount, limit, includeBaseScores = false)
+    }
+
+    fun searchWithScores(
+        corpus: FallbackPreparedCorpus,
+        queryUtf8: ByteArray,
+        typeFilter: Int,
+        minCount: Int,
+        limit: Int
+    ): IntArray {
+        return searchInternal(corpus, queryUtf8, typeFilter, minCount, limit, includeBaseScores = true)
+    }
+
+    private fun searchInternal(
+        corpus: FallbackPreparedCorpus,
+        queryUtf8: ByteArray,
+        typeFilter: Int,
+        minCount: Int,
+        limit: Int,
+        includeBaseScores: Boolean
+    ): IntArray {
         val n = corpus.size
         if (n <= 0 || limit <= 0 || queryUtf8.isEmpty()) {
             return IntArray(0)
@@ -556,6 +646,7 @@ internal object TagFuzzyScorer {
 
         val heapKeys = LongArray(maxResults)
         val heapIds = IntArray(maxResults)
+        val heapBaseScores = if (includeBaseScores) IntArray(maxResults) else null
         var heapSize = 0
         var minTotalScore = 0
 
@@ -619,7 +710,8 @@ internal object TagFuzzyScorer {
                 if (heapSize < maxResults) {
                     heapKeys[heapSize] = candKey
                     heapIds[heapSize] = tagId
-                    siftUp(heapKeys, heapIds, heapSize)
+                    heapBaseScores?.set(heapSize, baseScore)
+                    siftUp(heapKeys, heapIds, heapBaseScores, heapSize)
                     heapSize++
                     if (heapSize == maxResults) {
                         minTotalScore = (heapKeys[0] ushr 32).toInt()
@@ -627,21 +719,39 @@ internal object TagFuzzyScorer {
                 } else if (isBetter(candKey, tagId, heapKeys[0], heapIds[0])) {
                     heapKeys[0] = candKey
                     heapIds[0] = tagId
-                    siftDown(heapKeys, heapIds, heapSize, 0)
+                    heapBaseScores?.set(0, baseScore)
+                    siftDown(heapKeys, heapIds, heapBaseScores, heapSize, 0)
                     minTotalScore = (heapKeys[0] ushr 32).toInt()
                 }
             }
         }
 
-        val out = IntArray(heapSize)
+        if (!includeBaseScores || heapBaseScores == null) {
+            val out = IntArray(heapSize)
+            var remaining = heapSize
+            for (pos in heapSize - 1 downTo 0) {
+                out[pos] = heapIds[0]
+                remaining--
+                if (remaining > 0) {
+                    heapKeys[0] = heapKeys[remaining]
+                    heapIds[0] = heapIds[remaining]
+                    siftDown(heapKeys, heapIds, null, remaining, 0)
+                }
+            }
+            return out
+        }
+
+        val out = IntArray(heapSize * 2)
         var remaining = heapSize
         for (pos in heapSize - 1 downTo 0) {
-            out[pos] = heapIds[0]
+            out[pos * 2] = heapIds[0]
+            out[pos * 2 + 1] = heapBaseScores[0]
             remaining--
             if (remaining > 0) {
                 heapKeys[0] = heapKeys[remaining]
                 heapIds[0] = heapIds[remaining]
-                siftDown(heapKeys, heapIds, remaining, 0)
+                heapBaseScores[0] = heapBaseScores[remaining]
+                siftDown(heapKeys, heapIds, heapBaseScores, remaining, 0)
             }
         }
         return out
@@ -652,15 +762,17 @@ internal object TagFuzzyScorer {
         return idA < idB
     }
 
-    private fun siftUp(keys: LongArray, ids: IntArray, startIdx: Int) {
+    private fun siftUp(keys: LongArray, ids: IntArray, baseScores: IntArray?, startIdx: Int) {
         var idx = startIdx
         val candKey = keys[idx]
         val candId = ids[idx]
+        val candBase = baseScores?.get(idx) ?: 0
         while (idx > 0) {
             val parent = (idx - 1) ushr 1
             if (isBetter(keys[parent], ids[parent], candKey, candId)) {
                 keys[idx] = keys[parent]
                 ids[idx] = ids[parent]
+                if (baseScores != null) baseScores[idx] = baseScores[parent]
                 idx = parent
             } else {
                 break
@@ -668,12 +780,14 @@ internal object TagFuzzyScorer {
         }
         keys[idx] = candKey
         ids[idx] = candId
+        if (baseScores != null) baseScores[idx] = candBase
     }
 
-    private fun siftDown(keys: LongArray, ids: IntArray, size: Int, startIdx: Int) {
+    private fun siftDown(keys: LongArray, ids: IntArray, baseScores: IntArray?, size: Int, startIdx: Int) {
         var idx = startIdx
         val candKey = keys[idx]
         val candId = ids[idx]
+        val candBase = baseScores?.get(idx) ?: 0
         while (true) {
             val left = (idx shl 1) + 1
             if (left >= size) break
@@ -685,6 +799,7 @@ internal object TagFuzzyScorer {
             if (isBetter(candKey, candId, keys[worst], ids[worst])) {
                 keys[idx] = keys[worst]
                 ids[idx] = ids[worst]
+                if (baseScores != null) baseScores[idx] = baseScores[worst]
                 idx = worst
             } else {
                 break
@@ -692,5 +807,6 @@ internal object TagFuzzyScorer {
         }
         keys[idx] = candKey
         ids[idx] = candId
+        if (baseScores != null) baseScores[idx] = candBase
     }
 }

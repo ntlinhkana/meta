@@ -484,7 +484,9 @@ data class PageCropMetrics(
     val hasCleanGutter: Boolean = false,
     val hasAsymmetricPadding: Boolean = false,
     val isCropped: Boolean = false,
-    val retainedAreaPercent: Int = 100
+    val retainedAreaPercent: Int = 100,
+    val blackPoint: Int = 0,
+    val whitePoint: Int = 255
 ) {
     val widthFrac: Float
         get() = (rightFrac - leftFrac).coerceIn(0.1f, 1f)
@@ -536,8 +538,10 @@ data class PageCropMetrics(
             val bg = arr[5]
             val flags = arr[6]
             val area = arr[7].coerceIn(60, 100)
+            val bp = if (arr.size >= 10) arr[8].coerceIn(0, 255) else 0
+            val wp = if (arr.size >= 10) arr[9].coerceIn(bp, 255) else 255
             if (r <= l + 0.05f || b <= t + 0.05f) {
-                return IDENTITY.copy(bgArgb = bg)
+                return IDENTITY.copy(bgArgb = bg, blackPoint = bp, whitePoint = wp)
             }
             return PageCropMetrics(
                 leftFrac = l,
@@ -550,7 +554,9 @@ data class PageCropMetrics(
                 hasCleanGutter = (flags and FLAG_CLEAN_GUTTER) != 0,
                 hasAsymmetricPadding = (flags and FLAG_ASYMMETRIC_PADDING) != 0,
                 isCropped = (flags and FLAG_CROPPED) != 0,
-                retainedAreaPercent = area
+                retainedAreaPercent = area,
+                blackPoint = bp,
+                whitePoint = wp
             )
         }
     }
@@ -804,7 +810,7 @@ class ReaderCropRepository(
                             if (grad[nRow + nx] >= gradThresh) votes++
                         }
                     }
-                    if (votes >= 2) {
+                    if (votes >= 4) {
                         fg[idx] = true
                         continue
                     }
@@ -824,76 +830,149 @@ class ReaderCropRepository(
             }
         }
 
-        val minRowHits = max(2, (w * 12) / 1000)
-        val minColHits = max(2, (h * 12) / 1000)
+        val minRowHits = max(3, (w * 12) / 1000)
+        val minColHits = max(3, (h * 12) / 1000)
         var topY = 0
+        var foundTop = false
         for (y in 0 until h) {
             var hits = 0
             val rOff = y * w
             for (x in 0 until w) if (fg[rOff + x]) hits++
             if (hits >= minRowHits) {
                 topY = y
+                foundTop = true
                 break
             }
         }
         var bottomY = h - 1
-        for (y in (h - 1) downTo topY) {
-            var hits = 0
-            val rOff = y * w
-            for (x in 0 until w) if (fg[rOff + x]) hits++
-            if (hits >= minRowHits) {
-                bottomY = y
-                break
+        var foundBottom = false
+        if (foundTop) {
+            for (y in (h - 1) downTo topY) {
+                var hits = 0
+                val rOff = y * w
+                for (x in 0 until w) if (fg[rOff + x]) hits++
+                if (hits >= minRowHits) {
+                    bottomY = y
+                    foundBottom = true
+                    break
+                }
             }
         }
         var leftX = 0
-        for (x in 0 until w) {
-            var hits = 0
-            for (y in topY..bottomY) if (fg[y * w + x]) hits++
-            if (hits >= minColHits) {
-                leftX = x
-                break
-            }
-        }
+        var foundLeft = false
         var rightX = w - 1
-        for (x in (w - 1) downTo leftX) {
-            var hits = 0
-            for (y in topY..bottomY) if (fg[y * w + x]) hits++
-            if (hits >= minColHits) {
-                rightX = x
-                break
+        var foundRight = false
+        if (foundTop && foundBottom && bottomY > topY) {
+            for (x in 0 until w) {
+                var hits = 0
+                for (y in topY..bottomY) if (fg[y * w + x]) hits++
+                if (hits >= minColHits) {
+                    leftX = x
+                    foundLeft = true
+                    break
+                }
+            }
+            if (foundLeft) {
+                for (x in (w - 1) downTo leftX) {
+                    var hits = 0
+                    for (y in topY..bottomY) if (fg[y * w + x]) hits++
+                    if (hits >= minColHits) {
+                        rightX = x
+                        foundRight = true
+                        break
+                    }
+                }
             }
         }
 
-        val padX = max(1, (w * 12) / 1000)
-        val padY = max(1, (h * 12) / 1000)
-        leftX = (leftX - padX).coerceIn(0, w - 1)
-        topY = (topY - padY).coerceIn(0, h - 1)
-        rightX = (rightX + padX + 1).coerceIn(leftX + 1, w)
-        bottomY = (bottomY + padY + 1).coerceIn(topY + 1, h)
+        if (!foundLeft || !foundRight || rightX <= leftX || bottomY <= topY) {
+            leftX = 0
+            topY = 0
+            rightX = w
+            bottomY = h
+        } else {
+            val padX = max(1, (w * 12 + 500) / 1000)
+            val padY = max(1, (h * 12 + 500) / 1000)
+            leftX = (leftX - padX).coerceIn(0, w - 1)
+            topY = (topY - padY).coerceIn(0, h - 1)
+            rightX = (rightX + 1 + padX).coerceIn(leftX + 1, w)
+            bottomY = (bottomY + 1 + padY).coerceIn(topY + 1, h)
 
-        var retainedPct = (((rightX - leftX) * (bottomY - topY)) * 100) / total
-        var cropped = true
-        if (retainedPct < 60) {
-            leftX = 0
-            topY = 0
-            rightX = w
-            bottomY = h
-            retainedPct = 100
-            cropped = false
-        } else if (leftX <= 1 && topY <= 1 && rightX >= w - 1 && bottomY >= h - 1) {
-            leftX = 0
-            topY = 0
-            rightX = w
-            bottomY = h
-            retainedPct = 100
-            cropped = false
+            val maxTrimX = (w * 22) / 100
+            val maxTrimY = (h * 20) / 100
+            if (leftX > maxTrimX) leftX = maxTrimX
+            if (rightX < w - maxTrimX) rightX = w - maxTrimX
+            if (topY > maxTrimY) topY = maxTrimY
+            if (bottomY < h - maxTrimY) bottomY = h - maxTrimY
+
+            val minArea = (total * 60) / 100
+            while ((rightX - leftX) * (bottomY - topY) < minArea &&
+                (leftX > 0 || topY > 0 || rightX < w || bottomY < h)
+            ) {
+                leftX = (leftX - 2).coerceAtLeast(0)
+                rightX = (rightX + 2).coerceAtMost(w)
+                topY = (topY - 2).coerceAtLeast(0)
+                bottomY = (bottomY + 2).coerceAtMost(h)
+            }
         }
 
-        val isWide = w * 100 >= h * 118
+        if (leftX <= 1 && rightX >= w - 1) {
+            leftX = 0
+            rightX = w
+        }
+        if (topY <= 1 && bottomY >= h - 1) {
+            topY = 0
+            bottomY = h
+        }
+
+        val retainedPct = ((((rightX - leftX) * (bottomY - topY)) * 100) / total).coerceIn(1, 100)
+        val cropped = leftX > 0 || topY > 0 || rightX < w || bottomY < h
+
+        val isWide = w * 100 >= h * 115
         val leftMargin10k = (leftX * 10000) / w
         val rightMargin10k = ((w - rightX) * 10000) / w
         val asymmetric = abs(leftMargin10k - rightMargin10k) >= 350
+
+        val interiorHist = IntArray(256)
+        val cropW = (rightX - leftX).coerceAtLeast(1)
+        val cropH = (bottomY - topY).coerceAtLeast(1)
+        val insetX = max(4, cropW / 20)
+        val insetY = max(4, cropH / 20)
+        val inL = if (rightX - insetX > leftX + insetX) leftX + insetX else leftX
+        val inR = if (rightX - insetX > leftX + insetX) rightX - insetX else rightX
+        val inT = if (bottomY - insetY > topY + insetY) topY + insetY else topY
+        val inB = if (bottomY - insetY > topY + insetY) bottomY - insetY else bottomY
+        var interiorSamples = 0
+        for (y in inT until inB) {
+            val rowOff = y * w
+            for (x in inL until inR) {
+                interiorHist[luma[rowOff + x].coerceIn(0, 255)]++
+                interiorSamples++
+            }
+        }
+        var blackPoint = 0
+        var whitePoint = 255
+        if (interiorSamples > 0) {
+            val rankLo = (interiorSamples * 2) / 100
+            val rankHi = (interiorSamples * 98) / 100
+            var accLo = 0
+            for (v in 0..255) {
+                accLo += interiorHist[v]
+                if (accLo >= rankLo) {
+                    blackPoint = v
+                    break
+                }
+            }
+            var accHi = 0
+            for (v in 0..255) {
+                accHi += interiorHist[v]
+                if (accHi >= rankHi) {
+                    whitePoint = v
+                    break
+                }
+            }
+            if (whitePoint < blackPoint) whitePoint = blackPoint
+        }
 
         val colEnergy = IntArray(w)
         val y0 = (h * 8) / 100
@@ -950,7 +1029,9 @@ class ReaderCropRepository(
             hasCleanGutter = cleanGutter,
             hasAsymmetricPadding = asymmetric,
             isCropped = cropped,
-            retainedAreaPercent = retainedPct
+            retainedAreaPercent = retainedPct,
+            blackPoint = blackPoint,
+            whitePoint = whitePoint
         )
     }
 

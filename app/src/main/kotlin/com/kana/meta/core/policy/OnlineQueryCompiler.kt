@@ -7,6 +7,7 @@ import com.kana.meta.core.model.TagType
 import com.kana.meta.data.tags.HybridFuzzyCore
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.data.tags.PascalTagSearchIndex
+import com.kana.meta.data.tags.ScoredTag
 import com.kana.meta.data.tags.QuerySuggestionSpan
 import java.util.Locale
 
@@ -438,14 +439,14 @@ object OnlineQueryCompiler {
                 }
                 val cleanVal = seg.value.trim()
                 if (cleanVal.length >= 2 && !PURE_NUMERIC_REGEX.matches(cleanVal)) {
-                    val hits = queryWithCategoryFallback(
+                    val hits = queryWithCategoryFallbackScored(
                         term = cleanVal,
                         explicitType = seg.type,
                         tagSearchIndex = tagSearchIndex,
                         limit = limit
                     )
-                    for (t in hits) {
-                        if (suggestedById.size < limit) suggestedById.putIfAbsent(t.id, t)
+                    for (st in hits) {
+                        if (suggestedById.size < limit) suggestedById.putIfAbsent(st.tag.id, st.tag)
                     }
                     val best = pickBestHighConfidenceMatch(
                         phrase = cleanVal,
@@ -472,9 +473,9 @@ object OnlineQueryCompiler {
 
             if (tok.text.startsWith("-") && tok.text.length >= 3) {
                 val bare = tok.text.substring(1).trim()
-                val hits = tagSearchIndex.searchTags(query = bare, type = null, minCount = 1, limit = limit)
-                for (t in hits) {
-                    if (suggestedById.size < limit) suggestedById.putIfAbsent(t.id, t)
+                val hits = tagSearchIndex.searchTagsWithScores(query = bare, type = null, minCount = 1, limit = limit)
+                for (st in hits) {
+                    if (suggestedById.size < limit) suggestedById.putIfAbsent(st.tag.id, st.tag)
                 }
                 val best = pickBestHighConfidenceMatch(
                     phrase = bare,
@@ -523,9 +524,9 @@ object OnlineQueryCompiler {
                         .joinToString(" ") { runTokens[it].text.replace("\"", "") }
                         .trim()
                     if (phrase.length < 4 || PURE_NUMERIC_REGEX.matches(phrase)) continue
-                    val hits = tagSearchIndex.searchTags(query = phrase, type = null, minCount = 1, limit = 6)
-                    for (t in hits) {
-                        if (suggestedById.size < limit) suggestedById.putIfAbsent(t.id, t)
+                    val hits = tagSearchIndex.searchTagsWithScores(query = phrase, type = null, minCount = 1, limit = 6)
+                    for (st in hits) {
+                        if (suggestedById.size < limit) suggestedById.putIfAbsent(st.tag.id, st.tag)
                     }
                     val best = pickBestHighConfidenceMatch(
                         phrase = phrase,
@@ -547,9 +548,9 @@ object OnlineQueryCompiler {
                 val wordRaw = runTokens[rIdx].text
                 val wordClean = wordRaw.replace("\"", "").trim()
                 if (wordClean.length >= 3 && !PURE_NUMERIC_REGEX.matches(wordClean)) {
-                    val hits = tagSearchIndex.searchTags(query = wordClean, type = null, minCount = 1, limit = 6)
-                    for (t in hits) {
-                        if (suggestedById.size < limit) suggestedById.putIfAbsent(t.id, t)
+                    val hits = tagSearchIndex.searchTagsWithScores(query = wordClean, type = null, minCount = 1, limit = 6)
+                    for (st in hits) {
+                        if (suggestedById.size < limit) suggestedById.putIfAbsent(st.tag.id, st.tag)
                     }
                     val best = pickBestHighConfidenceMatch(
                         phrase = wordClean,
@@ -629,48 +630,61 @@ object OnlineQueryCompiler {
         )
     }
 
+    private suspend fun queryWithCategoryFallbackScored(
+        term: String,
+        explicitType: TagType?,
+        tagSearchIndex: PascalTagSearchIndex,
+        limit: Int
+    ): List<ScoredTag> {
+        val primary = tagSearchIndex.searchTagsWithScores(
+            query = term,
+            type = explicitType,
+            minCount = 1,
+            limit = limit
+        )
+        if (primary.isNotEmpty() || explicitType != TagType.CATEGORY) {
+            return primary
+        }
+        return tagSearchIndex.searchTagsWithScores(
+            query = term,
+            type = TagType.TAG,
+            minCount = 1,
+            limit = limit
+        )
+    }
+
     private fun pickBestHighConfidenceMatch(
         phrase: String,
-        candidates: List<Tag>,
+        candidates: List<ScoredTag>,
         minScore: Int,
         requireMultiWordCandidate: Boolean = false,
         requireSingleWordOrExact: Boolean = false,
         allowLongerCanonical: Boolean = false
     ): Tag? {
         if (candidates.isEmpty()) return null
-        val qUtf8 = phrase.toByteArray(Charsets.UTF_8)
-        val pq = HybridFuzzyCore.prepareQuery(qUtf8) ?: return null
+        val trimmedPhrase = phrase.trim()
+        if (trimmedPhrase.isEmpty()) return null
+        val phraseWords = countAlphaNumWords(trimmedPhrase)
+        val phraseLen = trimmedPhrase.length
         var bestTag: Tag? = null
         var bestScore = 0
         var bestCount = -1
-        for (tag in candidates) {
+        for (scored in candidates) {
+            val tag = scored.tag
             if (tag.count <= 0) continue
             val candName = tag.name.trim()
             if (candName.isEmpty()) continue
             val candWords = countAlphaNumWords(candName)
             if (requireMultiWordCandidate && candWords < 2) continue
-            if (requireSingleWordOrExact && candWords > 1 && !candName.equals(phrase, ignoreCase = true)) continue
+            if (requireSingleWordOrExact && candWords > 1 && !candName.equals(trimmedPhrase, ignoreCase = true)) continue
 
-            val rawBytes = candName.toByteArray(Charsets.UTF_8)
-            val lowerBytes = ByteArray(rawBytes.size) { k ->
-                HybridFuzzyCore.ASCII_LOWER_LUT[rawBytes[k].toInt() and 0xFF]
-            }
-            val score = HybridFuzzyCore.scoreCandidate(
-                pq = pq,
-                candLower = lowerBytes,
-                candOff = 0,
-                candLen = lowerBytes.size,
-                candRaw = rawBytes,
-                rawOff = 0,
-                profile = HybridFuzzyCore.PROFILE_SHORT_TAG,
-                minScoreExclusive = 0
-            )
+            val score = scored.baseScore
             val isEligible = if (allowLongerCanonical) {
                 score >= minScore
             } else {
                 score >= HybridFuzzyCore.TIER_EXACT ||
-                    (score in 660_000..HybridFuzzyCore.TIER_TOKEN_SET_MAX && candWords == pq.tokens.size) ||
-                    (score in 560_000..HybridFuzzyCore.TIER_OSA_TYPO_MAX && kotlin.math.abs(lowerBytes.size - pq.len) <= 2)
+                    (score in 660_000..HybridFuzzyCore.TIER_TOKEN_SET_MAX && candWords == phraseWords) ||
+                    (score in 560_000..HybridFuzzyCore.TIER_OSA_TYPO_MAX && kotlin.math.abs(candName.length - phraseLen) <= 2)
             }
             if (!isEligible || score < minScore) continue
 

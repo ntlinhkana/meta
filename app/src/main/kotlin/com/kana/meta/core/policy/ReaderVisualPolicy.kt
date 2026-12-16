@@ -10,6 +10,7 @@ import com.kana.meta.core.model.Page
 import java.util.Locale
 
 val LocalPageColorFilter = compositionLocalOf<ColorFilter?> { null }
+val LocalAdaptiveScanRescueEnabled = compositionLocalOf { false }
 
 enum class ReaderColorPreset(val storageKey: Int, val displayLabel: String, val subtitle: String) {
     OFF(0, "Off", "Original artwork colors"),
@@ -182,6 +183,38 @@ object ReaderVisualPolicy {
         }
     }
 
+    fun buildAdaptiveScanRescueFilter(blackPoint: Int, whitePoint: Int): ColorFilter? {
+        val bp = blackPoint.coerceIn(0, 255)
+        val wp = whitePoint.coerceIn(bp, 255)
+        val span = wp - bp
+        if (span < 28) return null
+        if (bp <= 14 && wp >= 242) return null
+
+        val effectiveBlack: Float
+        val effectiveWhite: Float
+        if (wp < 120) {
+            effectiveBlack = (bp * 0.85f).coerceIn(0f, 24f)
+            effectiveWhite = maxOf(wp.toFloat(), 185f)
+        } else {
+            effectiveBlack = (bp * 0.85f).coerceIn(0f, 68f)
+            effectiveWhite = (wp.toFloat() + (255 - wp) * 0.12f).coerceIn(165f, 255f)
+        }
+        val denom = (effectiveWhite - effectiveBlack).coerceAtLeast(80f)
+        val scale = (255f / denom).coerceIn(1.0f, 1.85f)
+        if (scale <= 1.03f && effectiveBlack <= 4f) return null
+        val offset = -effectiveBlack * scale
+        return ColorFilter.colorMatrix(
+            ColorMatrix(
+                floatArrayOf(
+                    scale, 0f, 0f, 0f, offset,
+                    0f, scale, 0f, 0f, offset,
+                    0f, 0f, scale, 0f, offset,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        )
+    }
+
     fun resolveWindowBrightnessOverride(level: Int): Float? {
         val clamped = level.coerceIn(-75, 100)
         return when {
@@ -317,6 +350,8 @@ object ReaderVisualPolicy {
         RegexOption.IGNORE_CASE
     )
     private val BRACKET_PREFIX_REGEX = Regex("""^\s*(?:\[[^\]]*\]|\([^\)]*\))\s*""")
+    private val TRAILING_BRACKET_REGEX = Regex("""\s*(?:\[[^\]]*\]|\([^\)]*\))\s*$""")
+    private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}]+""")
 
     private fun extractSeriesStemAndPart(rawTitle: String): Pair<String, Int>? {
         var cleaned = rawTitle.trim()
@@ -325,11 +360,15 @@ object ReaderVisualPolicy {
             if (next == cleaned || next.isEmpty()) break
             cleaned = next
         }
-        cleaned = cleaned.replace(Regex("""\s*(?:\[[^\]]*\]|\([^\)]*\))\s*$"""), "").trim()
+        while (true) {
+            val next = TRAILING_BRACKET_REGEX.replaceFirst(cleaned, "").trim()
+            if (next == cleaned || next.isEmpty()) break
+            cleaned = next
+        }
         val match = TRAILING_PART_REGEX.matchEntire(cleaned) ?: return null
         val stem = match.groupValues[1]
             .lowercase(Locale.ROOT)
-            .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
+            .replace(NON_ALNUM_REGEX, " ")
             .trim()
         if (stem.length < 3) return null
         val num = match.groupValues[2].toIntOrNull() ?: return null

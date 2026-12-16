@@ -7,15 +7,30 @@ interface
 
 const
   META_LZ4_MAX_INPUT_SIZE = 67108864;
+  META_LZ4_MAX_DICT_SIZE = 8192;
 
 function MetaLz4CompressBound(InputSize: LongInt): LongInt;
+function MetaLz4SetPresetDict(Dict: PByte; DictLen: LongInt): Boolean;
+function MetaLz4GetPresetDictLen: LongInt;
 function MetaLz4Compress(
   Src: PByte;
   SrcLen: LongInt;
   Dst: PByte;
   DstCap: LongInt
 ): LongInt;
+function MetaLz4CompressWithDict(
+  Src: PByte;
+  SrcLen: LongInt;
+  Dst: PByte;
+  DstCap: LongInt
+): LongInt;
 function MetaLz4Decompress(
+  Src: PByte;
+  SrcLen: LongInt;
+  Dst: PByte;
+  DstCap: LongInt
+): LongInt;
+function MetaLz4DecompressWithDict(
   Src: PByte;
   SrcLen: LongInt;
   Dst: PByte;
@@ -38,16 +53,21 @@ type
   PLz4HashTable = ^TLz4HashTable;
   TLz4HashTable = array[0..LZ4_HASH_SLOTS - 1] of LongInt;
 
-{$ifdef ANDROID}
+{$if defined(ANDROID) or defined(UNIX)}
 function c_malloc(Size: PtrUInt): Pointer; cdecl; external 'c' name 'malloc';
 procedure c_free(P: Pointer); cdecl; external 'c' name 'free';
 {$endif}
+
+var
+  FPresetDict: PByte = nil;
+  FPresetDictLen: LongInt = 0;
+  FPresetTable: PLz4HashTable = nil;
 
 function Lz4Alloc(Bytes: PtrUInt): Pointer; inline;
 begin
   if Bytes = 0 then
     Bytes := 1;
-{$ifdef ANDROID}
+{$if defined(ANDROID) or defined(UNIX)}
   Result := c_malloc(Bytes);
 {$else}
   Result := GetMem(Bytes);
@@ -58,7 +78,7 @@ procedure Lz4Free(P: Pointer); inline;
 begin
   if P = nil then
     Exit;
-{$ifdef ANDROID}
+{$if defined(ANDROID) or defined(UNIX)}
   c_free(P);
 {$else}
   FreeMem(P);
@@ -86,6 +106,15 @@ begin
   Result := LongInt((DWord(Seq * LZ4_PRIME32)) shr (32 - LZ4_HASH_LOG));
 end;
 
+procedure InsertTwoWayPos(Table: PLz4HashTable; BucketBase: LongInt; Pos: LongInt); inline;
+begin
+  if Table^[BucketBase] <> Pos then
+  begin
+    Table^[BucketBase + 1] := Table^[BucketBase];
+    Table^[BucketBase] := Pos;
+  end;
+end;
+
 function CountMatchBytes(A, B: PByte; MaxAdditional: LongInt): LongInt; inline;
 var
   Done: LongInt;
@@ -102,7 +131,52 @@ begin
   Result := Done;
 end;
 
-function FindBestTwoWayMatch(
+function MetaLz4SetPresetDict(Dict: PByte; DictLen: LongInt): Boolean;
+var
+  NewDict: PByte;
+  NewTable: PLz4HashTable;
+  I: LongInt;
+  Seq: DWord;
+begin
+  if (Dict = nil) or (DictLen < LZ4_MIN_MATCH) or (DictLen > META_LZ4_MAX_DICT_SIZE) then
+    Exit(False);
+
+  NewDict := PByte(Lz4Alloc(PtrUInt(DictLen)));
+  if NewDict = nil then
+    Exit(False);
+  NewTable := PLz4HashTable(Lz4Alloc(SizeOf(TLz4HashTable)));
+  if NewTable = nil then
+  begin
+    Lz4Free(NewDict);
+    Exit(False);
+  end;
+
+  Move(Dict^, NewDict^, DictLen);
+  FillByte(NewTable^, SizeOf(TLz4HashTable), $FF);
+  for I := 0 to DictLen - LZ4_MIN_MATCH do
+  begin
+    Seq := ReadLe32(NewDict + I);
+    InsertTwoWayPos(NewTable, HashSeq4(Seq) * 2, I);
+  end;
+
+  if FPresetDict <> nil then
+    Lz4Free(FPresetDict);
+  if FPresetTable <> nil then
+    Lz4Free(FPresetTable);
+  FPresetDict := NewDict;
+  FPresetTable := NewTable;
+  FPresetDictLen := DictLen;
+  Result := True;
+end;
+
+function MetaLz4GetPresetDictLen: LongInt;
+begin
+  Result := FPresetDictLen;
+end;
+
+function FindBestTwoWayMatchExt(
+  Dict: PByte;
+  DictLen: LongInt;
   Src: PByte;
   Pos: LongInt;
   MatchLimit: LongInt;
@@ -112,46 +186,73 @@ function FindBestTwoWayMatch(
   out BestRef: LongInt
 ): LongInt; inline;
 var
-  Cand0, Cand1, MaxAdd, Len: LongInt;
+  VPos, Cand0, Cand1, MaxAdd, MaxDictAdd, LocalRef, Len: LongInt;
 begin
   Result := 0;
   BestRef := -1;
   MaxAdd := MatchLimit - (Pos + LZ4_MIN_MATCH);
   if MaxAdd < 0 then
     Exit(0);
+  VPos := DictLen + Pos;
 
   Cand0 := Table^[BucketBase];
-  if (Cand0 >= 0) and ((Pos - Cand0) <= LZ4_MAX_DISTANCE) and (Pos > Cand0) then
+  if (Cand0 >= 0) and (VPos > Cand0) and ((VPos - Cand0) <= LZ4_MAX_DISTANCE) then
   begin
-    if ReadLe32(Src + Cand0) = Seq then
+    if Cand0 >= DictLen then
     begin
-      Len := LZ4_MIN_MATCH + CountMatchBytes(Src + Pos + LZ4_MIN_MATCH, Src + Cand0 + LZ4_MIN_MATCH, MaxAdd);
-      Result := Len;
-      BestRef := Cand0;
+      LocalRef := Cand0 - DictLen;
+      if ReadLe32(Src + LocalRef) = Seq then
+      begin
+        Len := LZ4_MIN_MATCH + CountMatchBytes(Src + Pos + LZ4_MIN_MATCH, Src + LocalRef + LZ4_MIN_MATCH, MaxAdd);
+        Result := Len;
+        BestRef := Cand0;
+      end;
+    end
+    else if (Dict <> nil) and (Cand0 + LZ4_MIN_MATCH <= DictLen) then
+    begin
+      if ReadLe32(Dict + Cand0) = Seq then
+      begin
+        MaxDictAdd := DictLen - (Cand0 + LZ4_MIN_MATCH);
+        if MaxDictAdd > MaxAdd then
+          MaxDictAdd := MaxAdd;
+        Len := LZ4_MIN_MATCH + CountMatchBytes(Src + Pos + LZ4_MIN_MATCH, Dict + Cand0 + LZ4_MIN_MATCH, MaxDictAdd);
+        Result := Len;
+        BestRef := Cand0;
+      end;
     end;
   end;
 
   Cand1 := Table^[BucketBase + 1];
-  if (Cand1 >= 0) and (Cand1 <> Cand0) and ((Pos - Cand1) <= LZ4_MAX_DISTANCE) and (Pos > Cand1) then
+  if (Cand1 >= 0) and (Cand1 <> Cand0) and (VPos > Cand1) and ((VPos - Cand1) <= LZ4_MAX_DISTANCE) then
   begin
-    if ReadLe32(Src + Cand1) = Seq then
+    if Cand1 >= DictLen then
     begin
-      Len := LZ4_MIN_MATCH + CountMatchBytes(Src + Pos + LZ4_MIN_MATCH, Src + Cand1 + LZ4_MIN_MATCH, MaxAdd);
-      if Len > Result then
+      LocalRef := Cand1 - DictLen;
+      if ReadLe32(Src + LocalRef) = Seq then
       begin
-        Result := Len;
-        BestRef := Cand1;
+        Len := LZ4_MIN_MATCH + CountMatchBytes(Src + Pos + LZ4_MIN_MATCH, Src + LocalRef + LZ4_MIN_MATCH, MaxAdd);
+        if Len > Result then
+        begin
+          Result := Len;
+          BestRef := Cand1;
+        end;
+      end;
+    end
+    else if (Dict <> nil) and (Cand1 + LZ4_MIN_MATCH <= DictLen) then
+    begin
+      if ReadLe32(Dict + Cand1) = Seq then
+      begin
+        MaxDictAdd := DictLen - (Cand1 + LZ4_MIN_MATCH);
+        if MaxDictAdd > MaxAdd then
+          MaxDictAdd := MaxAdd;
+        Len := LZ4_MIN_MATCH + CountMatchBytes(Src + Pos + LZ4_MIN_MATCH, Dict + Cand1 + LZ4_MIN_MATCH, MaxDictAdd);
+        if Len > Result then
+        begin
+          Result := Len;
+          BestRef := Cand1;
+        end;
       end;
     end;
-  end;
-end;
-
-procedure InsertTwoWayPos(Table: PLz4HashTable; BucketBase: LongInt; Pos: LongInt); inline;
-begin
-  if Table^[BucketBase] <> Pos then
-  begin
-    Table^[BucketBase + 1] := Table^[BucketBase];
-    Table^[BucketBase] := Pos;
   end;
 end;
 
@@ -206,7 +307,10 @@ begin
   Result := DstPos;
 end;
 
-function MetaLz4Compress(
+function CompressInternal(
+  Dict: PByte;
+  DictLen: LongInt;
+  InitTable: PLz4HashTable;
   Src: PByte;
   SrcLen: LongInt;
   Dst: PByte;
@@ -232,24 +336,35 @@ begin
   if Table = nil then
     Exit(0);
 
-  FillByte(Table^, SizeOf(TLz4HashTable), $FF);
+  if (Dict <> nil) and (DictLen > 0) and (InitTable <> nil) then
+    Move(InitTable^, Table^, SizeOf(TLz4HashTable))
+  else
+  begin
+    Dict := nil;
+    DictLen := 0;
+    FillByte(Table^, SizeOf(TLz4HashTable), $FF);
+  end;
+
   Anchor := 0;
   Pos := 0;
   DstPos := 0;
   MatchLimit := SrcLen - LZ4_LAST_LITERALS;
   SearchLimit := SrcLen - LZ4_MFLIMIT;
-
-  Seq := ReadLe32(Src);
-  InsertTwoWayPos(Table, HashSeq4(Seq) * 2, 0);
-  Pos := 1;
   StepShift := 6;
+
+  if DictLen = 0 then
+  begin
+    Seq := ReadLe32(Src);
+    InsertTwoWayPos(Table, HashSeq4(Seq) * 2, 0);
+    Pos := 1;
+  end;
 
   while Pos <= SearchLimit do
   begin
     Seq := ReadLe32(Src + Pos);
     Bucket := HashSeq4(Seq) * 2;
-    MatchLen := FindBestTwoWayMatch(Src, Pos, MatchLimit, Seq, Bucket, Table, MatchRef);
-    InsertTwoWayPos(Table, Bucket, Pos);
+    MatchLen := FindBestTwoWayMatchExt(Dict, DictLen, Src, Pos, MatchLimit, Seq, Bucket, Table, MatchRef);
+    InsertTwoWayPos(Table, Bucket, DictLen + Pos);
 
     if MatchLen < LZ4_MIN_MATCH then
     begin
@@ -258,27 +373,28 @@ begin
       Continue;
     end;
 
-    { 1-byte lazy match evaluation when current match is modest }
     if (MatchLen < 64) and (Pos + 1 <= SearchLimit) then
     begin
       NextSeq := ReadLe32(Src + Pos + 1);
       NextBucket := HashSeq4(NextSeq) * 2;
-      LazyLen := FindBestTwoWayMatch(Src, Pos + 1, MatchLimit, NextSeq, NextBucket, Table, LazyRef);
+      LazyLen := FindBestTwoWayMatchExt(Dict, DictLen, Src, Pos + 1, MatchLimit, NextSeq, NextBucket, Table, LazyRef);
       if LazyLen >= MatchLen + 2 then
       begin
-        InsertTwoWayPos(Table, NextBucket, Pos + 1);
+        InsertTwoWayPos(Table, NextBucket, DictLen + Pos + 1);
         Inc(Pos);
         MatchLen := LazyLen;
         MatchRef := LazyRef;
       end;
     end;
 
-    { Backwards match extension into pending literal range }
-    while (Pos > Anchor) and (MatchRef > 0) and (Src[Pos - 1] = Src[MatchRef - 1]) do
+    if MatchRef > DictLen then
     begin
-      Dec(Pos);
-      Dec(MatchRef);
-      Inc(MatchLen);
+      while (Pos > Anchor) and (MatchRef > DictLen) and (Src[Pos - 1] = Src[MatchRef - DictLen - 1]) do
+      begin
+        Dec(Pos);
+        Dec(MatchRef);
+        Inc(MatchLen);
+      end;
     end;
 
     LitLen := Pos - Anchor;
@@ -335,7 +451,7 @@ begin
       Inc(DstPos, LitLen);
     end;
 
-    Offset := Pos - MatchRef;
+    Offset := (DictLen + Pos) - MatchRef;
     if (Offset <= 0) or (Offset > LZ4_MAX_DISTANCE) or (DstPos + 2 > DstCap) then
     begin
       Lz4Free(Table);
@@ -374,7 +490,7 @@ begin
     if (Pos - 2 >= 0) and (Pos - 2 <= SearchLimit) then
     begin
       NextSeq := ReadLe32(Src + Pos - 2);
-      InsertTwoWayPos(Table, HashSeq4(NextSeq) * 2, Pos - 2);
+      InsertTwoWayPos(Table, HashSeq4(NextSeq) * 2, DictLen + Pos - 2);
     end;
   end;
 
@@ -382,7 +498,9 @@ begin
   Lz4Free(Table);
 end;
 
-function MetaLz4Decompress(
+function DecompressInternal(
+  Dict: PByte;
+  DictLen: LongInt;
   Src: PByte;
   SrcLen: LongInt;
   Dst: PByte;
@@ -392,11 +510,15 @@ var
   SrcPos, DstPos: LongInt;
   Token, ExtraByte: Byte;
   LitLen, MatchExtra, MatchLen, Offset, MatchSrc, Copied: LongInt;
+  DictBack, DictOff, DictTake, Rem: LongInt;
 begin
-  if (Src = nil) or (Dst = nil) or (SrcLen <= 0) or (DstCap < 0) or (DstCap > META_LZ4_MAX_INPUT_SIZE) then
+  if (Src = nil) or (Dst = nil) or (SrcLen <= 0) or (DstCap <= 0) or (DstCap > META_LZ4_MAX_INPUT_SIZE) then
     Exit(-1);
-  if DstCap = 0 then
-    Exit(-1);
+  if (Dict = nil) or (DictLen < 0) then
+  begin
+    Dict := nil;
+    DictLen := 0;
+  end;
 
   SrcPos := 0;
   DstPos := 0;
@@ -438,7 +560,7 @@ begin
     Offset := LongInt(Src[SrcPos]) or (LongInt(Src[SrcPos + 1]) shl 8);
     Inc(SrcPos, 2);
 
-    if (Offset <= 0) or (Offset > DstPos) then
+    if (Offset <= 0) or (Offset > DstPos + DictLen) then
       Exit(-1);
 
     MatchExtra := LongInt(Token and $0F);
@@ -459,27 +581,94 @@ begin
     if (MatchLen < LZ4_MIN_MATCH) or (DstPos + MatchLen > DstCap) then
       Exit(-1);
 
-    MatchSrc := DstPos - Offset;
-    Copied := 0;
-    if Offset >= 8 then
+    if Offset <= DstPos then
     begin
-      while Copied + 8 <= MatchLen do
+      MatchSrc := DstPos - Offset;
+      Copied := 0;
+      if Offset >= 8 then
       begin
-        Unaligned(PQWord(Dst + DstPos + Copied)^) := Unaligned(PQWord(Dst + MatchSrc + Copied)^);
-        Inc(Copied, 8);
+        while Copied + 8 <= MatchLen do
+        begin
+          Unaligned(PQWord(Dst + DstPos + Copied)^) := Unaligned(PQWord(Dst + MatchSrc + Copied)^);
+          Inc(Copied, 8);
+        end;
       end;
-    end;
-    while Copied < MatchLen do
+      while Copied < MatchLen do
+      begin
+        Dst[DstPos + Copied] := Dst[MatchSrc + Copied];
+        Inc(Copied);
+      end;
+      Inc(DstPos, MatchLen);
+    end
+    else
     begin
-      Dst[DstPos + Copied] := Dst[MatchSrc + Copied];
-      Inc(Copied);
+      DictBack := Offset - DstPos;
+      if (Dict = nil) or (DictBack > DictLen) then
+        Exit(-1);
+      DictOff := DictLen - DictBack;
+      DictTake := DictBack;
+      if DictTake > MatchLen then
+        DictTake := MatchLen;
+      Move(Dict[DictOff], Dst[DstPos], DictTake);
+      Inc(DstPos, DictTake);
+      Rem := MatchLen - DictTake;
+      Copied := 0;
+      while Copied < Rem do
+      begin
+        Dst[DstPos + Copied] := Dst[Copied];
+        Inc(Copied);
+      end;
+      Inc(DstPos, Rem);
     end;
-    Inc(DstPos, MatchLen);
   end;
 
   if DstPos <> DstCap then
     Exit(-1);
   Result := DstPos;
+end;
+
+function MetaLz4Compress(
+  Src: PByte;
+  SrcLen: LongInt;
+  Dst: PByte;
+  DstCap: LongInt
+): LongInt;
+begin
+  Result := CompressInternal(nil, 0, nil, Src, SrcLen, Dst, DstCap);
+end;
+
+function MetaLz4CompressWithDict(
+  Src: PByte;
+  SrcLen: LongInt;
+  Dst: PByte;
+  DstCap: LongInt
+): LongInt;
+begin
+  if (FPresetDict = nil) or (FPresetDictLen <= 0) or (FPresetTable = nil) then
+    Exit(0);
+  Result := CompressInternal(FPresetDict, FPresetDictLen, FPresetTable, Src, SrcLen, Dst, DstCap);
+end;
+
+function MetaLz4Decompress(
+  Src: PByte;
+  SrcLen: LongInt;
+  Dst: PByte;
+  DstCap: LongInt
+): LongInt;
+begin
+  Result := DecompressInternal(nil, 0, Src, SrcLen, Dst, DstCap);
+end;
+
+function MetaLz4DecompressWithDict(
+  Src: PByte;
+  SrcLen: LongInt;
+  Dst: PByte;
+  DstCap: LongInt
+): LongInt;
+begin
+  if (FPresetDict = nil) or (FPresetDictLen <= 0) then
+    Exit(-1);
+  Result := DecompressInternal(FPresetDict, FPresetDictLen, Src, SrcLen, Dst, DstCap);
 end;
 
 end.

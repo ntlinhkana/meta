@@ -90,7 +90,7 @@ data class IncrementalScanResult(
 
 class LocalLibraryScanner(
     private val storageTree: StorageTree? = null,
-    private val cacheDirProvider: () -> File = { File(System.getProperty("java.io.tmpdir") ?: ".") }
+    private val coverRootDirProvider: () -> File = { File(System.getProperty("java.io.tmpdir") ?: ".") }
 ) {
     private val noXmlSentinels = ConcurrentHashMap<String, Long>()
 
@@ -346,8 +346,11 @@ class LocalLibraryScanner(
 
         for (afp in liveArchiveFingerprints) {
             val prev = existingByPath[afp.dirPath]
+            val coverOk = prev != null && prev.coverRelativeName.isNotEmpty() &&
+                File(prev.coverRelativeName).let { it.isFile && it.length() > 0L }
             if (prev != null &&
                 !forceFullVerify &&
+                coverOk &&
                 prev.dirMtimeSec > 0L &&
                 afp.mtimeSec > 0L &&
                 prev.dirMtimeSec == afp.mtimeSec &&
@@ -503,7 +506,7 @@ class LocalLibraryScanner(
         }
         val scanned = ArchiveDocumentEngine.scanArchiveFileSync(
             archiveFile = archiveFile,
-            cacheDir = cacheDirProvider(),
+            coverRootDir = coverRootDirProvider(),
             preferredTitle = preferredTitle,
             noXmlSentinels = noXmlSentinels
         ) ?: return null

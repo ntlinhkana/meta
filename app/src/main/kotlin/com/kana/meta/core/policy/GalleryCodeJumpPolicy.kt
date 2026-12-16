@@ -26,8 +26,12 @@ object GalleryCodeJumpPolicy {
         """(?:https?://)?(?:www\.)?nhentai\.(?:net|to|xxx)/g/(\d{1,7})(?:/(\d{1,4}))?/?|(?<![\w/#])#(\d{1,7})\b|(?<![\w/#.\d])(\d{5,7})\b(?![\w.\d])""",
         RegexOption.IGNORE_CASE
     )
-    private val MESSY_PASTE_CODE_REGEX = Regex(
-        """^(?:(?:sauce|code|id|nhentai|nh|magic(?:\s+numbers?)?)\s*[:=#-]?\s*)?(?:[\(\[\{#]\s*(\d{5,7})\s*[\)\]\}]?|#(\d{1,7})|g/(\d{1,7})(?:/(\d{1,4}))?/?)$""",
+    private val PREFIXED_MESSY_CODE_REGEX = Regex(
+        """^(?:sauce|code|id|nhentai|nh|magic(?:\s+numbers?)?)\s*(?:[:=#-]|\s)\s*(?:#(\d{1,7})|(\d{5,7})|g/(\d{1,7})(?:/(\d{1,4}))?/?|\(\s*(\d{5,7})\s*\)|\[\s*(\d{5,7})\s*\]|\{\s*(\d{5,7})\s*\})$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val WRAPPED_CODE_REGEX = Regex(
+        """^(?:\(\s*(\d{5,7})\s*\)|\[\s*(\d{5,7})\s*\]|\{\s*(\d{5,7})\s*\}|g/(\d{1,7})(?:/(\d{1,4}))?/?)$""",
         RegexOption.IGNORE_CASE
     )
     private val NON_GALLERY_NHENTAI_URL_REGEX = Regex(
@@ -74,20 +78,43 @@ object GalleryCodeJumpPolicy {
             return GalleryCodeJumpTarget(galleryId = id, pageOneBased = null)
         }
 
-        val messyMatch = MESSY_PASTE_CODE_REGEX.matchEntire(trimmed)
-        if (messyMatch != null) {
-            val g1 = messyMatch.groupValues[1]
-            val g2 = messyMatch.groupValues[2]
-            val g3 = messyMatch.groupValues[3]
-            val g4 = messyMatch.groupValues[4]
-            val digits = when {
-                g1.isNotEmpty() -> g1
-                g2.isNotEmpty() -> g2
-                else -> g3
+        val prefixedMatch = PREFIXED_MESSY_CODE_REGEX.matchEntire(trimmed)
+        if (prefixedMatch != null) {
+            val hashDigits = prefixedMatch.groupValues[1]
+            val plainDigits = prefixedMatch.groupValues[2]
+            val gPathDigits = prefixedMatch.groupValues[3]
+            val gPathPage = prefixedMatch.groupValues[4]
+            val wrappedDigits = prefixedMatch.groupValues[5].ifEmpty {
+                prefixedMatch.groupValues[6].ifEmpty { prefixedMatch.groupValues[7] }
             }
-            val allowShort = g2.isNotEmpty() || g3.isNotEmpty()
+            val digits = when {
+                hashDigits.isNotEmpty() -> hashDigits
+                gPathDigits.isNotEmpty() -> gPathDigits
+                plainDigits.isNotEmpty() -> plainDigits
+                else -> wrappedDigits
+            }
+            val allowShort = hashDigits.isNotEmpty() || gPathDigits.isNotEmpty()
             val id = sanitizeValidGalleryId(digits, allowFourDigitsOrLess = allowShort) ?: return null
-            val page = g4.takeIf { it.isNotEmpty() }?.toIntOrNull()?.takeIf { it in 1..5000 }
+            val page = gPathPage.takeIf { it.isNotEmpty() }?.toIntOrNull()?.takeIf { it in 1..5000 }
+            return GalleryCodeJumpTarget(galleryId = id, pageOneBased = page)
+        }
+
+        val wrappedMatch = WRAPPED_CODE_REGEX.matchEntire(trimmed)
+        if (wrappedMatch != null) {
+            val parenDigits = wrappedMatch.groupValues[1]
+            val bracketDigits = wrappedMatch.groupValues[2]
+            val braceDigits = wrappedMatch.groupValues[3]
+            val gPathDigits = wrappedMatch.groupValues[4]
+            val gPathPage = wrappedMatch.groupValues[5]
+            val digits = when {
+                gPathDigits.isNotEmpty() -> gPathDigits
+                parenDigits.isNotEmpty() -> parenDigits
+                bracketDigits.isNotEmpty() -> bracketDigits
+                else -> braceDigits
+            }
+            val allowShort = gPathDigits.isNotEmpty()
+            val id = sanitizeValidGalleryId(digits, allowFourDigitsOrLess = allowShort) ?: return null
+            val page = gPathPage.takeIf { it.isNotEmpty() }?.toIntOrNull()?.takeIf { it in 1..5000 }
             return GalleryCodeJumpTarget(galleryId = id, pageOneBased = page)
         }
 

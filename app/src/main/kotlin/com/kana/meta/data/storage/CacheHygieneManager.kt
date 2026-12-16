@@ -43,7 +43,8 @@ class CacheHygieneManager(
         val coilBytes = storageTree.recursiveSize(File(cacheDir, "coil_image_cache")) +
             storageTree.recursiveSize(File(cacheDir, "image_manager_disk_cache"))
         val apiBytes = storageTree.recursiveSize(File(cacheDir, "meta_api_cache"))
-        val archiveBytes = storageTree.recursiveSize(File(cacheDir, "meta_archive_covers")) +
+        val archiveBytes = storageTree.recursiveSize(File(filesDir, "meta_archive_covers")) +
+            storageTree.recursiveSize(File(cacheDir, "meta_archive_covers")) +
             storageTree.recursiveSize(File(cacheDir, "meta_archive_pages"))
 
         var dbAndStateBytes = 0L

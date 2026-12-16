@@ -216,6 +216,46 @@ begin
   Result := ResArr;
 end;
 
+function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchTagsWithScores(
+  Env: PJNIEnv;
+  Obj: jobject;
+  QueryUtf8: jbyteArray;
+  TypeFilter: jint;
+  MinCount: jint;
+  Limit: jint
+): jintArray; cdecl;
+var
+  QueryBuf: array[0..META_FUZZY_MAX_QUERY_LEN - 1] of Byte;
+  OutIds: array[0..META_FUZZY_MAX_RESULTS - 1] of LongInt;
+  OutScores: array[0..META_FUZZY_MAX_RESULTS - 1] of LongInt;
+  PackedOut: array[0..(META_FUZZY_MAX_RESULTS * 2) - 1] of LongInt;
+  QLen, Found, I: LongInt;
+  ResArr: jintArray;
+begin
+  if (Env = nil) or (Obj = nil) then
+    Exit(nil);
+  if (QueryUtf8 = nil) or (Limit <= 0) then
+    Exit(JniNewIntArray(Env, 0));
+
+  QLen := JniGetArrayLength(Env, QueryUtf8);
+  if QLen <= 0 then
+    Exit(JniNewIntArray(Env, 0));
+  if QLen > META_FUZZY_MAX_QUERY_LEN then
+    QLen := META_FUZZY_MAX_QUERY_LEN;
+  JniGetByteArrayRegion(Env, QueryUtf8, 0, QLen, @QueryBuf[0]);
+
+  Found := MetaFuzzySearchScored(@QueryBuf[0], QLen, TypeFilter, MinCount, Limit, @OutIds[0], @OutScores[0]);
+  for I := 0 to Found - 1 do
+  begin
+    PackedOut[I * 2] := OutIds[I];
+    PackedOut[I * 2 + 1] := OutScores[I];
+  end;
+  ResArr := JniNewIntArray(Env, Found * 2);
+  if (ResArr <> nil) and (Found > 0) then
+    JniSetIntArrayRegion(Env, ResArr, 0, Found * 2, @PackedOut[0]);
+  Result := ResArr;
+end;
+
 function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLoadGalleryCorpus(
   Env: PJNIEnv;
   Obj: jobject;
@@ -425,7 +465,7 @@ function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeAnalyzeBitmapCr
 ): jintArray; cdecl;
 var
   CropRes: TMetaCropResult;
-  OutInts: array[0..7] of LongInt;
+  OutInts: array[0..9] of LongInt;
   ResArr: jintArray;
 begin
   if (Env = nil) or (Obj = nil) or (ProxyBitmap = nil) then
@@ -440,16 +480,46 @@ begin
   OutInts[5] := CropRes.BgArgb;
   OutInts[6] := CropRes.Flags;
   OutInts[7] := CropRes.RetainedAreaPct;
-  ResArr := JniNewIntArray(Env, 8);
+  OutInts[8] := CropRes.BlackPoint;
+  OutInts[9] := CropRes.WhitePoint;
+  ResArr := JniNewIntArray(Env, 10);
   if ResArr <> nil then
-    JniSetIntArrayRegion(Env, ResArr, 0, 8, @OutInts[0]);
+    JniSetIntArrayRegion(Env, ResArr, 0, 10, @OutInts[0]);
   Result := ResArr;
+end;
+
+function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLz4SetPresetDict(
+  Env: PJNIEnv;
+  Obj: jobject;
+  Dict: jbyteArray
+): jboolean; cdecl;
+var
+  DictLen: LongInt;
+  Buf: PByte;
+  Ok: Boolean;
+begin
+  if (Env = nil) or (Obj = nil) or (Dict = nil) then
+    Exit(0);
+  DictLen := JniGetArrayLength(Env, Dict);
+  if (DictLen < 4) or (DictLen > META_LZ4_MAX_DICT_SIZE) then
+    Exit(0);
+  Buf := PByte(MetaScanAlloc(PtrUInt(DictLen)));
+  if Buf = nil then
+    Exit(0);
+  JniGetByteArrayRegion(Env, Dict, 0, DictLen, Buf);
+  Ok := MetaLz4SetPresetDict(Buf, DictLen);
+  MetaScanFree(Buf);
+  if Ok then
+    Result := 1
+  else
+    Result := 0;
 end;
 
 function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLz4Compress(
   Env: PJNIEnv;
   Obj: jobject;
-  Src: jbyteArray
+  Src: jbyteArray;
+  UsePresetDict: jboolean
 ): jbyteArray; cdecl;
 var
   SrcLen, DstCap, OutLen: LongInt;
@@ -477,7 +547,10 @@ begin
 
   ResArr := nil;
   JniGetByteArrayRegion(Env, Src, 0, SrcLen, SrcBuf);
-  OutLen := MetaLz4Compress(SrcBuf, SrcLen, DstBuf, DstCap);
+  if UsePresetDict <> 0 then
+    OutLen := MetaLz4CompressWithDict(SrcBuf, SrcLen, DstBuf, DstCap)
+  else
+    OutLen := MetaLz4Compress(SrcBuf, SrcLen, DstBuf, DstCap);
   if OutLen > 0 then
   begin
     ResArr := JniNewByteArray(Env, OutLen);
@@ -494,10 +567,13 @@ function Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLz4Decompress(
   Env: PJNIEnv;
   Obj: jobject;
   Src: jbyteArray;
-  OriginalLen: jint
+  SrcOffset: jint;
+  SrcLen: jint;
+  OriginalLen: jint;
+  UsePresetDict: jboolean
 ): jbyteArray; cdecl;
 var
-  SrcLen, DecLen: LongInt;
+  ArrLen, DecLen: LongInt;
   SrcBuf, DstBuf: PByte;
   ResArr: jbyteArray;
 begin
@@ -505,8 +581,10 @@ begin
     Exit(nil);
   if (OriginalLen <= 0) or (OriginalLen > META_LZ4_MAX_INPUT_SIZE) then
     Exit(nil);
-  SrcLen := JniGetArrayLength(Env, Src);
-  if (SrcLen <= 0) or (SrcLen > META_LZ4_MAX_INPUT_SIZE + (META_LZ4_MAX_INPUT_SIZE div 64)) then
+  ArrLen := JniGetArrayLength(Env, Src);
+  if (SrcOffset < 0) or (SrcLen <= 0) or (SrcOffset > ArrLen) or (SrcLen > ArrLen - SrcOffset) then
+    Exit(nil);
+  if SrcLen > META_LZ4_MAX_INPUT_SIZE + (META_LZ4_MAX_INPUT_SIZE div 64) then
     Exit(nil);
 
   SrcBuf := PByte(MetaScanAlloc(PtrUInt(SrcLen)));
@@ -520,8 +598,11 @@ begin
   end;
 
   ResArr := nil;
-  JniGetByteArrayRegion(Env, Src, 0, SrcLen, SrcBuf);
-  DecLen := MetaLz4Decompress(SrcBuf, SrcLen, DstBuf, OriginalLen);
+  JniGetByteArrayRegion(Env, Src, SrcOffset, SrcLen, SrcBuf);
+  if UsePresetDict <> 0 then
+    DecLen := MetaLz4DecompressWithDict(SrcBuf, SrcLen, DstBuf, OriginalLen)
+  else
+    DecLen := MetaLz4Decompress(SrcBuf, SrcLen, DstBuf, OriginalLen);
   if DecLen = OriginalLen then
   begin
     ResArr := JniNewByteArray(Env, DecLen);
@@ -644,6 +725,7 @@ exports
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeClearTagIndex,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeGetTagIndexCount,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchTags,
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchTagsWithScores,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLoadGalleryCorpus,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeSearchGalleryCorpus,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeClearGalleryCorpus,
@@ -651,6 +733,7 @@ exports
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeScanGalleryDirsBatch,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeProbeImageFile,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeAnalyzeBitmapCrop,
+  Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLz4SetPresetDict,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLz4Compress,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeLz4Decompress,
   Java_com_kana_meta_data_nativebridge_PascalEngine_nativeRecommendSimilarInCorpus,

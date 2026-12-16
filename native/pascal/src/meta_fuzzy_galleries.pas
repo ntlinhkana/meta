@@ -155,11 +155,19 @@ type
   end;
   PGalleryParsedQuery = ^TGalleryParsedQuery;
 
+  TGallerySearchScratch = record
+    GenCounter: Word;
+    CacheCap: LongInt;
+    Parsed: PGalleryParsedQuery;
+    CacheScores: PLongInt;
+    CacheGens: PWord;
+  end;
+  PGallerySearchScratch = ^TGallerySearchScratch;
+
   TGalleryCorpusSlot = record
     Count: LongInt;
     PoolCount: LongInt;
     RefTotal: LongInt;
-    GenCounter: Word;
     RawIds: PLongInt;
     RawScores: PLongInt;
     RawOffsets: PLongInt;
@@ -171,21 +179,25 @@ type
     PoolRefs: PLongInt;
     LowerBytes: PByte;
     OrigBytes: PByte;
-    ScratchParsed: PGalleryParsedQuery;
-    ScratchScores: PLongInt;
-    ScratchGens: PWord;
   end;
   PGalleryCorpusSlot = ^TGalleryCorpusSlot;
+
+const
+  META_GALLERY_SCRATCH_POOL_SIZE = 4;
 
 var
   FSlots: array[0..META_GALLERY_MAX_CORPORA - 1] of TGalleryCorpusSlot;
   FSlotsInitialized: Boolean = False;
+  FScratchPool: array[0..META_GALLERY_SCRATCH_POOL_SIZE - 1] of TGallerySearchScratch;
+  FScratchInUse: array[0..META_GALLERY_SCRATCH_POOL_SIZE - 1] of LongInt;
 
 procedure EnsureSlots;
 begin
   if FSlotsInitialized then
     Exit;
   FillChar(FSlots[0], SizeOf(FSlots), 0);
+  FillChar(FScratchPool[0], SizeOf(FScratchPool), 0);
+  FillChar(FScratchInUse[0], SizeOf(FScratchInUse), 0);
   FSlotsInitialized := True;
 end;
 
@@ -228,6 +240,104 @@ begin
   P := Slot^.RawBytes; RawFree(P); Slot^.RawBytes := nil;
 end;
 
+procedure FreeSearchScratchFields(var S: TGallerySearchScratch);
+var
+  P: Pointer;
+begin
+  P := S.Parsed; RawFree(P); S.Parsed := nil;
+  P := S.CacheScores; RawFree(P); S.CacheScores := nil;
+  P := S.CacheGens; RawFree(P); S.CacheGens := nil;
+  S.CacheCap := 0;
+  S.GenCounter := 0;
+end;
+
+function PrepareSearchScratch(S: PGallerySearchScratch; PoolCount: LongInt): Boolean;
+var
+  NewCap: LongInt;
+  P: Pointer;
+begin
+  if S = nil then
+    Exit(False);
+  if S^.Parsed = nil then
+  begin
+    S^.Parsed := PGalleryParsedQuery(RawAlloc(SizeOf(TGalleryParsedQuery)));
+    if S^.Parsed = nil then
+      Exit(False);
+  end;
+  if PoolCount > S^.CacheCap then
+  begin
+    NewCap := PoolCount;
+    if NewCap < 512 then
+      NewCap := 512;
+    P := S^.CacheScores; RawFree(P); S^.CacheScores := nil;
+    P := S^.CacheGens; RawFree(P); S^.CacheGens := nil;
+    S^.CacheCap := 0;
+    S^.CacheScores := PLongInt(RawAlloc(PtrUInt(NewCap) * META_GALLERY_CACHE_SLOTS * SizeOf(LongInt)));
+    S^.CacheGens := PWord(RawAlloc(PtrUInt(NewCap) * META_GALLERY_CACHE_SLOTS * SizeOf(Word)));
+    if (S^.CacheScores = nil) or (S^.CacheGens = nil) then
+    begin
+      P := S^.CacheScores; RawFree(P); S^.CacheScores := nil;
+      P := S^.CacheGens; RawFree(P); S^.CacheGens := nil;
+      Exit(False);
+    end;
+    FillChar(S^.CacheGens^, PtrUInt(NewCap) * META_GALLERY_CACHE_SLOTS * SizeOf(Word), 0);
+    S^.CacheCap := NewCap;
+    S^.GenCounter := 0;
+  end;
+  Result := True;
+end;
+
+function AcquireSearchScratch(PoolCount: LongInt; out PoolIdx: LongInt): PGallerySearchScratch;
+var
+  I: LongInt;
+  Temp: PGallerySearchScratch;
+  P: Pointer;
+begin
+  PoolIdx := -1;
+  for I := 0 to META_GALLERY_SCRATCH_POOL_SIZE - 1 do
+  begin
+    if InterlockedCompareExchange(FScratchInUse[I], 1, 0) = 0 then
+    begin
+      if PrepareSearchScratch(@FScratchPool[I], PoolCount) then
+      begin
+        PoolIdx := I;
+        Exit(@FScratchPool[I]);
+      end;
+      InterlockedExchange(FScratchInUse[I], 0);
+      Exit(nil);
+    end;
+  end;
+  Temp := PGallerySearchScratch(RawAlloc(SizeOf(TGallerySearchScratch)));
+  if Temp = nil then
+    Exit(nil);
+  FillChar(Temp^, SizeOf(TGallerySearchScratch), 0);
+  if not PrepareSearchScratch(Temp, PoolCount) then
+  begin
+    FreeSearchScratchFields(Temp^);
+    P := Temp;
+    RawFree(P);
+    Exit(nil);
+  end;
+  Result := Temp;
+end;
+
+procedure ReleaseSearchScratch(S: PGallerySearchScratch; PoolIdx: LongInt);
+var
+  P: Pointer;
+begin
+  if PoolIdx >= 0 then
+  begin
+    InterlockedExchange(FScratchInUse[PoolIdx], 0);
+    Exit;
+  end;
+  if S <> nil then
+  begin
+    FreeSearchScratchFields(S^);
+    P := S;
+    RawFree(P);
+  end;
+end;
+
 procedure MetaGalleryClearCorpus(CorpusId: LongInt);
 var
   Slot: PGalleryCorpusSlot;
@@ -240,7 +350,6 @@ begin
   Slot^.Count := 0;
   Slot^.PoolCount := 0;
   Slot^.RefTotal := 0;
-  Slot^.GenCounter := 0;
   FreeSlotRaw(Slot);
   P := Slot^.Ids; RawFree(P); Slot^.Ids := nil;
   P := Slot^.Scores; RawFree(P); Slot^.Scores := nil;
@@ -249,9 +358,6 @@ begin
   P := Slot^.PoolRefs; RawFree(P); Slot^.PoolRefs := nil;
   P := Slot^.LowerBytes; RawFree(P); Slot^.LowerBytes := nil;
   P := Slot^.OrigBytes; RawFree(P); Slot^.OrigBytes := nil;
-  P := Slot^.ScratchParsed; RawFree(P); Slot^.ScratchParsed := nil;
-  P := Slot^.ScratchScores; RawFree(P); Slot^.ScratchScores := nil;
-  P := Slot^.ScratchGens; RawFree(P); Slot^.ScratchGens := nil;
 end;
 
 procedure MetaGalleryClearAll;
@@ -260,6 +366,14 @@ var
 begin
   for I := 0 to META_GALLERY_MAX_CORPORA - 1 do
     MetaGalleryClearCorpus(I);
+  for I := 0 to META_GALLERY_SCRATCH_POOL_SIZE - 1 do
+  begin
+    if InterlockedCompareExchange(FScratchInUse[I], 1, 0) = 0 then
+    begin
+      FreeSearchScratchFields(FScratchPool[I]);
+      InterlockedExchange(FScratchInUse[I], 0);
+    end;
+  end;
 end;
 
 function MetaGalleryCorpusCount(CorpusId: LongInt): LongInt;
@@ -457,13 +571,12 @@ begin
   Slot^.PoolRefs := PLongInt(RawAlloc(PtrUInt(TotalRefs) * SizeOf(LongInt)));
   Slot^.LowerBytes := PByte(RawAlloc(PtrUInt(Utf8BytesLen)));
   Slot^.OrigBytes := PByte(RawAlloc(PtrUInt(Utf8BytesLen)));
-  Slot^.ScratchParsed := PGalleryParsedQuery(RawAlloc(SizeOf(TGalleryParsedQuery)));
   HashRaw := RawAlloc(PtrUInt(HashCap) * SizeOf(LongInt));
   HashBuckets := PLongInt(HashRaw);
 
   if (Slot^.Ids = nil) or (Slot^.Scores = nil) or (Slot^.Recs = nil) or
      (Slot^.Pool = nil) or (Slot^.PoolRefs = nil) or (Slot^.LowerBytes = nil) or
-     (Slot^.OrigBytes = nil) or (Slot^.ScratchParsed = nil) or (HashBuckets = nil) then
+     (Slot^.OrigBytes = nil) or (HashBuckets = nil) then
   begin
     RawFree(HashRaw);
     MetaGalleryClearCorpus(CorpusId);
@@ -601,19 +714,6 @@ begin
 
   Slot^.PoolCount := PoolCursor;
   Slot^.RefTotal := RefCursor;
-  Slot^.GenCounter := 0;
-  if PoolCursor > 0 then
-  begin
-    Slot^.ScratchScores := PLongInt(RawAlloc(PtrUInt(PoolCursor) * META_GALLERY_CACHE_SLOTS * SizeOf(LongInt)));
-    Slot^.ScratchGens := PWord(RawAlloc(PtrUInt(PoolCursor) * META_GALLERY_CACHE_SLOTS * SizeOf(Word)));
-    if (Slot^.ScratchScores = nil) or (Slot^.ScratchGens = nil) then
-    begin
-      MetaGalleryClearCorpus(CorpusId);
-      Exit(0);
-    end;
-    FillChar(Slot^.ScratchGens^, PtrUInt(PoolCursor) * META_GALLERY_CACHE_SLOTS * SizeOf(Word), 0);
-  end;
-
   Slot^.Count := ItemCount;
   Result := ItemCount;
 end;
@@ -685,15 +785,15 @@ begin
   Result := 0;
 end;
 
-function NextCacheGen(Slot: PGalleryCorpusSlot): Word; inline;
+function NextCacheGen(Scratch: PGallerySearchScratch): Word; inline;
 begin
-  if Slot^.GenCounter >= 65500 then
+  if Scratch^.GenCounter >= 65500 then
   begin
-    FillChar(Slot^.ScratchGens^, PtrUInt(Slot^.PoolCount) * META_GALLERY_CACHE_SLOTS * SizeOf(Word), 0);
-    Slot^.GenCounter := 0;
+    FillChar(Scratch^.CacheGens^, PtrUInt(Scratch^.CacheCap) * META_GALLERY_CACHE_SLOTS * SizeOf(Word), 0);
+    Scratch^.GenCounter := 0;
   end;
-  Inc(Slot^.GenCounter);
-  Result := Slot^.GenCounter;
+  Inc(Scratch^.GenCounter);
+  Result := Scratch^.GenCounter;
 end;
 
 function ParseGalleryQuery(
@@ -1057,6 +1157,8 @@ var
   Parsed: PGalleryParsedQuery;
   CacheScores: PLongInt;
   CacheGens: PWord;
+  Scratch: PGallerySearchScratch;
+  PoolIdx: LongInt;
   QueryGen: Word;
   Heap: array[0..META_GALLERY_MAX_RESULTS - 1] of TMetaTopHeapEntry;
   HeapSize, I, CIdx, ClauseSlot, BaseScore, TotalScore, RecencyBoost: LongInt;
@@ -1075,21 +1177,27 @@ begin
     Exit(0);
 
   Slot := @FSlots[CorpusId];
-  if (Slot^.Count <= 0) or (Slot^.Recs = nil) or (Slot^.PoolCount <= 0) or
-     (Slot^.ScratchParsed = nil) or (Slot^.ScratchScores = nil) or (Slot^.ScratchGens = nil) then
+  if (Slot^.Count <= 0) or (Slot^.Recs = nil) or (Slot^.PoolCount <= 0) then
     Exit(0);
 
   if Limit > META_GALLERY_MAX_RESULTS then
     Limit := META_GALLERY_MAX_RESULTS;
 
-  Parsed := Slot^.ScratchParsed;
-  CacheScores := Slot^.ScratchScores;
-  CacheGens := Slot^.ScratchGens;
-
-  if not ParseGalleryQuery(Slot, QueryUtf8, QueryLen, Parsed) then
+  Scratch := AcquireSearchScratch(Slot^.PoolCount, PoolIdx);
+  if Scratch = nil then
     Exit(0);
 
-  QueryGen := NextCacheGen(Slot);
+  Parsed := Scratch^.Parsed;
+  CacheScores := Scratch^.CacheScores;
+  CacheGens := Scratch^.CacheGens;
+
+  if not ParseGalleryQuery(Slot, QueryUtf8, QueryLen, Parsed) then
+  begin
+    ReleaseSearchScratch(Scratch, PoolIdx);
+    Exit(0);
+  end;
+
+  QueryGen := NextCacheGen(Scratch);
 
   if Parsed^.FreeCount = 1 then
     PhrasePQPtr := @Parsed^.Clauses[Parsed^.FreeIdx[0]].PQ
@@ -1307,6 +1415,7 @@ begin
   MetaHeapSortDesc(@Heap[0], HeapSize);
   for I := 0 to HeapSize - 1 do
     OutIds[I] := Heap[I].Id;
+  ReleaseSearchScratch(Scratch, PoolIdx);
   Result := HeapSize;
 end;
 

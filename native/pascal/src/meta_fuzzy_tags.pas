@@ -38,6 +38,15 @@ function MetaFuzzySearch(
   Limit: LongInt;
   OutIds: PLongInt
 ): LongInt;
+function MetaFuzzySearchScored(
+  QueryUtf8: PByte;
+  QueryLen: LongInt;
+  TypeFilter: LongInt;
+  MinCount: LongInt;
+  Limit: LongInt;
+  OutIds: PLongInt;
+  OutBaseScores: PLongInt
+): LongInt;
 function MetaFuzzyLookupGlobalCount(
   TagTypeId: Byte;
   LowerPtr: PByte;
@@ -492,21 +501,21 @@ begin
   Result := MetaFuzzyFinalizeBuffers(TagCount, NameBytesLen);
 end;
 
-function MetaFuzzySearch(
+function MetaFuzzySearchScored(
   QueryUtf8: PByte;
   QueryLen: LongInt;
   TypeFilter: LongInt;
   MinCount: LongInt;
   Limit: LongInt;
-  OutIds: PLongInt
+  OutIds: PLongInt;
+  OutBaseScores: PLongInt
 ): LongInt;
 var
   PQ: TMetaPreparedQuery;
   Heap: array[0..META_FUZZY_MAX_RESULTS - 1] of TMetaTopHeapEntry;
-  HeapSize: LongInt;
-  BIdx, Bucket, StartIdx, EndIdx, I: LongInt;
+  HeapSize, BIdx, Bucket, StartIdx, EndIdx, I: LongInt;
+  CandLen, BaseScore, PopBoost, TotalScore, MinBaseNeeded: LongInt;
   Rec: PTagHotRec;
-  CandLen, PopBoost, BaseScore, TotalScore, MinBaseNeeded: LongInt;
   Entry: TMetaTopHeapEntry;
 begin
   MetaFuzzyCoreEnsureLuts;
@@ -577,8 +586,29 @@ begin
 
   MetaHeapSortDesc(@Heap[0], HeapSize);
   for I := 0 to HeapSize - 1 do
+  begin
     OutIds[I] := Heap[I].Id;
+    if OutBaseScores <> nil then
+    begin
+      BaseScore := Heap[I].Score - MetaFuzzyLogPopBoost(Heap[I].TieA);
+      if BaseScore < 0 then
+        BaseScore := 0;
+      OutBaseScores[I] := BaseScore;
+    end;
+  end;
   Result := HeapSize;
+end;
+
+function MetaFuzzySearch(
+  QueryUtf8: PByte;
+  QueryLen: LongInt;
+  TypeFilter: LongInt;
+  MinCount: LongInt;
+  Limit: LongInt;
+  OutIds: PLongInt
+): LongInt;
+begin
+  Result := MetaFuzzySearchScored(QueryUtf8, QueryLen, TypeFilter, MinCount, Limit, OutIds, nil);
 end;
 
 function LookupExactTypeCount(

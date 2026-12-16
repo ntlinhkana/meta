@@ -47,6 +47,7 @@ import com.kana.meta.data.db.MetaDatabase
 import com.kana.meta.data.nativebridge.PascalEngine
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.prefs.SettingsStore
+import com.kana.meta.data.reader.ImageHeaderProber
 import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.storage.LocalLibraryScanner
 import com.kana.meta.data.storage.StorageTree
@@ -406,17 +407,18 @@ class DownloadRepository(
         }
     }
 
-    fun enqueueBatchLazyByIds(
+    suspend fun enqueueBatchLazyByIds(
         items: List<Triple<Int, String, String>>
-    ): Int {
-        if (items.isEmpty()) return 0
+    ): Int = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext 0
+        val existingOnDisk = storageTree.collectExistingGalleryContainerIds()
         var added = 0
         val additions = LinkedHashMap<Int, ActiveDownloadState>()
         val cur = _downloads.value
         for ((galleryId, rawTitle, rawThumb) in items) {
             if (galleryId <= 0) continue
             if (localLibraryIndex?.getRecord(galleryId)?.isComplete == true) continue
-            if (storageTree.findGalleryContainer(galleryId) != null) continue
+            if (galleryId in existingOnDisk) continue
             val existing = cur[galleryId]
             if (existing != null && (existing.status == DownloadStatus.DOWNLOADING || existing.status == DownloadStatus.NOT_STARTED)) {
                 continue
@@ -439,7 +441,7 @@ class DownloadRepository(
             _downloads.update { it + additions }
             scheduleWorker()
         }
-        return added
+        added
     }
 
     fun moveToTop(galleryId: Int) {
@@ -1716,43 +1718,9 @@ class DownloadRepository(
     }
 
     internal fun verifyImageFile(file: File, ext: String): Boolean {
-        val length = file.length()
-        if (!file.isFile || length < 32L) return false
-        if (PascalEngine.isAvailable) {
-            val probe = PascalEngine.probeImageFile(
-                pathUtf8 = file.absolutePath.toByteArray(StandardCharsets.UTF_8),
-                verifyTail = true
-            )
-            if (probe != null && probe.size >= 4) {
-                val fmt = probe[0]
-                val w = probe[1]
-                val h = probe[2]
-                val flags = probe[3]
-                val headerOk = fmt != 0 && w > 0 && h > 0 && (flags and 1) != 0
-                val notTruncated = (flags and 16) == 0
-                return headerOk && notTruncated
-            }
-        }
-        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, opts)
-        if (opts.outWidth <= 0 || opts.outHeight <= 0) return false
-        if (ext == "jpg" || ext == "jpeg") {
-            return runCatching {
-                RandomAccessFile(file, "r").use { raf ->
-                    val tailSize = minOf(64L, length).toInt()
-                    val tail = ByteArray(tailSize)
-                    raf.seek(length - tailSize)
-                    raf.readFully(tail)
-                    for (i in tailSize - 2 downTo 0) {
-                        if ((tail[i].toInt() and 0xFF) == 0xFF && (tail[i + 1].toInt() and 0xFF) == 0xD9) {
-                            return@use true
-                        }
-                    }
-                    false
-                }
-            }.getOrDefault(true)
-        }
-        return true
+        if (!file.isFile || file.length() < 32L) return false
+        val probed = ImageHeaderProber.probeFile(file, verifyTail = true) ?: return false
+        return probed.isValidHeader && probed.hasValidDimensions && !probed.isTruncated
     }
 
     private fun formatPageFileName(oneBasedPage: Int, ext: String): String {

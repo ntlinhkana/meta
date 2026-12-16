@@ -122,6 +122,7 @@ import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.policy.CornerPillReadoutMode
 import com.kana.meta.core.policy.GalleryTagClassifier
+import com.kana.meta.core.policy.LocalAdaptiveScanRescueEnabled
 import com.kana.meta.core.policy.LocalPageColorFilter
 import com.kana.meta.core.policy.PageImageSourceKind
 import com.kana.meta.core.policy.PageSourceResolution
@@ -1155,7 +1156,14 @@ fun ReaderScreen(
                 )
             }
             pages.isNotEmpty() -> {
-                CompositionLocalProvider(LocalPageColorFilter provides pageColorFilter) {
+                val scanRescueActive = effectiveColorPreset == ReaderColorPreset.SCAN_RESCUE
+                val needSmartBackgroundOrLevels = effectiveAutoCrop ||
+                    settings.readerBackgroundMode.storageKey == 1 ||
+                    scanRescueActive
+                CompositionLocalProvider(
+                    LocalPageColorFilter provides pageColorFilter,
+                    LocalAdaptiveScanRescueEnabled provides scanRescueActive
+                ) {
                     if (isWebtoon) {
                         WebtoonZoomContainer(
                             listState = listState,
@@ -1219,7 +1227,7 @@ fun ReaderScreen(
                                         autoCropBorders = effectiveAutoCrop,
                                         cropRepository = container.readerCropRepository,
                                         stabilizedCropMetrics = stabilizedCrop,
-                                        onRawCropAnalyzed = if (effectiveAutoCrop || settings.readerBackgroundMode.storageKey == 1) {
+                                        onRawCropAnalyzed = if (needSmartBackgroundOrLevels) {
                                             { idx, metrics -> rawCropByPage[idx] = metrics }
                                         } else {
                                             null
@@ -1269,7 +1277,7 @@ fun ReaderScreen(
                                     autoCropBorders = effectiveAutoCrop,
                                     cropRepository = container.readerCropRepository,
                                     stabilizedCropMetrics = stabilizedCrop,
-                                    onRawCropAnalyzed = if (effectiveAutoCrop || settings.readerBackgroundMode.storageKey == 1) {
+                                    onRawCropAnalyzed = if (needSmartBackgroundOrLevels) {
                                         { idx, metrics -> rawCropByPage[idx] = metrics }
                                     } else {
                                         null
@@ -1305,10 +1313,9 @@ fun ReaderScreen(
                             when (val slot = virtualSlots.getOrNull(slotIdx)) {
                                 is ReaderVirtualSlot.Single -> {
                                     val pageItem = slot.page
-                                    val shouldRunCrop = effectiveAutoCrop ||
+                                    val shouldRunCrop = needSmartBackgroundOrLevels ||
                                         slot.sliceHalf != null ||
-                                        effectiveSpreadMode == ReaderSpreadMode.SPLIT_WIDE ||
-                                        settings.readerBackgroundMode.storageKey == 1
+                                        effectiveSpreadMode == ReaderSpreadMode.SPLIT_WIDE
                                     val stabilizedCrop = remember(pageItem.index, cropRevision, effectiveAutoCrop) {
                                         if (effectiveAutoCrop) {
                                             container.readerCropRepository.stabilizeForPage(pageItem.index, rawCropByPage)
@@ -1364,6 +1371,7 @@ fun ReaderScreen(
                                         navigateToPan = settings.readerNavigateToPan,
                                         dataUsageType = dataUsageType,
                                         localLibraryIndex = container.localLibraryIndex,
+                                        cropRepository = container.readerCropRepository,
                                         isParentScrolling = { pagerState.isScrollInProgress },
                                         onUserTouchChanged = { userTouchingPage = it },
                                         onTapPrev = { stepReaderByDirection(forward = false) },

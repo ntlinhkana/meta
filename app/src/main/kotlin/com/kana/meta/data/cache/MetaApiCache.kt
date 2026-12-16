@@ -481,7 +481,7 @@ class MetaApiCache(
             put("p", payload)
         }
         val rawBytes = envelope.toString().toByteArray(StandardCharsets.UTF_8)
-        val bytes = MetaLz4Codec.compressFrame(rawBytes)
+        val bytes = MetaLz4Codec.compressJsonFrame(rawBytes)
         val count = writeCounter.incrementAndGet()
         diskRwLock.write {
             if (isWriteSupersededOrInvalidated(fileName, prefix, seq)) return

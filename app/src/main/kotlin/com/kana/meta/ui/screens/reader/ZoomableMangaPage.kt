@@ -78,7 +78,9 @@ import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.Page
+import com.kana.meta.core.policy.LocalAdaptiveScanRescueEnabled
 import com.kana.meta.core.policy.LocalPageColorFilter
+import com.kana.meta.core.policy.ReaderVisualPolicy
 import com.kana.meta.core.policy.ReaderTapAction
 import com.kana.meta.core.policy.ReaderTapInvertMode
 import com.kana.meta.core.policy.ReaderTapZoneLayout
@@ -188,7 +190,8 @@ fun ZoomableMangaPage(
     onPageLoadStateChanged: ((pageIndex: Int, isReady: Boolean, isFailed: Boolean) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
-    val pageColorFilter = LocalPageColorFilter.current
+    val basePageColorFilter = LocalPageColorFilter.current
+    val adaptiveScanRescue = LocalAdaptiveScanRescueEnabled.current
     val context = LocalContext.current
     val density = LocalDensity.current
     val hostView = LocalView.current
@@ -269,7 +272,7 @@ fun ZoomableMangaPage(
         mutableStateOf(cropRepository?.peekCachedRaw(resolvedLocalPath ?: cacheKey))
     }
     val needCropInspection = cropRepository != null &&
-        (autoCropBorders || sliceHalf != null || currentOnRawCropAnalyzed != null)
+        (autoCropBorders || sliceHalf != null || adaptiveScanRescue || currentOnRawCropAnalyzed != null)
 
     LaunchedEffect(needCropInspection, galleryId, page.index, resolvedLocalFile, resolvedArchiveUri, cacheKey, imageState) {
         if (!needCropInspection) return@LaunchedEffect
@@ -282,6 +285,13 @@ fun ZoomableMangaPage(
     }
 
     val activeCrop = stabilizedCropMetrics ?: localCropMetrics
+    val pageColorFilter = remember(basePageColorFilter, adaptiveScanRescue, activeCrop) {
+        if (adaptiveScanRescue && activeCrop != null) {
+            ReaderVisualPolicy.buildAdaptiveScanRescueFilter(activeCrop.blackPoint, activeCrop.whitePoint)
+        } else {
+            basePageColorFilter
+        }
+    }
     val cropU0Base = if (autoCropBorders && activeCrop != null && activeCrop.isCropped) activeCrop.leftFrac else 0f
     val cropU1Base = if (autoCropBorders && activeCrop != null && activeCrop.isCropped) activeCrop.rightFrac else 1f
     val cropV0 = if (autoCropBorders && activeCrop != null && activeCrop.isCropped && !webtoonMode) activeCrop.topFrac else 0f
@@ -1123,6 +1133,7 @@ fun DoublePairMangaSpread(
     navigateToPan: Boolean,
     dataUsageType: DataUsageType,
     localLibraryIndex: LocalLibraryIndex?,
+    cropRepository: ReaderCropRepository? = null,
     isParentScrolling: () -> Boolean,
     onUserTouchChanged: ((Boolean) -> Unit)? = null,
     onTapPrev: () -> Unit,
@@ -1131,7 +1142,8 @@ fun DoublePairMangaSpread(
     onLongPressHalf: (page: Page, isReady: Boolean, isFailed: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val pageColorFilter = LocalPageColorFilter.current
+    val basePageColorFilter = LocalPageColorFilter.current
+    val adaptiveScanRescue = LocalAdaptiveScanRescueEnabled.current
     val context = LocalContext.current
     val density = LocalDensity.current
     val hostView = LocalView.current
@@ -1185,6 +1197,57 @@ fun DoublePairMangaSpread(
     }
     var rightState by remember(galleryId, rightPage.index, rightRetryNonce) {
         mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
+    }
+
+    val leftCacheKey = remember(galleryId, leftPage.index, leftPage.imageUrl, leftSource) {
+        ReaderImageRequestFactory.cacheKeyFor(
+            galleryId = galleryId,
+            page = leftPage,
+            overrideUrl = leftSource.remoteUrl,
+            resolvedLocalFile = leftSource.localFile
+        )
+    }
+    val rightCacheKey = remember(galleryId, rightPage.index, rightPage.imageUrl, rightSource) {
+        ReaderImageRequestFactory.cacheKeyFor(
+            galleryId = galleryId,
+            page = rightPage,
+            overrideUrl = rightSource.remoteUrl,
+            resolvedLocalFile = rightSource.localFile
+        )
+    }
+    var leftCropMetrics by remember(galleryId, leftPage.index, leftRetryNonce) {
+        mutableStateOf(cropRepository?.peekCachedRaw(leftSource.localFile?.absolutePath ?: leftSource.archiveUri ?: leftCacheKey))
+    }
+    var rightCropMetrics by remember(galleryId, rightPage.index, rightRetryNonce) {
+        mutableStateOf(cropRepository?.peekCachedRaw(rightSource.localFile?.absolutePath ?: rightSource.archiveUri ?: rightCacheKey))
+    }
+
+    LaunchedEffect(adaptiveScanRescue, cropRepository, galleryId, leftPage.index, leftSource, leftCacheKey, leftState) {
+        if (!adaptiveScanRescue || cropRepository == null) return@LaunchedEffect
+        val ready = leftSource.localFile != null || leftSource.archiveUri != null || leftState is AsyncImagePainter.State.Success
+        if (!ready) return@LaunchedEffect
+        leftCropMetrics = cropRepository.analyzePageSource(leftSource.localFile, leftCacheKey, context.cacheDir)
+    }
+    LaunchedEffect(adaptiveScanRescue, cropRepository, galleryId, rightPage.index, rightSource, rightCacheKey, rightState) {
+        if (!adaptiveScanRescue || cropRepository == null) return@LaunchedEffect
+        val ready = rightSource.localFile != null || rightSource.archiveUri != null || rightState is AsyncImagePainter.State.Success
+        if (!ready) return@LaunchedEffect
+        rightCropMetrics = cropRepository.analyzePageSource(rightSource.localFile, rightCacheKey, context.cacheDir)
+    }
+
+    val leftColorFilter = remember(basePageColorFilter, adaptiveScanRescue, leftCropMetrics) {
+        if (adaptiveScanRescue && leftCropMetrics != null) {
+            ReaderVisualPolicy.buildAdaptiveScanRescueFilter(leftCropMetrics!!.blackPoint, leftCropMetrics!!.whitePoint)
+        } else {
+            basePageColorFilter
+        }
+    }
+    val rightColorFilter = remember(basePageColorFilter, adaptiveScanRescue, rightCropMetrics) {
+        if (adaptiveScanRescue && rightCropMetrics != null) {
+            ReaderVisualPolicy.buildAdaptiveScanRescueFilter(rightCropMetrics!!.blackPoint, rightCropMetrics!!.whitePoint)
+        } else {
+            basePageColorFilter
+        }
     }
 
     val combinedRatio = remember(leftPage.width, leftPage.height, rightPage.width, rightPage.height) {
@@ -1552,7 +1615,7 @@ fun DoublePairMangaSpread(
                 AsyncImage(
                     model = leftReq,
                     contentDescription = "Page ${leftPage.index + 1}",
-                    colorFilter = pageColorFilter,
+                    colorFilter = leftColorFilter,
                     contentScale = ContentScale.Fit,
                     alignment = Alignment.CenterEnd,
                     onState = { leftState = it },
@@ -1575,7 +1638,7 @@ fun DoublePairMangaSpread(
                 AsyncImage(
                     model = rightReq,
                     contentDescription = "Page ${rightPage.index + 1}",
-                    colorFilter = pageColorFilter,
+                    colorFilter = rightColorFilter,
                     contentScale = ContentScale.Fit,
                     alignment = Alignment.CenterStart,
                     onState = { rightState = it },

@@ -58,7 +58,10 @@ import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.locks.ReentrantReadWriteLock
 import java.util.zip.ZipFile
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -378,10 +381,16 @@ object ComicInfoXmlCodec {
 
 object ArchiveDocumentEngine {
     private const val MAX_OPEN_PDF_SESSIONS = 3
+    private const val MAX_OPEN_ZIP_SESSIONS = 3
+    private const val MAX_PDF_EAGER_DIM_PROBE_PAGES = 120
+    private const val MAX_ZOOM_RENDER_WIDTH_PX = 1600
+    private const val MAX_ZOOM_RENDER_HEIGHT_PX = 2200
     private const val MAX_TEMP_ARCHIVE_PAGES = 24
     private const val MAX_IN_MEMORY_ENTRY_BYTES = 32L * 1024L * 1024L
     private val TRAILING_BRACKET_ID_REGEX = Regex("""\[#?(\d{1,8})\]\s*$""")
     private val BRACKET_ID_REGEX = Regex("""(?:\[|\()(\d{5,7})(?:\]|\))""")
+
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private class PdfSession(
         val filePath: String,
@@ -402,9 +411,93 @@ object ArchiveDocumentEngine {
         }
     }
 
+    private class ZipSession(
+        val filePath: String,
+        val fileMtime: Long,
+        val zipFile: ZipFile
+    ) {
+        val ioLock = ReentrantReadWriteLock()
+
+        @Volatile
+        var closed: Boolean = false
+
+        fun closeQuietly() {
+            ioLock.write {
+                if (closed) return@write
+                closed = true
+                runCatching { zipFile.close() }
+            }
+        }
+    }
+
     private val pdfPoolLock = Any()
     private val pdfPool = LinkedHashMap<String, PdfSession>(4, 0.75f, true)
+    private val zipPoolLock = Any()
+    private val zipPool = LinkedHashMap<String, ZipSession>(4, 0.75f, true)
     private val tempFileLock = Any()
+
+    private fun schedulePdfSessionClose(session: PdfSession) {
+        cleanupScope.launch {
+            session.renderMutex.withLock {
+                session.closeQuietly()
+            }
+        }
+    }
+
+    private fun scheduleZipSessionClose(session: ZipSession) {
+        cleanupScope.launch {
+            session.closeQuietly()
+        }
+    }
+
+    private fun acquireZipSession(archiveFile: File): ZipSession? {
+        if (!archiveFile.isFile || archiveFile.length() <= 16L) return null
+        val path = archiveFile.absolutePath
+        val mtime = archiveFile.lastModified()
+        var toClose: ZipSession? = null
+        synchronized(zipPoolLock) {
+            val existing = zipPool[path]
+            if (existing != null && !existing.closed && existing.fileMtime == mtime) {
+                return existing
+            }
+            if (existing != null) {
+                zipPool.remove(path)
+                toClose = existing
+            }
+        }
+        toClose?.let(::scheduleZipSessionClose)
+
+        val created = try {
+            ZipSession(path, mtime, ZipFile(archiveFile))
+        } catch (_: Throwable) {
+            return null
+        }
+
+        var evicted: ZipSession? = null
+        synchronized(zipPoolLock) {
+            val race = zipPool[path]
+            if (race != null && !race.closed && race.fileMtime == mtime) {
+                scheduleZipSessionClose(created)
+                return race
+            }
+            if (zipPool.size >= MAX_OPEN_ZIP_SESSIONS) {
+                val eldestKey = zipPool.keys.firstOrNull()
+                if (eldestKey != null) {
+                    evicted = zipPool.remove(eldestKey)
+                }
+            }
+            zipPool[path] = created
+        }
+        evicted?.let(::scheduleZipSessionClose)
+        return created
+    }
+
+    private inline fun <T> withPooledZip(archiveFile: File, block: (ZipFile) -> T): T? {
+        val session = acquireZipSession(archiveFile) ?: return null
+        return session.ioLock.read {
+            if (session.closed) null else block(session.zipFile)
+        }
+    }
 
     fun detectContainerFormat(path: String): LocalContainerFormat {
         val lower = path.trimEnd('/', '\\').lowercase(Locale.ROOT)
@@ -439,18 +532,28 @@ object ArchiveDocumentEngine {
     }
 
     fun closePdfSession(filePath: String) {
-        val removed = synchronized(pdfPoolLock) { pdfPool.remove(filePath) }
-        removed?.closeQuietly()
+        val removedPdf = synchronized(pdfPoolLock) { pdfPool.remove(filePath) }
+        removedPdf?.let(::schedulePdfSessionClose)
+        val removedZip = synchronized(zipPoolLock) { zipPool.remove(filePath) }
+        removedZip?.let(::scheduleZipSessionClose)
     }
 
     fun closeAllPdfSessions() {
-        val all = synchronized(pdfPoolLock) {
+        val allPdf = synchronized(pdfPoolLock) {
             val copy = pdfPool.values.toList()
             pdfPool.clear()
             copy
         }
-        for (s in all) {
-            s.closeQuietly()
+        for (s in allPdf) {
+            schedulePdfSessionClose(s)
+        }
+        val allZip = synchronized(zipPoolLock) {
+            val copy = zipPool.values.toList()
+            zipPool.clear()
+            copy
+        }
+        for (s in allZip) {
+            scheduleZipSessionClose(s)
         }
     }
 
@@ -469,7 +572,7 @@ object ArchiveDocumentEngine {
                 toClose = existing
             }
         }
-        toClose?.closeQuietly()
+        toClose?.let(::schedulePdfSessionClose)
 
         val created = try {
             val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -488,7 +591,7 @@ object ArchiveDocumentEngine {
         synchronized(pdfPoolLock) {
             val race = pdfPool[path]
             if (race != null && !race.closed && race.fileMtime == mtime) {
-                created.closeQuietly()
+                schedulePdfSessionClose(created)
                 return race
             }
             if (pdfPool.size >= MAX_OPEN_PDF_SESSIONS) {
@@ -499,14 +602,26 @@ object ArchiveDocumentEngine {
             }
             pdfPool[path] = created
         }
-        if (evicted != null) {
-            CoroutineScope(Dispatchers.IO).launch {
-                evicted!!.renderMutex.withLock {
-                    evicted!!.closeQuietly()
+        evicted?.let(::schedulePdfSessionClose)
+        return created
+    }
+
+    suspend fun probePdfPageSize(pdfFile: File, pageZeroBased: Int): Pair<Int, Int>? {
+        val session = acquirePdfSession(pdfFile) ?: return null
+        return session.renderMutex.withLock {
+            if (session.closed || pageZeroBased !in 0 until session.renderer.pageCount) {
+                return@withLock null
+            }
+            try {
+                session.renderer.openPage(pageZeroBased).use { page ->
+                    val w = page.width
+                    val h = page.height
+                    if (w > 0 && h > 0) w to h else null
                 }
+            } catch (_: Throwable) {
+                null
             }
         }
-        return created
     }
 
     suspend fun renderPdfPageBitmap(
@@ -565,11 +680,11 @@ object ArchiveDocumentEngine {
                 session.renderer.openPage(pageZeroBased).use { page ->
                     val pw = page.width.coerceAtLeast(1).toFloat()
                     val ph = page.height.coerceAtLeast(1).toFloat()
-                    val vw = viewportWidth.coerceAtMost(2400)
-                    val vh = viewportHeight.coerceAtMost(3200)
-                    val downFactorX = vw.toFloat() / viewportWidth.toFloat()
-                    val downFactorY = vh.toFloat() / viewportHeight.toFloat()
-                    val downFactor = min(downFactorX, downFactorY)
+                    val downFactorX = MAX_ZOOM_RENDER_WIDTH_PX.toFloat() / viewportWidth.toFloat()
+                    val downFactorY = MAX_ZOOM_RENDER_HEIGHT_PX.toFloat() / viewportHeight.toFloat()
+                    val downFactor = min(1f, min(downFactorX, downFactorY))
+                    val vw = (viewportWidth.toFloat() * downFactor).roundToInt().coerceIn(1, MAX_ZOOM_RENDER_WIDTH_PX)
+                    val vh = (viewportHeight.toFloat() * downFactor).roundToInt().coerceIn(1, MAX_ZOOM_RENDER_HEIGHT_PX)
 
                     val pageRatio = pw / ph
                     val fitW: Float
@@ -596,7 +711,11 @@ object ArchiveDocumentEngine {
                         }
                     }
 
-                    val created = Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888)
+                    val created = try {
+                        Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888)
+                    } catch (_: OutOfMemoryError) {
+                        Bitmap.createBitmap(vw, vh, Bitmap.Config.RGB_565)
+                    }
                     created.eraseColor(Color.WHITE)
                     bmp = created
 
@@ -627,14 +746,14 @@ object ArchiveDocumentEngine {
                 if (!archive.isFile) return null
                 val ext = SavedImageConfig.normalizeExtension(parsed.entryName)
                 val bytes = try {
-                    ZipFile(archive).use { zf ->
-                        val entry = zf.getEntry(parsed.entryName) ?: return null
-                        if (entry.size > MAX_IN_MEMORY_ENTRY_BYTES) return null
+                    withPooledZip(archive) { zf ->
+                        val entry = zf.getEntry(parsed.entryName) ?: return@withPooledZip null
+                        if (entry.size > MAX_IN_MEMORY_ENTRY_BYTES) return@withPooledZip null
                         zf.getInputStream(entry).use { it.readBytes() }
                     }
                 } catch (_: Throwable) {
-                    return null
-                }
+                    null
+                } ?: return null
                 if (bytes.isEmpty()) null else ByteArrayInputStream(bytes) to ext
             }
             is ParsedArchiveUri.PdfPageRef -> {
@@ -668,8 +787,8 @@ object ArchiveDocumentEngine {
                 if (!archive.isFile) return null
                 val tmp = File(tempDir, "$hash.$ext.tmp")
                 val ok = try {
-                    ZipFile(archive).use { zf ->
-                        val entry = zf.getEntry(parsed.entryName) ?: return null
+                    withPooledZip(archive) { zf ->
+                        val entry = zf.getEntry(parsed.entryName) ?: return@withPooledZip false
                         zf.getInputStream(entry).use { input ->
                             BufferedOutputStream(FileOutputStream(tmp), 64 * 1024).use { out ->
                                 val buf = ByteArray(64 * 1024)
@@ -684,7 +803,7 @@ object ArchiveDocumentEngine {
                                 total > 0L
                             }
                         }
-                    }
+                    } ?: false
                 } catch (_: Throwable) {
                     false
                 }
@@ -734,7 +853,7 @@ object ArchiveDocumentEngine {
 
     fun scanArchiveFileSync(
         archiveFile: File,
-        cacheDir: File,
+        coverRootDir: File,
         preferredTitle: TitleType,
         noXmlSentinels: MutableMap<String, Long>? = null
     ): Pair<LocalGalleryItem, LocalLibrarySnapshotEntry>? {
@@ -749,10 +868,35 @@ object ArchiveDocumentEngine {
 
         return when (format) {
             LocalContainerFormat.CBZ, LocalContainerFormat.ZIP ->
-                scanZipOrCbzSync(archiveFile, absPath, fileSize, mtimeSec, cacheDir, preferredTitle, noXmlSentinels)
+                scanZipOrCbzSync(archiveFile, absPath, fileSize, mtimeSec, coverRootDir, preferredTitle, noXmlSentinels)
             LocalContainerFormat.PDF ->
-                scanPdfSync(archiveFile, absPath, fileSize, mtimeSec, cacheDir, preferredTitle)
+                scanPdfSync(archiveFile, absPath, fileSize, mtimeSec, coverRootDir, preferredTitle)
             LocalContainerFormat.FOLDER -> null
+        }
+    }
+
+    internal fun readPooledZipEntry(
+        archiveFile: File,
+        entryName: String,
+        maxInMemoryBytes: Long = MAX_IN_MEMORY_ENTRY_BYTES
+    ): Pair<ByteArray?, Boolean> {
+        var found = false
+        var overLimit = false
+        val bytes = withPooledZip(archiveFile) { zf ->
+            val entry = zf.getEntry(entryName) ?: return@withPooledZip null
+            found = true
+            if (entry.size > maxInMemoryBytes) {
+                overLimit = true
+                return@withPooledZip null
+            }
+            zf.getInputStream(entry).use { it.readBytes() }
+        }
+        return if (!found) {
+            null to false
+        } else if (overLimit) {
+            null to true
+        } else {
+            bytes to false
         }
     }
 
@@ -982,9 +1126,26 @@ object ArchiveDocumentEngine {
                     }
                 }
             }
-            for (i in 0 until pageCount) {
-                widths[i] = firstW
-                heights[i] = firstH
+            widths[0] = firstW
+            heights[0] = firstH
+            if (pageCount <= MAX_PDF_EAGER_DIM_PROBE_PAGES) {
+                for (i in 1 until pageCount) {
+                    var pw = firstW
+                    var ph = firstH
+                    runCatching {
+                        renderer.openPage(i).use { p ->
+                            pw = p.width.coerceIn(1, 65535)
+                            ph = p.height.coerceIn(1, 65535)
+                        }
+                    }
+                    widths[i] = pw
+                    heights[i] = ph
+                }
+            } else {
+                for (i in 1 until pageCount) {
+                    widths[i] = firstW
+                    heights[i] = firstH
+                }
             }
 
             val detectedId = extractBracketGalleryId(pdfFile.nameWithoutExtension).coerceAtLeast(0)
@@ -1158,33 +1319,28 @@ private class ArchiveCoilFetcher(
                 }
                 val ext = SavedImageConfig.normalizeExtension(parsed.entryName)
                 val mime = SavedImageConfig.mimeTypeForExtension(ext)
-                ZipFile(archiveFile).use { zf ->
-                    val entry = zf.getEntry(parsed.entryName)
-                        ?: throw java.io.FileNotFoundException("Missing entry ${parsed.entryName}")
-                    if (entry.size in 0L..(32L * 1024L * 1024L)) {
-                        val buffer = Buffer()
-                        zf.getInputStream(entry).use { input ->
-                            val chunk = ByteArray(32 * 1024)
-                            while (true) {
-                                val r = input.read(chunk)
-                                if (r <= 0) break
-                                buffer.write(chunk, 0, r)
-                            }
-                        }
-                        SourceFetchResult(
-                            source = ImageSource(source = buffer, fileSystem = FileSystem.SYSTEM),
-                            mimeType = mime,
-                            dataSource = DataSource.DISK
-                        )
-                    } else {
-                        val tempFile = ArchiveDocumentEngine.materializeTempPageFile(appContext.cacheDir, rawUri)
-                            ?: throw java.io.IOException("Failed materializing large archive entry")
-                        SourceFetchResult(
-                            source = ImageSource(file = tempFile.toOkioPath(), fileSystem = FileSystem.SYSTEM),
-                            mimeType = mime,
-                            dataSource = DataSource.DISK
-                        )
-                    }
+                val (bytes, overLimit) = ArchiveDocumentEngine.readPooledZipEntry(
+                    archiveFile = archiveFile,
+                    entryName = parsed.entryName,
+                    maxInMemoryBytes = 32L * 1024L * 1024L
+                )
+                if (bytes != null) {
+                    val buffer = Buffer().write(bytes)
+                    SourceFetchResult(
+                        source = ImageSource(source = buffer, fileSystem = FileSystem.SYSTEM),
+                        mimeType = mime,
+                        dataSource = DataSource.DISK
+                    )
+                } else if (overLimit) {
+                    val tempFile = ArchiveDocumentEngine.materializeTempPageFile(appContext.cacheDir, rawUri)
+                        ?: throw java.io.IOException("Failed materializing large archive entry")
+                    SourceFetchResult(
+                        source = ImageSource(file = tempFile.toOkioPath(), fileSystem = FileSystem.SYSTEM),
+                        mimeType = mime,
+                        dataSource = DataSource.DISK
+                    )
+                } else {
+                    throw java.io.FileNotFoundException("Missing entry ${parsed.entryName}")
                 }
             }
             is ParsedArchiveUri.PdfPageRef -> {

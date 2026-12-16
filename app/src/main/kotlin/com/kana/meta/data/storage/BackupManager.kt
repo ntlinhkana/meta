@@ -645,7 +645,7 @@ class BackupManager(
         )
     }
 
-    private fun writeAndValidateBackupZip(targetFile: File) {
+    private suspend fun writeAndValidateBackupZip(targetFile: File) {
         val parent = targetFile.parentFile
         if (parent != null && !parent.exists()) parent.mkdirs()
         ZipOutputStream(BufferedOutputStream(FileOutputStream(targetFile), STREAM_BUFFER_BYTES)).use { zos ->
@@ -807,46 +807,47 @@ class BackupManager(
         }
     }
 
-    private fun streamDatabaseJsonToZip(zos: ZipOutputStream) {
-        zos.putNextEntry(ZipEntry("Database.json"))
-        val writer = BufferedWriter(OutputStreamWriter(zos, StandardCharsets.UTF_8), STREAM_BUFFER_BYTES)
-        val jsonWriter = JsonWriter(writer)
-        val db = database.db
-        db.beginTransaction()
-        try {
-            jsonWriter.beginObject()
-            for (table in exportedTables) {
-                jsonWriter.name(table)
-                jsonWriter.beginArray()
-                db.rawQuery("SELECT * FROM `$table`", null).use { c ->
-                    val cols = c.columnNames
-                    val colCount = cols.size
-                    while (c.moveToNext()) {
-                        jsonWriter.beginObject()
-                        for (i in 0 until colCount) {
-                            jsonWriter.name(cols[i])
-                            when (c.getType(i)) {
-                                Cursor.FIELD_TYPE_NULL -> jsonWriter.nullValue()
-                                Cursor.FIELD_TYPE_INTEGER -> jsonWriter.value(c.getLong(i))
-                                Cursor.FIELD_TYPE_FLOAT -> jsonWriter.value(c.getDouble(i))
-                                Cursor.FIELD_TYPE_STRING -> jsonWriter.value(c.getString(i))
-                                Cursor.FIELD_TYPE_BLOB -> jsonWriter.value("")
-                                else -> jsonWriter.nullValue()
+    private suspend fun streamDatabaseJsonToZip(zos: ZipOutputStream) {
+        database.runWrite { db ->
+            zos.putNextEntry(ZipEntry("Database.json"))
+            val writer = BufferedWriter(OutputStreamWriter(zos, StandardCharsets.UTF_8), STREAM_BUFFER_BYTES)
+            val jsonWriter = JsonWriter(writer)
+            db.beginTransaction()
+            try {
+                jsonWriter.beginObject()
+                for (table in exportedTables) {
+                    jsonWriter.name(table)
+                    jsonWriter.beginArray()
+                    db.rawQuery("SELECT * FROM `$table`", null).use { c ->
+                        val cols = c.columnNames
+                        val colCount = cols.size
+                        while (c.moveToNext()) {
+                            jsonWriter.beginObject()
+                            for (i in 0 until colCount) {
+                                jsonWriter.name(cols[i])
+                                when (c.getType(i)) {
+                                    Cursor.FIELD_TYPE_NULL -> jsonWriter.nullValue()
+                                    Cursor.FIELD_TYPE_INTEGER -> jsonWriter.value(c.getLong(i))
+                                    Cursor.FIELD_TYPE_FLOAT -> jsonWriter.value(c.getDouble(i))
+                                    Cursor.FIELD_TYPE_STRING -> jsonWriter.value(c.getString(i))
+                                    Cursor.FIELD_TYPE_BLOB -> jsonWriter.value("")
+                                    else -> jsonWriter.nullValue()
+                                }
                             }
+                            jsonWriter.endObject()
                         }
-                        jsonWriter.endObject()
                     }
+                    jsonWriter.endArray()
                 }
-                jsonWriter.endArray()
+                jsonWriter.endObject()
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
             }
-            jsonWriter.endObject()
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+            jsonWriter.flush()
+            writer.flush()
+            zos.closeEntry()
         }
-        jsonWriter.flush()
-        writer.flush()
-        zos.closeEntry()
     }
 
     private fun importDatabaseJsonStream(

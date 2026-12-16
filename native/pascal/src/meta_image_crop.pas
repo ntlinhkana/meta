@@ -29,7 +29,17 @@ type
     BgArgb: LongInt;
     Flags: LongInt;
     RetainedAreaPct: LongInt;
+    BlackPoint: LongInt;
+    WhitePoint: LongInt;
   end;
+
+function MetaAnalyzePixelBufferCropEx(
+  Pixels: PByte;
+  Width, Height, Stride: LongInt;
+  BitmapFormat: LongInt;
+  AlphaFlags: LongInt;
+  out Res: TMetaCropResult
+): Boolean;
 
 function MetaAnalyzePixelBufferCrop(
   Pixels: PByte;
@@ -46,7 +56,7 @@ function MetaAnalyzeJBitmapCrop(
 
 implementation
 
-{$ifdef ANDROID}
+{$if defined(ANDROID) or defined(UNIX)}
 function c_malloc(Size: PtrUInt): Pointer; cdecl; external 'c' name 'malloc';
 procedure c_free(P: Pointer); cdecl; external 'c' name 'free';
 {$endif}
@@ -55,7 +65,7 @@ function CropAlloc(Bytes: PtrUInt): Pointer; inline;
 begin
   if Bytes = 0 then
     Bytes := 1;
-{$ifdef ANDROID}
+{$if defined(ANDROID) or defined(UNIX)}
   Result := c_malloc(Bytes);
 {$else}
   Result := GetMem(Bytes);
@@ -66,7 +76,7 @@ procedure CropFree(P: Pointer); inline;
 begin
   if P = nil then
     Exit;
-{$ifdef ANDROID}
+{$if defined(ANDROID) or defined(UNIX)}
   c_free(P);
 {$else}
   FreeMem(P);
@@ -83,6 +93,8 @@ begin
   Res.BgArgb := LongInt($FFFFFFFF);
   Res.Flags := 0;
   Res.RetainedAreaPct := 100;
+  Res.BlackPoint := 0;
+  Res.WhitePoint := 255;
 end;
 
 function AbsInt(V: LongInt): LongInt; inline;
@@ -107,6 +119,7 @@ procedure ExtractPixelRgbLuma(
   RowPtr: PByte;
   X: LongInt;
   BitmapFormat: LongInt;
+  IsUnpremul: Boolean;
   out R, G, B, Luma: LongInt
 ); inline;
 var
@@ -132,9 +145,18 @@ begin
       else
       begin
         InvA := 255 - A;
-        R := ClampInt(R + InvA, 0, 255);
-        G := ClampInt(G + InvA, 0, 255);
-        B := ClampInt(B + InvA, 0, 255);
+        if IsUnpremul then
+        begin
+          R := (R * A + 255 * InvA) div 255;
+          G := (G * A + 255 * InvA) div 255;
+          B := (B * A + 255 * InvA) div 255;
+        end
+        else
+        begin
+          R := ClampInt(R + InvA, 0, 255);
+          G := ClampInt(G + InvA, 0, 255);
+          B := ClampInt(B + InvA, 0, 255);
+        end;
       end;
     end;
   end
@@ -188,56 +210,66 @@ begin
   Result := MaxBucket;
 end;
 
-function MetaAnalyzePixelBufferCrop(
+function MetaAnalyzePixelBufferCropEx(
   Pixels: PByte;
   Width, Height, Stride: LongInt;
   BitmapFormat: LongInt;
+  AlphaFlags: LongInt;
   out Res: TMetaCropResult
 ): Boolean;
 var
-  LumaBuf: PByte;
+  LumaBuf, FgBuf: PByte;
   GradBuf: PWord;
   ColEnergy, SmoothEnergy: PLongInt;
   WorkBytes: PtrUInt;
   WorkMem: PByte;
-  HistR, HistG, HistB: array[0..255] of LongInt;
+  HistR, HistG, HistB, InteriorLumaHist: array[0..255] of LongInt;
   NoiseHist: array[0..64] of LongInt;
-  BorderSamples, NoiseSamples: LongInt;
+  BorderSamples, NoiseSamples, InteriorSamples: LongInt;
   MedR, MedG, MedB, BgLuma, NoiseP90, GradThresh, ContrastThresh: LongInt;
   X, Y, R, G, B, LVal, Gx, Gy, GSum, Idx: LongInt;
   RowPtr: PByte;
-  IsBorder: Boolean;
-  MinX, MaxX, MinY, MaxY, ActiveCount: LongInt;
+  IsBorder, IsUnpremul, FoundTop, FoundBottom, FoundLeft, FoundRight: Boolean;
+  MinRowHits, MinColHits, Hits, TopY, BottomY, LeftX, RightX: LongInt;
   Nx, Ny, GradVotes, ContrastVotes: LongInt;
   PadX, PadY, MaxTrimX, MaxTrimY: LongInt;
   CropL, CropT, CropR, CropB, CropW, CropH: LongInt;
   TotalArea, RetainedArea, MinArea, GrowStep: LongInt;
   BandStart, BandEnd, BestX: LongInt;
   MeanColEnergy, BestEnergy, CandEnergy, CenterX, DistPenalty: Int64;
-  LeftMarginPct, RightMarginPct: LongInt;
+  LeftMargin10k, RightMargin10k, MinBytesPerRow: LongInt;
 begin
   InitDefaultCropResult(Res);
   if (Pixels = nil) or (Width < 16) or (Height < 16) or
      (Width > META_CROP_MAX_PROXY_DIM) or (Height > META_CROP_MAX_PROXY_DIM) then
     Exit(False);
-  if (BitmapFormat <> ANDROID_BITMAP_FORMAT_RGBA_8888) and
-     (BitmapFormat <> ANDROID_BITMAP_FORMAT_RGB_565) then
+  if BitmapFormat = ANDROID_BITMAP_FORMAT_RGBA_8888 then
+    MinBytesPerRow := Width * 4
+  else if BitmapFormat = ANDROID_BITMAP_FORMAT_RGB_565 then
+    MinBytesPerRow := Width * 2
+  else
     Exit(False);
-  if Stride < Width * 2 then
+  if Stride < MinBytesPerRow then
     Exit(False);
 
-  WorkBytes := PtrUInt(Width * Height) +
-               PtrUInt(Width * Height * SizeOf(Word)) +
+  IsUnpremul := (AlphaFlags and ANDROID_BITMAP_FLAGS_ALPHA_MASK) = ANDROID_BITMAP_FLAGS_ALPHA_UNPREMUL;
+  TotalArea := Width * Height;
+
+  WorkBytes := PtrUInt(TotalArea) +
+               PtrUInt(TotalArea) +
+               PtrUInt(TotalArea * SizeOf(Word)) +
                PtrUInt(Width * 2 * SizeOf(LongInt));
   WorkMem := PByte(CropAlloc(WorkBytes));
   if WorkMem = nil then
     Exit(False);
 
   LumaBuf := WorkMem;
-  GradBuf := PWord(WorkMem + PtrUInt(Width * Height));
-  ColEnergy := PLongInt(PByte(GradBuf) + PtrUInt(Width * Height * SizeOf(Word)));
+  FgBuf := WorkMem + PtrUInt(TotalArea);
+  GradBuf := PWord(FgBuf + PtrUInt(TotalArea));
+  ColEnergy := PLongInt(PByte(GradBuf) + PtrUInt(TotalArea * SizeOf(Word)));
   SmoothEnergy := PLongInt(PByte(ColEnergy) + PtrUInt(Width * SizeOf(LongInt)));
 
+  FillChar(FgBuf^, PtrUInt(TotalArea), 0);
   FillChar(HistR, SizeOf(HistR), 0);
   FillChar(HistG, SizeOf(HistG), 0);
   FillChar(HistB, SizeOf(HistB), 0);
@@ -250,7 +282,7 @@ begin
     RowPtr := Pixels + (Y * Stride);
     for X := 0 to Width - 1 do
     begin
-      ExtractPixelRgbLuma(RowPtr, X, BitmapFormat, R, G, B, LVal);
+      ExtractPixelRgbLuma(RowPtr, X, BitmapFormat, IsUnpremul, R, G, B, LVal);
       LumaBuf[Y * Width + X] := Byte(LVal);
       IsBorder := (Y < 2) or (Y >= Height - 2) or (X < 2) or (X >= Width - 2);
       if IsBorder then
@@ -299,45 +331,128 @@ begin
 
   NoiseP90 := HistogramPercentile(NoiseHist, 64, NoiseSamples, 90);
   GradThresh := ClampInt(NoiseP90 * 2 + 5, 11, 24);
-  ContrastThresh := ClampInt(NoiseP90 * 2 + 38, 42, 68);
-
-  MinX := Width;
-  MaxX := -1;
-  MinY := Height;
-  MaxY := -1;
-  ActiveCount := 0;
+  ContrastThresh := ClampInt(NoiseP90 * 2 + 12, 16, 34);
 
   for Y := 1 to Height - 2 do
   begin
     for X := 1 to Width - 2 do
     begin
-      GradVotes := 0;
-      ContrastVotes := 0;
-      for Ny := Y - 1 to Y + 1 do
+      Idx := Y * Width + X;
+      if GradBuf[Idx] >= GradThresh then
       begin
-        Idx := Ny * Width + (X - 1);
-        for Nx := 0 to 2 do
+        GradVotes := 0;
+        for Ny := Y - 1 to Y + 1 do
         begin
-          if GradBuf[Idx + Nx] >= GradThresh then
-            Inc(GradVotes);
-          if AbsInt(LongInt(LumaBuf[Idx + Nx]) - BgLuma) >= ContrastThresh then
-            Inc(ContrastVotes);
+          for Nx := X - 1 to X + 1 do
+          begin
+            if GradBuf[Ny * Width + Nx] >= GradThresh then
+              Inc(GradVotes);
+          end;
+        end;
+        if GradVotes >= 4 then
+        begin
+          FgBuf[Idx] := 1;
+          Continue;
         end;
       end;
 
-      if (GradVotes >= 3) or (ContrastVotes >= 5) then
+      if AbsInt(LongInt(LumaBuf[Idx]) - BgLuma) >= ContrastThresh then
       begin
-        Inc(ActiveCount);
-        if X < MinX then MinX := X;
-        if X > MaxX then MaxX := X;
-        if Y < MinY then MinY := Y;
-        if Y > MaxY then MaxY := Y;
+        ContrastVotes := 0;
+        for Ny := Y - 1 to Y + 1 do
+        begin
+          for Nx := X - 1 to X + 1 do
+          begin
+            if AbsInt(LongInt(LumaBuf[Ny * Width + Nx]) - BgLuma) >= ContrastThresh then
+              Inc(ContrastVotes);
+          end;
+        end;
+        if ContrastVotes >= 5 then
+          FgBuf[Idx] := 1;
       end;
     end;
   end;
 
-  TotalArea := Width * Height;
-  if (ActiveCount < (TotalArea div 120)) or (MaxX <= MinX) or (MaxY <= MinY) then
+  MinRowHits := (Width * 12) div 1000;
+  if MinRowHits < 3 then MinRowHits := 3;
+  MinColHits := (Height * 12) div 1000;
+  if MinColHits < 3 then MinColHits := 3;
+
+  TopY := 0;
+  FoundTop := False;
+  for Y := 0 to Height - 1 do
+  begin
+    Hits := 0;
+    Idx := Y * Width;
+    for X := 0 to Width - 1 do
+      if FgBuf[Idx + X] <> 0 then
+        Inc(Hits);
+    if Hits >= MinRowHits then
+    begin
+      TopY := Y;
+      FoundTop := True;
+      Break;
+    end;
+  end;
+
+  BottomY := Height - 1;
+  FoundBottom := False;
+  if FoundTop then
+  begin
+    for Y := Height - 1 downto TopY do
+    begin
+      Hits := 0;
+      Idx := Y * Width;
+      for X := 0 to Width - 1 do
+        if FgBuf[Idx + X] <> 0 then
+          Inc(Hits);
+      if Hits >= MinRowHits then
+      begin
+        BottomY := Y;
+        FoundBottom := True;
+        Break;
+      end;
+    end;
+  end;
+
+  LeftX := 0;
+  FoundLeft := False;
+  RightX := Width - 1;
+  FoundRight := False;
+  if FoundTop and FoundBottom and (BottomY > TopY) then
+  begin
+    for X := 0 to Width - 1 do
+    begin
+      Hits := 0;
+      for Y := TopY to BottomY do
+        if FgBuf[Y * Width + X] <> 0 then
+          Inc(Hits);
+      if Hits >= MinColHits then
+      begin
+        LeftX := X;
+        FoundLeft := True;
+        Break;
+      end;
+    end;
+    if FoundLeft then
+    begin
+      for X := Width - 1 downto LeftX do
+      begin
+        Hits := 0;
+        for Y := TopY to BottomY do
+          if FgBuf[Y * Width + X] <> 0 then
+            Inc(Hits);
+        if Hits >= MinColHits then
+        begin
+          RightX := X;
+          FoundRight := True;
+          Break;
+        end;
+      end;
+    end;
+  end;
+
+  if (not FoundLeft) or (not FoundRight) or (RightX <= LeftX) or (BottomY <= TopY) then
   begin
     CropL := 0;
     CropT := 0;
@@ -351,10 +466,10 @@ begin
     PadY := (Height * 12 + 500) div 1000;
     if PadY < 1 then PadY := 1;
 
-    CropL := ClampInt(MinX - PadX, 0, Width - 1);
-    CropT := ClampInt(MinY - PadY, 0, Height - 1);
-    CropR := ClampInt(MaxX + 1 + PadX, CropL + 1, Width);
-    CropB := ClampInt(MaxY + 1 + PadY, CropT + 1, Height);
+    CropL := ClampInt(LeftX - PadX, 0, Width - 1);
+    CropT := ClampInt(TopY - PadY, 0, Height - 1);
+    CropR := ClampInt(RightX + 1 + PadX, CropL + 1, Width);
+    CropB := ClampInt(BottomY + 1 + PadY, CropT + 1, Height);
 
     MaxTrimX := (Width * 22) div 100;
     MaxTrimY := (Height * 20) div 100;
@@ -400,10 +515,45 @@ begin
      (Res.Right10k < META_CROP_NORM_SCALE) or (Res.Bottom10k < META_CROP_NORM_SCALE) then
     Res.Flags := Res.Flags or META_CROP_FLAG_CROPPED;
 
-  LeftMarginPct := (CropL * 100) div Width;
-  RightMarginPct := ((Width - CropR) * 100) div Width;
-  if AbsInt(LeftMarginPct - RightMarginPct) >= 4 then
+  LeftMargin10k := (CropL * META_CROP_NORM_SCALE) div Width;
+  RightMargin10k := ((Width - CropR) * META_CROP_NORM_SCALE) div Width;
+  if AbsInt(LeftMargin10k - RightMargin10k) >= 350 then
     Res.Flags := Res.Flags or META_CROP_FLAG_ASYMMETRIC_PADDING;
+
+  { Compute 256-bin interior luma histogram (inset past safety-pad rim) for adaptive Scan Rescue }
+  FillChar(InteriorLumaHist, SizeOf(InteriorLumaHist), 0);
+  InteriorSamples := 0;
+  PadX := CropW div 20;
+  if PadX < 4 then PadX := 4;
+  PadY := CropH div 20;
+  if PadY < 4 then PadY := 4;
+  LeftX := CropL + PadX;
+  RightX := CropR - PadX;
+  TopY := CropT + PadY;
+  BottomY := CropB - PadY;
+  if (RightX <= LeftX) or (BottomY <= TopY) then
+  begin
+    LeftX := CropL;
+    RightX := CropR;
+    TopY := CropT;
+    BottomY := CropB;
+  end;
+  for Y := TopY to BottomY - 1 do
+  begin
+    Idx := Y * Width;
+    for X := LeftX to RightX - 1 do
+    begin
+      Inc(InteriorLumaHist[LumaBuf[Idx + X]]);
+      Inc(InteriorSamples);
+    end;
+  end;
+  if InteriorSamples > 0 then
+  begin
+    Res.BlackPoint := ClampInt(HistogramPercentile(InteriorLumaHist, 255, InteriorSamples, 2), 0, 255);
+    Res.WhitePoint := ClampInt(HistogramPercentile(InteriorLumaHist, 255, InteriorSamples, 98), 0, 255);
+    if Res.WhitePoint < Res.BlackPoint then
+      Res.WhitePoint := Res.BlackPoint;
+  end;
 
   if (Width * 100) >= (Height * 115) then
   begin
@@ -454,6 +604,24 @@ begin
   Result := True;
 end;
 
+function MetaAnalyzePixelBufferCrop(
+  Pixels: PByte;
+  Width, Height, Stride: LongInt;
+  BitmapFormat: LongInt;
+  out Res: TMetaCropResult
+): Boolean;
+begin
+  Result := MetaAnalyzePixelBufferCropEx(
+    Pixels,
+    Width,
+    Height,
+    Stride,
+    BitmapFormat,
+    ANDROID_BITMAP_FLAGS_ALPHA_PREMUL,
+    Res
+  );
+end;
+
 function MetaAnalyzeJBitmapCrop(
   Env: PJNIEnv;
   JBitmap: jobject;
@@ -476,12 +644,13 @@ begin
     Exit(False);
   if MetaBitmapLockPixels(Env, JBitmap, Pixels) <> ANDROID_BITMAP_RESULT_SUCCESS then
     Exit(False);
-  Result := MetaAnalyzePixelBufferCrop(
+  Result := MetaAnalyzePixelBufferCropEx(
     PByte(Pixels),
     LongInt(Info.width),
     LongInt(Info.height),
     LongInt(Info.stride),
     Info.format,
+    LongInt(Info.flags),
     Res
   );
   MetaBitmapUnlockPixels(Env, JBitmap);

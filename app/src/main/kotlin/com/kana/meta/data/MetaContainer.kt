@@ -312,7 +312,7 @@ class MetaContainer private constructor(val appContext: Context) {
     }
     val localScanner: LocalLibraryScanner = LocalLibraryScanner(
         storageTree = storageTree,
-        cacheDirProvider = { appContext.cacheDir }
+        coverRootDirProvider = { appContext.filesDir }
     )
     val localSnapshotStore: LocalLibrarySnapshotStore = LocalLibrarySnapshotStore(appContext)
     val localLibraryIndex: LocalLibraryIndex by lazy {

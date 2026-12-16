@@ -185,6 +185,32 @@ class StorageTree(
         return null
     }
 
+    fun collectExistingGalleryContainerIds(): Set<Int> {
+        val ids = HashSet<Int>(128)
+        for (dir in resolveDownloadDirs()) {
+            val index = getOrBuildDirIndex(dir) ?: continue
+            for ((id, folder) in index.byId) {
+                if (id > 0 && folder.isDirectory) {
+                    ids.add(id)
+                }
+            }
+        }
+        for (dir in resolveArchiveScanDirs()) {
+            val files = runCatching { dir.listFiles() }.getOrNull() ?: continue
+            for (file in files) {
+                if (!file.isFile || !ArchiveDocumentEngine.isSupportedArchiveFileName(file.name)) continue
+                val stem = file.nameWithoutExtension
+                for (match in ARCHIVE_STEM_ID_REGEX.findAll(stem)) {
+                    val id = match.groupValues[1].toIntOrNull()
+                    if (id != null && id > 0) {
+                        ids.add(id)
+                    }
+                }
+            }
+        }
+        return ids
+    }
+
     fun isExternalStorageManager(): Boolean {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
     }
@@ -386,5 +412,7 @@ class StorageTree(
             }
             return out
         }
+
+        private val ARCHIVE_STEM_ID_REGEX = Regex("""(?:\[#?|\()(\d{1,8})(?:\]|\))""")
     }
 }

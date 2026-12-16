@@ -12,6 +12,7 @@ object PascalEngine {
 
     internal val indexLock = ReentrantReadWriteLock()
     internal val galleryLock = ReentrantReadWriteLock()
+    internal val lz4DictLock = ReentrantReadWriteLock()
 
     val isAvailable: Boolean
     val loadError: String?
@@ -162,6 +163,26 @@ object PascalEngine {
         }
     }
 
+    fun searchTagsWithScores(
+        queryUtf8: ByteArray,
+        typeFilter: Int,
+        minCount: Int,
+        limit: Int
+    ): IntArray {
+        if (!isAvailable || queryUtf8.isEmpty() || limit <= 0) {
+            return IntArray(0)
+        }
+        return indexLock.read {
+            try {
+                nativeSearchTagsWithScores(queryUtf8, typeFilter, minCount, limit)
+            } catch (_: UnsatisfiedLinkError) {
+                IntArray(0)
+            } catch (_: Throwable) {
+                IntArray(0)
+            }
+        }
+    }
+
     fun loadGalleryCorpus(
         corpusId: Int,
         ids: IntArray,
@@ -191,7 +212,7 @@ object PascalEngine {
         if (!isAvailable || queryUtf8.isEmpty() || limit <= 0) {
             return IntArray(0)
         }
-        return galleryLock.write {
+        return galleryLock.read {
             try {
                 nativeSearchGalleryCorpus(corpusId, queryUtf8, limit)
             } catch (_: UnsatisfiedLinkError) {
@@ -277,30 +298,59 @@ object PascalEngine {
         }
     }
 
-    fun lz4Compress(input: ByteArray): ByteArray? {
-        if (!isAvailable || input.isEmpty()) {
-            return null
+    fun setLz4PresetDict(dict: ByteArray): Boolean {
+        if (!isAvailable || dict.size < 4) {
+            return false
         }
-        return try {
-            nativeLz4Compress(input)
-        } catch (_: UnsatisfiedLinkError) {
-            null
-        } catch (_: Throwable) {
-            null
+        return lz4DictLock.write {
+            try {
+                nativeLz4SetPresetDict(dict)
+            } catch (_: UnsatisfiedLinkError) {
+                false
+            } catch (_: Throwable) {
+                false
+            }
         }
     }
 
-    fun lz4Decompress(compressed: ByteArray, originalLen: Int): ByteArray? {
-        if (!isAvailable || compressed.isEmpty() || originalLen <= 0) {
+    fun lz4Compress(input: ByteArray, usePresetDict: Boolean = false): ByteArray? {
+        if (!isAvailable || input.isEmpty()) {
             return null
         }
-        return try {
-            nativeLz4Decompress(compressed, originalLen)
-        } catch (_: UnsatisfiedLinkError) {
-            null
-        } catch (_: Throwable) {
-            null
+        val run: () -> ByteArray? = {
+            try {
+                nativeLz4Compress(input, usePresetDict)
+            } catch (_: UnsatisfiedLinkError) {
+                null
+            } catch (_: Throwable) {
+                null
+            }
         }
+        return if (usePresetDict) lz4DictLock.read(run) else run()
+    }
+
+    fun lz4Decompress(
+        compressed: ByteArray,
+        originalLen: Int,
+        srcOffset: Int = 0,
+        srcLen: Int = compressed.size - srcOffset,
+        usePresetDict: Boolean = false
+    ): ByteArray? {
+        if (!isAvailable || originalLen <= 0 || srcOffset < 0 || srcLen <= 0 ||
+            srcOffset > compressed.size || srcLen > compressed.size - srcOffset
+        ) {
+            return null
+        }
+        val run: () -> ByteArray? = {
+            try {
+                nativeLz4Decompress(compressed, srcOffset, srcLen, originalLen, usePresetDict)
+            } catch (_: UnsatisfiedLinkError) {
+                null
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        return if (usePresetDict) lz4DictLock.read(run) else run()
     }
 
     fun recommendSimilarInCorpus(
@@ -392,6 +442,14 @@ object PascalEngine {
     ): IntArray
 
     @JvmStatic
+    private external fun nativeSearchTagsWithScores(
+        queryUtf8: ByteArray,
+        typeFilter: Int,
+        minCount: Int,
+        limit: Int
+    ): IntArray
+
+    @JvmStatic
     private external fun nativeLoadGalleryCorpus(
         corpusId: Int,
         ids: IntArray,
@@ -430,10 +488,19 @@ object PascalEngine {
     private external fun nativeAnalyzeBitmapCrop(proxyBitmap: Bitmap): IntArray?
 
     @JvmStatic
-    private external fun nativeLz4Compress(src: ByteArray): ByteArray?
+    private external fun nativeLz4SetPresetDict(dict: ByteArray): Boolean
 
     @JvmStatic
-    private external fun nativeLz4Decompress(src: ByteArray, originalLen: Int): ByteArray?
+    private external fun nativeLz4Compress(src: ByteArray, usePresetDict: Boolean): ByteArray?
+
+    @JvmStatic
+    private external fun nativeLz4Decompress(
+        src: ByteArray,
+        srcOffset: Int,
+        srcLen: Int,
+        originalLen: Int,
+        usePresetDict: Boolean
+    ): ByteArray?
 
     @JvmStatic
     private external fun nativeRecommendSimilarInCorpus(
