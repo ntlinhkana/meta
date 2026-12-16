@@ -625,9 +625,17 @@ class MainShellViewModel(
             val cachedLookup = withContext(Dispatchers.IO) {
                 container.apiCache.getFeed(cacheKey)
             }
-            val direction = if (page >= _homeState.value.page) 1 else -1
-            val isPageTurn = !append && !isPullRefresh && _homeState.value.loadedOnce &&
-                (page != _homeState.value.loadedPage || activeSort != _homeState.value.loadedSort)
+            val prevState = _homeState.value
+            val filtersChanged = snap.feedLanguage != prevState.loadedLanguage ||
+                container.tagFilterRevision.value != prevState.loadedTagRevision
+            val isSameContextRefresh = !append && prevState.loadedOnce &&
+                page == prevState.loadedPage &&
+                activeSort == prevState.loadedSort &&
+                !filtersChanged
+            val direction = if (page >= prevState.page) 1 else -1
+            val isPageTurn = !append && !isPullRefresh && !isSameContextRefresh && prevState.loadedOnce &&
+                (page != prevState.loadedPage || activeSort != prevState.loadedSort)
+            val shouldScrollTop = !append && (!isSameContextRefresh || snap.infiniteScrollHome)
             if (!forceNetwork && cachedLookup.freshness == CacheFreshness.FRESH && cachedLookup.value != null) {
                 applyLoadedHomeFeed(
                     feedPage = cachedLookup.value,
@@ -635,25 +643,41 @@ class MainShellViewModel(
                     direction = direction,
                     append = append,
                     removeAvoided = snap.removeAvoidedGalleries,
-                    feedLanguage = snap.feedLanguage
+                    feedLanguage = snap.feedLanguage,
+                    scrollToTop = shouldScrollTop
                 )
                 return@launch
             }
 
+            val showInlineRefresh = (isPullRefresh || (forceNetwork && isSameContextRefresh)) &&
+                prevState.galleries.isNotEmpty()
             _homeState.update {
                 it.copy(
                     page = if (isPageTurn) page else it.page,
                     requestedPage = page,
                     pageDirection = direction,
                     turningPage = isPageTurn,
-                    loading = !isPullRefresh && !append,
-                    refreshing = isPullRefresh,
+                    loading = !showInlineRefresh && !append,
+                    refreshing = showInlineRefresh,
                     appendingNextPage = append,
                     appendErrorMessage = null,
                     errorMessage = if (append) it.errorMessage else null,
                     failedPage = if (append) it.failedPage else null,
                     failedSort = if (append) it.failedSort else null
                 )
+            }
+
+            if (forceNetwork && snap.infiniteScrollHome && page == 1) {
+                withContext(Dispatchers.IO) {
+                    container.apiCache.invalidateFeedPagesFrom(
+                        scope = "home",
+                        query = "",
+                        sort = activeSort,
+                        feedLanguage = snap.feedLanguage,
+                        tagSignature = tagSig,
+                        fromPage = 2
+                    )
+                }
             }
 
             val result = try {
@@ -681,7 +705,8 @@ class MainShellViewModel(
                     direction = direction,
                     append = append,
                     removeAvoided = snap.removeAvoidedGalleries,
-                    feedLanguage = snap.feedLanguage
+                    feedLanguage = snap.feedLanguage,
+                    scrollToTop = shouldScrollTop
                 )
             }.onFailure { err ->
                 val stale = cachedLookup.value
@@ -692,7 +717,8 @@ class MainShellViewModel(
                         direction = direction,
                         append = append,
                         removeAvoided = snap.removeAvoidedGalleries,
-                        feedLanguage = snap.feedLanguage
+                        feedLanguage = snap.feedLanguage,
+                        scrollToTop = shouldScrollTop
                     )
                     showToast("Offline · showing cached feed")
                 } else if (append) {
@@ -740,7 +766,8 @@ class MainShellViewModel(
         direction: Int,
         append: Boolean,
         removeAvoided: Boolean,
-        feedLanguage: Language
+        feedLanguage: Language,
+        scrollToTop: Boolean = !append
     ) {
         val activeTitleType = container.settingsStore.current.titleType
         val avoidedIds = _avoidedTagIds.value
@@ -781,7 +808,7 @@ class MainShellViewModel(
                 loadedTagRevision = container.tagFilterRevision.value
             )
         }
-        if (!append) {
+        if (!append && scrollToTop) {
             savedHomeScrollIndex = 0
             savedHomeScrollOffset = 0
             _homeScrollToTopNonce.update { it + 1L }
@@ -921,7 +948,16 @@ class MainShellViewModel(
             cachedAllFavorites = emptyList()
             cachedFavCount = -1
             cachedFavHeadId = -1
-            loadFavorites(page = 1, query = _favoriteState.value.query)
+            val targetFavPage = if (container.settingsStore.current.infiniteScrollFavorite) {
+                1
+            } else {
+                _favoriteState.value.page
+            }
+            loadFavorites(
+                page = targetFavPage,
+                query = _favoriteState.value.query,
+                scrollToTop = false
+            )
         }
         if (!started) {
             showToast("Sync is already running")

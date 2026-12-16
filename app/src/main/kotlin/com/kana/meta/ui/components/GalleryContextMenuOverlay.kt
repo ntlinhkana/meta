@@ -80,6 +80,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -220,6 +221,7 @@ fun FluentAcrylicBackdropSurface(
     val fluent = LocalFluentColors.current
     val density = LocalDensity.current
     val isLightTheme = fluent.canvas.luminance() > 0.5f
+    val coordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
     var surfaceOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     val haloPx = with(density) { 28.dp.roundToPx() }
 
@@ -257,6 +259,7 @@ fun FluentAcrylicBackdropSurface(
     Box(
         modifier = modifier
             .onGloballyPositioned { coords ->
+                coordsRef[0] = coords
                 if (coords.isAttached) {
                     surfaceOriginInRoot = coords.positionInRoot()
                 }
@@ -284,7 +287,8 @@ fun FluentAcrylicBackdropSurface(
                         }
                         .blur(24.dp, BlurredEdgeTreatment.Unbounded)
                 ) {
-                    val localOffset = surfaceOriginInRoot - backdropState.stageOriginInRoot
+                    val liveOrigin = coordsRef[0]?.takeIf { it.isAttached }?.positionInRoot() ?: surfaceOriginInRoot
+                    val localOffset = liveOrigin - backdropState.stageOriginInRoot
                     drawRect(color = fluent.canvas)
                     translate(
                         left = -localOffset.x + haloPx.toFloat(),
@@ -416,24 +420,6 @@ fun GalleryContextMenuOverlay(
         interactionsArmed = true
     }
 
-    val enterProgress = remember(target.gallery.id, target.localPath) { Animatable(0f) }
-    LaunchedEffect(target.gallery.id, target.localPath, reduceMotion) {
-        if (reduceMotion) {
-            enterProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 110)
-            )
-        } else {
-            enterProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioLowBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                )
-            )
-        }
-    }
-
     val resolvedLocalPath = remember(target, container) {
         target.localPath?.takeIf { it.isNotBlank() }
             ?: (if (target.gallery.id > 0) container.localLibraryIndex.getRecord(target.gallery.id)?.directory?.absolutePath else null)
@@ -454,13 +440,48 @@ fun GalleryContextMenuOverlay(
 
     val horizontalMarginPx = with(density) { 12.dp.toPx() }
     val safeTopPx = with(density) { 8.dp.toPx() }
-    val gapCardToCapsulePx = with(density) { 10.dp.toPx() }
+    val sideGapPx = with(density) { 10.dp.toPx() }
+    val verticalGapPx = with(density) { 8.dp.toPx() }
     val gapCapsuleToGroupPx = with(density) { 6.dp.toPx() }
+    val minSideMenuPx = with(density) { 160.dp.toPx() }
+    val idealSideMenuPx = with(density) { 200.dp.toPx() }
+    val maxSideMenuPx = with(density) { 224.dp.toPx() }
+    val edgeSnapSlopPx = with(density) { 14.dp.toPx() }
+
+    var measuredCardHeightPx by remember(target.gallery.id, target.localPath) {
+        mutableIntStateOf(0)
+    }
     var measuredCapsuleHeightPx by remember(target.gallery.id, target.localPath) {
         mutableIntStateOf(with(density) { 48.dp.roundToPx() })
     }
-    var measuredGroupHeightPx by remember(target.gallery.id, target.localPath) {
-        mutableIntStateOf(with(density) { (estimatedActionRows * 42 + 8).dp.roundToPx() })
+    var measuredMenuColumnHeightPx by remember(target.gallery.id, target.localPath) {
+        mutableIntStateOf(0)
+    }
+
+    val localBoundsPreview = target.anchorBoundsInRoot.translate(
+        -backdropState.stageOriginInRoot.x,
+        -backdropState.stageOriginInRoot.y
+    )
+    val hasValidBoundsPreview = localBoundsPreview.width > 20f && localBoundsPreview.height > 20f
+    val layoutMeasured = (!hasValidBoundsPreview || measuredCardHeightPx > 0) && measuredMenuColumnHeightPx > 0
+
+    val enterProgress = remember(target.gallery.id, target.localPath) { Animatable(0f) }
+    LaunchedEffect(target.gallery.id, target.localPath, reduceMotion, layoutMeasured) {
+        if (!layoutMeasured) return@LaunchedEffect
+        if (reduceMotion) {
+            enterProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 110)
+            )
+        } else {
+            enterProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
     }
 
     val clampedProgress = enterProgress.value.coerceIn(0f, 1f)
@@ -488,18 +509,6 @@ fun GalleryContextMenuOverlay(
         )
         val hasValidBounds = localBounds.width > 20f && localBounds.height > 20f
 
-        val maxAvailPiecesWidthDp = with(density) {
-            (rootWidthPx - 2f * horizontalMarginPx).coerceAtLeast(168f).toDp()
-        }
-        val piecesWidthDp = 232.dp.coerceAtMost(maxAvailPiecesWidthDp)
-        val piecesWidthPx = with(density) { piecesWidthDp.toPx() }
-
-        val maxGroupHeightPx = (safeHeightPx * 0.50f).coerceAtLeast(with(density) { 108.dp.toPx() })
-        val maxGroupHeightDp = with(density) { maxGroupHeightPx.toDp() }
-        val effectiveCapsuleHeightPx = measuredCapsuleHeightPx.toFloat().coerceAtLeast(with(density) { 44.dp.toPx() })
-        val effectiveGroupHeightPx = measuredGroupHeightPx.toFloat().coerceAtMost(maxGroupHeightPx)
-        val actionsClusterHeightPx = effectiveCapsuleHeightPx + gapCapsuleToGroupPx + effectiveGroupHeightPx
-
         val rawCardW = if (hasValidBounds) {
             localBounds.width.coerceIn(
                 with(density) { 96.dp.toPx() },
@@ -513,21 +522,13 @@ fun GalleryContextMenuOverlay(
         } else {
             with(density) { 235.dp.toPx() }
         }
+        val actualCardH = if (measuredCardHeightPx > 0) measuredCardHeightPx.toFloat() else rawCardH
 
-        val maxAllowedCardH = minOf(
-            (safeHeightPx - gapCardToCapsulePx - actionsClusterHeightPx)
-                .coerceAtLeast(with(density) { 84.dp.toPx() }),
-            safeHeightPx * 0.56f
-        )
-        val uniformFitScale = if (rawCardH > maxAllowedCardH) {
-            (maxAllowedCardH / rawCardH).coerceIn(0.45f, 1f)
-        } else {
-            1f
-        }
+        val estimatedColH = with(density) { (48 + 6 + estimatedActionRows * 42 + 8).dp.toPx() }
+        val effectiveCapsuleHeightPx = measuredCapsuleHeightPx.toFloat().coerceAtLeast(with(density) { 44.dp.toPx() })
+        val effColH = if (measuredMenuColumnHeightPx > 0) measuredMenuColumnHeightPx.toFloat() else estimatedColH
 
-        val isSingleColOrDetailed = target.displayMode == LibraryDisplayMode.DETAILED_LIST ||
-            (hasValidBounds && rawCardW > rootWidthPx * 0.62f)
-        val rawCardLeftPx = if (hasValidBounds) {
+        val startCardLeftPx = if (hasValidBounds) {
             localBounds.left.coerceIn(
                 horizontalMarginPx,
                 (rootWidthPx - rawCardW - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
@@ -535,37 +536,129 @@ fun GalleryContextMenuOverlay(
         } else {
             (rootWidthPx - rawCardW) * 0.5f
         }
-        val alignFlushLeft = !isSingleColOrDetailed && (rawCardLeftPx + rawCardW * 0.5f) <= rootWidthPx * 0.505f
-        val cardPivotX = if (alignFlushLeft) 0f else 1f
-        val visualCardW = rawCardW * uniformFitScale
-        val visualCardH = rawCardH * uniformFitScale
-        val visualCardLeftPx = if (alignFlushLeft) rawCardLeftPx else (rawCardLeftPx + rawCardW - visualCardW)
-        val visualCardRightPx = visualCardLeftPx + visualCardW
 
-        val totalStageH = visualCardH + gapCardToCapsulePx + actionsClusterHeightPx
-        val maxCardTopPx = (safeBottomPx - totalStageH).coerceAtLeast(safeTopPx)
-        val targetCardTopPx = if (hasValidBounds) {
-            localBounds.top.coerceIn(safeTopPx, maxCardTopPx)
-        } else {
-            safeTopPx
-        }
-        val startCardTopPx = if (hasValidBounds) {
-            localBounds.top.coerceIn(safeTopPx, (safeBottomPx - visualCardH).coerceAtLeast(safeTopPx))
-        } else {
-            safeTopPx
-        }
-        val animatedCardTopPx = startCardTopPx + (targetCardTopPx - startCardTopPx) * clampedProgress
-        val capsuleTopPx = (targetCardTopPx + visualCardH + gapCardToCapsulePx)
-            .coerceIn(safeTopPx, (safeBottomPx - actionsClusterHeightPx).coerceAtLeast(safeTopPx))
-        val groupTopPx = (capsuleTopPx + effectiveCapsuleHeightPx + gapCapsuleToGroupPx)
-            .coerceIn(safeTopPx, (safeBottomPx - effectiveGroupHeightPx).coerceAtLeast(safeTopPx))
+        val isExplicitSingleOrDetailed = target.displayMode == LibraryDisplayMode.DETAILED_LIST ||
+            (hasValidBounds && rawCardW > rootWidthPx * 0.62f)
+        val stationaryAvailRight = rootWidthPx - (startCardLeftPx + rawCardW + sideGapPx) - horizontalMarginPx
+        val stationaryAvailLeft = startCardLeftPx - sideGapPx - horizontalMarginPx
+        val maxSlidSideAvail = rootWidthPx - 2f * horizontalMarginPx - rawCardW - sideGapPx
+        val useSideBySide = !isExplicitSingleOrDetailed && maxSlidSideAvail >= minSideMenuPx
 
-        val maxPiecesLeftPx = (rootWidthPx - piecesWidthPx - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
-        val piecesLeftPx = if (alignFlushLeft) {
-            visualCardLeftPx.coerceIn(horizontalMarginPx, maxPiecesLeftPx)
+        val targetCardLeftPx: Float
+        val uniformFitScale: Float
+        val cardPivotX: Float
+        val visualCardW: Float
+        val visualCardH: Float
+        val menuWidthPx: Float
+        val menuLeftPx: Float
+        val menuTopPx: Float
+        val startCardTopPx: Float
+        val targetCardTopPx: Float
+        val animatedCardLeftPx: Float
+        val animatedCardTopPx: Float
+        val menuPivotX: Float
+        val maxGroupHeightPx: Float
+
+        if (useSideBySide) {
+            val bestStationary = maxOf(stationaryAvailLeft, stationaryAvailRight)
+            val cardOnEdgeRail = startCardLeftPx <= horizontalMarginPx + edgeSnapSlopPx ||
+                (startCardLeftPx + rawCardW) >= (rootWidthPx - horizontalMarginPx - edgeSnapSlopPx)
+            val menuOnRight: Boolean
+            val chosenAvailPx: Float
+            if (bestStationary >= idealSideMenuPx || (bestStationary >= minSideMenuPx && cardOnEdgeRail)) {
+                targetCardLeftPx = startCardLeftPx
+                menuOnRight = stationaryAvailRight >= stationaryAvailLeft
+                chosenAvailPx = bestStationary
+            } else {
+                val cardCenter = startCardLeftPx + rawCardW * 0.5f
+                if (cardCenter <= rootWidthPx * 0.505f) {
+                    targetCardLeftPx = horizontalMarginPx
+                    menuOnRight = true
+                } else {
+                    targetCardLeftPx = (rootWidthPx - horizontalMarginPx - rawCardW).coerceAtLeast(horizontalMarginPx)
+                    menuOnRight = false
+                }
+                chosenAvailPx = maxSlidSideAvail
+            }
+
+            uniformFitScale = if (actualCardH > safeHeightPx) {
+                (safeHeightPx / actualCardH).coerceIn(0.55f, 1f)
+            } else {
+                1f
+            }
+            cardPivotX = if (menuOnRight) 0f else 1f
+            visualCardW = rawCardW * uniformFitScale
+            visualCardH = actualCardH * uniformFitScale
+            val visualTargetCardLeftPx = if (menuOnRight) {
+                targetCardLeftPx
+            } else {
+                targetCardLeftPx + rawCardW - visualCardW
+            }
+
+            menuWidthPx = chosenAvailPx.coerceIn(minSideMenuPx, maxSideMenuPx)
+            val maxMenuLeftPx = (rootWidthPx - menuWidthPx - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
+            menuLeftPx = if (menuOnRight) {
+                (visualTargetCardLeftPx + visualCardW + sideGapPx).coerceIn(horizontalMarginPx, maxMenuLeftPx)
+            } else {
+                (visualTargetCardLeftPx - sideGapPx - menuWidthPx).coerceIn(horizontalMarginPx, maxMenuLeftPx)
+            }
+            menuPivotX = if (menuOnRight) 0f else 1f
+
+            val rawStartTop = if (hasValidBounds) {
+                localBounds.top.coerceIn(safeTopPx, (safeBottomPx - visualCardH).coerceAtLeast(safeTopPx))
+            } else {
+                safeTopPx
+            }
+            startCardTopPx = rawStartTop
+            targetCardTopPx = rawStartTop.coerceIn(safeTopPx, (safeBottomPx - visualCardH).coerceAtLeast(safeTopPx))
+            animatedCardLeftPx = startCardLeftPx + (targetCardLeftPx - startCardLeftPx) * clampedProgress
+            animatedCardTopPx = startCardTopPx + (targetCardTopPx - startCardTopPx) * clampedProgress
+            menuTopPx = targetCardTopPx.coerceIn(safeTopPx, (safeBottomPx - effColH).coerceAtLeast(safeTopPx))
+            maxGroupHeightPx = (safeHeightPx - effectiveCapsuleHeightPx - gapCapsuleToGroupPx)
+                .coerceAtLeast(with(density) { 96.dp.toPx() })
         } else {
-            (visualCardRightPx - piecesWidthPx).coerceIn(horizontalMarginPx, maxPiecesLeftPx)
+            val minCardReservePx = with(density) { 84.dp.toPx() }
+            val maxAllowedCardH = (safeHeightPx - verticalGapPx - effColH).coerceAtLeast(minCardReservePx)
+            uniformFitScale = if (actualCardH > maxAllowedCardH) {
+                (maxAllowedCardH / actualCardH).coerceIn(0.45f, 1f)
+            } else {
+                1f
+            }
+            cardPivotX = 0.5f
+            targetCardLeftPx = startCardLeftPx
+            visualCardW = rawCardW * uniformFitScale
+            visualCardH = actualCardH * uniformFitScale
+            val visualCardLeftPx = startCardLeftPx + (rawCardW - visualCardW) * 0.5f
+
+            val maxAvailW = (rootWidthPx - 2f * horizontalMarginPx).coerceAtLeast(160f)
+            menuWidthPx = visualCardW.coerceIn(160f.coerceAtMost(maxAvailW), maxAvailW)
+            menuLeftPx = visualCardLeftPx.coerceIn(
+                horizontalMarginPx,
+                (rootWidthPx - menuWidthPx - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
+            )
+            menuPivotX = 0.5f
+
+            val totalStageH = visualCardH + verticalGapPx + effColH
+            val maxCardTopPx = (safeBottomPx - totalStageH).coerceAtLeast(safeTopPx)
+            startCardTopPx = if (hasValidBounds) {
+                localBounds.top.coerceIn(safeTopPx, (safeBottomPx - visualCardH).coerceAtLeast(safeTopPx))
+            } else {
+                safeTopPx
+            }
+            targetCardTopPx = if (hasValidBounds) {
+                localBounds.top.coerceIn(safeTopPx, maxCardTopPx)
+            } else {
+                safeTopPx
+            }
+            animatedCardLeftPx = startCardLeftPx
+            animatedCardTopPx = startCardTopPx + (targetCardTopPx - startCardTopPx) * clampedProgress
+            menuTopPx = animatedCardTopPx + visualCardH + verticalGapPx
+            maxGroupHeightPx = (safeHeightPx * 0.48f).coerceAtLeast(with(density) { 104.dp.toPx() })
         }
+
+        val menuWidthDp = with(density) { menuWidthPx.toDp() }
+        val maxGroupHeightDp = with(density) { maxGroupHeightPx.toDp() }
+        val isCompactMenu = menuWidthDp < 185.dp
 
         if (hasValidBounds) {
             val popProgress = if (reduceMotion) clampedProgress else enterProgress.value.coerceIn(0f, 1.03f)
@@ -573,9 +666,11 @@ fun GalleryContextMenuOverlay(
             val currentCardScale = (1f + (uniformFitScale - 1f) * clampedProgress) * popFactor
             Box(
                 modifier = Modifier
-                    .offset { IntOffset(rawCardLeftPx.roundToInt(), animatedCardTopPx.roundToInt()) }
+                    .offset { IntOffset(animatedCardLeftPx.roundToInt(), animatedCardTopPx.roundToInt()) }
                     .width(with(density) { rawCardW.toDp() })
+                    .onSizeChanged { measuredCardHeightPx = it.height }
                     .graphicsLayer {
+                        alpha = if (layoutMeasured) 1f else 0f
                         scaleX = currentCardScale
                         scaleY = currentCardScale
                         transformOrigin = TransformOrigin(cardPivotX, 0f)
@@ -606,214 +701,234 @@ fun GalleryContextMenuOverlay(
 
         val menuProgress = if (reduceMotion) clampedProgress else enterProgress.value.coerceIn(0f, 1.04f)
         val capsuleScale = 0.92f + 0.08f * menuProgress
-        val capsuleSlidePx = with(density) { 8.dp.toPx() }
-        FluentAcrylicBackdropSurface(
-            shape = CircleShape,
-            backdropState = backdropState,
-            elevation = 14.dp,
+        val menuSlidePx = with(density) { 10.dp.toPx() }
+        val menuSlideX = if (useSideBySide) {
+            (1f - clampedProgress) * (if (menuPivotX == 0f) -menuSlidePx else menuSlidePx)
+        } else {
+            0f
+        }
+        val menuSlideY = if (useSideBySide) 0f else (1f - clampedProgress) * menuSlidePx
+
+        Column(
             modifier = Modifier
-                .offset { IntOffset(piecesLeftPx.roundToInt(), capsuleTopPx.roundToInt()) }
-                .width(piecesWidthDp)
-                .onSizeChanged { measuredCapsuleHeightPx = it.height }
+                .offset { IntOffset(menuLeftPx.roundToInt(), menuTopPx.roundToInt()) }
+                .width(menuWidthDp)
+                .onSizeChanged { measuredMenuColumnHeightPx = it.height }
                 .graphicsLayer {
                     scaleX = capsuleScale
                     scaleY = capsuleScale
-                    translationY = (1f - clampedProgress) * capsuleSlidePx
-                    alpha = (menuProgress * 1.4f).coerceIn(0f, 1f)
+                    translationX = menuSlideX
+                    translationY = menuSlideY
+                    alpha = if (layoutMeasured) (menuProgress * 1.4f).coerceIn(0f, 1f) else 0f
                     transformOrigin = TransformOrigin(
-                        pivotFractionX = if (alignFlushLeft) 0f else 1f,
+                        pivotFractionX = menuPivotX,
                         pivotFractionY = 0f
                     )
-                }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {}
-                )
+                },
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            val hasResume = target.resumePage > 1
-            val readWeight = if (hasResume) 1.26f else 1f
-            val sideWeight = if (hasResume) 0.87f else 1f
-            val readLabel = if (hasResume) "Continue P.${target.resumePage}" else "Read"
-            Row(
+            FluentAcrylicBackdropSurface(
+                shape = CircleShape,
+                backdropState = backdropState,
+                elevation = 14.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .onSizeChanged { measuredCapsuleHeightPx = it.height }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
             ) {
-                CapsuleQuickActionSlot(
-                    iconRes = R.drawable.ic_play,
-                    label = readLabel,
-                    tint = fluent.accent,
-                    containerColor = fluent.accent.copy(alpha = 0.18f),
-                    onClick = {
-                        if (!interactionsArmed) return@CapsuleQuickActionSlot
-                        onDismiss()
-                        onReadNow(
-                            target.gallery.id.coerceAtLeast(0),
-                            target.resumePage.coerceAtLeast(1),
-                            resolvedLocalPath
-                        )
-                    },
-                    modifier = Modifier.weight(readWeight)
-                )
-                if (target.isDownloaded) {
-                    CapsuleQuickActionSlot(
-                        iconRes = R.drawable.ic_check_circle,
-                        label = "Saved",
-                        tint = fluent.success,
-                        containerColor = Color.Transparent,
-                        onClick = {
-                            if (!interactionsArmed) return@CapsuleQuickActionSlot
-                            onDismiss()
-                            onOpenDetail(target.gallery)
-                        },
-                        modifier = Modifier.weight(sideWeight)
-                    )
-                } else if (target.gallery.id > 0) {
-                    CapsuleQuickActionSlot(
-                        iconRes = R.drawable.ic_meta_download,
-                        label = "Save",
-                        tint = fluent.textPrimary,
-                        containerColor = Color.Transparent,
-                        onClick = {
-                            if (!interactionsArmed) return@CapsuleQuickActionSlot
-                            onDismiss()
-                            container.downloadRepository.enqueueById(target.gallery.id)
-                            container.statusFeedback.show("Queued #${target.gallery.id} for download")
-                        },
-                        modifier = Modifier.weight(sideWeight)
-                    )
+                val hasResume = target.resumePage > 1
+                val readWeight = when {
+                    isCompactMenu -> if (hasResume) 1.08f else 1f
+                    hasResume -> 1.24f
+                    else -> 1f
                 }
-                if (target.gallery.id > 0) {
+                val sideWeight = when {
+                    isCompactMenu -> if (hasResume) 0.96f else 1f
+                    hasResume -> 0.88f
+                    else -> 1f
+                }
+                val readLabel = when {
+                    !hasResume -> "Read"
+                    isCompactMenu -> "P.${target.resumePage}"
+                    target.resumePage >= 100 && menuWidthDp < 208.dp -> "P.${target.resumePage}"
+                    else -> "Continue P.${target.resumePage}"
+                }
+                val favLabel = if (target.isFavorite && !isCompactMenu) "Favorited" else "Fav"
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .padding(if (isCompactMenu) 3.dp else 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isCompactMenu) 2.dp else 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     CapsuleQuickActionSlot(
-                        iconRes = if (target.isFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border,
-                        label = if (target.isFavorite) "Favorited" else "Fav",
-                        tint = if (target.isFavorite) fluent.danger else fluent.textPrimary,
-                        containerColor = Color.Transparent,
+                        iconRes = R.drawable.ic_play,
+                        label = readLabel,
+                        tint = fluent.accent,
+                        containerColor = fluent.accent.copy(alpha = 0.18f),
                         onClick = {
                             if (!interactionsArmed) return@CapsuleQuickActionSlot
-                            val gId = target.gallery.id
-                            val nextFav = !target.isFavorite
                             onDismiss()
-                            container.toggleFavoriteFromOverlay(
-                                galleryId = gId,
-                                nextFavorite = nextFav,
-                                onCompleted = { nowFav ->
-                                    onFavoriteChanged?.invoke(gId, nowFav)
-                                }
+                            onReadNow(
+                                target.gallery.id.coerceAtLeast(0),
+                                target.resumePage.coerceAtLeast(1),
+                                resolvedLocalPath
                             )
                         },
-                        modifier = Modifier.weight(sideWeight)
+                        modifier = Modifier.weight(readWeight),
+                        compact = isCompactMenu
                     )
+                    if (target.isDownloaded) {
+                        CapsuleQuickActionSlot(
+                            iconRes = R.drawable.ic_check_circle,
+                            label = "Saved",
+                            tint = fluent.success,
+                            containerColor = Color.Transparent,
+                            onClick = {
+                                if (!interactionsArmed) return@CapsuleQuickActionSlot
+                                onDismiss()
+                                onOpenDetail(target.gallery)
+                            },
+                            modifier = Modifier.weight(sideWeight),
+                            compact = isCompactMenu
+                        )
+                    } else if (target.gallery.id > 0) {
+                        CapsuleQuickActionSlot(
+                            iconRes = R.drawable.ic_meta_download,
+                            label = "Save",
+                            tint = fluent.textPrimary,
+                            containerColor = Color.Transparent,
+                            onClick = {
+                                if (!interactionsArmed) return@CapsuleQuickActionSlot
+                                onDismiss()
+                                container.downloadRepository.enqueueById(target.gallery.id)
+                                container.statusFeedback.show("Queued #${target.gallery.id} for download")
+                            },
+                            modifier = Modifier.weight(sideWeight),
+                            compact = isCompactMenu
+                        )
+                    }
+                    if (target.gallery.id > 0) {
+                        CapsuleQuickActionSlot(
+                            iconRes = if (target.isFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border,
+                            label = favLabel,
+                            tint = if (target.isFavorite) fluent.danger else fluent.textPrimary,
+                            containerColor = Color.Transparent,
+                            onClick = {
+                                if (!interactionsArmed) return@CapsuleQuickActionSlot
+                                val gId = target.gallery.id
+                                val nextFav = !target.isFavorite
+                                onDismiss()
+                                container.toggleFavoriteFromOverlay(
+                                    galleryId = gId,
+                                    nextFavorite = nextFav,
+                                    onCompleted = { nowFav ->
+                                        onFavoriteChanged?.invoke(gId, nowFav)
+                                    }
+                                )
+                            },
+                            modifier = Modifier.weight(sideWeight),
+                            compact = isCompactMenu
+                        )
+                    }
                 }
             }
-        }
 
-        val groupSlidePx = with(density) { 12.dp.toPx() }
-        FluentAcrylicBackdropSurface(
-            shape = RoundedCornerShape(18.dp),
-            backdropState = backdropState,
-            elevation = 14.dp,
-            modifier = Modifier
-                .offset { IntOffset(piecesLeftPx.roundToInt(), groupTopPx.roundToInt()) }
-                .width(piecesWidthDp)
-                .heightIn(max = maxGroupHeightDp)
-                .onSizeChanged { measuredGroupHeightPx = it.height }
-                .graphicsLayer {
-                    scaleX = capsuleScale
-                    scaleY = capsuleScale
-                    translationY = (1f - clampedProgress) * groupSlidePx
-                    alpha = (menuProgress * 1.35f).coerceIn(0f, 1f)
-                    transformOrigin = TransformOrigin(
-                        pivotFractionX = if (alignFlushLeft) 0f else 1f,
-                        pivotFractionY = 0f
-                    )
-                }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {}
-                )
-        ) {
-            Column(
+            FluentAcrylicBackdropSurface(
+                shape = RoundedCornerShape(18.dp),
+                backdropState = backdropState,
+                elevation = 14.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 4.dp)
+                    .heightIn(max = maxGroupHeightDp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
             ) {
-                if (target.gallery.id > 0 && onFindSimilar != null) {
-                    ContextMenuActionRow(
-                        iconRes = R.drawable.ic_search,
-                        label = "Find Similar",
-                        onClick = {
-                            if (!interactionsArmed) return@ContextMenuActionRow
-                            onDismiss()
-                            onFindSimilar(target.gallery.id, target.gallery.title)
-                        }
-                    )
-                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 4.dp)
+                ) {
+                    if (target.gallery.id > 0 && onFindSimilar != null) {
+                        ContextMenuActionRow(
+                            iconRes = R.drawable.ic_search,
+                            label = "Find Similar",
+                            onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
+                                onDismiss()
+                                onFindSimilar(target.gallery.id, target.gallery.title)
+                            }
+                        )
+                    }
 
-                if (primaryCreatorTag != null && onSearchArtist != null) {
-                    ContextMenuActionRow(
-                        iconRes = R.drawable.ic_person,
-                        label = "More by ${primaryCreatorTag.name}",
-                        onClick = {
-                            if (!interactionsArmed) return@ContextMenuActionRow
-                            onDismiss()
-                            onSearchArtist(primaryCreatorTag.toQueryTag(TagStatus.ACCEPTED), primaryCreatorTag.name)
-                        }
-                    )
-                }
+                    if (primaryCreatorTag != null && onSearchArtist != null) {
+                        ContextMenuActionRow(
+                            iconRes = R.drawable.ic_person,
+                            label = "More by ${primaryCreatorTag.name}",
+                            onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
+                                onDismiss()
+                                onSearchArtist(primaryCreatorTag.toQueryTag(TagStatus.ACCEPTED), primaryCreatorTag.name)
+                            }
+                        )
+                    }
 
-                if (target.gallery.id > 0) {
-                    ContextMenuActionRow(
-                        iconRes = R.drawable.ic_hashtag,
-                        label = "Copy #${target.gallery.id}",
-                        onClick = {
-                            if (!interactionsArmed) return@ContextMenuActionRow
-                            onDismiss()
-                            ClipboardFeedbackHelper.copyWithFeedback(
-                                context = context,
-                                haptic = haptic,
-                                statusFeedback = container.statusFeedback,
-                                label = "Gallery ID",
-                                rawValue = target.gallery.id.toString(),
-                                stripCountSuffix = false
-                            )
-                        }
-                    )
-                } else {
-                    ContextMenuActionRow(
-                        iconRes = R.drawable.ic_content_copy,
-                        label = "Copy Title",
-                        onClick = {
-                            if (!interactionsArmed) return@ContextMenuActionRow
-                            onDismiss()
-                            ClipboardFeedbackHelper.copyWithFeedback(
-                                context = context,
-                                haptic = haptic,
-                                statusFeedback = container.statusFeedback,
-                                label = "Title",
-                                rawValue = target.gallery.title,
-                                stripCountSuffix = false
-                            )
-                        }
-                    )
-                }
+                    if (target.gallery.id > 0) {
+                        ContextMenuActionRow(
+                            iconRes = R.drawable.ic_hashtag,
+                            label = "Copy #${target.gallery.id}",
+                            onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
+                                onDismiss()
+                                ClipboardFeedbackHelper.copyWithFeedback(
+                                    context = context,
+                                    haptic = haptic,
+                                    statusFeedback = container.statusFeedback,
+                                    label = "Gallery ID",
+                                    rawValue = target.gallery.id.toString(),
+                                    stripCountSuffix = false
+                                )
+                            }
+                        )
+                    } else {
+                        ContextMenuActionRow(
+                            iconRes = R.drawable.ic_content_copy,
+                            label = "Copy Title",
+                            onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
+                                onDismiss()
+                                ClipboardFeedbackHelper.copyWithFeedback(
+                                    context = context,
+                                    haptic = haptic,
+                                    statusFeedback = container.statusFeedback,
+                                    label = "Title",
+                                    rawValue = target.gallery.title,
+                                    stripCountSuffix = false
+                                )
+                            }
+                        )
+                    }
 
-                if (target.canSelectMultiple && target.onSelectMultiple != null) {
-                    ContextMenuActionRow(
-                        iconRes = R.drawable.ic_select_all,
-                        label = "Select Multiple",
-                        onClick = {
-                            if (!interactionsArmed) return@ContextMenuActionRow
-                            onDismiss()
-                            target.onSelectMultiple.invoke()
-                        }
-                    )
+                    if (target.canSelectMultiple && target.onSelectMultiple != null) {
+                        ContextMenuActionRow(
+                            iconRes = R.drawable.ic_select_all,
+                            label = "Select Multiple",
+                            onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
+                                onDismiss()
+                                target.onSelectMultiple.invoke()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -827,7 +942,8 @@ private fun CapsuleQuickActionSlot(
     tint: Color,
     containerColor: Color,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     Column(
         modifier = modifier
@@ -835,7 +951,7 @@ private fun CapsuleQuickActionSlot(
             .clip(CircleShape)
             .background(containerColor)
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 4.dp),
+            .padding(horizontal = if (compact) 2.dp else 4.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically)
     ) {
@@ -851,6 +967,7 @@ private fun CapsuleQuickActionSlot(
             fontWeight = FontWeight.SemiBold,
             color = tint,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
     }

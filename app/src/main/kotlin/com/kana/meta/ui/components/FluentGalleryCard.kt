@@ -45,8 +45,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -163,7 +163,13 @@ fun FluentGalleryCard(
             {
                 val coords = layoutCoordsRef[0]
                 val bounds = if (coords != null && coords.isAttached) {
-                    coords.boundsInRoot()
+                    val pos = coords.positionInRoot()
+                    Rect(
+                        left = pos.x,
+                        top = pos.y,
+                        right = pos.x + coords.size.width.toFloat(),
+                        bottom = pos.y + coords.size.height.toFloat()
+                    )
                 } else {
                     Rect.Zero
                 }
@@ -567,7 +573,13 @@ fun FluentGalleryDetailedRow(
             {
                 val coords = rowCoordsRef[0]
                 val bounds = if (coords != null && coords.isAttached) {
-                    coords.boundsInRoot()
+                    val pos = coords.positionInRoot()
+                    Rect(
+                        left = pos.x,
+                        top = pos.y,
+                        right = pos.x + coords.size.width.toFloat(),
+                        bottom = pos.y + coords.size.height.toFloat()
+                    )
                 } else {
                     Rect.Zero
                 }

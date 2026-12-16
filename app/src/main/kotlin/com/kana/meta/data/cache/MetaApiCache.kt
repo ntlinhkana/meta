@@ -7,10 +7,12 @@ import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.Page
 import com.kana.meta.core.model.Size
+import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
+import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.ApiCachePolicy
 import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.CacheLookup
@@ -329,6 +331,52 @@ class MetaApiCache(
     fun invalidateFeedKey(key: String) {
         synchronized(feedLock) { feedL1.remove(key) }
         deleteDiskEntry(key, PREFIX_FEED)
+    }
+
+    fun invalidateFeedPagesFrom(
+        scope: String,
+        query: String,
+        sort: SortType,
+        feedLanguage: Language,
+        tagSignature: String,
+        fromPage: Int = 2,
+        maxDiskPageSweep: Int = 64
+    ) {
+        val safeFrom = fromPage.coerceAtLeast(1)
+        val normScope = scope.trim().lowercase(java.util.Locale.ROOT)
+        val normQuery = query.trim().lowercase(java.util.Locale.ROOT)
+        val prefix = "feed:$normScope|q=$normQuery|s=${sort.prefValue}|l=${feedLanguage.name}|t=$tagSignature|tt=ALL3|p="
+        val keysToEvict = HashSet<String>()
+        synchronized(feedLock) {
+            val iter = feedL1.entries.iterator()
+            while (iter.hasNext()) {
+                val entryKey = iter.next().key
+                if (entryKey.startsWith(prefix)) {
+                    val pNum = entryKey.substring(prefix.length).toIntOrNull()
+                    if (pNum != null && pNum >= safeFrom) {
+                        iter.remove()
+                        keysToEvict.add(entryKey)
+                    }
+                }
+            }
+        }
+        val sweepEnd = maxOf(safeFrom, maxDiskPageSweep)
+        for (p in safeFrom..sweepEnd) {
+            keysToEvict.add(
+                ApiCachePolicy.buildFeedCacheKey(
+                    scope = scope,
+                    query = query,
+                    sort = sort,
+                    feedLanguage = feedLanguage,
+                    tagSignature = tagSignature,
+                    titleType = TitleType.PRETTY,
+                    page = p
+                )
+            )
+        }
+        for (k in keysToEvict) {
+            deleteDiskEntry(k, PREFIX_FEED)
+        }
     }
 
     fun invalidateAllFeeds() {

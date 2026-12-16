@@ -39,6 +39,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -99,6 +100,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CommentsScreen(
     container: MetaContainer,
@@ -123,6 +125,8 @@ fun CommentsScreen(
     var totalPages by remember(galleryId) { mutableIntStateOf(1) }
     var totalCount by remember(galleryId) { mutableIntStateOf(0) }
     var loading by remember(galleryId) { mutableStateOf(true) }
+    var refreshing by remember(galleryId) { mutableStateOf(false) }
+    var loadedOnce by remember(galleryId) { mutableStateOf(false) }
     var errorMessage by remember(galleryId) { mutableStateOf<String?>(null) }
     var showJumpSheet by remember { mutableStateOf(false) }
     var showComposerSheet by remember { mutableStateOf(false) }
@@ -135,7 +139,8 @@ fun CommentsScreen(
         }
     }
 
-    fun loadPage(targetPage: Int, forceNetwork: Boolean = false) {
+    fun loadPage(targetPage: Int, forceNetwork: Boolean = false, isRefresh: Boolean = false) {
+        val wasSameLoadedPage = loadedOnce && targetPage == loadedPage && comments.isNotEmpty()
         pageDirection = if (targetPage >= page) 1 else -1
         requestedPage = targetPage
         scope.launch {
@@ -152,16 +157,22 @@ fun CommentsScreen(
                 totalCount = cached.value.totalCount
                 errorMessage = null
                 loading = false
+                refreshing = false
+                loadedOnce = true
                 turningPage = false
-                scrollToTopNonce++
+                if (!wasSameLoadedPage) {
+                    scrollToTopNonce++
+                }
                 return@launch
             }
-            val isTurn = comments.isNotEmpty() && targetPage != page
+            val inPlaceRefresh = (isRefresh || (forceNetwork && wasSameLoadedPage)) && comments.isNotEmpty()
+            val isTurn = !inPlaceRefresh && !wasSameLoadedPage && comments.isNotEmpty() && targetPage != loadedPage
             if (isTurn) {
                 page = targetPage
                 turningPage = true
             }
-            loading = true
+            loading = !inPlaceRefresh
+            refreshing = inPlaceRefresh
             errorMessage = null
             failedPage = null
             val fetchRes = try {
@@ -184,8 +195,12 @@ fun CommentsScreen(
                     totalPages = res.totalPages.coerceAtLeast(1)
                     totalCount = res.totalCount
                     loading = false
+                    refreshing = false
+                    loadedOnce = true
                     turningPage = false
-                    scrollToTopNonce++
+                    if (!wasSameLoadedPage) {
+                        scrollToTopNonce++
+                    }
                 }
                 .onFailure { err ->
                     val stale = cached.value
@@ -198,6 +213,7 @@ fun CommentsScreen(
                         totalPages = stale.totalPages.coerceAtLeast(1)
                         totalCount = stale.totalCount
                         errorMessage = null
+                        loadedOnce = true
                     } else {
                         val friendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network or VPN.")
                         page = loadedPage
@@ -209,6 +225,7 @@ fun CommentsScreen(
                         }
                     }
                     loading = false
+                    refreshing = false
                     turningPage = false
                 }
         }
@@ -250,9 +267,9 @@ fun CommentsScreen(
                     }
                 }
                 SpinningRefreshIconButton(
-                    refreshing = loading,
+                    refreshing = loading || refreshing,
                     contentDescription = "Refresh comments",
-                    onClick = { loadPage(page, forceNetwork = true) }
+                    onClick = { loadPage(page, forceNetwork = true, isRefresh = true) }
                 )
             }
         )
@@ -272,6 +289,11 @@ fun CommentsScreen(
         val settledKey = "comments_${galleryId}_$loadedPage"
 
         Box(modifier = Modifier.weight(1f)) {
+            PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = { loadPage(page, forceNetwork = true, isRefresh = true) },
+                modifier = Modifier.fillMaxSize()
+            ) {
             BookPageTurnStage(
                 pageKey = settledKey,
                 pageDirection = pageDirection,
@@ -353,6 +375,7 @@ fun CommentsScreen(
                         }
                     }
                 }
+            }
             }
             FloatingPageSwitcherOverlay(
                 visible = totalPages > 1,

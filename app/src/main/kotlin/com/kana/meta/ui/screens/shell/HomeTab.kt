@@ -295,7 +295,10 @@ fun HomeTab(
                     SpinningRefreshIconButton(
                         refreshing = state.loading || state.refreshing,
                         contentDescription = "Refresh feed",
-                        onClick = { viewModel.loadHome(page = state.page, forceNetwork = true) }
+                        onClick = {
+                            val targetPage = if (settings.infiniteScrollHome) 1 else state.page
+                            viewModel.loadHome(page = targetPage, forceNetwork = true, isPullRefresh = true)
+                        }
                     )
                 }
 
@@ -410,7 +413,10 @@ fun HomeTab(
         Box(modifier = Modifier.weight(1f)) {
             PullToRefreshBox(
                 isRefreshing = state.refreshing,
-                onRefresh = { viewModel.loadHome(page = 1, forceNetwork = true, isPullRefresh = true) },
+                onRefresh = {
+                    val targetPage = if (settings.infiniteScrollHome) 1 else state.page
+                    viewModel.loadHome(page = targetPage, forceNetwork = true, isPullRefresh = true)
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .recordAndSoftenContentBackdrop(

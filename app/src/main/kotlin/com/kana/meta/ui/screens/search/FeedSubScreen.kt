@@ -396,6 +396,11 @@ class FeedSubViewModel(
             val cached = withContext(Dispatchers.IO) {
                 container.apiCache.getFeed(cacheKey)
             }
+            val prevSnapshot = _state.value
+            val isSameContextRefresh = !append && prevSnapshot.loadedOnce &&
+                targetPage == prevSnapshot.loadedPage &&
+                targetSort == prevSnapshot.loadedSort
+            val shouldScrollTop = !append && (!isSameContextRefresh || snap.infiniteScrollHome)
             if (!forceNetwork && cached.freshness == CacheFreshness.FRESH && cached.value != null) {
                 val rawIncoming = cached.value.galleries
                     .distinctBy { it.id }
@@ -444,12 +449,14 @@ class FeedSubViewModel(
                         effectiveAvoidedTagIds = activeAvoidedIds
                     )
                 }
-                if (!append) {
+                if (shouldScrollTop) {
                     _scrollToTopNonce.value += 1L
                 }
                 return@launch
             }
-            val isPageTurn = !isPull && !append && _state.value.galleries.isNotEmpty()
+            val isPageTurn = !isPull && !append && !isSameContextRefresh && prevSnapshot.galleries.isNotEmpty()
+            val showInlineRefresh = (isPull || (forceNetwork && isSameContextRefresh)) &&
+                prevSnapshot.galleries.isNotEmpty()
             _state.update {
                 it.copy(
                     sort = targetSort,
@@ -457,14 +464,26 @@ class FeedSubViewModel(
                     requestedPage = targetPage,
                     pageDirection = dir,
                     turningPage = isPageTurn,
-                    loading = !isPull && !append,
-                    refreshing = isPull,
+                    loading = !showInlineRefresh && !append,
+                    refreshing = showInlineRefresh,
                     appendingNextPage = append,
                     appendErrorMessage = null,
                     errorMessage = if (append) it.errorMessage else null,
                     failedPage = if (append) it.failedPage else null,
                     failedSort = if (append) it.failedSort else null
                 )
+            }
+            if (forceNetwork && snap.infiniteScrollHome && targetPage == 1) {
+                withContext(Dispatchers.IO) {
+                    container.apiCache.invalidateFeedPagesFrom(
+                        scope = "search",
+                        query = currentQuery,
+                        sort = targetSort,
+                        feedLanguage = effectiveFeedLanguage,
+                        tagSignature = tagSig,
+                        fromPage = 2
+                    )
+                }
             }
             val res = try {
                 Result.success(
@@ -529,7 +548,7 @@ class FeedSubViewModel(
                         effectiveAvoidedTagIds = activeAvoidedIds
                     )
                 }
-                if (!append) {
+                if (shouldScrollTop) {
                     _scrollToTopNonce.value += 1L
                 }
             }.onFailure { err ->
@@ -906,7 +925,10 @@ fun FeedSubScreen(
                         SpinningRefreshIconButton(
                             refreshing = loading || refreshing,
                             contentDescription = "Refresh results",
-                            onClick = { viewModel.fetchPage(page, sort, forceNetwork = true) }
+                            onClick = {
+                                val targetPage = if (settings.infiniteScrollHome) 1 else page
+                                viewModel.fetchPage(targetPage, sort, forceNetwork = true, isPull = true)
+                            }
                         )
                     }
 
@@ -1037,7 +1059,10 @@ fun FeedSubScreen(
                 ) {
                     PullToRefreshBox(
                         isRefreshing = refreshing,
-                        onRefresh = { viewModel.fetchPage(1, sort, forceNetwork = true, isPull = true) },
+                        onRefresh = {
+                            val targetPage = if (settings.infiniteScrollHome) 1 else page
+                            viewModel.fetchPage(targetPage, sort, forceNetwork = true, isPull = true)
+                        },
                         modifier = Modifier.fillMaxSize()
                     ) {
                 BookPageTurnStage(
