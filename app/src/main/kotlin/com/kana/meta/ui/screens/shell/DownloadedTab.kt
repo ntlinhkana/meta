@@ -26,7 +26,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,7 +40,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -99,6 +97,7 @@ import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
@@ -216,42 +215,12 @@ fun DownloadedTab(
     var showExportMenu by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showColdShimmer by remember { mutableStateOf(false) }
-    val gridState = rememberLazyGridState(
-        initialFirstVisibleItemIndex = viewModel.savedDownloadedScrollIndex,
-        initialFirstVisibleItemScrollOffset = viewModel.savedDownloadedScrollOffset
+    val scrollCommand by viewModel.downloadedScrollCommand.collectAsState()
+    val gridState = rememberDeterministicGridState(
+        tracker = viewModel.downloadedScrollTracker,
+        command = scrollCommand,
+        datasetVersion = Triple(state.query, state.selectedFolder, state.items.firstOrNull()?.folderPath)
     )
-    val scrollToTopNonce by viewModel.downloadedScrollToTopNonce.collectAsState()
-
-    LaunchedEffect(scrollToTopNonce) {
-        if (viewModel.consumeDownloadedScrollToTop(scrollToTopNonce)) {
-            if (gridState.firstVisibleItemIndex > 18) {
-                gridState.scrollToItem(12, 0)
-            }
-            gridState.animateScrollToItem(0, 0)
-        }
-    }
-
-    DisposableEffect(gridState) {
-        onDispose {
-            viewModel.saveDownloadedScrollPosition(
-                gridState.firstVisibleItemIndex,
-                gridState.firstVisibleItemScrollOffset
-            )
-        }
-    }
-
-    LaunchedEffect(gridState) {
-        snapshotFlow { gridState.isScrollInProgress }
-            .distinctUntilChanged()
-            .collect { scrolling ->
-                if (!scrolling) {
-                    viewModel.saveDownloadedScrollPosition(
-                        gridState.firstVisibleItemIndex,
-                        gridState.firstVisibleItemScrollOffset
-                    )
-                }
-            }
-    }
 
     LaunchedEffect(state.loading, state.backgroundSyncing, state.loadedOnce, state.items.isEmpty()) {
         val coldScanning = !state.loadedOnce && (state.loading || state.backgroundSyncing) && state.items.isEmpty()
@@ -279,8 +248,8 @@ fun DownloadedTab(
 
     LaunchedEffect(gridState) {
         val controller = ScrollFabVisibilityController(thresholdPx = 28)
-        var prevIndex = viewModel.savedDownloadedScrollIndex
-        var prevOffset = viewModel.savedDownloadedScrollOffset
+        var prevIndex = viewModel.downloadedScrollTracker.currentIndex
+        var prevOffset = viewModel.downloadedScrollTracker.currentOffset
         snapshotFlow {
             (gridState.firstVisibleItemIndex.toLong() shl 32) or
                 (gridState.firstVisibleItemScrollOffset.toLong() and 0xFFFF_FFFFL)

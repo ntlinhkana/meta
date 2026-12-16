@@ -27,7 +27,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -59,11 +58,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.HistoryPruningPolicy
+import com.kana.meta.core.policy.ScrollTopCommand
+import com.kana.meta.core.policy.ScrollTopDispatchMode
+import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.db.TimestampedGallerySummary
@@ -85,9 +89,13 @@ import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -213,6 +221,25 @@ private fun groupHistoryByDate(
     return out
 }
 
+class HistoryViewModel : ViewModel() {
+    val readingScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
+    val randomScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
+
+    private val _readingScrollCommand = MutableStateFlow(ScrollTopCommand())
+    val readingScrollCommand: StateFlow<ScrollTopCommand> = _readingScrollCommand.asStateFlow()
+
+    private val _randomScrollCommand = MutableStateFlow(ScrollTopCommand())
+    val randomScrollCommand: StateFlow<ScrollTopCommand> = _randomScrollCommand.asStateFlow()
+
+    fun requestScrollTop(isRandom: Boolean, mode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP) {
+        if (isRandom) {
+            _randomScrollCommand.value = randomScrollTracker.nextCommand(mode)
+        } else {
+            _readingScrollCommand.value = readingScrollTracker.nextCommand(mode)
+        }
+    }
+}
+
 @Composable
 fun HistoryScreen(
     container: MetaContainer,
@@ -226,6 +253,9 @@ fun HistoryScreen(
 ) {
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
+    val historyViewModel: HistoryViewModel = viewModel()
+    val readingScrollCommand by historyViewModel.readingScrollCommand.collectAsState()
+    val randomScrollCommand by historyViewModel.randomScrollCommand.collectAsState()
     val settings by container.settingsStore.state.collectAsState()
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
     val resumeById by container.resumePagesById.collectAsState()
@@ -397,6 +427,27 @@ fun HistoryScreen(
         }
     }
     val isFiltering = searchQuery.isNotBlank() || dateFilter != HistoryDateFilter.ALL
+
+    val readingGridState = rememberDeterministicGridState(
+        tracker = historyViewModel.readingScrollTracker,
+        command = readingScrollCommand,
+        datasetVersion = Triple(searchQuery, dateFilterName, filteredReading.firstOrNull()?.id)
+    )
+    val randomGridState = rememberDeterministicGridState(
+        tracker = historyViewModel.randomScrollTracker,
+        command = randomScrollCommand,
+        datasetVersion = Triple(searchQuery, dateFilterName, filteredRandom.firstOrNull()?.id)
+    )
+
+    var lastFilterSnapKey by remember { mutableStateOf(Pair(searchQuery, dateFilterName)) }
+    LaunchedEffect(searchQuery, dateFilterName) {
+        val nextKey = Pair(searchQuery, dateFilterName)
+        if (nextKey != lastFilterSnapKey) {
+            lastFilterSnapKey = nextKey
+            historyViewModel.requestScrollTop(isRandom = false, mode = ScrollTopDispatchMode.SNAP)
+            historyViewModel.requestScrollTop(isRandom = true, mode = ScrollTopDispatchMode.SNAP)
+        }
+    }
 
     fun toggleSelection(galleryId: Int) {
         selectedIds = if (galleryId in selectedIds) selectedIds - galleryId else selectedIds + galleryId
@@ -676,7 +727,7 @@ fun HistoryScreen(
                     )
                 }
                 else -> {
-                    val gridState = rememberLazyGridState()
+                    val gridState = if (mode == HistoryViewMode.READING) readingGridState else randomGridState
                     val nowMs = remember(displayed, timestampsMap) { System.currentTimeMillis() }
                     Box(modifier = Modifier.fillMaxSize()) {
                         LazyVerticalGrid(

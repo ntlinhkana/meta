@@ -17,7 +17,9 @@ import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.LibraryFilterState
 import com.kana.meta.core.policy.LibraryShelfPolicy
 import com.kana.meta.core.policy.LocalSortComparators
-import com.kana.meta.core.policy.OneShotScrollNonceTracker
+import com.kana.meta.core.policy.ScrollTopCommand
+import com.kana.meta.core.policy.ScrollTopDispatchMode
+import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.archive.GalleryExportFormat
@@ -167,39 +169,22 @@ class MainShellViewModel(
     private val _searchFabVisible = MutableStateFlow(true)
     val searchFabVisible: StateFlow<Boolean> = _searchFabVisible.asStateFlow()
 
-    private val _homeScrollToTopNonce = MutableStateFlow(0L)
-    val homeScrollToTopNonce: StateFlow<Long> = _homeScrollToTopNonce.asStateFlow()
+    val homeScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
+    val favoriteScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
+    val downloadedScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
+    val settingsScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
 
-    private val _favoriteScrollToTopNonce = MutableStateFlow(0L)
-    val favoriteScrollToTopNonce: StateFlow<Long> = _favoriteScrollToTopNonce.asStateFlow()
+    private val _homeScrollCommand = MutableStateFlow(ScrollTopCommand())
+    val homeScrollCommand: StateFlow<ScrollTopCommand> = _homeScrollCommand.asStateFlow()
 
-    private val _downloadedScrollToTopNonce = MutableStateFlow(0L)
-    val downloadedScrollToTopNonce: StateFlow<Long> = _downloadedScrollToTopNonce.asStateFlow()
+    private val _favoriteScrollCommand = MutableStateFlow(ScrollTopCommand())
+    val favoriteScrollCommand: StateFlow<ScrollTopCommand> = _favoriteScrollCommand.asStateFlow()
 
-    private val _settingsScrollToTopNonce = MutableStateFlow(0L)
-    val settingsScrollToTopNonce: StateFlow<Long> = _settingsScrollToTopNonce.asStateFlow()
+    private val _downloadedScrollCommand = MutableStateFlow(ScrollTopCommand())
+    val downloadedScrollCommand: StateFlow<ScrollTopCommand> = _downloadedScrollCommand.asStateFlow()
 
-    private val homeScrollNonceTracker = OneShotScrollNonceTracker()
-    private val favoriteScrollNonceTracker = OneShotScrollNonceTracker()
-    private val downloadedScrollNonceTracker = OneShotScrollNonceTracker()
-    private val settingsScrollNonceTracker = OneShotScrollNonceTracker()
-
-    var savedHomeScrollIndex: Int = 0
-        private set
-    var savedHomeScrollOffset: Int = 0
-        private set
-    var savedFavoriteScrollIndex: Int = 0
-        private set
-    var savedFavoriteScrollOffset: Int = 0
-        private set
-    var savedDownloadedScrollIndex: Int = 0
-        private set
-    var savedDownloadedScrollOffset: Int = 0
-        private set
-    var savedSettingsScrollIndex: Int = 0
-        private set
-    var savedSettingsScrollOffset: Int = 0
-        private set
+    private val _settingsScrollCommand = MutableStateFlow(ScrollTopCommand())
+    val settingsScrollCommand: StateFlow<ScrollTopCommand> = _settingsScrollCommand.asStateFlow()
 
     private var homeLoadJob: Job? = null
     private var favLoadJob: Job? = null
@@ -390,64 +375,20 @@ class MainShellViewModel(
         loadHome(page = 1, forceNetwork = false)
     }
 
-    fun requestHomeScrollToTop() {
-        savedHomeScrollIndex = 0
-        savedHomeScrollOffset = 0
-        _homeScrollToTopNonce.update { it + 1L }
+    fun requestHomeScrollToTop(mode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP) {
+        _homeScrollCommand.value = homeScrollTracker.nextCommand(mode)
     }
 
-    fun consumeHomeScrollToTop(nonce: Long): Boolean {
-        return homeScrollNonceTracker.consumeIfPending(nonce)
+    fun requestFavoriteScrollToTop(mode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP) {
+        _favoriteScrollCommand.value = favoriteScrollTracker.nextCommand(mode)
     }
 
-    fun saveHomeScrollPosition(firstVisibleItemIndex: Int, firstVisibleItemScrollOffset: Int) {
-        savedHomeScrollIndex = firstVisibleItemIndex.coerceAtLeast(0)
-        savedHomeScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0)
+    fun requestDownloadedScrollToTop(mode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP) {
+        _downloadedScrollCommand.value = downloadedScrollTracker.nextCommand(mode)
     }
 
-    fun consumeFavoriteScrollToTop(nonce: Long): Boolean {
-        return favoriteScrollNonceTracker.consumeIfPending(nonce)
-    }
-
-    fun requestFavoriteScrollToTop() {
-        savedFavoriteScrollIndex = 0
-        savedFavoriteScrollOffset = 0
-        _favoriteScrollToTopNonce.update { it + 1L }
-    }
-
-    fun consumeDownloadedScrollToTop(nonce: Long): Boolean {
-        return downloadedScrollNonceTracker.consumeIfPending(nonce)
-    }
-
-    fun requestDownloadedScrollToTop() {
-        savedDownloadedScrollIndex = 0
-        savedDownloadedScrollOffset = 0
-        _downloadedScrollToTopNonce.update { it + 1L }
-    }
-
-    fun consumeSettingsScrollToTop(nonce: Long): Boolean {
-        return settingsScrollNonceTracker.consumeIfPending(nonce)
-    }
-
-    fun requestSettingsScrollToTop() {
-        savedSettingsScrollIndex = 0
-        savedSettingsScrollOffset = 0
-        _settingsScrollToTopNonce.update { it + 1L }
-    }
-
-    fun saveFavoriteScrollPosition(firstVisibleItemIndex: Int, firstVisibleItemScrollOffset: Int) {
-        savedFavoriteScrollIndex = firstVisibleItemIndex.coerceAtLeast(0)
-        savedFavoriteScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0)
-    }
-
-    fun saveDownloadedScrollPosition(firstVisibleItemIndex: Int, firstVisibleItemScrollOffset: Int) {
-        savedDownloadedScrollIndex = firstVisibleItemIndex.coerceAtLeast(0)
-        savedDownloadedScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0)
-    }
-
-    fun saveSettingsScrollPosition(firstVisibleItemIndex: Int, firstVisibleItemScrollOffset: Int) {
-        savedSettingsScrollIndex = firstVisibleItemIndex.coerceAtLeast(0)
-        savedSettingsScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0)
+    fun requestSettingsScrollToTop(mode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP) {
+        _settingsScrollCommand.value = settingsScrollTracker.nextCommand(mode)
     }
 
     fun onTabSelectedOrReselected(tab: MainShellTab) {
@@ -458,32 +399,39 @@ class MainShellViewModel(
         _searchFabVisible.value = true
         when (tab) {
             MainShellTab.HOME -> {
-                if (savedHomeScrollIndex > 0 || savedHomeScrollOffset > 0) {
-                    requestHomeScrollToTop()
-                } else if (_homeState.value.page > 1) {
-                    requestHomeScrollToTop()
-                    loadHome(page = 1, forceNetwork = false)
+                if (!homeScrollTracker.isAtTop) {
+                    requestHomeScrollToTop(ScrollTopDispatchMode.ANIMATE)
                 } else {
-                    loadHome(page = 1, forceNetwork = true, isPullRefresh = true)
+                    val targetPage = if (container.settingsStore.current.infiniteScrollHome) {
+                        1
+                    } else {
+                        _homeState.value.page
+                    }
+                    loadHome(page = targetPage, forceNetwork = true, isPullRefresh = true)
                 }
             }
             MainShellTab.FAVORITE -> {
-                if (savedFavoriteScrollIndex > 0 || savedFavoriteScrollOffset > 0) {
-                    requestFavoriteScrollToTop()
+                if (!favoriteScrollTracker.isAtTop) {
+                    requestFavoriteScrollToTop(ScrollTopDispatchMode.ANIMATE)
                 } else {
-                    loadFavorites(page = 1, scrollToTop = true)
+                    val targetPage = if (container.settingsStore.current.infiniteScrollFavorite) {
+                        1
+                    } else {
+                        _favoriteState.value.page
+                    }
+                    loadFavorites(page = targetPage, query = _favoriteState.value.query, scrollToTop = false)
                 }
             }
             MainShellTab.DOWNLOADED -> {
-                if (savedDownloadedScrollIndex > 0 || savedDownloadedScrollOffset > 0) {
-                    requestDownloadedScrollToTop()
+                if (!downloadedScrollTracker.isAtTop) {
+                    requestDownloadedScrollToTop(ScrollTopDispatchMode.ANIMATE)
                 } else {
                     loadDownloaded(forceRescan = true, userInitiated = true)
                 }
             }
             MainShellTab.SETTINGS -> {
-                if (savedSettingsScrollIndex > 0 || savedSettingsScrollOffset > 0) {
-                    requestSettingsScrollToTop()
+                if (!settingsScrollTracker.isAtTop) {
+                    requestSettingsScrollToTop(ScrollTopDispatchMode.ANIMATE)
                 }
             }
         }
@@ -809,9 +757,7 @@ class MainShellViewModel(
             )
         }
         if (!append && scrollToTop) {
-            savedHomeScrollIndex = 0
-            savedHomeScrollOffset = 0
-            _homeScrollToTopNonce.update { it + 1L }
+            requestHomeScrollToTop(ScrollTopDispatchMode.SNAP)
         }
     }
 
@@ -936,9 +882,7 @@ class MainShellViewModel(
                 )
             }
             if (!append && scrollToTop) {
-                savedFavoriteScrollIndex = 0
-                savedFavoriteScrollOffset = 0
-                _favoriteScrollToTopNonce.update { it + 1L }
+                requestFavoriteScrollToTop(ScrollTopDispatchMode.SNAP)
             }
         }
     }
@@ -1219,21 +1163,22 @@ class MainShellViewModel(
         if (!_downloadedState.value.loadedOnce) {
             _downloadedState.update { it.copy(query = query) }
             loadDownloaded(forceRescan = true)
+            requestDownloadedScrollToTop(ScrollTopDispatchMode.SNAP)
             return
         }
         _downloadedState.update { it.copy(query = query) }
-        reapplyDownloadedFilterAndSortAsync()
+        reapplyDownloadedFilterAndSortAsync(scrollToTop = true)
     }
 
     fun updateDownloadedSort(sort: LocalSortConfig) {
         container.settingsStore.setLocalSortConfig(sort)
         _downloadedState.update { it.copy(sortConfig = sort) }
-        reapplyDownloadedFilterAndSortAsync()
+        reapplyDownloadedFilterAndSortAsync(scrollToTop = true)
     }
 
     fun updateDownloadedFilter(filter: LibraryFilterState) {
         _downloadedState.update { it.copy(filterState = filter) }
-        reapplyDownloadedFilterAndSortAsync()
+        reapplyDownloadedFilterAndSortAsync(scrollToTop = true)
     }
 
     fun reshuffleDownloadedRandomOrder() {
@@ -1247,7 +1192,7 @@ class MainShellViewModel(
         container.settingsStore.setLocalSortConfig(
             _downloadedState.value.sortConfig.copy(type = LocalSortConfig.Type.RANDOM)
         )
-        reapplyDownloadedFilterAndSortAsync()
+        reapplyDownloadedFilterAndSortAsync(scrollToTop = true)
     }
 
     fun toggleCollapsedLibraryGroup(groupKey: String) {
@@ -1260,7 +1205,7 @@ class MainShellViewModel(
         container.settingsStore.setCollapsedLibraryGroupKeys(emptySet())
     }
 
-    private fun reapplyDownloadedFilterAndSortAsync() {
+    private fun reapplyDownloadedFilterAndSortAsync(scrollToTop: Boolean = false) {
         val source = allScannedLocalItems
         localFilterJob?.cancel()
         val snap = _downloadedState.value
@@ -1274,6 +1219,7 @@ class MainShellViewModel(
                     randomSeed = snap.randomSeed
                 )
             }
+            var committed = false
             _downloadedState.update { prev ->
                 if (prev.query != snap.query ||
                     prev.sortConfig != snap.sortConfig ||
@@ -1282,6 +1228,7 @@ class MainShellViewModel(
                 ) {
                     return@update prev
                 }
+                committed = true
                 val nextSelected = if (prev.selectedPaths.isEmpty()) {
                     prev.selectedPaths
                 } else {
@@ -1292,6 +1239,9 @@ class MainShellViewModel(
                     items = resolved.toImmutableList(),
                     selectedPaths = nextSelected
                 )
+            }
+            if (committed && scrollToTop) {
+                requestDownloadedScrollToTop(ScrollTopDispatchMode.SNAP)
             }
         }
     }
@@ -1315,8 +1265,10 @@ class MainShellViewModel(
                         randomSeed = snap.randomSeed
                     )
                 }
+                var committed = false
                 _downloadedState.update { prev ->
                     if (prev.selectedFolder != null) return@update prev
+                    committed = true
                     prev.copy(
                         items = sorted.toImmutableList(),
                         totalUnfilteredCount = cachedItems.size,
@@ -1324,10 +1276,14 @@ class MainShellViewModel(
                         loadedOnce = prev.loadedOnce || container.localLibraryIndex.hasHydratedOrScanned.value
                     )
                 }
+                if (committed) {
+                    requestDownloadedScrollToTop(ScrollTopDispatchMode.SNAP)
+                }
             }
             container.localLibraryIndex.refreshIncrementalAsync()
         } else {
             loadDownloaded(forceRescan = true)
+            requestDownloadedScrollToTop(ScrollTopDispatchMode.SNAP)
         }
     }
 

@@ -41,7 +41,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,7 +70,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -143,6 +141,7 @@ import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberDeterministicListState
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
@@ -403,27 +402,18 @@ fun SettingsTab(
         }
 
         val bottomPadding = rememberMainShellBottomPadding(extra = 12.dp)
-        val settingsListState = rememberLazyListState(
-            initialFirstVisibleItemIndex = viewModel.savedSettingsScrollIndex,
-            initialFirstVisibleItemScrollOffset = viewModel.savedSettingsScrollOffset
+        val settingsScrollCommand by viewModel.settingsScrollCommand.collectAsState()
+        val settingsListState = rememberDeterministicListState(
+            tracker = viewModel.settingsScrollTracker,
+            command = settingsScrollCommand,
+            datasetVersion = searchQuery
         )
-        val settingsScrollToTopNonce by viewModel.settingsScrollToTopNonce.collectAsState()
 
-        LaunchedEffect(settingsListState) {
-            snapshotFlow { settingsListState.isScrollInProgress }
-                .collect { scrolling ->
-                    if (!scrolling) {
-                        viewModel.saveSettingsScrollPosition(
-                            settingsListState.firstVisibleItemIndex,
-                            settingsListState.firstVisibleItemScrollOffset
-                        )
-                    }
-                }
-        }
-
-        LaunchedEffect(settingsScrollToTopNonce) {
-            if (viewModel.consumeSettingsScrollToTop(settingsScrollToTopNonce)) {
-                settingsListState.animateScrollToItem(0, 0)
+        var lastSettingsSearchQuery by remember { mutableStateOf(searchQuery) }
+        LaunchedEffect(searchQuery) {
+            if (searchQuery != lastSettingsSearchQuery) {
+                lastSettingsSearchQuery = searchQuery
+                viewModel.requestSettingsScrollToTop(com.kana.meta.core.policy.ScrollTopDispatchMode.SNAP)
             }
         }
 

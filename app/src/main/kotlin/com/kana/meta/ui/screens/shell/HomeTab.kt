@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -31,7 +30,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -75,6 +73,7 @@ import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
@@ -129,39 +128,18 @@ fun HomeTab(
     val avoidedIds by viewModel.avoidedTagIds.collectAsState()
     val revealedIds by viewModel.revealedGalleryIds.collectAsState()
     val tagFilterRevision by viewModel.container.tagFilterRevision.collectAsState()
-    val scrollToTopNonce by viewModel.homeScrollToTopNonce.collectAsState()
+    val scrollCommand by viewModel.homeScrollCommand.collectAsState()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val columns = (if (isLandscape) settings.colLandMain.coerceIn(1, 8) else settings.colPortMain.coerceIn(1, 6))
 
-    val gridState = rememberLazyGridState(
-        initialFirstVisibleItemIndex = viewModel.savedHomeScrollIndex,
-        initialFirstVisibleItemScrollOffset = viewModel.savedHomeScrollOffset
+    val gridState = rememberDeterministicGridState(
+        tracker = viewModel.homeScrollTracker,
+        command = scrollCommand,
+        datasetVersion = Triple(state.loadedPage, state.loadedSort, state.galleries.firstOrNull()?.id)
     )
     var showThemeBadge by remember { mutableStateOf(false) }
     var themeBadgeNonce by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(gridState) {
-        snapshotFlow { gridState.isScrollInProgress }
-            .distinctUntilChanged()
-            .collect { scrolling ->
-                if (!scrolling) {
-                    viewModel.saveHomeScrollPosition(
-                        gridState.firstVisibleItemIndex,
-                        gridState.firstVisibleItemScrollOffset
-                    )
-                }
-            }
-    }
-
-    DisposableEffect(gridState) {
-        onDispose {
-            viewModel.saveHomeScrollPosition(
-                gridState.firstVisibleItemIndex,
-                gridState.firstVisibleItemScrollOffset
-            )
-        }
-    }
 
     LaunchedEffect(themeBadgeNonce) {
         if (themeBadgeNonce > 0) {
@@ -179,15 +157,6 @@ fun HomeTab(
         if (isTabActive) {
             viewModel.setSearchFabVisible(true)
             viewModel.syncHomeWithTagFilterRevisionIfNeeded()
-        }
-    }
-
-    LaunchedEffect(scrollToTopNonce) {
-        if (viewModel.consumeHomeScrollToTop(scrollToTopNonce)) {
-            if (gridState.firstVisibleItemIndex > 18) {
-                gridState.scrollToItem(12, 0)
-            }
-            gridState.animateScrollToItem(0, 0)
         }
     }
 

@@ -33,7 +33,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -79,10 +78,12 @@ import java.util.Locale
 import com.kana.meta.core.policy.ApiCachePolicy
 import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.CombinedQuerySuggestion
-import com.kana.meta.core.policy.OneShotScrollNonceTracker
 import com.kana.meta.core.policy.OnlineQueryCompiler
 import com.kana.meta.core.policy.OnlineRecoveryResult
 import com.kana.meta.core.policy.ScrollFabVisibilityController
+import com.kana.meta.core.policy.ScrollTopCommand
+import com.kana.meta.core.policy.ScrollTopDispatchMode
+import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.ui.components.BookPageTurnStage
@@ -116,6 +117,7 @@ import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
@@ -138,6 +140,7 @@ import kotlinx.coroutines.withContext
 @Immutable
 data class FeedSubUiState(
     val activeQuery: String = "",
+    val loadedQuery: String = "",
     val activeDisplayTitle: String = "",
     val sort: SortType = SortType.RECENT_ALL_TIME,
     val loadedSort: SortType = SortType.RECENT_ALL_TIME,
@@ -173,6 +176,7 @@ class FeedSubViewModel(
     private val _state = MutableStateFlow(
         FeedSubUiState(
             activeQuery = initialQuery,
+            loadedQuery = initialQuery,
             activeDisplayTitle = initialDisplayTitle.ifBlank { initialQuery },
             sort = initialSort,
             loadedSort = initialSort
@@ -180,10 +184,11 @@ class FeedSubViewModel(
     )
     val state: StateFlow<FeedSubUiState> = _state.asStateFlow()
 
-    private val _scrollToTopNonce = MutableStateFlow(0L)
-    val scrollToTopNonce: StateFlow<Long> = _scrollToTopNonce.asStateFlow()
+    val scrollTracker: ScrollViewportTracker = ScrollViewportTracker()
 
-    private val scrollNonceTracker = OneShotScrollNonceTracker()
+    private val _scrollCommand = MutableStateFlow(ScrollTopCommand())
+    val scrollCommand: StateFlow<ScrollTopCommand> = _scrollCommand.asStateFlow()
+
     private var fetchJob: Job? = null
 
     init {
@@ -208,23 +213,8 @@ class FeedSubViewModel(
         }
     }
 
-    var savedScrollIndex: Int = 0
-        private set
-    var savedScrollOffset: Int = 0
-        private set
-
-    fun saveScrollPosition(index: Int, offset: Int) {
-        savedScrollIndex = index.coerceAtLeast(0)
-        savedScrollOffset = offset.coerceAtLeast(0)
-    }
-
-    fun consumeScrollToTop(nonce: Long): Boolean {
-        val shouldScroll = scrollNonceTracker.consumeIfPending(nonce)
-        if (shouldScroll) {
-            savedScrollIndex = 0
-            savedScrollOffset = 0
-        }
-        return shouldScroll
+    fun requestScrollToTop(mode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP) {
+        _scrollCommand.value = scrollTracker.nextCommand(mode)
     }
 
     fun ensureInitialized() {
@@ -398,6 +388,7 @@ class FeedSubViewModel(
             }
             val prevSnapshot = _state.value
             val isSameContextRefresh = !append && prevSnapshot.loadedOnce &&
+                currentQuery == prevSnapshot.loadedQuery &&
                 targetPage == prevSnapshot.loadedPage &&
                 targetSort == prevSnapshot.loadedSort
             val shouldScrollTop = !append && (!isSameContextRefresh || snap.infiniteScrollHome)
@@ -425,6 +416,7 @@ class FeedSubViewModel(
                         incoming.toImmutableList()
                     }
                     prev.copy(
+                        loadedQuery = currentQuery,
                         sort = targetSort,
                         loadedSort = targetSort,
                         galleries = merged,
@@ -450,7 +442,7 @@ class FeedSubViewModel(
                     )
                 }
                 if (shouldScrollTop) {
-                    _scrollToTopNonce.value += 1L
+                    requestScrollToTop(ScrollTopDispatchMode.SNAP)
                 }
                 return@launch
             }
@@ -525,6 +517,7 @@ class FeedSubViewModel(
                         incoming.toImmutableList()
                     }
                     prev.copy(
+                        loadedQuery = currentQuery,
                         sort = targetSort,
                         loadedSort = targetSort,
                         galleries = merged,
@@ -549,7 +542,7 @@ class FeedSubViewModel(
                     )
                 }
                 if (shouldScrollTop) {
-                    _scrollToTopNonce.value += 1L
+                    requestScrollToTop(ScrollTopDispatchMode.SNAP)
                 }
             }.onFailure { err ->
                 val stale = cached.value
@@ -564,6 +557,7 @@ class FeedSubViewModel(
                             incoming.toImmutableList()
                         }
                         prev.copy(
+                            loadedQuery = currentQuery,
                             sort = targetSort,
                             loadedSort = targetSort,
                             galleries = merged,
@@ -695,7 +689,7 @@ fun FeedSubScreen(
         factory = FeedSubViewModel.Factory(container, query, initialSort, displayTitle)
     )
     val state by viewModel.state.collectAsState()
-    val scrollToTopNonce by viewModel.scrollToTopNonce.collectAsState()
+    val scrollCommand by viewModel.scrollCommand.collectAsState()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val columns = (if (isLandscape) settings.colLandMain.coerceIn(1, 8) else settings.colPortMain.coerceIn(1, 6))
@@ -705,36 +699,20 @@ fun FeedSubScreen(
     var showThemeBadge by remember { mutableStateOf(false) }
     var themeBadgeNonce by remember { mutableIntStateOf(0) }
 
-    val gridState = rememberLazyGridState(
-        initialFirstVisibleItemIndex = viewModel.savedScrollIndex,
-        initialFirstVisibleItemScrollOffset = viewModel.savedScrollOffset
+    val gridState = rememberDeterministicGridState(
+        tracker = viewModel.scrollTracker,
+        command = scrollCommand,
+        datasetVersion = Triple(state.loadedQuery, state.loadedPage, state.loadedSort)
     )
 
     LaunchedEffect(Unit) {
         viewModel.ensureInitialized()
     }
 
-    DisposableEffect(gridState) {
+    DisposableEffect(Unit) {
         onDispose {
-            viewModel.saveScrollPosition(
-                gridState.firstVisibleItemIndex,
-                gridState.firstVisibleItemScrollOffset
-            )
             container.feedThumbnailPrefetcher.cancelScope("feed_sub")
         }
-    }
-
-    LaunchedEffect(gridState) {
-        snapshotFlow { gridState.isScrollInProgress }
-            .distinctUntilChanged()
-            .collect { scrolling ->
-                if (!scrolling) {
-                    viewModel.saveScrollPosition(
-                        gridState.firstVisibleItemIndex,
-                        gridState.firstVisibleItemScrollOffset
-                    )
-                }
-            }
     }
 
     LaunchedEffect(themeBadgeNonce) {
@@ -742,12 +720,6 @@ fun FeedSubScreen(
             showThemeBadge = true
             delay(900L)
             showThemeBadge = false
-        }
-    }
-
-    LaunchedEffect(scrollToTopNonce) {
-        if (viewModel.consumeScrollToTop(scrollToTopNonce)) {
-            gridState.scrollToItem(0, 0)
         }
     }
 
@@ -789,8 +761,8 @@ fun FeedSubScreen(
 
     LaunchedEffect(gridState) {
         val controller = ScrollFabVisibilityController(thresholdPx = 28)
-        var prevIndex = viewModel.savedScrollIndex
-        var prevOffset = viewModel.savedScrollOffset
+        var prevIndex = viewModel.scrollTracker.currentIndex
+        var prevOffset = viewModel.scrollTracker.currentOffset
         snapshotFlow {
             (gridState.firstVisibleItemIndex.toLong() shl 32) or
                 (gridState.firstVisibleItemScrollOffset.toLong() and 0xFFFF_FFFFL)

@@ -35,7 +35,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -44,7 +43,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -78,6 +76,7 @@ import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -132,7 +131,7 @@ fun FavoriteTab(
     val resumeById = viewModel.container.resumePagesById.collectAsStateWhenActive(isTabActive)
     val syncState by viewModel.container.favoriteSyncEngine.state.collectAsState()
     val account by viewModel.container.loginManager.accountState.collectAsState()
-    val scrollToTopNonce by viewModel.favoriteScrollToTopNonce.collectAsState()
+    val scrollCommand by viewModel.favoriteScrollCommand.collectAsState()
     val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -141,32 +140,11 @@ fun FavoriteTab(
     var filterText by remember { mutableStateOf(state.query) }
     var showSyncSheet by remember { mutableStateOf(false) }
     var showColdShimmer by remember { mutableStateOf(false) }
-    val gridState = rememberLazyGridState(
-        initialFirstVisibleItemIndex = viewModel.savedFavoriteScrollIndex,
-        initialFirstVisibleItemScrollOffset = viewModel.savedFavoriteScrollOffset
+    val gridState = rememberDeterministicGridState(
+        tracker = viewModel.favoriteScrollTracker,
+        command = scrollCommand,
+        datasetVersion = Triple(state.page, state.query, state.galleries.firstOrNull()?.id)
     )
-
-    DisposableEffect(gridState) {
-        onDispose {
-            viewModel.saveFavoriteScrollPosition(
-                gridState.firstVisibleItemIndex,
-                gridState.firstVisibleItemScrollOffset
-            )
-        }
-    }
-
-    LaunchedEffect(gridState) {
-        snapshotFlow { gridState.isScrollInProgress }
-            .distinctUntilChanged()
-            .collect { scrolling ->
-                if (!scrolling) {
-                    viewModel.saveFavoriteScrollPosition(
-                        gridState.firstVisibleItemIndex,
-                        gridState.firstVisibleItemScrollOffset
-                    )
-                }
-            }
-    }
 
     LaunchedEffect(state.loading, state.loadedOnce) {
         if (!state.loadedOnce && state.loading) {
@@ -174,15 +152,6 @@ fun FavoriteTab(
             showColdShimmer = !state.loadedOnce && state.loading
         } else {
             showColdShimmer = false
-        }
-    }
-
-    LaunchedEffect(scrollToTopNonce) {
-        if (viewModel.consumeFavoriteScrollToTop(scrollToTopNonce)) {
-            if (gridState.firstVisibleItemIndex > 18) {
-                gridState.scrollToItem(12, 0)
-            }
-            gridState.animateScrollToItem(0, 0)
         }
     }
 
@@ -257,8 +226,8 @@ fun FavoriteTab(
 
     LaunchedEffect(gridState) {
         val controller = ScrollFabVisibilityController(thresholdPx = 28)
-        var prevIndex = viewModel.savedFavoriteScrollIndex
-        var prevOffset = viewModel.savedFavoriteScrollOffset
+        var prevIndex = viewModel.favoriteScrollTracker.currentIndex
+        var prevOffset = viewModel.favoriteScrollTracker.currentOffset
         snapshotFlow {
             (gridState.firstVisibleItemIndex.toLong() shl 32) or
                 (gridState.firstVisibleItemScrollOffset.toLong() and 0xFFFF_FFFFL)
