@@ -49,6 +49,7 @@ import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.CacheFreshness
+import com.kana.meta.core.policy.RelatedQueryPlanner
 import com.kana.meta.core.policy.SeriesStemPolicy
 import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
@@ -302,7 +303,14 @@ fun RelatedGalleriesScreen(
         activeTagSig = tagSig
         hasMore = created.hasMore
 
-        if (immediate.hasExpandedOnline && immediate.rawOnlinePool.size >= 16) {
+        val distinctCrossArtists = RelatedQueryPlanner.countDistinctCrossArtists(
+            anchor = seedDetail,
+            summaries = immediate.nonSeriesBlendedItems.map { it.summary }
+        )
+        if (immediate.hasExpandedOnline &&
+            immediate.nonSeriesBlendedItems.size >= 16 &&
+            distinctCrossArtists >= 8
+        ) {
             loading = false
             return@LaunchedEffect
         }

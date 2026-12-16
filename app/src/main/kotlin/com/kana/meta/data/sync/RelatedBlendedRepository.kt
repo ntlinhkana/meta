@@ -67,7 +67,7 @@ class RelatedBlendedRepository(
 
     fun getCachedExpandedOnlineForGallery(galleryId: Int): List<GallerySummary> {
         if (galleryId <= 0) return emptyList()
-        val prefix = "related_expanded_v2:$galleryId|"
+        val prefix = "related_expanded_v3:$galleryId|"
         for ((k, v) in sessionExpandedPool) {
             if (k.startsWith(prefix) && v.isNotEmpty()) {
                 return v
@@ -158,6 +158,14 @@ class RelatedBlendedRepository(
             includeSeriesTierZero = true
         )
 
+        val behavioralSeedIds = HashSet<Int>(anchor.related.size + rawSeeds.size + 4)
+        for (r in anchor.related) {
+            if (r.id > 0 && r.id != anchor.id) behavioralSeedIds.add(r.id)
+        }
+        for (r in rawSeeds) {
+            if (r.id > 0 && r.id != anchor.id) behavioralSeedIds.add(r.id)
+        }
+
         val combinedOnlineRaw = ArrayList<GallerySummary>(cachedExpanded.first.size + rawSeeds.size + anchor.related.size)
         val seenOnlineRaw = HashSet<Int>()
         for (src in listOf(cachedExpanded.first, rawSeeds, anchor.related)) {
@@ -210,7 +218,13 @@ class RelatedBlendedRepository(
                 filteredOnline.add(g)
                 continue
             }
-            if (!RelatedQueryPlanner.passesRelevanceGate(plan, g.tags.allTags, isSeriesMatch = false)) {
+            if (!RelatedQueryPlanner.passesRelevanceGate(
+                    plan = plan,
+                    candidateTags = g.tags.allTags,
+                    isSeriesMatch = false,
+                    isBehavioralSeed = g.id in behavioralSeedIds
+                )
+            ) {
                 continue
             }
             filteredOnline.add(g)
@@ -221,9 +235,10 @@ class RelatedBlendedRepository(
             candidates = filteredOnline,
             seriesPredicate = { it.id in onlineSeriesMatches },
             lambda = RelatedQueryPlanner.ONLINE_MMR_LAMBDA,
-            mmrWindow = 64,
+            mmrWindow = 96,
             languageOf = { it.language },
-            tagsOf = { it.tags.allTags }
+            tagsOf = { it.tags.allTags },
+            isBehavioralSeedOf = { it.id in behavioralSeedIds }
         )
 
         val rawSeriesPool = ArrayList<Pair<GallerySummary, Boolean>>(
@@ -309,9 +324,10 @@ class RelatedBlendedRepository(
             candidates = dedupNonSeriesPairs,
             seriesPredicate = { false },
             lambda = RelatedQueryPlanner.ONLINE_MMR_LAMBDA,
-            mmrWindow = 64,
+            mmrWindow = 96,
             languageOf = { it.first.language },
-            tagsOf = { it.first.tags.allTags }
+            tagsOf = { it.first.tags.allTags },
+            isBehavioralSeedOf = { it.first.id in behavioralSeedIds }
         )
 
         val nonSeriesEntries = mmrNonSeries.map { (sum, isOff) ->
@@ -446,7 +462,19 @@ class RelatedBlendedRepository(
             tags = avoidedTags,
             removeAvoided = removeAvoided
         )
-        val catalogBatch = try {
+        val plan = RelatedQueryPlanner.buildPlan(
+            sourceGalleryId = anchor.id,
+            sourceTags = anchor.tags.allTags,
+            sourceLanguage = anchor.language,
+            userOnlyLanguage = feedLanguage,
+            globalAvoidedTags = avoidedTags,
+            globalCountLookup = tagSearchIndex::lookupGlobalCount,
+            anchorTitleJapanese = anchor.titleJapanese,
+            anchorTitlePretty = anchor.titlePretty,
+            anchorTitleEnglish = anchor.titleEnglish,
+            includeSeriesTierZero = true
+        )
+        val rawArtistCatalog = try {
             artistCatalogRepository.fetchForAnchor(
                 anchor = anchor,
                 titleType = titleType,
@@ -457,12 +485,45 @@ class RelatedBlendedRepository(
             throw ce
         } catch (err: Throwable) {
             recordRateLimitIfApplicable(err)
-            return null
+            emptyList()
         }
-        if (catalogBatch.isNotEmpty()) {
-            onSeedOtherVersions?.invoke(anchor, catalogBatch)
+        if (rawArtistCatalog.isNotEmpty()) {
+            onSeedOtherVersions?.invoke(anchor, rawArtistCatalog)
         }
-        val mergedOnline = (currentSnapshot.rawOnlinePool + catalogBatch).distinctBy { it.id }
+        val partitionedArtist = ArtistCatalogRepository.partitionCreatorCatalogForRelated(
+            anchor = anchor,
+            catalog = rawArtistCatalog,
+            plan = plan,
+            globalCountLookup = tagSearchIndex::lookupGlobalCount
+        )
+        val crossArtistPools = if (!isInRateLimitCooldown()) {
+            try {
+                artistCatalogRepository.fetchCrossArtistPoolsForAnchor(
+                    anchor = anchor,
+                    plan = plan,
+                    titleType = titleType,
+                    allowInteractiveChallenge = false
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                recordRateLimitIfApplicable(err)
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+        val expandedCombined = ArrayList<GallerySummary>(
+            currentSnapshot.rawOnlinePool.size +
+                partitionedArtist.seriesSiblings.size +
+                partitionedArtist.topThematicNonSeries.size +
+                crossArtistPools.size
+        )
+        expandedCombined.addAll(currentSnapshot.rawOnlinePool)
+        expandedCombined.addAll(partitionedArtist.seriesSiblings)
+        expandedCombined.addAll(partitionedArtist.topThematicNonSeries)
+        expandedCombined.addAll(crossArtistPools)
+        val mergedOnline = expandedCombined.distinctBy { it.id }
         if (mergedOnline.isEmpty()) return null
         persistExpandedPool(anchor.id, feedLanguage, tagSig, mergedOnline)
         return computeBlended(
@@ -536,6 +597,11 @@ class RelatedBlendedRepository(
         ): Boolean {
             if (anchor.id <= 0 || snapshot.hasExpandedOnline) return false
             if (snapshot.allBlendedItems.size < DETAIL_PREVIEW_MIN_ITEMS) return true
+            val distinctCross = RelatedQueryPlanner.countDistinctCrossArtists(
+                anchor = anchor,
+                summaries = snapshot.nonSeriesBlendedItems.map { it.summary }
+            )
+            if (distinctCross < 6) return true
             return snapshot.seriesItems.size < DETAIL_SERIES_EXPAND_MIN_ITEMS &&
                 SeriesStemPolicy.looksLikeNumberedSeriesWork(anchor)
         }

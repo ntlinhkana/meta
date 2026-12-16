@@ -144,9 +144,11 @@ class RelatedGalleryPager(
 ) {
     private val mutex = Mutex()
     private val seenIds = HashSet<Int>()
+    private val behavioralSeedIds = HashSet<Int>(initialSeeds.mapNotNull { it.id.takeIf { id -> id > 0 } })
     private var resolvedAnchor: GalleryDetail? = anchorDetail
     private var artistCatalogConsumed: Boolean = false
     private var validEmittedCount: Int = 0
+    private var totalCrossArtistEmitted: Int = 0
     var plan: RelatedQueryPlanner.Plan = RelatedQueryPlanner.buildPlan(
         sourceGalleryId = sourceGalleryId,
         sourceTags = initialSourceTags,
@@ -201,8 +203,19 @@ class RelatedGalleryPager(
             languageOf = { it.language },
             tagsOf = { it.tags.allTags },
             enforceRelevanceGate = true,
-            isSeriesOf = { cand -> cand.id > 0 && cand.id in seriesIds }
+            isSeriesOf = { cand -> cand.id > 0 && cand.id in seriesIds },
+            isBehavioralSeedOf = { cand -> cand.id > 0 && cand.id in behavioralSeedIds }
         )
+    }
+
+    private fun countCrossArtistInList(items: List<GallerySummary>): Int {
+        var count = 0
+        for (item in items) {
+            if (!RelatedQueryPlanner.isAnchorCreator(plan, item.tags.allTags)) {
+                count++
+            }
+        }
+        return count
     }
 
     suspend fun loadNextPage(maxRequests: Int = 2): List<GallerySummary> = mutex.withLock {
@@ -227,7 +240,10 @@ class RelatedGalleryPager(
                     resolvedAnchor = it
                 }
                 if (it.related.isNotEmpty()) {
-                    for (r in it.related) seedQueue.addLast(r)
+                    for (r in it.related) {
+                        if (r.id > 0) behavioralSeedIds.add(r.id)
+                        seedQueue.addLast(r)
+                    }
                 }
                 if (plan.tiers.isEmpty() && !it.tags.isEmpty()) {
                     plan = RelatedQueryPlanner.buildPlan(
@@ -254,11 +270,11 @@ class RelatedGalleryPager(
             validEmittedCount += ranked.size
         }
 
-        if (batch.size < 20 && !artistCatalogConsumed && artistCatalogRepository != null) {
+        if (!artistCatalogConsumed && artistCatalogRepository != null) {
             val anchor = resolvedAnchor
             if (anchor != null) {
                 artistCatalogConsumed = true
-                val catalogItems = try {
+                val rawArtistCatalog = try {
                     artistCatalogRepository.fetchForAnchor(
                         anchor = anchor,
                         titleType = titleType,
@@ -270,19 +286,49 @@ class RelatedGalleryPager(
                 } catch (_: Throwable) {
                     emptyList()
                 }
-                if (catalogItems.isNotEmpty()) {
-                    val ranked = filterBatch(catalogItems)
+                val partitioned = ArtistCatalogRepository.partitionCreatorCatalogForRelated(
+                    anchor = anchor,
+                    catalog = rawArtistCatalog,
+                    plan = plan,
+                    globalCountLookup = globalCountLookup
+                )
+                val crossArtistPools = try {
+                    artistCatalogRepository.fetchCrossArtistPoolsForAnchor(
+                        anchor = anchor,
+                        plan = plan,
+                        titleType = titleType,
+                        allowInteractiveChallenge = allowInteractiveChallenge
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                val multiChannelRaw = ArrayList<GallerySummary>(
+                    partitioned.seriesSiblings.size +
+                        partitioned.topThematicNonSeries.size +
+                        crossArtistPools.size
+                )
+                multiChannelRaw.addAll(partitioned.seriesSiblings)
+                multiChannelRaw.addAll(partitioned.topThematicNonSeries)
+                multiChannelRaw.addAll(crossArtistPools)
+                if (multiChannelRaw.isNotEmpty()) {
+                    val ranked = filterBatch(multiChannelRaw)
                     batch.addAll(ranked)
                     validEmittedCount += ranked.size
                 }
             }
         }
 
+        var batchCrossArtistCount = countCrossArtistInList(batch)
         var requestsMade = 0
         val effectiveMaxReq = maxRequests.coerceIn(1, 3)
-        while (batch.size < 20 && tierIndex < plan.tiers.size && requestsMade < effectiveMaxReq) {
+        while ((batch.size < 20 || (totalCrossArtistEmitted + batchCrossArtistCount) < 12) &&
+            tierIndex < plan.tiers.size &&
+            requestsMade < effectiveMaxReq
+        ) {
             val tier = plan.tiers[tierIndex]
-            if (tier.tierNumber >= 4 && validEmittedCount >= 10) {
+            if (tier.tierNumber >= 4 && validEmittedCount >= 10 && (totalCrossArtistEmitted + batchCrossArtistCount) >= 10) {
                 tierIndex++
                 tierPage = 1
                 continue
@@ -304,6 +350,7 @@ class RelatedGalleryPager(
             val ranked = filterBatch(feed.galleries)
             batch.addAll(ranked)
             validEmittedCount += ranked.size
+            batchCrossArtistCount += countCrossArtistInList(ranked)
             if (tierPage >= feed.totalPages || feed.galleries.isEmpty()) {
                 tierIndex++
                 tierPage = 1
@@ -315,7 +362,33 @@ class RelatedGalleryPager(
         if (tierIndex >= plan.tiers.size && seedQueue.isEmpty()) {
             hasMore = false
         }
-        batch
+        val anchorForMmr = resolvedAnchor
+        val finalBatch = if (batch.size > 1) {
+            val seriesIds = if (anchorForMmr != null) {
+                WorkRelationClassifier.classifyPool(
+                    anchor = anchorForMmr,
+                    candidates = batch,
+                    summaryOf = { it },
+                    globalCountLookup = globalCountLookup
+                ).seriesSiblings.mapNotNullTo(HashSet()) { it.summary.id.takeIf { id -> id > 0 } }
+            } else {
+                emptySet()
+            }
+            RelatedQueryPlanner.rerankWithMmr(
+                plan = plan,
+                candidates = batch,
+                seriesPredicate = { it.id > 0 && it.id in seriesIds },
+                lambda = RelatedQueryPlanner.ONLINE_MMR_LAMBDA,
+                mmrWindow = 96,
+                languageOf = { it.language },
+                tagsOf = { it.tags.allTags },
+                isBehavioralSeedOf = { it.id > 0 && it.id in behavioralSeedIds }
+            )
+        } else {
+            batch
+        }
+        totalCrossArtistEmitted += countCrossArtistInList(finalBatch)
+        finalBatch
     }
 }
 

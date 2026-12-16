@@ -37,10 +37,16 @@ procedure c_free(P: Pointer); cdecl; external 'c' name 'free';
 
 const
   MAX_STEM_LEN = 128;
-  MMR_POOL_CAP = 48;
+  MMR_POOL_CAP = 64;
   MMR_LAMBDA = 0.68;
   MMR_DIVERSITY = 0.32;
   MIN_REL_SCORE = 0.075;
+  SLATE_WINDOW_SIZE = 20;
+  MAX_ANCHOR_CREATOR_PER_SLATE = 3;
+  MAX_OTHER_CREATOR_PER_SLATE = 2;
+  PRE_MMR_MAX_ANCHOR_CREATOR = 6;
+  PRE_MMR_MAX_OTHER_CREATOR = 4;
+  CREATOR_SPACING_PENALTY = 0.28;
   PART_KIND_NONE = 0;
   PART_KIND_EXPLICIT = 1;
   PART_KIND_SECOND_OR_THIRD = 2;
@@ -67,6 +73,8 @@ type
   TSimCand = record
     ItemIdx: LongInt;
     GalleryId: LongInt;
+    CreatorPoolId: LongInt;
+    IsAnchorCreator: Boolean;
     Relevance: Single;
     Selected: Boolean;
   end;
@@ -165,21 +173,17 @@ end;
 function FieldBaseMultiplier(FieldIdx: Byte; LowerBuf: PByte; Off, Len: LongInt): Single; inline;
 begin
   case FieldIdx of
-    META_GF_ARTIST: Result := 4.20;
-    META_GF_GROUP: Result := 3.20;
-    META_GF_CHARACTER: Result := 3.30;
+    META_GF_CHARACTER: Result := 3.60;
     META_GF_PARODY:
       if IsOriginalParody(LowerBuf, Off, Len) then
-        Result := 0.14
+        Result := 0.0
       else
-        Result := 3.00;
+        Result := 3.40;
     META_GF_TAG:
       if IsBoilerplateOrFormatTag(LowerBuf, Off, Len) then
-        Result := 0.04
+        Result := 0.0
       else
-        Result := 2.05;
-    META_GF_CATEGORY: Result := 0.08;
-    META_GF_LANGUAGE: Result := 0.04;
+        Result := 2.25;
   else
     Result := 0.0;
   end;
@@ -1199,21 +1203,23 @@ var
   StampGen: Word;
   I, F, K, A, StartIdx, CountVal, PoolId, AnchorIdx, AnchorStemCount, NonMegaSharedTags: LongInt;
   Pos, SegEnd, TStart, TEnd, FStart, FEnd: LongInt;
-  AnchorPoolCount: LongInt;
+  AnchorPoolCount, AnchorNonMegaTagCount, CandCreatorPoolId, CreatorPoolCount, CreatorWorstPos: LongInt;
+  SlateStart, CreatorInSlate, CreatorTotal, SelIdx: LongInt;
   AnchorNormSq, ExtraAnchorNormSq, AnchorNorm, Mult, Idf, Damp, W, WSq, NormSq, DotSum, Cosine, RelScore: Single;
   AnchorStems: array[0..2] of TTitleStem;
   CandStem: TTitleStem;
   Rec: PGalleryFieldRec;
   PE: PGalleryPoolEntry;
-  SameCreator, SameParody, SameChar, IsSeries, IsSamePartEdition, PassesGate, DupStem, ClusterHasThreePart: Boolean;
+  SameCreator, SameParody, SameChar, AnchorHasParodyOrChar, IsSeries, IsSamePartEdition, PassesGate, PassesSameCreator, PassesCrossCreator, DupStem, ClusterHasThreePart: Boolean;
   SeriesScore, BestSeriesScore, BestCandChap, SeriesCount, PoolTopCount, BestIdx, PickStep, ResolvedAnchorChap, WriteIdx: LongInt;
   BestCandPartKind: Byte;
   SeriesPool: array[0..META_SIM_MAX_RESULTS - 1] of TSeriesCand;
   SimPool: array[0..MMR_POOL_CAP - 1] of TSimCand;
+  SelectedOrder: array[0..META_SIM_MAX_RESULTS - 1] of LongInt;
   MaxRedundancy, PairSim, MmrVal, BestMmr: Single;
   SwapSeries: TSeriesCand;
-  WorstPos: LongInt;
-  WorstRel: Single;
+  WorstPos, CreatorCapForCand: LongInt;
+  WorstRel, CreatorWorstRel: Single;
 begin
   OutSeriesCount := 0;
   OutSimilarCount := 0;
@@ -1327,6 +1333,8 @@ begin
 
     AnchorStemCount := 0;
     AnchorPoolCount := 0;
+    AnchorNonMegaTagCount := 0;
+    AnchorHasParodyOrChar := False;
     ExtraAnchorNormSq := 0.0;
 
     if AnchorIdx >= 0 then
@@ -1360,6 +1368,12 @@ begin
           begin
             AnchorFlags[PoolId] := AnchorFlags[PoolId] or 1;
             Inc(AnchorPoolCount);
+            if (F = META_GF_ARTIST) or (F = META_GF_GROUP) then
+              AnchorFlags[PoolId] := AnchorFlags[PoolId] or 4
+            else if (F = META_GF_CHARACTER) or ((F = META_GF_PARODY) and (WeightsSq[PoolId] > 1.5)) then
+              AnchorHasParodyOrChar := True
+            else if (F = META_GF_TAG) and ((AnchorFlags[PoolId] and 2) <> 0) then
+              Inc(AnchorNonMegaTagCount);
           end;
         end;
       end;
@@ -1429,10 +1443,36 @@ begin
               begin
                 AnchorFlags[PoolId] := AnchorFlags[PoolId] or 1;
                 Inc(AnchorPoolCount);
+                if (F = META_GF_ARTIST) or (F = META_GF_GROUP) then
+                  AnchorFlags[PoolId] := AnchorFlags[PoolId] or 4
+                else if (F = META_GF_CHARACTER) or ((F = META_GF_PARODY) and (WeightsSq[PoolId] > 1.5)) then
+                  AnchorHasParodyOrChar := True
+                else if (F = META_GF_TAG) and ((AnchorFlags[PoolId] and 2) <> 0) then
+                  Inc(AnchorNonMegaTagCount);
               end;
             end
-            else
-              ExtraAnchorNormSq := ExtraAnchorNormSq + 1.5;
+            else if (F = META_GF_TAG) or (F = META_GF_CHARACTER) or (F = META_GF_PARODY) then
+            begin
+              if (F = META_GF_PARODY) then
+              begin
+                if not IsOriginalParody(FieldsConcatUtf8, TStart, TEnd - TStart) then
+                begin
+                  AnchorHasParodyOrChar := True;
+                  ExtraAnchorNormSq := ExtraAnchorNormSq + 1.5;
+                end;
+              end
+              else if (F = META_GF_CHARACTER) then
+              begin
+                AnchorHasParodyOrChar := True;
+                ExtraAnchorNormSq := ExtraAnchorNormSq + 1.5;
+              end
+              else if not IsBoilerplateOrFormatTag(FieldsConcatUtf8, TStart, TEnd - TStart) then
+              begin
+                ExtraAnchorNormSq := ExtraAnchorNormSq + 1.5;
+                if not IsKnownMegaGenericTag(FieldsConcatUtf8, TStart, TEnd - TStart) then
+                  Inc(AnchorNonMegaTagCount);
+              end;
+            end;
           end;
           if SegEnd >= FEnd then Break;
           Pos := SegEnd + 1;
@@ -1468,6 +1508,19 @@ begin
       SameParody := False;
       SameChar := False;
       NonMegaSharedTags := 0;
+      CandCreatorPoolId := -1;
+      if Rec^.RefCount[META_GF_ARTIST] > 0 then
+      begin
+        PoolId := View.PoolRefs[Rec^.RefStart[META_GF_ARTIST]];
+        if (PoolId >= 0) and (PoolId < View.PoolCount) then
+          CandCreatorPoolId := PoolId;
+      end
+      else if Rec^.RefCount[META_GF_GROUP] > 0 then
+      begin
+        PoolId := View.PoolRefs[Rec^.RefStart[META_GF_GROUP]];
+        if (PoolId >= 0) and (PoolId < View.PoolCount) then
+          CandCreatorPoolId := PoolId;
+      end;
 
       Inc(StampGen);
       if StampGen = 0 then
@@ -1485,16 +1538,19 @@ begin
           if (PoolId >= 0) and (PoolId < View.PoolCount) and ((AnchorFlags[PoolId] and 1) <> 0) and (StampBuf[PoolId] <> StampGen) then
           begin
             StampBuf[PoolId] := StampGen;
-            WSq := WeightsSq[PoolId];
-            DotSum := DotSum + WSq;
-            if (F = META_GF_ARTIST) or (F = META_GF_GROUP) then
+            if ((F = META_GF_ARTIST) or (F = META_GF_GROUP)) or ((AnchorFlags[PoolId] and 4) <> 0) then
               SameCreator := True
-            else if (F = META_GF_PARODY) and (WSq > 1.5) then
-              SameParody := True
-            else if F = META_GF_CHARACTER then
-              SameChar := True
-            else if (F = META_GF_TAG) and ((AnchorFlags[PoolId] and 2) <> 0) then
-              Inc(NonMegaSharedTags);
+            else
+            begin
+              WSq := WeightsSq[PoolId];
+              DotSum := DotSum + WSq;
+              if (F = META_GF_PARODY) and (WSq > 1.5) then
+                SameParody := True
+              else if F = META_GF_CHARACTER then
+                SameChar := True
+              else if (F = META_GF_TAG) and ((AnchorFlags[PoolId] and 2) <> 0) then
+                Inc(NonMegaSharedTags);
+            end;
           end;
         end;
       end;
@@ -1568,26 +1624,90 @@ begin
       if IsSeries then
         Continue;
 
-      if (AnchorNorm > 1.0e-6) and (ItemNorms[I] > 1.0e-6) and (DotSum > 0.0) then
+      if ((AnchorNorm > 1.0e-6) and (ItemNorms[I] > 1.0e-6) and (DotSum > 0.0)) or
+         (SameCreator and (not AnchorHasParodyOrChar) and (AnchorNonMegaTagCount = 0)) then
       begin
-        Cosine := DotSum / (AnchorNorm * ItemNorms[I]);
-        PassesGate :=
-          SameCreator or
-          ((SameParody or SameChar) and (Cosine >= 0.14)) or
-          ((NonMegaSharedTags >= 2) and (Cosine >= 0.24));
+        if (AnchorNorm > 1.0e-6) and (ItemNorms[I] > 1.0e-6) and (DotSum > 0.0) then
+        begin
+          Cosine := DotSum / (AnchorNorm * ItemNorms[I]);
+          if Cosine > 1.0 then Cosine := 1.0;
+        end
+        else
+          Cosine := 0.0;
+
+        PassesSameCreator := SameCreator and (
+          ((not AnchorHasParodyOrChar) and (AnchorNonMegaTagCount = 0)) or
+          SameParody or SameChar or (NonMegaSharedTags >= 1) or (Cosine >= 0.10)
+        );
+        PassesCrossCreator :=
+          ((SameParody or SameChar) and (Cosine >= 0.16)) or
+          ((AnchorNonMegaTagCount >= 4) and (((NonMegaSharedTags >= 2) and (Cosine >= 0.22)) or ((NonMegaSharedTags >= 1) and (Cosine >= 0.28)))) or
+          ((AnchorNonMegaTagCount >= 1) and (AnchorNonMegaTagCount <= 3) and (NonMegaSharedTags >= 1) and (Cosine >= 0.20)) or
+          ((not AnchorHasParodyOrChar) and (AnchorNonMegaTagCount = 0) and (Cosine >= 0.34));
+        PassesGate := PassesSameCreator or PassesCrossCreator;
+
         if PassesGate then
         begin
           RelScore := Cosine;
-          if SameCreator then
+          if SameChar then
             RelScore := RelScore + 0.08;
           if SameParody then
-            RelScore := RelScore + 0.05;
+            RelScore := RelScore + 0.06;
+          if SameCreator then
+          begin
+            if (Cosine > 0.02) or SameParody or SameChar then
+              RelScore := RelScore + 0.10
+            else
+              RelScore := RelScore + 0.04;
+          end;
           if RelScore >= MIN_REL_SCORE then
           begin
-            if PoolTopCount < MMR_POOL_CAP then
+            { Per-creator pre-MMR cap ensures prolific downloaded artists never evict cross-artist matches }
+            CreatorPoolCount := 0;
+            CreatorWorstPos := -1;
+            CreatorWorstRel := 1.0e9;
+            if SameCreator then
+              CreatorCapForCand := PRE_MMR_MAX_ANCHOR_CREATOR
+            else if CandCreatorPoolId >= 0 then
+              CreatorCapForCand := PRE_MMR_MAX_OTHER_CREATOR
+            else
+              CreatorCapForCand := MMR_POOL_CAP;
+
+            if CreatorCapForCand < MMR_POOL_CAP then
+            begin
+              for K := 0 to PoolTopCount - 1 do
+              begin
+                if (SameCreator and SimPool[K].IsAnchorCreator) or
+                   ((not SameCreator) and (not SimPool[K].IsAnchorCreator) and (SimPool[K].CreatorPoolId = CandCreatorPoolId)) then
+                begin
+                  Inc(CreatorPoolCount);
+                  if SimPool[K].Relevance < CreatorWorstRel then
+                  begin
+                    CreatorWorstRel := SimPool[K].Relevance;
+                    CreatorWorstPos := K;
+                  end;
+                end;
+              end;
+            end;
+
+            if (CreatorCapForCand < MMR_POOL_CAP) and (CreatorPoolCount >= CreatorCapForCand) then
+            begin
+              if (CreatorWorstPos >= 0) and (RelScore > CreatorWorstRel) then
+              begin
+                SimPool[CreatorWorstPos].ItemIdx := I;
+                SimPool[CreatorWorstPos].GalleryId := View.Ids[I];
+                SimPool[CreatorWorstPos].CreatorPoolId := CandCreatorPoolId;
+                SimPool[CreatorWorstPos].IsAnchorCreator := SameCreator;
+                SimPool[CreatorWorstPos].Relevance := RelScore;
+                SimPool[CreatorWorstPos].Selected := False;
+              end;
+            end
+            else if PoolTopCount < MMR_POOL_CAP then
             begin
               SimPool[PoolTopCount].ItemIdx := I;
               SimPool[PoolTopCount].GalleryId := View.Ids[I];
+              SimPool[PoolTopCount].CreatorPoolId := CandCreatorPoolId;
+              SimPool[PoolTopCount].IsAnchorCreator := SameCreator;
               SimPool[PoolTopCount].Relevance := RelScore;
               SimPool[PoolTopCount].Selected := False;
               Inc(PoolTopCount);
@@ -1608,6 +1728,8 @@ begin
               begin
                 SimPool[WorstPos].ItemIdx := I;
                 SimPool[WorstPos].GalleryId := View.Ids[I];
+                SimPool[WorstPos].CreatorPoolId := CandCreatorPoolId;
+                SimPool[WorstPos].IsAnchorCreator := SameCreator;
                 SimPool[WorstPos].Relevance := RelScore;
                 SimPool[WorstPos].Selected := False;
               end;
@@ -1695,36 +1817,64 @@ begin
         OutSeriesIds[I] := SeriesPool[I].GalleryId;
     end;
 
-    { Greedy Maximal Marginal Relevance (MMR, lambda = 0.68) selection }
+    { Greedy Maximal Marginal Relevance (MMR, lambda = 0.68) with hard per-20 creator exposure caps }
     if (OutSimilarIds <> nil) and (MaxSimilar > 0) and (PoolTopCount > 0) then
     begin
       for PickStep := 0 to MaxSimilar - 1 do
       begin
+        SlateStart := (OutSimilarCount div SLATE_WINDOW_SIZE) * SLATE_WINDOW_SIZE;
         BestIdx := -1;
         BestMmr := -1.0e9;
         for I := 0 to PoolTopCount - 1 do
         begin
           if SimPool[I].Selected then
             Continue;
-          MaxRedundancy := 0.0;
-          if PickStep > 0 then
+
+          CreatorInSlate := 0;
+          CreatorTotal := 0;
+          for K := 0 to OutSimilarCount - 1 do
           begin
-            for K := 0 to PoolTopCount - 1 do
+            SelIdx := SelectedOrder[K];
+            if (SimPool[I].IsAnchorCreator and SimPool[SelIdx].IsAnchorCreator) or
+               ((not SimPool[I].IsAnchorCreator) and (not SimPool[SelIdx].IsAnchorCreator) and
+                (SimPool[I].CreatorPoolId >= 0) and (SimPool[SelIdx].CreatorPoolId = SimPool[I].CreatorPoolId)) then
             begin
-              if not SimPool[K].Selected then
-                Continue;
+              Inc(CreatorTotal);
+              if K >= SlateStart then
+                Inc(CreatorInSlate);
+            end;
+          end;
+
+          if SimPool[I].IsAnchorCreator and (CreatorInSlate >= MAX_ANCHOR_CREATOR_PER_SLATE) then
+            Continue;
+          if (not SimPool[I].IsAnchorCreator) and (SimPool[I].CreatorPoolId >= 0) and
+             (CreatorInSlate >= MAX_OTHER_CREATOR_PER_SLATE) then
+            Continue;
+
+          MaxRedundancy := 0.0;
+          if OutSimilarCount > 0 then
+          begin
+            for K := 0 to OutSimilarCount - 1 do
+            begin
+              SelIdx := SelectedOrder[K];
               PairSim := ComputePairCosine(
                 View,
                 SimPool[I].ItemIdx,
-                SimPool[K].ItemIdx,
+                SimPool[SelIdx].ItemIdx,
                 WeightsSq,
                 ItemNorms[SimPool[I].ItemIdx],
-                ItemNorms[SimPool[K].ItemIdx],
+                ItemNorms[SimPool[SelIdx].ItemIdx],
                 StampBuf,
                 StampGen
               );
               if PairSim > MaxRedundancy then
                 MaxRedundancy := PairSim;
+            end;
+            if CreatorTotal > 0 then
+            begin
+              MaxRedundancy := MaxRedundancy + CREATOR_SPACING_PENALTY * Single(CreatorTotal);
+              if MaxRedundancy > 1.40 then
+                MaxRedundancy := 1.40;
             end;
           end;
           MmrVal := MMR_LAMBDA * SimPool[I].Relevance - MMR_DIVERSITY * MaxRedundancy;
@@ -1737,6 +1887,7 @@ begin
         if BestIdx < 0 then
           Break;
         SimPool[BestIdx].Selected := True;
+        SelectedOrder[OutSimilarCount] := BestIdx;
         OutSimilarIds[OutSimilarCount] := SimPool[BestIdx].GalleryId;
         Inc(OutSimilarCount);
       end;

@@ -351,8 +351,7 @@ fun GalleryDetailScreen(
         )
         blendedRelated = computed
         val expandKey = "${anchor.id}|${settings.feedLanguage.name}|$tagFilterRevision"
-        if (!isRandomSession &&
-            !leavingForReader &&
+        if (!leavingForReader &&
             RelatedBlendedRepository.shouldIdleExpandDetail(anchor, computed) &&
             expandKey !in attemptedIdleExpandKeys
         ) {

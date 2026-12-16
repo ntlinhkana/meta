@@ -17,11 +17,20 @@ object RelatedQueryPlanner {
     private const val UNKNOWN_TAG_COUNT_FALLBACK = 1_500
     private const val MAX_AVOIDED_QUERY_TAGS = 12
     private const val LANGUAGE_MATCH_BONUS = 0.04
-    private const val SAME_ARTIST_BONUS = 0.08
-    private const val SAME_GROUP_BONUS = 0.05
-    private const val SAME_PARODY_BONUS = 0.04
+    private const val SAME_ARTIST_THEMATIC_BONUS = 0.11
+    private const val SAME_ARTIST_WEAK_BONUS = 0.04
+    private const val SAME_GROUP_THEMATIC_BONUS = 0.06
+    private const val SAME_GROUP_WEAK_BONUS = 0.03
+    private const val SAME_CHARACTER_BONUS = 0.08
+    private const val SAME_PARODY_BONUS = 0.06
+    private const val BEHAVIORAL_SEED_BONUS = 0.10
     const val ONLINE_MMR_LAMBDA = 0.72
-    private const val MAX_SAME_ARTIST_SOFT_CAP = 4
+    const val SLATE_WINDOW_SIZE = 20
+    const val MAX_ANCHOR_CREATOR_PER_SLATE = 3
+    const val MAX_OTHER_CREATOR_PER_SLATE = 2
+    private const val PRE_MMR_MAX_ANCHOR_CREATOR = 6
+    private const val PRE_MMR_MAX_OTHER_CREATOR = 4
+    private const val CREATOR_SPACING_PENALTY = 0.30
 
     private val WEIGHTED_TAG_COMPARATOR = Comparator<WeightedTag> { a, b ->
         val cmp = b.weight.compareTo(a.weight)
@@ -101,9 +110,11 @@ object RelatedQueryPlanner {
         val anchorNorm: Double = 0.0,
         val anchorArtists: Set<String> = emptySet(),
         val anchorGroups: Set<String> = emptySet(),
+        val anchorCreatorKeys: Set<String> = emptySet(),
         val anchorParodies: Set<String> = emptySet(),
         val anchorCharacters: Set<String> = emptySet(),
         val anchorNonMegaTagKeys: Set<String> = emptySet(),
+        val crossArtistTaggedTargets: List<Tag> = emptyList(),
         val globalCountLookup: (TagType, String) -> Int = { _, _ -> 0 }
     ) {
         internal val weightsByType: EnumMap<TagType, HashMap<String, Double>> by lazy(LazyThreadSafetyMode.NONE) {
@@ -169,11 +180,9 @@ object RelatedQueryPlanner {
     ): Double {
         if (lowerName.isEmpty() || lowerName in BOILERPLATE_STOP_LIST) return 0.0
         val typeMultiplier = when (type) {
-            TagType.ARTIST -> 4.6
-            TagType.CHARACTER -> 4.2
-            TagType.PARODY -> if (lowerName == "original") return 0.0 else 4.0
-            TagType.GROUP -> 3.6
-            TagType.TAG -> 2.1
+            TagType.CHARACTER -> 4.0
+            TagType.PARODY -> if (lowerName == "original") return 0.0 else 3.8
+            TagType.TAG -> 2.4
             else -> return 0.0
         }
         val lookedUp = if (count > 0) count else globalCountLookup(type, lowerName)
@@ -198,6 +207,92 @@ object RelatedQueryPlanner {
         return typeMultiplier * idfFactor
     }
 
+    private fun computeCreatorSalience(
+        type: TagType,
+        lowerName: String,
+        count: Int,
+        globalCountLookup: (TagType, String) -> Int
+    ): Double {
+        if (lowerName.isEmpty()) return 0.0
+        val base = when (type) {
+            TagType.ARTIST -> 4.0
+            TagType.GROUP -> 3.2
+            else -> return 0.0
+        }
+        val lookedUp = if (count > 0) count else globalCountLookup(type, lowerName)
+        val effectiveCount = if (lookedUp > 0) lookedUp else UNKNOWN_TAG_COUNT_FALLBACK
+        val rawIdf = ln((GLOBAL_CORPUS_DOCS + 1.0) / (effectiveCount + 10.0)).coerceIn(0.18, 9.50)
+        return base * (0.85 + 0.18 * (rawIdf / 4.20))
+    }
+
+    fun canonicalCreatorKey(rawName: String): String {
+        val clean = normalizeTagName(rawName)
+        if (clean.isEmpty()) return ""
+        val space = clean.indexOf(' ')
+        if (space <= 0 || space >= clean.length - 1 || clean.indexOf(' ', space + 1) >= 0) {
+            return clean
+        }
+        val a = clean.substring(0, space)
+        val b = clean.substring(space + 1)
+        return if (a <= b) "$a $b" else "$b $a"
+    }
+
+    fun primaryCreatorKey(tags: Collection<Tag>?): String? {
+        if (tags.isNullOrEmpty()) return null
+        var groupFallback: String? = null
+        for (t in tags) {
+            if (t.type == TagType.ARTIST) {
+                val key = canonicalCreatorKey(t.name)
+                if (key.isNotEmpty()) return key
+            } else if (t.type == TagType.GROUP && groupFallback == null) {
+                val key = canonicalCreatorKey(t.name)
+                if (key.isNotEmpty()) groupFallback = key
+            }
+        }
+        return groupFallback
+    }
+
+    fun isAnchorCreator(plan: Plan, tags: Collection<Tag>?): Boolean {
+        if (tags.isNullOrEmpty() || plan.anchorCreatorKeys.isEmpty()) return false
+        for (t in tags) {
+            if (t.type == TagType.ARTIST || t.type == TagType.GROUP) {
+                val key = canonicalCreatorKey(t.name)
+                if (key.isNotEmpty() && key in plan.anchorCreatorKeys) return true
+            }
+        }
+        return false
+    }
+
+    fun countDistinctCrossArtists(anchor: GalleryDetail, summaries: List<GallerySummary>): Int {
+        if (summaries.isEmpty()) return 0
+        val anchorKeys = HashSet<String>(4)
+        for (a in anchor.tags.forType(TagType.ARTIST)) {
+            canonicalCreatorKey(a.name).takeIf { it.isNotEmpty() }?.let(anchorKeys::add)
+        }
+        for (g in anchor.tags.forType(TagType.GROUP)) {
+            canonicalCreatorKey(g.name).takeIf { it.isNotEmpty() }?.let(anchorKeys::add)
+        }
+        val distinct = HashSet<String>(summaries.size)
+        for (s in summaries) {
+            val tags = s.tags.allTags
+            var belongsToAnchor = false
+            for (t in tags) {
+                if ((t.type == TagType.ARTIST || t.type == TagType.GROUP) &&
+                    canonicalCreatorKey(t.name) in anchorKeys
+                ) {
+                    belongsToAnchor = true
+                    break
+                }
+            }
+            if (belongsToAnchor) continue
+            val pk = primaryCreatorKey(tags)
+            if (pk != null) {
+                distinct.add(pk)
+            }
+        }
+        return distinct.size
+    }
+
     fun describeRelationBadge(
         anchor: GalleryDetail?,
         candidate: GallerySummary,
@@ -206,20 +301,27 @@ object RelatedQueryPlanner {
     ): String? {
         if (isSeriesMatch) return "Series"
         if (anchor != null) {
-            val anchorArtists = anchor.tags.forType(TagType.ARTIST).mapTo(HashSet()) { normalizeTagName(it.name) }
+            val anchorArtists = anchor.tags.forType(TagType.ARTIST).mapTo(HashSet()) { canonicalCreatorKey(it.name) }
             if (anchorArtists.isNotEmpty() &&
-                candidate.tags.forType(TagType.ARTIST).any { normalizeTagName(it.name) in anchorArtists }
+                candidate.tags.forType(TagType.ARTIST).any { canonicalCreatorKey(it.name) in anchorArtists }
             ) {
                 return "Same Artist"
             }
-            val anchorGroups = anchor.tags.forType(TagType.GROUP).mapTo(HashSet()) { normalizeTagName(it.name) }
+            val anchorGroups = anchor.tags.forType(TagType.GROUP).mapTo(HashSet()) { canonicalCreatorKey(it.name) }
             if (anchorGroups.isNotEmpty() &&
-                candidate.tags.forType(TagType.GROUP).any { normalizeTagName(it.name) in anchorGroups }
+                candidate.tags.forType(TagType.GROUP).any { canonicalCreatorKey(it.name) in anchorGroups }
             ) {
                 return "Same Circle"
             }
+            val anchorCharacters = anchor.tags.forType(TagType.CHARACTER)
+                .mapNotNullTo(HashSet()) { t -> normalizeTagName(t.name).takeIf { it.isNotEmpty() } }
+            if (anchorCharacters.isNotEmpty() &&
+                candidate.tags.forType(TagType.CHARACTER).any { normalizeTagName(it.name) in anchorCharacters }
+            ) {
+                return "Same Character"
+            }
             val anchorParodies = anchor.tags.forType(TagType.PARODY)
-                .mapNotNullTo(HashSet()) { t -> normalizeTagName(t.name).takeIf { it != "original" } }
+                .mapNotNullTo(HashSet()) { t -> normalizeTagName(t.name).takeIf { it.isNotEmpty() && it != "original" } }
             if (anchorParodies.isNotEmpty() &&
                 candidate.tags.forType(TagType.PARODY).any { normalizeTagName(it.name) in anchorParodies }
             ) {
@@ -254,6 +356,7 @@ object RelatedQueryPlanner {
         var hasMultiWorkTag = false
         val anchorArtists = HashSet<String>()
         val anchorGroups = HashSet<String>()
+        val anchorCreatorKeys = HashSet<String>()
         val anchorParodies = HashSet<String>()
         val anchorCharacters = HashSet<String>()
         val anchorNonMegaTagKeys = HashSet<String>()
@@ -267,6 +370,29 @@ object RelatedQueryPlanner {
                     continue
                 }
                 val lowerName = normalizeTagName(tag.name)
+                if (lowerName.isEmpty()) continue
+                if (type == TagType.ARTIST) {
+                    anchorArtists.add(lowerName)
+                    val cKey = canonicalCreatorKey(lowerName)
+                    if (cKey.isNotEmpty()) anchorCreatorKeys.add(cKey)
+                    val w = computeCreatorSalience(type, lowerName, tag.count, globalCountLookup)
+                    if (w > 0.0) {
+                        val wt = WeightedTag(tag, w)
+                        if (isBetterWeighted(wt, bestArtist)) bestArtist = wt
+                    }
+                    continue
+                }
+                if (type == TagType.GROUP) {
+                    anchorGroups.add(lowerName)
+                    val cKey = canonicalCreatorKey(lowerName)
+                    if (cKey.isNotEmpty()) anchorCreatorKeys.add(cKey)
+                    val w = computeCreatorSalience(type, lowerName, tag.count, globalCountLookup)
+                    if (w > 0.0) {
+                        val wt = WeightedTag(tag, w)
+                        if (isBetterWeighted(wt, bestGroup)) bestGroup = wt
+                    }
+                    continue
+                }
                 if (type == TagType.TAG && (lowerName == "multi-work series" || lowerName == "story arc")) {
                     hasMultiWorkTag = true
                 }
@@ -291,14 +417,6 @@ object RelatedQueryPlanner {
                         anchorCharacters.add(lowerName)
                         if (isBetterWeighted(wt, bestCharacter)) bestCharacter = wt
                     }
-                    TagType.ARTIST -> {
-                        anchorArtists.add(lowerName)
-                        if (isBetterWeighted(wt, bestArtist)) bestArtist = wt
-                    }
-                    TagType.GROUP -> {
-                        anchorGroups.add(lowerName)
-                        if (isBetterWeighted(wt, bestGroup)) bestGroup = wt
-                    }
                     TagType.TAG -> {
                         contentTags.add(wt)
                         if (isNonMegaContentTag(lowerName, tag.count, globalCountLookup)) {
@@ -313,6 +431,13 @@ object RelatedQueryPlanner {
         if (contentTags.size > 1) {
             contentTags.sortWith(WEIGHTED_TAG_COMPARATOR)
         }
+
+        val crossArtistTaggedTargets = selectCrossArtistTaggedTargets(
+            bestParody = bestParody?.tag,
+            bestCharacter = bestCharacter?.tag,
+            sortedContentTags = contentTags,
+            globalCountLookup = globalCountLookup
+        )
 
         var anchorNormSq = 0.0
         for (w in weightMap.values) {
@@ -338,15 +463,18 @@ object RelatedQueryPlanner {
             }
         }
 
-        var primaryAnchorWeighted: WeightedTag? = bestParody
-        if (bestCharacter != null && isBetterWeighted(bestCharacter, primaryAnchorWeighted)) {
-            primaryAnchorWeighted = bestCharacter
+        val excludeCreatorClauses = ArrayList<String>(2)
+        bestArtist?.tag?.toQueryTag(TagStatus.AVOIDED)?.let(excludeCreatorClauses::add)
+        if (excludeCreatorClauses.isEmpty()) {
+            bestGroup?.tag?.toQueryTag(TagStatus.AVOIDED)?.let(excludeCreatorClauses::add)
         }
-        if (bestArtist != null && isBetterWeighted(bestArtist, primaryAnchorWeighted)) {
-            primaryAnchorWeighted = bestArtist
-        }
-        if (bestGroup != null && isBetterWeighted(bestGroup, primaryAnchorWeighted)) {
-            primaryAnchorWeighted = bestGroup
+        val crossArtistAvoided = if (excludeCreatorClauses.isEmpty()) {
+            avoidedClauses
+        } else {
+            ArrayList<String>(avoidedClauses.size + excludeCreatorClauses.size).apply {
+                addAll(excludeCreatorClauses)
+                addAll(avoidedClauses)
+            }
         }
 
         val tiers = ArrayList<QueryTier>(16)
@@ -363,200 +491,168 @@ object RelatedQueryPlanner {
             enParsed?.queryStem?.takeIf { it.isNotBlank() }?.let { seriesStems.add(it) }
             val primaryCreatorClause = bestArtist?.tag?.toQueryTag(TagStatus.ACCEPTED)
                 ?: bestGroup?.tag?.toQueryTag(TagStatus.ACCEPTED)
-            for (stem in seriesStems) {
-                val safeQuoted = "\"${stem.replace("\"", " ").trim()}\""
-                if (primaryCreatorClause != null) {
-                    addTierIfNew(
-                        tiers, seenQueries, 0, "Series parts",
-                        assembleQuery(listOf(safeQuoted, primaryCreatorClause), preferredLang, avoidedClauses),
-                        maxPages = 2,
-                        sort = SortType.RECENT_ALL_TIME,
-                        isSeriesTier = true
-                    )
-                    if (!strictUserLang && preferredLang != Language.ALL) {
-                        addTierIfNew(
-                            tiers, seenQueries, 0, "Series parts (all languages)",
-                            assembleQuery(listOf(safeQuoted, primaryCreatorClause), Language.ALL, avoidedClauses),
-                            maxPages = 1,
-                            sort = SortType.RECENT_ALL_TIME,
-                            isSeriesTier = true
-                        )
-                    }
-                } else {
-                    addTierIfNew(
-                        tiers, seenQueries, 0, "Series parts",
-                        assembleQuery(listOf(safeQuoted), preferredLang, avoidedClauses),
-                        maxPages = 1,
-                        sort = SortType.RECENT_ALL_TIME,
-                        isSeriesTier = true
-                    )
-                }
-            }
             val anchorPartNum = SeriesStemPolicy.extractBestPartNumber(
                 titleJapanese = anchorTitleJapanese,
                 titlePretty = anchorTitlePretty,
                 titleEnglish = anchorTitleEnglish
             )
-            if (primaryCreatorClause != null && (anchorPartNum != null || hasMultiWorkTag)) {
-                addTierIfNew(
-                    tiers, seenQueries, 0, "Creator series catalog",
-                    assembleQuery(listOf(primaryCreatorClause), preferredLang, avoidedClauses),
-                    maxPages = 1,
-                    sort = SortType.RECENT_ALL_TIME,
-                    isSeriesTier = true
-                )
+            if (anchorPartNum != null || hasMultiWorkTag) {
+                for (stem in seriesStems) {
+                    val safeQuoted = "\"${stem.replace("\"", " ").trim()}\""
+                    if (primaryCreatorClause != null) {
+                        addTierIfNew(
+                            tiers, seenQueries, 0, "Series parts",
+                            assembleQuery(listOf(safeQuoted, primaryCreatorClause), preferredLang, avoidedClauses),
+                            maxPages = 1,
+                            sort = SortType.RECENT_ALL_TIME,
+                            isSeriesTier = true
+                        )
+                    } else {
+                        addTierIfNew(
+                            tiers, seenQueries, 0, "Series parts",
+                            assembleQuery(listOf(safeQuoted), preferredLang, avoidedClauses),
+                            maxPages = 1,
+                            sort = SortType.RECENT_ALL_TIME,
+                            isSeriesTier = true
+                        )
+                    }
+                }
             }
         }
 
-        val primaryAnchor = primaryAnchorWeighted?.tag
         val topTag1 = contentTags.getOrNull(0)?.tag
         val topTag2 = contentTags.getOrNull(1)?.tag
         val topTag3 = contentTags.getOrNull(2)?.tag
         val isOriginalWork = bestParody == null && hasOriginalParody
         val originalClause = "parody:\"original\""
 
-        if (bestArtist != null && bestParody != null) {
+        if (bestCharacter != null && topTag1 != null) {
             addTierIfNew(
-                tiers, seenQueries, 1, "Artist & parody",
+                tiers, seenQueries, 1, "Character & theme",
                 assembleQuery(
-                    listOf(bestArtist.tag.toQueryTag(TagStatus.ACCEPTED), bestParody.tag.toQueryTag(TagStatus.ACCEPTED)),
-                    preferredLang, avoidedClauses
+                    listOf(bestCharacter.tag.toQueryTag(TagStatus.ACCEPTED), topTag1.toQueryTag(TagStatus.ACCEPTED)),
+                    preferredLang, crossArtistAvoided
                 ),
-                3
+                2
             )
         }
-        if (bestParody == null) {
-            if (bestArtist != null && topTag1 != null) {
-                val clauses = if (isOriginalWork) {
-                    listOf(bestArtist.tag.toQueryTag(TagStatus.ACCEPTED), topTag1.toQueryTag(TagStatus.ACCEPTED), originalClause)
-                } else {
-                    listOf(bestArtist.tag.toQueryTag(TagStatus.ACCEPTED), topTag1.toQueryTag(TagStatus.ACCEPTED))
-                }
-                addTierIfNew(
-                    tiers, seenQueries, 1, "Artist & theme",
-                    assembleQuery(clauses, preferredLang, avoidedClauses),
-                    3
-                )
-            }
-            val secondaryCreator = bestGroup?.tag ?: bestCharacter?.tag
-            if (secondaryCreator != null && topTag1 != null) {
-                val clauses = if (isOriginalWork) {
-                    listOf(secondaryCreator.toQueryTag(TagStatus.ACCEPTED), topTag1.toQueryTag(TagStatus.ACCEPTED), originalClause)
-                } else {
-                    listOf(secondaryCreator.toQueryTag(TagStatus.ACCEPTED), topTag1.toQueryTag(TagStatus.ACCEPTED))
-                }
-                addTierIfNew(
-                    tiers, seenQueries, 1, "Creator & theme",
-                    assembleQuery(clauses, preferredLang, avoidedClauses),
-                    3
-                )
-            } else if (bestArtist != null && topTag2 != null) {
-                addTierIfNew(
-                    tiers, seenQueries, 1, "Artist & theme",
-                    assembleQuery(
-                        listOf(bestArtist.tag.toQueryTag(TagStatus.ACCEPTED), topTag2.toQueryTag(TagStatus.ACCEPTED)),
-                        preferredLang, avoidedClauses
-                    ),
-                    3
-                )
-            }
-        }
-        if (primaryAnchor != null && topTag1 != null) {
+        if (bestParody != null && topTag1 != null) {
             addTierIfNew(
-                tiers, seenQueries, 1, "Exact match",
+                tiers, seenQueries, 1, "Parody & theme",
                 assembleQuery(
-                    listOf(primaryAnchor.toQueryTag(TagStatus.ACCEPTED), topTag1.toQueryTag(TagStatus.ACCEPTED)),
-                    preferredLang, avoidedClauses
+                    listOf(bestParody.tag.toQueryTag(TagStatus.ACCEPTED), topTag1.toQueryTag(TagStatus.ACCEPTED)),
+                    preferredLang, crossArtistAvoided
                 ),
-                4
+                2
             )
         }
-        if (bestArtist != null) {
+        if (bestParody != null && topTag2 != null) {
             addTierIfNew(
-                tiers, seenQueries, 2, "Same artist",
-                assembleQuery(listOf(bestArtist.tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
-                5
-            )
-        }
-        if (bestGroup != null) {
-            addTierIfNew(
-                tiers, seenQueries, 2, "Same group",
-                assembleQuery(listOf(bestGroup.tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
-                4
-            )
-        }
-        if (bestCharacter != null) {
-            addTierIfNew(
-                tiers, seenQueries, 2, "Same character",
-                assembleQuery(listOf(bestCharacter.tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
-                4
-            )
-        }
-        if (bestParody != null) {
-            addTierIfNew(
-                tiers, seenQueries, 2, "Same parody",
-                assembleQuery(listOf(bestParody.tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
-                5
+                tiers, seenQueries, 2, "Parody & secondary theme",
+                assembleQuery(
+                    listOf(bestParody.tag.toQueryTag(TagStatus.ACCEPTED), topTag2.toQueryTag(TagStatus.ACCEPTED)),
+                    preferredLang, crossArtistAvoided
+                ),
+                2
             )
         }
         if (isOriginalWork && topTag1 != null && topTag2 != null) {
             addTierIfNew(
-                tiers, seenQueries, 3, "Original themes",
+                tiers, seenQueries, 1, "Original shared themes",
                 assembleQuery(
                     listOf(originalClause, topTag1.toQueryTag(TagStatus.ACCEPTED), topTag2.toQueryTag(TagStatus.ACCEPTED)),
-                    preferredLang, avoidedClauses
+                    preferredLang, crossArtistAvoided
                 ),
-                4
+                2
             )
         }
         if (topTag1 != null && topTag2 != null) {
             addTierIfNew(
-                tiers, seenQueries, 3, "Shared themes",
+                tiers, seenQueries, 2, "Shared themes",
                 assembleQuery(
                     listOf(topTag1.toQueryTag(TagStatus.ACCEPTED), topTag2.toQueryTag(TagStatus.ACCEPTED)),
-                    preferredLang, avoidedClauses
+                    preferredLang, crossArtistAvoided
                 ),
-                5
+                3
             )
         }
         if (topTag1 != null && topTag3 != null) {
             addTierIfNew(
-                tiers, seenQueries, 3, "Shared themes",
+                tiers, seenQueries, 2, "Shared themes",
                 assembleQuery(
                     listOf(topTag1.toQueryTag(TagStatus.ACCEPTED), topTag3.toQueryTag(TagStatus.ACCEPTED)),
-                    preferredLang, avoidedClauses
+                    preferredLang, crossArtistAvoided
                 ),
-                4
+                2
+            )
+        }
+        if (topTag2 != null && topTag3 != null) {
+            addTierIfNew(
+                tiers, seenQueries, 2, "Shared themes",
+                assembleQuery(
+                    listOf(topTag2.toQueryTag(TagStatus.ACCEPTED), topTag3.toQueryTag(TagStatus.ACCEPTED)),
+                    preferredLang, crossArtistAvoided
+                ),
+                2
+            )
+        }
+        if (bestCharacter != null) {
+            addTierIfNew(
+                tiers, seenQueries, 3, "Same character",
+                assembleQuery(listOf(bestCharacter.tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, crossArtistAvoided),
+                2
+            )
+        }
+        if (bestParody != null) {
+            addTierIfNew(
+                tiers, seenQueries, 3, "Same parody",
+                assembleQuery(listOf(bestParody.tag.toQueryTag(TagStatus.ACCEPTED)), preferredLang, crossArtistAvoided),
+                2
             )
         }
         if (topTag1 != null && !isTooGenericForBroadFallback(topTag1, globalCountLookup)) {
+            val clauses = if (isOriginalWork) {
+                listOf(originalClause, topTag1.toQueryTag(TagStatus.ACCEPTED))
+            } else {
+                listOf(topTag1.toQueryTag(TagStatus.ACCEPTED))
+            }
             addTierIfNew(
-                tiers, seenQueries, 4, "Broad discovery",
-                assembleQuery(listOf(topTag1.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
-                4
+                tiers, seenQueries, 3, "Distinctive theme",
+                assembleQuery(clauses, preferredLang, crossArtistAvoided),
+                2
             )
         }
         if (topTag2 != null && !isTooGenericForBroadFallback(topTag2, globalCountLookup)) {
             addTierIfNew(
-                tiers, seenQueries, 4, "Broad discovery",
-                assembleQuery(listOf(topTag2.toQueryTag(TagStatus.ACCEPTED)), preferredLang, avoidedClauses),
-                4
+                tiers, seenQueries, 4, "Broad theme",
+                assembleQuery(listOf(topTag2.toQueryTag(TagStatus.ACCEPTED)), preferredLang, crossArtistAvoided),
+                2
             )
         }
         if (!strictUserLang && preferredLang != Language.ALL) {
             if (bestParody != null) {
                 addTierIfNew(
-                    tiers, seenQueries, 4, "All languages",
-                    assembleQuery(listOf(bestParody.tag.toQueryTag(TagStatus.ACCEPTED)), Language.ALL, avoidedClauses),
-                    4
+                    tiers, seenQueries, 4, "All languages parody",
+                    assembleQuery(listOf(bestParody.tag.toQueryTag(TagStatus.ACCEPTED)), Language.ALL, crossArtistAvoided),
+                    2
                 )
             } else if (topTag1 != null && !isTooGenericForBroadFallback(topTag1, globalCountLookup)) {
                 addTierIfNew(
-                    tiers, seenQueries, 4, "All languages",
-                    assembleQuery(listOf(topTag1.toQueryTag(TagStatus.ACCEPTED)), Language.ALL, avoidedClauses),
-                    4
+                    tiers, seenQueries, 4, "All languages theme",
+                    assembleQuery(listOf(topTag1.toQueryTag(TagStatus.ACCEPTED)), Language.ALL, crossArtistAvoided),
+                    2
                 )
             }
+        }
+        if (bestArtist != null && topTag1 != null) {
+            addTierIfNew(
+                tiers, seenQueries, 4, "Same artist & theme",
+                assembleQuery(
+                    listOf(bestArtist.tag.toQueryTag(TagStatus.ACCEPTED), topTag1.toQueryTag(TagStatus.ACCEPTED)),
+                    preferredLang, avoidedClauses
+                ),
+                1
+            )
         }
 
         return Plan(
@@ -568,11 +664,68 @@ object RelatedQueryPlanner {
             anchorNorm = anchorNorm,
             anchorArtists = anchorArtists,
             anchorGroups = anchorGroups,
+            anchorCreatorKeys = anchorCreatorKeys,
             anchorParodies = anchorParodies,
             anchorCharacters = anchorCharacters,
             anchorNonMegaTagKeys = anchorNonMegaTagKeys,
+            crossArtistTaggedTargets = crossArtistTaggedTargets,
             globalCountLookup = globalCountLookup
         )
+    }
+
+    private fun selectCrossArtistTaggedTargets(
+        bestParody: Tag?,
+        bestCharacter: Tag?,
+        sortedContentTags: List<WeightedTag>,
+        globalCountLookup: (TagType, String) -> Int
+    ): List<Tag> {
+        val out = ArrayList<Tag>(2)
+        val seenKeys = HashSet<String>(4)
+        fun tryAdd(tag: Tag?): Boolean {
+            if (tag == null || out.size >= 2) return false
+            val norm = normalizeTagName(tag.name)
+            if (norm.isEmpty()) return false
+            val key = "${tag.type.id}:$norm"
+            if (!seenKeys.add(key)) return false
+            out.add(tag)
+            return true
+        }
+        fun resolvedCount(tag: Tag): Int {
+            return if (tag.count > 0) tag.count else globalCountLookup(tag.type, normalizeTagName(tag.name))
+        }
+
+        if (bestCharacter != null) {
+            val cCount = resolvedCount(bestCharacter)
+            if (cCount <= 0 || cCount >= 5) {
+                tryAdd(bestCharacter)
+            }
+        }
+        if (bestParody != null && out.size < 2) {
+            tryAdd(bestParody)
+        }
+
+        val sweetSpotMax = if (bestParody == null && bestCharacter == null) 18_000 else 22_000
+        for (wt in sortedContentTags) {
+            if (out.size >= 2) break
+            val low = normalizeTagName(wt.tag.name)
+            if (low in BOILERPLATE_STOP_LIST || low in MEGA_GENERIC_TAGS) continue
+            val c = resolvedCount(wt.tag)
+            if ((c <= 0 || c in 25..sweetSpotMax)) {
+                tryAdd(wt.tag)
+            }
+        }
+        if (out.size < 2) {
+            for (wt in sortedContentTags) {
+                if (out.size >= 2) break
+                val low = normalizeTagName(wt.tag.name)
+                if (low in BOILERPLATE_STOP_LIST || low in MEGA_GENERIC_TAGS) continue
+                val c = resolvedCount(wt.tag)
+                if (c <= 0 || c < 45_000) {
+                    tryAdd(wt.tag)
+                }
+            }
+        }
+        return out
     }
 
     private fun isNonMegaContentTag(
@@ -633,7 +786,8 @@ object RelatedQueryPlanner {
     fun passesRelevanceGate(
         plan: Plan,
         candidateTags: Collection<Tag>?,
-        isSeriesMatch: Boolean = false
+        isSeriesMatch: Boolean = false,
+        isBehavioralSeed: Boolean = false
     ): Boolean {
         if (isSeriesMatch) return true
         return evaluateCandidateDetailed(
@@ -641,20 +795,23 @@ object RelatedQueryPlanner {
             candidateLanguage = null,
             candidateTags = candidateTags,
             rejectAvoided = false,
-            isSeriesMatch = false
+            isSeriesMatch = false,
+            isBehavioralSeed = isBehavioralSeed
         ).passesRelevanceGate
     }
 
     fun scoreCandidate(
         plan: Plan,
         candidateLanguage: Language?,
-        candidateTags: Collection<Tag>?
+        candidateTags: Collection<Tag>?,
+        isBehavioralSeed: Boolean = false
     ): Double {
         return evaluateCandidate(
             plan = plan,
             candidateLanguage = candidateLanguage,
             candidateTags = candidateTags,
-            rejectAvoided = false
+            rejectAvoided = false,
+            isBehavioralSeed = isBehavioralSeed
         )
     }
 
@@ -662,14 +819,16 @@ object RelatedQueryPlanner {
         plan: Plan,
         candidateLanguage: Language?,
         candidateTags: Collection<Tag>?,
-        rejectAvoided: Boolean
+        rejectAvoided: Boolean,
+        isBehavioralSeed: Boolean = false
     ): Double {
         val eval = evaluateCandidateDetailed(
             plan = plan,
             candidateLanguage = candidateLanguage,
             candidateTags = candidateTags,
             rejectAvoided = rejectAvoided,
-            isSeriesMatch = false
+            isSeriesMatch = false,
+            isBehavioralSeed = isBehavioralSeed
         )
         return if (eval.rejectedAvoided) Double.NEGATIVE_INFINITY else eval.score
     }
@@ -679,7 +838,8 @@ object RelatedQueryPlanner {
         candidateLanguage: Language?,
         candidateTags: Collection<Tag>?,
         rejectAvoided: Boolean,
-        isSeriesMatch: Boolean
+        isSeriesMatch: Boolean,
+        isBehavioralSeed: Boolean
     ): DetailedEval {
         var dot = 0.0
         var candNormSq = 0.0
@@ -688,6 +848,7 @@ object RelatedQueryPlanner {
         var sameParody = false
         var sameCharacter = false
         var nonMegaSharedTags = 0
+        var bestSharedNonMegaCount = Int.MAX_VALUE
         val checkAvoided = rejectAvoided && plan.avoidedTagKeys.isNotEmpty()
         val avoidedMap = if (checkAvoided) plan.avoidedByType else null
         val weightsMap = if (plan.tagWeights.isNotEmpty()) plan.weightsByType else null
@@ -707,6 +868,18 @@ object RelatedQueryPlanner {
                         )
                     }
                 }
+                if (type == TagType.ARTIST) {
+                    if (!sameArtist && (normName in plan.anchorArtists || canonicalCreatorKey(normName) in plan.anchorCreatorKeys)) {
+                        sameArtist = true
+                    }
+                    continue
+                }
+                if (type == TagType.GROUP) {
+                    if (!sameGroup && (normName in plan.anchorGroups || canonicalCreatorKey(normName) in plan.anchorCreatorKeys)) {
+                        sameGroup = true
+                    }
+                    continue
+                }
                 if (type == TagType.LANGUAGE || type == TagType.CATEGORY || type == TagType.UNKNOWN) {
                     continue
                 }
@@ -719,11 +892,15 @@ object RelatedQueryPlanner {
                     dot += anchorW * anchorW
                 }
                 when (type) {
-                    TagType.ARTIST -> if (!sameArtist && normName in plan.anchorArtists) sameArtist = true
-                    TagType.GROUP -> if (!sameGroup && normName in plan.anchorGroups) sameGroup = true
                     TagType.PARODY -> if (!sameParody && normName in plan.anchorParodies) sameParody = true
                     TagType.CHARACTER -> if (!sameCharacter && normName in plan.anchorCharacters) sameCharacter = true
-                    TagType.TAG -> if (normName in plan.anchorNonMegaTagKeys) nonMegaSharedTags++
+                    TagType.TAG -> if (normName in plan.anchorNonMegaTagKeys) {
+                        nonMegaSharedTags++
+                        val c = if (tag.count > 0) tag.count else plan.globalCountLookup(TagType.TAG, normName)
+                        if (c in 1 until bestSharedNonMegaCount) {
+                            bestSharedNonMegaCount = c
+                        }
+                    }
                     else -> Unit
                 }
             }
@@ -733,15 +910,31 @@ object RelatedQueryPlanner {
         } else {
             0.0
         }
-        val passesGate = isSeriesMatch ||
-            sameArtist ||
-            sameGroup ||
-            ((sameParody || sameCharacter) && cosine >= 0.14) ||
-            (nonMegaSharedTags >= 2 && cosine >= 0.24)
+        val specificCount = plan.anchorNonMegaTagKeys.size
+        val hasParodyOrChar = plan.anchorParodies.isNotEmpty() || plan.anchorCharacters.isNotEmpty()
+        val passesSameCreator = (sameArtist || sameGroup) && (
+            (!hasParodyOrChar && specificCount == 0) ||
+                sameParody ||
+                sameCharacter ||
+                nonMegaSharedTags >= 1 ||
+                cosine >= 0.10
+            )
+        val passesCrossCreator =
+            ((sameParody || sameCharacter) && cosine >= 0.16) ||
+                (isBehavioralSeed && ((nonMegaSharedTags >= 1 && cosine >= 0.10) || cosine >= 0.18)) ||
+                (specificCount >= 4 && ((nonMegaSharedTags >= 2 && cosine >= 0.22) || (bestSharedNonMegaCount in 1..8_000 && cosine >= 0.26))) ||
+                (specificCount in 1..3 && nonMegaSharedTags >= 1 && cosine >= 0.20) ||
+                (!hasParodyOrChar && specificCount == 0 && cosine >= 0.34)
+        val passesGate = isSeriesMatch || passesSameCreator || passesCrossCreator
         var score = cosine
-        if (sameArtist) score += SAME_ARTIST_BONUS
-        if (sameGroup) score += SAME_GROUP_BONUS
+        if (sameCharacter) score += SAME_CHARACTER_BONUS
         if (sameParody) score += SAME_PARODY_BONUS
+        if (sameArtist) {
+            score += if (cosine > 0.02 || sameParody || sameCharacter) SAME_ARTIST_THEMATIC_BONUS else SAME_ARTIST_WEAK_BONUS
+        } else if (sameGroup) {
+            score += if (cosine > 0.02 || sameParody || sameCharacter) SAME_GROUP_THEMATIC_BONUS else SAME_GROUP_WEAK_BONUS
+        }
+        if (isBehavioralSeed) score += BEHAVIORAL_SEED_BONUS
         if (plan.preferredLanguage != Language.ALL && candidateLanguage == plan.preferredLanguage) {
             score += LANGUAGE_MATCH_BONUS
         }
@@ -758,43 +951,44 @@ object RelatedQueryPlanner {
         candidates: List<T>,
         seriesPredicate: (T) -> Boolean = { false },
         lambda: Double = ONLINE_MMR_LAMBDA,
-        mmrWindow: Int = 64,
+        mmrWindow: Int = 96,
         languageOf: (T) -> Language?,
-        tagsOf: (T) -> Collection<Tag>?
+        tagsOf: (T) -> Collection<Tag>?,
+        isBehavioralSeedOf: (T) -> Boolean = { false }
     ): List<T> {
-        if (candidates.size <= 2) return candidates
+        if (candidates.isEmpty()) return candidates
         val seriesOut = ArrayList<T>()
         val pool = ArrayList<T>(candidates.size)
         for (item in candidates) {
             if (seriesPredicate(item)) seriesOut.add(item) else pool.add(item)
         }
-        if (pool.size <= 2) {
-            seriesOut.addAll(pool)
-            return seriesOut
-        }
+        if (pool.isEmpty()) return seriesOut
 
         class VecNode(
             val item: T,
             val rel: Double,
             val weights: HashMap<String, Double>,
             val norm: Double,
-            val primaryArtist: String?,
+            val creatorKey: String?,
+            val isAnchorCreator: Boolean,
             var selected: Boolean = false
         )
 
         val nodes = ArrayList<VecNode>(pool.size)
         for (item in pool) {
             val tags = tagsOf(item)
-            val rel = evaluateCandidate(plan, languageOf(item), tags, rejectAvoided = false).coerceAtLeast(0.0)
+            val rel = evaluateCandidate(
+                plan = plan,
+                candidateLanguage = languageOf(item),
+                candidateTags = tags,
+                rejectAvoided = false,
+                isBehavioralSeed = isBehavioralSeedOf(item)
+            ).coerceAtLeast(0.0)
             val vec = HashMap<String, Double>(16)
             var normSq = 0.0
-            var primaryArtist: String? = null
             if (tags != null) {
                 for (t in tags) {
                     val low = normalizeTagName(t.name)
-                    if (t.type == TagType.ARTIST && primaryArtist == null && low.isNotEmpty()) {
-                        primaryArtist = low
-                    }
                     val w = computeTagWeightNormalized(t.type, low, t.count, plan.globalCountLookup)
                     if (w > 0.0) {
                         val key = "${t.type.single}:$low"
@@ -812,27 +1006,58 @@ object RelatedQueryPlanner {
                     rel = rel,
                     weights = vec,
                     norm = if (normSq > 0.0) sqrt(normSq) else 0.0,
-                    primaryArtist = primaryArtist
+                    creatorKey = primaryCreatorKey(tags),
+                    isAnchorCreator = isAnchorCreator(plan, tags)
                 )
             )
         }
         nodes.sortByDescending { it.rel }
 
-        val limit = minOf(nodes.size, mmrWindow.coerceAtLeast(8))
-        val selectedNodes = ArrayList<VecNode>(limit)
-        val artistPickCounts = HashMap<String, Int>()
+        val targetLimit = mmrWindow.coerceAtLeast(24)
+        val preCapped = ArrayList<VecNode>(minOf(nodes.size, targetLimit))
+        var preAnchorCount = 0
+        val preOtherCounts = HashMap<String, Int>(32)
+        for (node in nodes) {
+            if (node.isAnchorCreator) {
+                if (preAnchorCount >= PRE_MMR_MAX_ANCHOR_CREATOR) continue
+                preAnchorCount++
+            } else if (node.creatorKey != null) {
+                val cur = preOtherCounts[node.creatorKey] ?: 0
+                if (cur >= PRE_MMR_MAX_OTHER_CREATOR) continue
+                preOtherCounts[node.creatorKey] = cur + 1
+            }
+            preCapped.add(node)
+            if (preCapped.size >= targetLimit) break
+        }
+
+        val selectedNodes = ArrayList<VecNode>(preCapped.size)
+        val totalCreatorPicks = HashMap<String, Int>(32)
+        var totalAnchorPicks = 0
+        var slateAnchorPicks = 0
+        val slateOtherPicks = HashMap<String, Int>(24)
         val diversity = (1.0 - lambda).coerceIn(0.0, 1.0)
 
-        for (step in 0 until limit) {
+        for (step in 0 until preCapped.size) {
+            if (step > 0 && step % SLATE_WINDOW_SIZE == 0) {
+                slateAnchorPicks = 0
+                slateOtherPicks.clear()
+            }
             var bestIdx = -1
             var bestMmr = Double.NEGATIVE_INFINITY
-            for (i in 0 until limit) {
-                val cand = nodes[i]
+            val compareStart = (selectedNodes.size - 24).coerceAtLeast(0)
+            for (i in 0 until preCapped.size) {
+                val cand = preCapped[i]
                 if (cand.selected) continue
+                if (cand.isAnchorCreator) {
+                    if (slateAnchorPicks >= MAX_ANCHOR_CREATOR_PER_SLATE) continue
+                } else if (cand.creatorKey != null) {
+                    if ((slateOtherPicks[cand.creatorKey] ?: 0) >= MAX_OTHER_CREATOR_PER_SLATE) continue
+                }
                 var maxRed = 0.0
-                if (step > 0) {
+                if (selectedNodes.isNotEmpty()) {
                     if (cand.norm > 1e-6) {
-                        for (sel in selectedNodes) {
+                        for (sIdx in compareStart until selectedNodes.size) {
+                            val sel = selectedNodes[sIdx]
                             if (sel.norm <= 1e-6) continue
                             var dot = 0.0
                             val smaller = if (cand.weights.size <= sel.weights.size) cand.weights else sel.weights
@@ -847,12 +1072,15 @@ object RelatedQueryPlanner {
                             }
                         }
                     }
-                    val pa = cand.primaryArtist
-                    if (pa != null) {
-                        val pickedCount = artistPickCounts[pa] ?: 0
-                        if (pickedCount >= MAX_SAME_ARTIST_SOFT_CAP) {
-                            maxRed = (maxRed + 0.35).coerceAtMost(1.35)
-                        }
+                    val prevSameCreator = if (cand.isAnchorCreator) {
+                        totalAnchorPicks
+                    } else if (cand.creatorKey != null) {
+                        totalCreatorPicks[cand.creatorKey] ?: 0
+                    } else {
+                        0
+                    }
+                    if (prevSameCreator > 0) {
+                        maxRed = (maxRed + CREATOR_SPACING_PENALTY * prevSameCreator).coerceAtMost(1.40)
                     }
                 }
                 val mmr = lambda * cand.rel - diversity * maxRed
@@ -862,14 +1090,17 @@ object RelatedQueryPlanner {
                 }
             }
             if (bestIdx < 0) break
-            val winner = nodes[bestIdx]
+            val winner = preCapped[bestIdx]
             winner.selected = true
             selectedNodes.add(winner)
-            winner.primaryArtist?.let { artistPickCounts[it] = (artistPickCounts[it] ?: 0) + 1 }
+            if (winner.isAnchorCreator) {
+                totalAnchorPicks++
+                slateAnchorPicks++
+            } else if (winner.creatorKey != null) {
+                totalCreatorPicks[winner.creatorKey] = (totalCreatorPicks[winner.creatorKey] ?: 0) + 1
+                slateOtherPicks[winner.creatorKey] = (slateOtherPicks[winner.creatorKey] ?: 0) + 1
+            }
             seriesOut.add(winner.item)
-        }
-        for (i in limit until nodes.size) {
-            seriesOut.add(nodes[i].item)
         }
         return seriesOut
     }
@@ -883,7 +1114,8 @@ object RelatedQueryPlanner {
         languageOf: (T) -> Language?,
         tagsOf: (T) -> Collection<Tag>?,
         enforceRelevanceGate: Boolean = true,
-        isSeriesOf: (T) -> Boolean = { false }
+        isSeriesOf: (T) -> Boolean = { false },
+        isBehavioralSeedOf: (T) -> Boolean = { false }
     ): List<T> {
         class Scored(val item: T, val score: Double, val isSeries: Boolean, val order: Int)
         val scored = ArrayList<Scored>(candidates.size)
@@ -898,7 +1130,8 @@ object RelatedQueryPlanner {
                 candidateLanguage = languageOf(item),
                 candidateTags = tags,
                 rejectAvoided = removeAvoided,
-                isSeriesMatch = isSeries
+                isSeriesMatch = isSeries,
+                isBehavioralSeed = isBehavioralSeedOf(item)
             )
             if (eval.rejectedAvoided) continue
             if (enforceRelevanceGate && !eval.passesRelevanceGate) continue

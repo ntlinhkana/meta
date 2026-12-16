@@ -34,8 +34,14 @@ data class EntityHistogramEntry(
 object OfflineSimilarityEngine {
     private const val MMR_LAMBDA = 0.68f
     private const val MMR_DIVERSITY = 0.32f
-    private const val MMR_POOL_CAP = 48
+    private const val MMR_POOL_CAP = 64
     private const val MIN_REL_SCORE = 0.075f
+    private const val SLATE_WINDOW_SIZE = 20
+    private const val MAX_ANCHOR_CREATOR_PER_SLATE = 3
+    private const val MAX_OTHER_CREATOR_PER_SLATE = 2
+    private const val PRE_MMR_MAX_ANCHOR_CREATOR = 6
+    private const val PRE_MMR_MAX_OTHER_CREATOR = 4
+    private const val CREATOR_SPACING_PENALTY = 0.28f
 
     fun encodeExternalFields(detail: GalleryDetail, preferredTitle: TitleType = TitleType.PRETTY): Pair<ByteArray, IntArray> {
         val fields = Array(CompactGalleryCorpus.FIELD_COUNT) { "" }
@@ -263,13 +269,9 @@ object OfflineSimilarityEngine {
     }
 
     private fun fieldMultiplierFor(type: TagType, lowerName: String): Float = when (type) {
-        TagType.ARTIST -> 4.20f
-        TagType.GROUP -> 3.20f
-        TagType.CHARACTER -> 3.30f
-        TagType.PARODY -> if (lowerName == "original") 0.14f else 3.00f
-        TagType.TAG -> if (RelatedQueryPlanner.isBoilerplateName(lowerName)) 0.04f else 2.05f
-        TagType.CATEGORY -> 0.08f
-        TagType.LANGUAGE -> 0.04f
+        TagType.CHARACTER -> 3.60f
+        TagType.PARODY -> if (lowerName == "original") 0.0f else 3.40f
+        TagType.TAG -> if (RelatedQueryPlanner.isBoilerplateName(lowerName)) 0.0f else 2.25f
         else -> 0f
     }
 
@@ -364,16 +366,35 @@ object OfflineSimilarityEngine {
 
         val anchorKeys = buildEntityKeys(anchorDetail.tags)
         var anchorNormSq = 0f
+        var anchorNonMegaCount = 0
         for (k in anchorKeys) {
             anchorNormSq += weightSqByKey[k] ?: 1.5f
+            if (k in nonMegaContentKeys) {
+                anchorNonMegaCount++
+            } else if (k.startsWith("${TagType.TAG.id}:")) {
+                val tagName = k.substring(k.indexOf(':') + 1)
+                val gCount = globalCountLookup(TagType.TAG, tagName).takeIf { it > 0 } ?: (globalCountsByKey[k] ?: 0)
+                if (!RelatedQueryPlanner.isBoilerplateName(tagName) &&
+                    tagName !in RelatedQueryPlanner.MEGA_GENERIC_TAGS &&
+                    (gCount <= 0 || gCount < 45_000)
+                ) {
+                    anchorNonMegaCount++
+                }
+            }
         }
         val anchorNorm = if (anchorNormSq > 0f) sqrt(anchorNormSq) else 0f
-        val anchorArtists = anchorDetail.tags.forType(TagType.ARTIST).mapTo(HashSet()) { it.name.lowercase(Locale.ROOT) }
-        val anchorGroups = anchorDetail.tags.forType(TagType.GROUP).mapTo(HashSet()) { it.name.lowercase(Locale.ROOT) }
+        val anchorCreatorKeys = HashSet<String>(4)
+        for (a in anchorDetail.tags.forType(TagType.ARTIST)) {
+            RelatedQueryPlanner.canonicalCreatorKey(a.name).takeIf { it.isNotEmpty() }?.let(anchorCreatorKeys::add)
+        }
+        for (g in anchorDetail.tags.forType(TagType.GROUP)) {
+            RelatedQueryPlanner.canonicalCreatorKey(g.name).takeIf { it.isNotEmpty() }?.let(anchorCreatorKeys::add)
+        }
         val anchorParodies = anchorDetail.tags.forType(TagType.PARODY)
             .mapNotNullTo(HashSet()) { t -> t.name.lowercase(Locale.ROOT).takeIf { it != "original" } }
         val anchorCharacters = anchorDetail.tags.forType(TagType.CHARACTER)
             .mapTo(HashSet()) { it.name.lowercase(Locale.ROOT) }
+        val anchorHasParodyOrChar = anchorParodies.isNotEmpty() || anchorCharacters.isNotEmpty()
 
         val itemNorms = FloatArray(n)
         for (i in 0 until n) {
@@ -385,7 +406,14 @@ object OfflineSimilarityEngine {
         }
 
         class SeriesPick(val item: LocalGalleryItem, val summary: GallerySummary, val partNumber: Int?, val score: Double)
-        class SimCand(val idx: Int, val item: LocalGalleryItem, val rel: Float, var selected: Boolean = false)
+        class SimCand(
+            val idx: Int,
+            val item: LocalGalleryItem,
+            val rel: Float,
+            val creatorKey: String?,
+            val isAnchorCreator: Boolean,
+            var selected: Boolean = false
+        )
 
         val indexedSummaries = ArrayList<Pair<Int, GallerySummary>>(n)
         for (i in 0 until n) {
@@ -419,8 +447,11 @@ object OfflineSimilarityEngine {
             if (i in editionIndices) continue
             val item = localItems[i]
 
-            val sameCreator = item.tags.forType(TagType.ARTIST).any { it.name.lowercase(Locale.ROOT) in anchorArtists } ||
-                item.tags.forType(TagType.GROUP).any { it.name.lowercase(Locale.ROOT) in anchorGroups }
+            val itemTags = item.tags.allTags
+            val sameCreator = itemTags.any {
+                (it.type == TagType.ARTIST || it.type == TagType.GROUP) &&
+                    RelatedQueryPlanner.canonicalCreatorKey(it.name) in anchorCreatorKeys
+            }
             val sameParody = item.tags.forType(TagType.PARODY).any { it.name.lowercase(Locale.ROOT) in anchorParodies }
             val sameChar = item.tags.forType(TagType.CHARACTER).any { it.name.lowercase(Locale.ROOT) in anchorCharacters }
 
@@ -439,17 +470,35 @@ object OfflineSimilarityEngine {
                         if (k in nonMegaContentKeys) nonMegaShared++
                     }
                 }
-                if (dot > 0f) {
-                    val cosine = dot / (anchorNorm * itemNorms[i])
-                    val passesGate = sameCreator ||
-                        ((sameParody || sameChar) && cosine >= 0.14f) ||
-                        (nonMegaShared >= 2 && cosine >= 0.24f)
-                    if (passesGate) {
+                if (dot > 0f || (sameCreator && !anchorHasParodyOrChar && anchorNonMegaCount == 0)) {
+                    val cosine = if (dot > 0f) (dot / (anchorNorm * itemNorms[i])).coerceIn(0f, 1f) else 0f
+                    val passesSameCreator = sameCreator && (
+                        (!anchorHasParodyOrChar && anchorNonMegaCount == 0) ||
+                            sameParody ||
+                            sameChar ||
+                            nonMegaShared >= 1 ||
+                            cosine >= 0.10f
+                        )
+                    val passesCrossCreator =
+                        ((sameParody || sameChar) && cosine >= 0.16f) ||
+                            (anchorNonMegaCount >= 4 && ((nonMegaShared >= 2 && cosine >= 0.22f) || (nonMegaShared >= 1 && cosine >= 0.28f))) ||
+                            (anchorNonMegaCount in 1..3 && nonMegaShared >= 1 && cosine >= 0.20f) ||
+                            (!anchorHasParodyOrChar && anchorNonMegaCount == 0 && cosine >= 0.34f)
+                    if (passesSameCreator || passesCrossCreator) {
                         var rel = cosine
-                        if (sameCreator) rel += 0.08f
-                        if (sameParody) rel += 0.05f
+                        if (sameChar) rel += 0.08f
+                        if (sameParody) rel += 0.06f
+                        if (sameCreator) rel += if (cosine > 0.02f || sameParody || sameChar) 0.10f else 0.04f
                         if (rel >= MIN_REL_SCORE) {
-                            simPool.add(SimCand(i, item, rel))
+                            simPool.add(
+                                SimCand(
+                                    idx = i,
+                                    item = item,
+                                    rel = rel,
+                                    creatorKey = RelatedQueryPlanner.primaryCreatorKey(itemTags),
+                                    isAnchorCreator = sameCreator
+                                )
+                            )
                         }
                     }
                 }
@@ -464,15 +513,43 @@ object OfflineSimilarityEngine {
         val seriesOut = seriesPicks.take(maxSeries.coerceAtLeast(0)).map { it.summary.withPreferredTitle(preferredTitle) }
 
         simPool.sortByDescending { it.rel }
-        val topPool = if (simPool.size > MMR_POOL_CAP) simPool.subList(0, MMR_POOL_CAP) else simPool
+        val topPool = ArrayList<SimCand>(minOf(simPool.size, MMR_POOL_CAP))
+        var preAnchorCount = 0
+        val preOtherCounts = HashMap<String, Int>(24)
+        for (cand in simPool) {
+            if (cand.isAnchorCreator) {
+                if (preAnchorCount >= PRE_MMR_MAX_ANCHOR_CREATOR) continue
+                preAnchorCount++
+            } else if (cand.creatorKey != null) {
+                val cur = preOtherCounts[cand.creatorKey] ?: 0
+                if (cur >= PRE_MMR_MAX_OTHER_CREATOR) continue
+                preOtherCounts[cand.creatorKey] = cur + 1
+            }
+            topPool.add(cand)
+            if (topPool.size >= MMR_POOL_CAP) break
+        }
+
         val simOut = ArrayList<GallerySummary>(maxSimilar.coerceAtLeast(0))
+        val totalCreatorPicks = HashMap<String, Int>(24)
+        var totalAnchorPicks = 0
+        var slateAnchorPicks = 0
+        val slateOtherPicks = HashMap<String, Int>(24)
 
         for (step in 0 until maxSimilar.coerceAtLeast(0)) {
+            if (step > 0 && step % SLATE_WINDOW_SIZE == 0) {
+                slateAnchorPicks = 0
+                slateOtherPicks.clear()
+            }
             var bestIdx = -1
             var bestMmr = -1e9f
             for (cIdx in topPool.indices) {
                 val cand = topPool[cIdx]
                 if (cand.selected) continue
+                if (cand.isAnchorCreator) {
+                    if (slateAnchorPicks >= MAX_ANCHOR_CREATOR_PER_SLATE) continue
+                } else if (cand.creatorKey != null) {
+                    if ((slateOtherPicks[cand.creatorKey] ?: 0) >= MAX_OTHER_CREATOR_PER_SLATE) continue
+                }
                 var maxRed = 0f
                 if (step > 0) {
                     val candSet = itemEntitySets[cand.idx]
@@ -491,6 +568,16 @@ object OfflineSimilarityEngine {
                             if (sim > maxRed) maxRed = sim
                         }
                     }
+                    val prevSameCreator = if (cand.isAnchorCreator) {
+                        totalAnchorPicks
+                    } else if (cand.creatorKey != null) {
+                        totalCreatorPicks[cand.creatorKey] ?: 0
+                    } else {
+                        0
+                    }
+                    if (prevSameCreator > 0) {
+                        maxRed = (maxRed + CREATOR_SPACING_PENALTY * prevSameCreator).coerceAtMost(1.40f)
+                    }
                 }
                 val mmr = MMR_LAMBDA * cand.rel - MMR_DIVERSITY * maxRed
                 if (mmr > bestMmr) {
@@ -499,8 +586,16 @@ object OfflineSimilarityEngine {
                 }
             }
             if (bestIdx < 0) break
-            topPool[bestIdx].selected = true
-            simOut.add(topPool[bestIdx].item.toSummary().withPreferredTitle(preferredTitle))
+            val winner = topPool[bestIdx]
+            winner.selected = true
+            if (winner.isAnchorCreator) {
+                totalAnchorPicks++
+                slateAnchorPicks++
+            } else if (winner.creatorKey != null) {
+                totalCreatorPicks[winner.creatorKey] = (totalCreatorPicks[winner.creatorKey] ?: 0) + 1
+                slateOtherPicks[winner.creatorKey] = (slateOtherPicks[winner.creatorKey] ?: 0) + 1
+            }
+            simOut.add(winner.item.toSummary().withPreferredTitle(preferredTitle))
         }
 
         return OfflineSimilarityRecommendations(
