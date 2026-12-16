@@ -70,7 +70,7 @@ enum class DohProvider(
 object IspBypassPolicy {
     const val MIN_DNS_TTL_SECONDS: Long = 60L
     const val MAX_DNS_TTL_SECONDS: Long = 3600L
-    const val MAX_CLIENT_HELLO_BUFFER_BYTES: Int = 8192
+    const val MAX_CLIENT_HELLO_BUFFER_BYTES: Int = 16_640
     const val OOB_DUMMY_BYTE: Int = 0x61
 
     private val DOH_BOOTSTRAP_HOSTS: Set<String> = setOf(
@@ -102,10 +102,116 @@ object IspBypassPolicy {
         val host = normalizeHost(rawHost)
         if (host.isEmpty()) return true
         if (host == "localhost" || host.endsWith(".localhost")) return true
-        if (host == "::1" || host == "::" || host == "0:0:0:0:0:0:0:1" || host == "0:0:0:0:0:0:0:0") return true
-        if (host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) return true
-        if (host == "0.0.0.0" || host.startsWith("127.") || host.startsWith("169.254.")) return true
+
+        parseStrictIpv4Bytes(host)?.let { ip ->
+            return isForbiddenIpv4Bytes(ip)
+        }
+
+        if (host.contains(':')) {
+            val zoneIdx = host.indexOf('%')
+            val cleanV6 = if (zoneIdx >= 0) host.substring(0, zoneIdx) else host
+            if (cleanV6 == "::1" || cleanV6 == "::" || cleanV6 == "0:0:0:0:0:0:0:1" || cleanV6 == "0:0:0:0:0:0:0:0") {
+                return true
+            }
+            if (cleanV6.startsWith("fe80:") || cleanV6.startsWith("fe9") || cleanV6.startsWith("fea") || cleanV6.startsWith("feb")) {
+                return true
+            }
+            if (cleanV6.startsWith("fc") || cleanV6.startsWith("fd") || cleanV6.startsWith("ff")) {
+                return true
+            }
+            if (cleanV6.startsWith("::ffff:")) {
+                val tail = cleanV6.substring("::ffff:".length)
+                parseStrictIpv4Bytes(tail)?.let { return isForbiddenIpv4Bytes(it) }
+                return true
+            }
+            val addrBytes = runCatching {
+                val a = java.net.InetAddress.getByName(cleanV6)
+                a.address
+            }.getOrNull()
+            if (addrBytes != null) {
+                if (addrBytes.size == 4) return isForbiddenIpv4Bytes(addrBytes)
+                if (addrBytes.size == 16) return isForbiddenIpv6Bytes(addrBytes)
+            }
+        }
         return false
+    }
+
+    private fun parseStrictIpv4Bytes(text: String): ByteArray? {
+        val parts = text.split('.')
+        if (parts.size != 4) return null
+        val out = ByteArray(4)
+        for (i in 0 until 4) {
+            val part = parts[i]
+            if (part.isEmpty() || part.length > 3) return null
+            if (part.length > 1 && part[0] == '0') return null
+            var num = 0
+            for (ch in part) {
+                if (ch !in '0'..'9') return null
+                num = num * 10 + (ch - '0')
+            }
+            if (num > 255) return null
+            out[i] = num.toByte()
+        }
+        return out
+    }
+
+    private fun isForbiddenIpv4Bytes(b: ByteArray): Boolean {
+        val b0 = b[0].toInt() and 0xFF
+        val b1 = b[1].toInt() and 0xFF
+        if (b0 == 0 || b0 == 10 || b0 == 127) return true
+        if (b0 == 100 && b1 in 64..127) return true
+        if (b0 == 169 && b1 == 254) return true
+        if (b0 == 172 && b1 in 16..31) return true
+        if (b0 == 192 && b1 == 168) return true
+        if (b0 >= 224) return true
+        return false
+    }
+
+    private fun isForbiddenIpv6Bytes(b: ByteArray): Boolean {
+        var allZero = true
+        for (i in 0 until 15) {
+            if (b[i].toInt() != 0) {
+                allZero = false
+                break
+            }
+        }
+        val last = b[15].toInt() and 0xFF
+        if (allZero && (last == 0 || last == 1)) return true
+        val first = b[0].toInt() and 0xFF
+        val second = b[1].toInt() and 0xFF
+        if ((first and 0xFE) == 0xFC) return true
+        if (first == 0xFE && (second and 0xC0) == 0x80) return true
+        if (first == 0xFF) return true
+        var isV4Mapped = true
+        for (i in 0 until 10) {
+            if (b[i].toInt() != 0) {
+                isV4Mapped = false
+                break
+            }
+        }
+        if (isV4Mapped && (b[10].toInt() and 0xFF) == 0xFF && (b[11].toInt() and 0xFF) == 0xFF) {
+            val v4 = byteArrayOf(b[12], b[13], b[14], b[15])
+            return isForbiddenIpv4Bytes(v4)
+        }
+        return false
+    }
+
+    fun isAllowedProxyTargetHost(
+        rawHost: String?,
+        configuredMirror: String = UrlUtils.baseHost()
+    ): Boolean {
+        val host = normalizeHost(rawHost)
+        if (host.isEmpty()) return false
+        if (isLoopbackOrForbiddenTarget(host) || isDohBootstrapHost(host) || isOtaOrExcludedHost(host)) {
+            return false
+        }
+        if (HostSecurityPolicy.isSiteHost(host, configuredMirror)) return true
+        return HostSecurityPolicy.belongsToSite(host, "cloudflare.com") ||
+            HostSecurityPolicy.belongsToSite(host, "cloudflareinsights.com") ||
+            HostSecurityPolicy.belongsToSite(host, "hcaptcha.com") ||
+            HostSecurityPolicy.belongsToSite(host, "recaptcha.net") ||
+            HostSecurityPolicy.belongsToSite(host, "google.com") ||
+            HostSecurityPolicy.belongsToSite(host, "gstatic.com")
     }
 
     fun isDohBootstrapHost(rawHost: String?): Boolean {

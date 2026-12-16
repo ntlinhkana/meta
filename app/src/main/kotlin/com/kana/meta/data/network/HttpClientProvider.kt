@@ -246,6 +246,7 @@ class HttpClientProvider(
             .apply { customProxySelector?.let { proxySelector(it) } }
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
+            .pingInterval(30, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val req = chain.request().newBuilder()
                     .header("User-Agent", userAgent)

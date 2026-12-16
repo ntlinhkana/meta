@@ -299,6 +299,8 @@ class MetaContainer private constructor(val appContext: Context) {
     }
     val dpiBypassManager: MetaDpiBypassManager = MetaDpiBypassManager(
         settingsStore = settingsStore,
+        isOnlineSupplier = { networkMonitor.isOnline },
+        initialIsCellular = networkMonitor.transport.value == TransportKind.CELLULAR,
         onRoutingChanged = {
             if (httpProviderLazy.isInitialized()) {
                 httpProviderLazy.value.evictAllConnections()
@@ -574,15 +576,14 @@ class MetaContainer private constructor(val appContext: Context) {
 
     private fun observeFavoriteQueueReplayTriggers() {
         appScope.launch {
-            var lastTransport: TransportKind? = null
+            var lastOnlineTransport: TransportKind? = networkMonitor.transport.value.takeIf { it != TransportKind.OFFLINE }
             networkMonitor.transport.collect { kind ->
-                if (lastTransport != null && lastTransport != kind) {
-                    dpiBypassManager.dohDns.clearCache()
-                    if (httpProviderLazy.isInitialized()) {
-                        httpProviderLazy.value.evictAllConnections()
+                if (kind != TransportKind.OFFLINE) {
+                    if (lastOnlineTransport != null && lastOnlineTransport != kind) {
+                        dpiBypassManager.onOnlineTransportSwitched(kind)
                     }
+                    lastOnlineTransport = kind
                 }
-                lastTransport = kind
                 if (kind != TransportKind.OFFLINE && loginManager.accountState.value.canSyncFavorites) {
                     favoriteSyncEngine.replayPendingAsync()
                 }

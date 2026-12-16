@@ -9,6 +9,7 @@ import com.kana.meta.data.prefs.SettingsStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class TransportKind {
     WIFI,
@@ -20,6 +21,7 @@ class NetworkMonitor(
     private val appContext: Context,
     private val settingsStore: SettingsStore
 ) {
+    private val started = AtomicBoolean(false)
     private val _transport = MutableStateFlow(readCurrentTransport())
     val transport: StateFlow<TransportKind> = _transport.asStateFlow()
 
@@ -35,6 +37,7 @@ class NetworkMonitor(
     }
 
     fun start() {
+        if (!started.compareAndSet(false, true)) return
         val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         runCatching {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
@@ -43,13 +46,19 @@ class NetworkMonitor(
                 }
 
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                    _transport.value = mapCapabilities(networkCapabilities)
+                    if (cm.activeNetwork == network) {
+                        _transport.value = mapCapabilities(networkCapabilities)
+                    } else {
+                        _transport.value = readCurrentTransport()
+                    }
                 }
 
                 override fun onLost(network: Network) {
                     _transport.value = readCurrentTransport()
                 }
             })
+        }.onFailure {
+            started.set(false)
         }
     }
 

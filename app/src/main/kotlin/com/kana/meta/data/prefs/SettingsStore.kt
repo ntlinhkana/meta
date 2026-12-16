@@ -159,8 +159,26 @@ data class MetaSettingsSnapshot(
     val ispBypassEnabled: Boolean = false,
     val ispBypassMode: IspBypassMode = IspBypassMode.AUTO,
     val ispBypassAutoResolvedMode: IspBypassMode = IspBypassMode.TLS_RECORD_SPLIT,
+    val ispBypassWifiMode: IspBypassMode = IspBypassMode.AUTO,
+    val ispBypassWifiAutoResolvedMode: IspBypassMode = IspBypassMode.TLS_RECORD_SPLIT,
+    val ispBypassCellularMode: IspBypassMode = IspBypassMode.AUTO,
+    val ispBypassCellularAutoResolvedMode: IspBypassMode = IspBypassMode.TLS_RECORD_SPLIT,
     val dohProvider: DohProvider = DohProvider.CLOUDFLARE
 ) {
+    fun configuredBypassModeFor(isCellular: Boolean): IspBypassMode {
+        return if (isCellular) ispBypassCellularMode else ispBypassWifiMode
+    }
+
+    fun autoResolvedBypassModeFor(isCellular: Boolean): IspBypassMode {
+        return if (isCellular) ispBypassCellularAutoResolvedMode else ispBypassWifiAutoResolvedMode
+    }
+
+    fun effectiveBypassModeFor(isCellular: Boolean): IspBypassMode {
+        return com.kana.meta.core.policy.IspBypassPolicy.resolveEffectiveMode(
+            configuredMode = configuredBypassModeFor(isCellular),
+            autoResolvedMode = autoResolvedBypassModeFor(isCellular)
+        )
+    }
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
 
@@ -863,16 +881,65 @@ class SettingsStore(private val appContext: Context) {
     }
 
     fun setIspBypassMode(mode: IspBypassMode) {
-        if (current.ispBypassMode == mode) return
-        prefs.edit().putInt(KEY_ISP_BYPASS_MODE, mode.storageKey).apply()
-        _state.update { it.copy(ispBypassMode = mode) }
+        prefs.edit()
+            .putInt(KEY_ISP_BYPASS_MODE, mode.storageKey)
+            .putInt(KEY_ISP_BYPASS_WIFI_MODE, mode.storageKey)
+            .putInt(KEY_ISP_BYPASS_CELLULAR_MODE, mode.storageKey)
+            .apply()
+        _state.update {
+            it.copy(
+                ispBypassMode = mode,
+                ispBypassWifiMode = mode,
+                ispBypassCellularMode = mode
+            )
+        }
+    }
+
+    fun setIspBypassModeForProfile(isCellular: Boolean, mode: IspBypassMode) {
+        val key = if (isCellular) KEY_ISP_BYPASS_CELLULAR_MODE else KEY_ISP_BYPASS_WIFI_MODE
+        prefs.edit()
+            .putInt(key, mode.storageKey)
+            .putInt(KEY_ISP_BYPASS_MODE, mode.storageKey)
+            .apply()
+        _state.update {
+            if (isCellular) {
+                it.copy(ispBypassMode = mode, ispBypassCellularMode = mode)
+            } else {
+                it.copy(ispBypassMode = mode, ispBypassWifiMode = mode)
+            }
+        }
     }
 
     fun setIspBypassAutoResolvedMode(mode: IspBypassMode) {
         val concrete = if (mode == IspBypassMode.AUTO) IspBypassMode.TLS_RECORD_SPLIT else mode
-        if (current.ispBypassAutoResolvedMode == concrete) return
-        prefs.edit().putInt(KEY_ISP_BYPASS_AUTO_RESOLVED_MODE, concrete.storageKey).apply()
-        _state.update { it.copy(ispBypassAutoResolvedMode = concrete) }
+        prefs.edit()
+            .putInt(KEY_ISP_BYPASS_AUTO_RESOLVED_MODE, concrete.storageKey)
+            .putInt(KEY_ISP_BYPASS_WIFI_AUTO_MODE, concrete.storageKey)
+            .putInt(KEY_ISP_BYPASS_CELLULAR_AUTO_MODE, concrete.storageKey)
+            .apply()
+        _state.update {
+            it.copy(
+                ispBypassAutoResolvedMode = concrete,
+                ispBypassWifiAutoResolvedMode = concrete,
+                ispBypassCellularAutoResolvedMode = concrete
+            )
+        }
+    }
+
+    fun setIspBypassAutoResolvedModeForProfile(isCellular: Boolean, mode: IspBypassMode) {
+        val concrete = if (mode == IspBypassMode.AUTO) IspBypassMode.TLS_RECORD_SPLIT else mode
+        val key = if (isCellular) KEY_ISP_BYPASS_CELLULAR_AUTO_MODE else KEY_ISP_BYPASS_WIFI_AUTO_MODE
+        prefs.edit()
+            .putInt(key, concrete.storageKey)
+            .putInt(KEY_ISP_BYPASS_AUTO_RESOLVED_MODE, concrete.storageKey)
+            .apply()
+        _state.update {
+            if (isCellular) {
+                it.copy(ispBypassAutoResolvedMode = concrete, ispBypassCellularAutoResolvedMode = concrete)
+            } else {
+                it.copy(ispBypassAutoResolvedMode = concrete, ispBypassWifiAutoResolvedMode = concrete)
+            }
+        }
     }
 
     fun setDohProvider(provider: DohProvider) {
@@ -1072,6 +1139,34 @@ class SettingsStore(private val appContext: Context) {
             ispBypassAutoResolvedMode = IspBypassMode.fromStorageKey(
                 readIntFrom(all, KEY_ISP_BYPASS_AUTO_RESOLVED_MODE, IspBypassMode.TLS_RECORD_SPLIT.storageKey)
             ).let { if (it == IspBypassMode.AUTO) IspBypassMode.TLS_RECORD_SPLIT else it },
+            ispBypassWifiMode = IspBypassMode.fromStorageKey(
+                readIntFrom(
+                    all,
+                    KEY_ISP_BYPASS_WIFI_MODE,
+                    readIntFrom(all, KEY_ISP_BYPASS_MODE, IspBypassMode.AUTO.storageKey)
+                )
+            ),
+            ispBypassWifiAutoResolvedMode = IspBypassMode.fromStorageKey(
+                readIntFrom(
+                    all,
+                    KEY_ISP_BYPASS_WIFI_AUTO_MODE,
+                    readIntFrom(all, KEY_ISP_BYPASS_AUTO_RESOLVED_MODE, IspBypassMode.TLS_RECORD_SPLIT.storageKey)
+                )
+            ).let { if (it == IspBypassMode.AUTO) IspBypassMode.TLS_RECORD_SPLIT else it },
+            ispBypassCellularMode = IspBypassMode.fromStorageKey(
+                readIntFrom(
+                    all,
+                    KEY_ISP_BYPASS_CELLULAR_MODE,
+                    readIntFrom(all, KEY_ISP_BYPASS_MODE, IspBypassMode.AUTO.storageKey)
+                )
+            ),
+            ispBypassCellularAutoResolvedMode = IspBypassMode.fromStorageKey(
+                readIntFrom(
+                    all,
+                    KEY_ISP_BYPASS_CELLULAR_AUTO_MODE,
+                    readIntFrom(all, KEY_ISP_BYPASS_AUTO_RESOLVED_MODE, IspBypassMode.TLS_RECORD_SPLIT.storageKey)
+                )
+            ).let { if (it == IspBypassMode.AUTO) IspBypassMode.TLS_RECORD_SPLIT else it },
             dohProvider = DohProvider.fromStorageKey(
                 readIntFrom(all, KEY_DOH_PROVIDER, DohProvider.CLOUDFLARE.storageKey)
             )
@@ -1223,6 +1318,10 @@ class SettingsStore(private val appContext: Context) {
         const val KEY_ISP_BYPASS_ENABLED: String = "meta_isp_bypass_enabled"
         const val KEY_ISP_BYPASS_MODE: String = "meta_isp_bypass_mode"
         const val KEY_ISP_BYPASS_AUTO_RESOLVED_MODE: String = "meta_isp_bypass_auto_resolved_mode"
+        const val KEY_ISP_BYPASS_WIFI_MODE: String = "meta_isp_bypass_wifi_mode"
+        const val KEY_ISP_BYPASS_WIFI_AUTO_MODE: String = "meta_isp_bypass_wifi_auto_mode"
+        const val KEY_ISP_BYPASS_CELLULAR_MODE: String = "meta_isp_bypass_cellular_mode"
+        const val KEY_ISP_BYPASS_CELLULAR_AUTO_MODE: String = "meta_isp_bypass_cellular_auto_mode"
         const val KEY_DOH_PROVIDER: String = "meta_doh_provider"
         const val DEFAULT_RECEIVE_BETA_UPDATES: Boolean = false
     }

@@ -97,7 +97,6 @@ import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.CustomShortcutCropShape
 import com.kana.meta.core.policy.DohProvider
 import com.kana.meta.core.policy.IspBypassMode
-import com.kana.meta.core.policy.IspBypassPolicy
 import com.kana.meta.core.policy.LauncherIconController
 import com.kana.meta.core.policy.LauncherIconPreset
 import com.kana.meta.core.policy.OtaUpdatePolicy
@@ -1387,31 +1386,31 @@ fun SettingsTab(
             if (sectionMatches("Data Usage") || sectionMatches("Network")) {
                 item(key = "sec_network") {
                     val ispRuntime by container.dpiBypassManager.runtimeStatus.collectAsState()
-                    val effectiveIspMode = IspBypassPolicy.resolveEffectiveMode(
-                        configuredMode = settings.ispBypassMode,
-                        autoResolvedMode = settings.ispBypassAutoResolvedMode
-                    )
+                    val activeCellular = ispRuntime.activeProfileCellular
+                    var editingCellularProfile by remember(activeCellular) { mutableStateOf(activeCellular) }
+                    val configuredProfileMode = settings.configuredBypassModeFor(editingCellularProfile)
+                    val effectiveActiveMode = settings.effectiveBypassModeFor(activeCellular)
+                    val activeProfileName = if (activeCellular) "Cellular" else "Wi-Fi"
                     SettingsSectionCard(title = "Data Usage & Network") {
                         SettingsToggleRow(
                             title = "Built-in ISP Bypass (DoH + DPI)",
                             subtitle = if (settings.ispBypassEnabled) {
-                                val modeText = if (settings.ispBypassMode == IspBypassMode.AUTO) {
-                                    "Auto (${effectiveIspMode.displayLabel})"
+                                val configuredActive = settings.configuredBypassModeFor(activeCellular)
+                                val modeText = if (configuredActive == IspBypassMode.AUTO) {
+                                    "Auto (${effectiveActiveMode.displayLabel})"
                                 } else {
-                                    effectiveIspMode.displayLabel
+                                    effectiveActiveMode.displayLabel
                                 }
-                                "Active · $modeText · ${settings.dohProvider.displayLabel}"
+                                "Active ($activeProfileName) · $modeText · ${settings.dohProvider.displayLabel}"
                             } else {
-                                "Bypass ISP DNS poisoning & SNI blocks without a VPN (routes nhentai & Turnstile only)"
+                                "Bypass ISP DNS poisoning & SNI blocks without a VPN (routes nhentai & challenge hosts only)"
                             },
                             checked = settings.ispBypassEnabled,
                             onCheckedChange = { enabled ->
                                 container.settingsStore.setIspBypassEnabled(enabled)
-                                scope.launch(Dispatchers.IO) {
-                                    container.dpiBypassManager.applyCurrentSettings()
-                                }
+                                container.dpiBypassManager.applyCurrentSettingsAsync()
                                 viewModel.showToast(
-                                    if (enabled) "Built-in ISP Bypass enabled (${effectiveIspMode.shortLabel})"
+                                    if (enabled) "Built-in ISP Bypass enabled ($activeProfileName · ${effectiveActiveMode.shortLabel})"
                                     else "Built-in ISP Bypass disabled"
                                 )
                             }
@@ -1427,7 +1426,25 @@ fun SettingsTab(
                                     .padding(top = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                SettingsSubheading("Desync Strategy")
+                                SettingsSubheading("Network Profile")
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FluentChip(
+                                        label = if (!activeCellular) "Wi-Fi (Active)" else "Wi-Fi",
+                                        selected = !editingCellularProfile,
+                                        onClick = { editingCellularProfile = false }
+                                    )
+                                    FluentChip(
+                                        label = if (activeCellular) "Cellular (Active)" else "Cellular",
+                                        selected = editingCellularProfile,
+                                        onClick = { editingCellularProfile = true }
+                                    )
+                                }
+                                SettingsSubheading(
+                                    if (editingCellularProfile) "Cellular Desync Strategy" else "Wi-Fi Desync Strategy"
+                                )
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1435,12 +1452,10 @@ fun SettingsTab(
                                     IspBypassMode.entries.forEach { mode ->
                                         FluentChip(
                                             label = mode.displayLabel,
-                                            selected = settings.ispBypassMode == mode,
+                                            selected = configuredProfileMode == mode,
                                             onClick = {
-                                                container.settingsStore.setIspBypassMode(mode)
-                                                scope.launch(Dispatchers.IO) {
-                                                    container.dpiBypassManager.applyCurrentSettings()
-                                                }
+                                                container.settingsStore.setIspBypassModeForProfile(editingCellularProfile, mode)
+                                                container.dpiBypassManager.applyCurrentSettingsAsync()
                                             }
                                         )
                                     }
@@ -1456,9 +1471,7 @@ fun SettingsTab(
                                             selected = settings.dohProvider == provider,
                                             onClick = {
                                                 container.settingsStore.setDohProvider(provider)
-                                                scope.launch(Dispatchers.IO) {
-                                                    container.dpiBypassManager.onDohProviderChanged()
-                                                }
+                                                container.dpiBypassManager.onDohProviderChangedAsync()
                                             }
                                         )
                                     }
@@ -1475,11 +1488,11 @@ fun SettingsTab(
                             OutlinedButton(
                                 onClick = {
                                     if (ispRuntime.isTesting) return@OutlinedButton
-                                    scope.launch {
-                                        val result = container.dpiBypassManager.testAndAutoSelect(
-                                            userAgent = container.httpProvider.userAgent
-                                        )
-                                        viewModel.showToast(result.summary)
+                                    container.dpiBypassManager.launchTestAndAutoSelect(
+                                        userAgent = container.httpProvider.userAgent,
+                                        targetCellular = editingCellularProfile
+                                    ) { result ->
+                                        container.statusFeedback.show(result.summary)
                                     }
                                 },
                                 enabled = !ispRuntime.isTesting,
@@ -1489,9 +1502,9 @@ fun SettingsTab(
                             }
                             val statusLine = ispRuntime.lastProbeSummary
                                 ?: if (ispRuntime.proxyPort > 0) {
-                                    "Loopback active · WebView ${if (ispRuntime.webViewProxyApplied) "synced" else "direct"}"
+                                    "NIO loopback active · WebView ${if (ispRuntime.webViewProxyApplied) "synced" else "direct"}"
                                 } else {
-                                    "Probes DoH -> TLS Record -> TCP Split -> OOB"
+                                    "Benchmarks API + CDN + warm HTTP/2 burst"
                                 }
                             Text(
                                 text = statusLine,
