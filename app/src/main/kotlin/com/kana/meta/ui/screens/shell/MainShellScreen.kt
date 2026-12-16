@@ -65,6 +65,7 @@ import com.kana.meta.ui.components.FloatingHostOverlayBottomOffset
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FloatingOverlayClusterGap
 import com.kana.meta.ui.components.FloatingOverlayHorizontalMargin
+import com.kana.meta.ui.components.FluentBottomBarContentClearance
 import com.kana.meta.ui.components.FluentBottomNavBar
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
 import com.kana.meta.ui.components.MainShellTab
@@ -206,7 +207,7 @@ fun MainShellScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
-            .contextualBlurIfActive(cardPeekActive)
+            .contextualBlurIfActive(cardPeekActive || showQuickSearchMenu)
     ) {
         val slideDistancePx = with(density) { 28.dp.toPx() }
         val moveDirection = if (activeTab.ordinal >= previousTabIndex) 1f else -1f
@@ -423,48 +424,45 @@ fun MainShellScreen(
         clipboardCode = quickMenuClipboardCode,
         offlineCount = offlineCount,
         onDismiss = { showQuickSearchMenu = false },
-        onSearchOnline = { onOpenSearch() },
         onSearchOffline = { onOpenSearchOfflineScope() },
         onOpenCodeDialog = { showJumpToCodeDialog = true },
         onOpenClipboardCode = { code -> onOpenGalleryById(code) },
-        fabBoundsInWindow = quickMenuFabBounds,
-        isSessionLocked = isSessionLocked,
-        extraAction = when (activeTab) {
-            MainShellTab.DOWNLOADED -> QuickFabExtraAction(
-                label = "Filter, Group & Sort",
+        onRandom = {
+            if (activeTab == MainShellTab.FAVORITE) {
+                scope.launch {
+                    val id = viewModel.pickRandomFavoriteId()
+                    if (id != null) {
+                        onOpenRandomFavorite(id)
+                    } else {
+                        viewModel.showToast("No favorites yet")
+                    }
+                }
+            } else {
+                viewModel.container.randomGalleryPool.warmUp()
+                randomWaveNonce++
+            }
+        },
+        randomLabel = if (activeTab == MainShellTab.FAVORITE) "Random Favorite" else "Random",
+        extraAction = if (activeTab == MainShellTab.DOWNLOADED) {
+            QuickFabExtraAction(
+                label = "Filter & Sort",
                 iconRes = R.drawable.ic_sort,
                 onClick = { downOpenStudioNonce++ }
             )
-            MainShellTab.FAVORITE -> QuickFabExtraAction(
-                label = "Random Favorite",
-                iconRes = R.drawable.ic_shuffle,
-                onClick = {
-                    scope.launch {
-                        val id = viewModel.pickRandomFavoriteId()
-                        if (id != null) {
-                            onOpenRandomFavorite(id)
-                        } else {
-                            viewModel.showToast("No favorites yet")
-                        }
-                    }
-                }
-            )
-            else -> QuickFabExtraAction(
-                label = "Random Gallery",
-                iconRes = R.drawable.ic_shuffle,
-                onClick = {
-                    viewModel.container.randomGalleryPool.warmUp()
-                    randomWaveNonce++
-                }
-            )
-        }
+        } else {
+            null
+        },
+        fabBoundsInWindow = quickMenuFabBounds,
+        bottomNavBarHeight = FluentBottomBarContentClearance,
+        isSessionLocked = isSessionLocked
     )
 
     JumpToGalleryCodeDialog(
         visible = showJumpToCodeDialog,
         initialCode = quickMenuClipboardCode,
         onDismiss = { showJumpToCodeDialog = false },
-        onOpenGalleryById = { code -> onOpenGalleryById(code) }
+        onOpenGalleryById = { code -> onOpenGalleryById(code) },
+        isSessionLocked = isSessionLocked
     )
 
     if (showRandomHistorySheet) {

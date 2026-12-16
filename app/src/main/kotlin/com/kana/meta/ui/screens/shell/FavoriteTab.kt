@@ -15,6 +15,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import com.kana.meta.ui.components.ConfirmActionSheet
+import com.kana.meta.ui.components.FluentBottomBarContentClearance
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import androidx.compose.foundation.layout.Arrangement
@@ -662,6 +663,7 @@ fun FavoriteTab(
         onFavoriteChanged = { _, _ ->
             viewModel.refreshFavoriteIdsSet()
             viewModel.loadFavorites(page = state.page, query = state.query, scrollToTop = false)
-        }
+        },
+        bottomNavBarHeight = FluentBottomBarContentClearance
     )
 }

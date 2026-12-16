@@ -94,6 +94,7 @@ import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
 import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
+import com.kana.meta.ui.components.contextualBlurIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -388,7 +389,8 @@ fun ManageTagsScreen(
     onGoHome: () -> Unit,
     onOpenSearch: (() -> Unit)? = null,
     onOpenSearchOfflineScope: (() -> Unit)? = null,
-    onOpenGalleryById: ((Int) -> Unit)? = null
+    onOpenGalleryById: ((Int) -> Unit)? = null,
+    onOpenRandomGallery: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -469,6 +471,7 @@ fun ManageTagsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
+            .contextualBlurIfActive(showQuickFabMenu)
             .navigationBarsPadding()
             .imePadding()
     ) {
@@ -661,19 +664,13 @@ fun ManageTagsScreen(
         }
     }
 
+    val isSessionLocked = container.isSessionLocked.collectAsState().value
+
     QuickSearchFabMenuOverlay(
         visible = showQuickFabMenu,
         clipboardCode = quickFabClipboardCode,
         offlineCount = offlineCount,
         onDismiss = { showQuickFabMenu = false },
-        onSearchOnline = {
-            if (onOpenSearch != null) {
-                onOpenSearch()
-            } else {
-                searchOpen = true
-                searchFocusNonce++
-            }
-        },
         onSearchOffline = {
             if (onOpenSearchOfflineScope != null) {
                 onOpenSearchOfflineScope()
@@ -683,10 +680,11 @@ fun ManageTagsScreen(
         },
         onOpenCodeDialog = { showJumpCodeDialog = true },
         onOpenClipboardCode = { code -> onOpenGalleryById?.invoke(code) },
+        onRandom = onOpenRandomGallery,
         fabBoundsInWindow = quickFabBounds,
-        isSessionLocked = container.isSessionLocked.collectAsState().value,
+        isSessionLocked = isSessionLocked,
         extraAction = QuickFabExtraAction(
-            label = "Filter Tags Inline",
+            label = "Filter Tags",
             iconRes = R.drawable.ic_search,
             onClick = {
                 searchOpen = true
@@ -700,7 +698,8 @@ fun ManageTagsScreen(
             visible = showJumpCodeDialog,
             initialCode = quickFabClipboardCode,
             onDismiss = { showJumpCodeDialog = false },
-            onOpenGalleryById = { code -> onOpenGalleryById(code) }
+            onOpenGalleryById = { code -> onOpenGalleryById(code) },
+            isSessionLocked = isSessionLocked
         )
     }
 

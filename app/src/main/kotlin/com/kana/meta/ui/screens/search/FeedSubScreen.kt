@@ -105,7 +105,6 @@ import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.InlineThemeModeBadge
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
-import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.SmoothOutEasing
 import com.kana.meta.ui.components.SpinningRefreshIconButton
@@ -810,7 +809,7 @@ fun FeedSubScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
-            .contextualBlurIfActive(contextMenuTarget != null)
+            .contextualBlurIfActive(contextMenuTarget != null || showQuickSearchMenu)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             Column(
@@ -1506,12 +1505,13 @@ fun FeedSubScreen(
         }
     )
 
+    val isSessionLocked = container.isSessionLocked.collectAsState().value
+
     QuickSearchFabMenuOverlay(
         visible = showQuickSearchMenu,
         clipboardCode = quickClipboardCode,
         offlineCount = offlineCount,
         onDismiss = { showQuickSearchMenu = false },
-        onSearchOnline = { onRefineSearch(activeQuery, sort) },
         onSearchOffline = {
             if (onOpenSearchOfflineScope != null) {
                 onOpenSearchOfflineScope()
@@ -1521,15 +1521,9 @@ fun FeedSubScreen(
         },
         onOpenCodeDialog = { showJumpCodeDialog = true },
         onOpenClipboardCode = { code -> onOpenGalleryById?.invoke(code) },
+        onRandom = onOpenRandomGallery,
         fabBoundsInWindow = quickFabBounds,
-        isSessionLocked = container.isSessionLocked.collectAsState().value,
-        extraAction = if (onOpenRandomGallery != null) {
-            QuickFabExtraAction(
-                label = "Random Gallery",
-                iconRes = R.drawable.ic_shuffle,
-                onClick = onOpenRandomGallery
-            )
-        } else null
+        isSessionLocked = isSessionLocked
     )
 
     if (onOpenGalleryById != null) {
@@ -1537,7 +1531,8 @@ fun FeedSubScreen(
             visible = showJumpCodeDialog,
             initialCode = quickClipboardCode,
             onDismiss = { showJumpCodeDialog = false },
-            onOpenGalleryById = { code -> onOpenGalleryById(code) }
+            onOpenGalleryById = { code -> onOpenGalleryById(code) },
+            isSessionLocked = isSessionLocked
         )
     }
 }

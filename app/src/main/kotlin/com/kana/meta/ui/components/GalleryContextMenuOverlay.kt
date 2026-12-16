@@ -82,6 +82,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -121,9 +122,9 @@ fun computeScreenOrigin(view: View, coords: LayoutCoordinates): Offset {
     return Offset(loc[0].toFloat() + pos.x, loc[1].toFloat() + pos.y)
 }
 
-fun Modifier.contextualBlurIfActive(active: Boolean): Modifier {
+fun Modifier.contextualBlurIfActive(active: Boolean, radius: Dp = 9.dp): Modifier {
     return if (active && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        this.blur(12.dp)
+        this.blur(radius)
     } else {
         this
     }
@@ -195,7 +196,8 @@ fun GalleryContextMenuOverlay(
     onOpenDetail: (GallerySummary) -> Unit,
     onFindSimilar: ((galleryId: Int, title: String) -> Unit)? = null,
     onSearchArtist: ((artistQuery: String, artistName: String) -> Unit)? = null,
-    onFavoriteChanged: ((galleryId: Int, isFavorite: Boolean) -> Unit)? = null
+    onFavoriteChanged: ((galleryId: Int, isFavorite: Boolean) -> Unit)? = null,
+    bottomNavBarHeight: Dp = 0.dp
 ) {
     if (target == null) return
     val fluent = LocalFluentColors.current
@@ -207,7 +209,7 @@ fun GalleryContextMenuOverlay(
     val containerSize = LocalWindowInfo.current.containerSize
     val isSessionLocked by container.isSessionLocked.collectAsState()
     val hostStatusTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
-    val hostNavBottomPx = with(density) { WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx() }
+    val hostNavBottomPx = with(density) { rememberMainShellNavBarInset().toPx() }
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         onDismiss()
@@ -249,15 +251,6 @@ fun GalleryContextMenuOverlay(
         }
     }
 
-    val edgeMarginPx = with(density) { 12.dp.toPx() }
-    val gapPx = with(density) { 10.dp.toPx() }
-    var measuredMenuHeightPx by remember(target.gallery.id, target.localPath) {
-        mutableIntStateOf(with(density) { 216.dp.roundToPx() })
-    }
-    var hasMeasuredMenu by remember(target.gallery.id, target.localPath) { mutableStateOf(false) }
-    var popupOriginOnScreen by remember { mutableStateOf(Offset.Zero) }
-    var hasPopupOrigin by remember(target.gallery.id, target.localPath) { mutableStateOf(false) }
-
     val resolvedLocalPath = remember(target, container) {
         target.localPath?.takeIf { it.isNotBlank() }
             ?: (if (target.gallery.id > 0) container.localLibraryIndex.getRecord(target.gallery.id)?.directory?.absolutePath else null)
@@ -268,8 +261,27 @@ fun GalleryContextMenuOverlay(
             ?: target.gallery.tags.forType(TagType.GROUP).firstOrNull()
         cand?.takeIf { it.name.isNotBlank() && !it.name.equals("Jane Doe", ignoreCase = true) }
     }
+    val estimatedActionRows = remember(target, onFindSimilar, primaryCreatorTag, onSearchArtist) {
+        var count = 1
+        if (target.gallery.id > 0 && onFindSimilar != null) count++
+        if (primaryCreatorTag != null && onSearchArtist != null) count++
+        if (target.canSelectMultiple && target.onSelectMultiple != null) count++
+        count
+    }
 
-    val baseScrimAlpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.44f else 0.68f
+    val horizontalMarginPx = with(density) { 12.dp.toPx() }
+    val verticalSafePadPx = with(density) { 14.dp.toPx() }
+    val bottomBarClearancePx = with(density) { bottomNavBarHeight.toPx() }
+    val gapPx = with(density) { 10.dp.toPx() }
+    var measuredMenuHeightPx by remember(target.gallery.id, target.localPath) {
+        mutableIntStateOf(with(density) { (66 + estimatedActionRows * 44).dp.roundToPx() })
+    }
+    var hasMeasuredMenu by remember(target.gallery.id, target.localPath) { mutableStateOf(false) }
+    var measuredCardHeightPx by remember(target.gallery.id, target.localPath) { mutableIntStateOf(0) }
+    var popupOriginOnScreen by remember { mutableStateOf(Offset.Zero) }
+    var hasPopupOrigin by remember(target.gallery.id, target.localPath) { mutableStateOf(false) }
+
+    val baseScrimAlpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.40f else 0.64f
 
     Popup(
         alignment = Alignment.TopStart,
@@ -304,9 +316,11 @@ fun GalleryContextMenuOverlay(
         ) {
             val rootWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
             val rootHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-            val safeTopPx = statusTopPx + edgeMarginPx
-            val safeBottomPx = (rootHeightPx - navBottomPx - edgeMarginPx).coerceAtLeast(safeTopPx + 120f)
-            val safeHeightPx = (safeBottomPx - safeTopPx).coerceAtLeast(120f)
+            val safeTopPx = statusTopPx + verticalSafePadPx
+            val safeBottomPx = (rootHeightPx - navBottomPx - bottomBarClearancePx - verticalSafePadPx)
+                .coerceAtLeast(safeTopPx + with(density) { 160.dp.toPx() })
+            val safeHeightPx = (safeBottomPx - safeTopPx)
+                .coerceAtLeast(with(density) { 160.dp.toPx() })
 
             val rawBounds = target.anchorBoundsInRoot
             val hasValidBounds = rawBounds.width > 20f && rawBounds.height > 20f
@@ -316,104 +330,110 @@ fun GalleryContextMenuOverlay(
             val localHeight = rawBounds.height
 
             val cardWidthPx = if (hasValidBounds) {
-                localWidth.coerceIn(with(density) { 100.dp.toPx() }, (rootWidthPx - 2f * edgeMarginPx).coerceAtLeast(120f))
+                localWidth.coerceIn(
+                    with(density) { 96.dp.toPx() },
+                    (rootWidthPx - 2f * horizontalMarginPx).coerceAtLeast(120f)
+                )
             } else {
-                with(density) { 164.dp.toPx() }
+                with(density) { 168.dp.toPx() }
             }
-            val isWideCard = hasValidBounds && cardWidthPx > rootWidthPx * 0.62f
-            val compactMenuWidthDp = if (isWideCard) {
-                with(density) { cardWidthPx.coerceAtMost(268.dp.toPx()).toDp() }
-            } else {
-                214.dp
+            val isSingleColOrDetailed = target.displayMode == LibraryDisplayMode.DETAILED_LIST ||
+                (hasValidBounds && cardWidthPx > rootWidthPx * 0.62f)
+            val maxAvailMenuWidthDp = with(density) {
+                (rootWidthPx - 2f * horizontalMarginPx).coerceAtLeast(160f).toDp()
             }
+            val compactMenuWidthDp = (
+                if (isSingleColOrDetailed) {
+                    220.dp
+                } else {
+                    with(density) { cardWidthPx.toDp() }.coerceIn(184.dp, 232.dp)
+                }
+            ).coerceAtMost(maxAvailMenuWidthDp)
             val menuWidthPx = with(density) { compactMenuWidthDp.toPx() }
 
-            val canPlaceBeside = hasValidBounds && !isWideCard &&
-                (localLeft >= menuWidthPx + gapPx + edgeMarginPx ||
-                    (rootWidthPx - (localLeft + cardWidthPx)) >= menuWidthPx + gapPx + edgeMarginPx)
+            val maxMenuHeightPx = (safeHeightPx - with(density) { 96.dp.toPx() } - gapPx)
+                .coerceAtLeast(with(density) { 132.dp.toPx() })
+            val maxMenuHeightDp = with(density) { maxMenuHeightPx.toDp() }
+            val effectiveMenuHeightPx = measuredMenuHeightPx.toFloat().coerceAtMost(maxMenuHeightPx)
 
-            val maxCardDisplayHeightPx = if (canPlaceBeside) {
-                (safeHeightPx * 0.78f).coerceAtLeast(with(density) { 120.dp.toPx() })
+            val maxCardDisplayHeightPx = minOf(
+                safeHeightPx * 0.42f,
+                (safeHeightPx - effectiveMenuHeightPx - gapPx).coerceAtLeast(with(density) { 88.dp.toPx() })
+            )
+            val peekCoverMaxHeightDp = if (
+                hasValidBounds &&
+                target.displayMode != LibraryDisplayMode.DETAILED_LIST &&
+                localHeight > maxCardDisplayHeightPx
+            ) {
+                val naturalCoverPx = cardWidthPx * 1.4f
+                val footerPx = (localHeight - naturalCoverPx).coerceIn(0f, maxCardDisplayHeightPx * 0.48f)
+                val cappedCoverPx = (maxCardDisplayHeightPx - footerPx)
+                    .coerceAtLeast(with(density) { 64.dp.toPx() })
+                with(density) { cappedCoverPx.toDp() }
             } else {
-                (safeHeightPx - measuredMenuHeightPx - gapPx).coerceAtLeast(with(density) { 96.dp.toPx() })
+                Dp.Unspecified
             }
-            val cardHeightPx = if (hasValidBounds) {
-                localHeight.coerceIn(with(density) { 72.dp.toPx() }, maxCardDisplayHeightPx)
+
+            val plannedCardHeightPx = if (hasValidBounds) {
+                localHeight.coerceIn(with(density) { 64.dp.toPx() }, maxCardDisplayHeightPx)
             } else {
-                with(density) { 220.dp.toPx() }
+                with(density) { 210.dp.toPx() }
+            }
+            val effectiveCardHeightPx = if (measuredCardHeightPx > 0) {
+                measuredCardHeightPx.toFloat().coerceAtMost(maxCardDisplayHeightPx + 4f)
+            } else {
+                plannedCardHeightPx
             }
 
             val cardLeftPx = if (hasValidBounds) {
-                localLeft.coerceIn(edgeMarginPx, (rootWidthPx - cardWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx))
+                localLeft.coerceIn(
+                    horizontalMarginPx,
+                    (rootWidthPx - cardWidthPx - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
+                )
             } else {
-                (rootWidthPx - cardWidthPx) / 2f
+                (rootWidthPx - cardWidthPx) * 0.5f
             }
 
-            val cardTopPx: Float
-            val menuLeftPx: Float
-            val menuTopPx: Float
-
-            if (canPlaceBeside) {
-                cardTopPx = localTop.coerceIn(safeTopPx, (safeBottomPx - cardHeightPx).coerceAtLeast(safeTopPx))
-                val placeRight = (cardLeftPx + cardWidthPx * 0.5f) <= rootWidthPx * 0.5f
-                menuLeftPx = if (placeRight) {
-                    val rightCand = cardLeftPx + cardWidthPx + gapPx
-                    if (rightCand + menuWidthPx + edgeMarginPx <= rootWidthPx) {
-                        rightCand
-                    } else {
-                        (cardLeftPx - menuWidthPx - gapPx).coerceAtLeast(edgeMarginPx)
-                    }
-                } else {
-                    val leftCand = cardLeftPx - menuWidthPx - gapPx
-                    if (leftCand >= edgeMarginPx) {
-                        leftCand
-                    } else {
-                        (cardLeftPx + cardWidthPx + gapPx).coerceAtMost((rootWidthPx - menuWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx))
-                    }
-                }
-                menuTopPx = cardTopPx.coerceIn(safeTopPx, (safeBottomPx - measuredMenuHeightPx).coerceAtLeast(safeTopPx))
+            val totalStageHeightPx = effectiveCardHeightPx + gapPx + effectiveMenuHeightPx
+            val maxCardTopPx = (safeBottomPx - totalStageHeightPx).coerceAtLeast(safeTopPx)
+            val targetCardTopPx = if (hasValidBounds) {
+                localTop.coerceIn(safeTopPx, maxCardTopPx)
             } else {
-                val clampedInitialTop = if (hasValidBounds) {
-                    localTop.coerceIn(safeTopPx, (safeBottomPx - cardHeightPx).coerceAtLeast(safeTopPx))
-                } else {
-                    safeTopPx
-                }
-                val spaceBelow = safeBottomPx - (clampedInitialTop + cardHeightPx + gapPx)
-                val spaceAbove = clampedInitialTop - gapPx - safeTopPx
-                if (spaceBelow >= measuredMenuHeightPx) {
-                    cardTopPx = clampedInitialTop
-                    menuTopPx = cardTopPx + cardHeightPx + gapPx
-                } else if (spaceAbove >= measuredMenuHeightPx) {
-                    cardTopPx = clampedInitialTop
-                    menuTopPx = cardTopPx - gapPx - measuredMenuHeightPx
-                } else {
-                    val totalGroupH = cardHeightPx + gapPx + measuredMenuHeightPx
-                    val groupTop = (safeTopPx + (safeHeightPx - totalGroupH) * 0.5f).coerceAtLeast(safeTopPx)
-                    cardTopPx = groupTop
-                    menuTopPx = (cardTopPx + cardHeightPx + gapPx).coerceAtMost((safeBottomPx - measuredMenuHeightPx).coerceAtLeast(safeTopPx))
-                }
-                menuLeftPx = if (isWideCard) {
-                    (cardLeftPx + cardWidthPx - menuWidthPx).coerceIn(edgeMarginPx, (rootWidthPx - menuWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx))
-                } else {
-                    (cardLeftPx + (cardWidthPx - menuWidthPx) * 0.5f).coerceIn(edgeMarginPx, (rootWidthPx - menuWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx))
-                }
+                safeTopPx
+            }
+            val startCardTopPx = if (hasValidBounds) {
+                localTop.coerceIn(safeTopPx, (safeBottomPx - effectiveCardHeightPx).coerceAtLeast(safeTopPx))
+            } else {
+                safeTopPx
+            }
+            val clampedProgress = enterProgress.value.coerceIn(0f, 1f)
+            val animatedCardTop = startCardTopPx + (targetCardTopPx - startCardTopPx) * clampedProgress
+            val menuTopPx = (targetCardTopPx + effectiveCardHeightPx + gapPx)
+                .coerceIn(safeTopPx, (safeBottomPx - effectiveMenuHeightPx).coerceAtLeast(safeTopPx))
+
+            val maxMenuLeftPx = (rootWidthPx - menuWidthPx - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
+            val alignFlushLeft = !isSingleColOrDetailed && (cardLeftPx + cardWidthPx * 0.5f) <= rootWidthPx * 0.505f
+            val menuLeftPx = if (alignFlushLeft) {
+                cardLeftPx.coerceIn(horizontalMarginPx, maxMenuLeftPx)
+            } else {
+                (cardLeftPx + cardWidthPx - menuWidthPx).coerceIn(horizontalMarginPx, maxMenuLeftPx)
             }
 
             if (hasValidBounds) {
-                val p = if (reduceMotion) enterProgress.value.coerceIn(0f, 1f) else enterProgress.value.coerceIn(0f, 1.1f)
-                val liftScale = 1f + 0.03f * p
-                val animatedCardTop = localTop + (cardTopPx - localTop) * p.coerceIn(0f, 1f)
+                val p = if (reduceMotion) clampedProgress else enterProgress.value.coerceIn(0f, 1.03f)
+                val liftScale = 0.97f + 0.03f * p
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(cardLeftPx.roundToInt(), animatedCardTop.roundToInt()) }
                         .width(with(density) { cardWidthPx.toDp() })
-                        .heightIn(max = with(density) { (cardHeightPx + 4f).toDp() })
+                        .heightIn(max = with(density) { (maxCardDisplayHeightPx + 4f).toDp() })
+                        .onSizeChanged { measuredCardHeightPx = it.height }
                         .graphicsLayer {
                             scaleX = liftScale
                             scaleY = liftScale
                             alpha = if (hasPopupOrigin) 1f else 0f
                         }
-                        .shadow(22.dp, RoundedCornerShape(14.dp), clip = false)
+                        .shadow(16.dp, RoundedCornerShape(14.dp), clip = false)
                 ) {
                     FluentGalleryCard(
                         gallery = target.gallery,
@@ -431,14 +451,16 @@ fun GalleryContextMenuOverlay(
                         resumePage = target.resumePage,
                         displayMode = target.displayMode,
                         subtitleMeta = target.subtitleMeta,
-                        relationBadge = target.relationBadge
+                        relationBadge = target.relationBadge,
+                        isPeekClone = true,
+                        peekCoverMaxHeight = peekCoverMaxHeightDp
                     )
                 }
             }
 
-            val menuProgress = if (reduceMotion) enterProgress.value.coerceIn(0f, 1f) else enterProgress.value.coerceIn(0f, 1.08f)
-            val menuScale = 0.90f + 0.10f * menuProgress
-            val maxMenuHeightDp = with(density) { (safeHeightPx - 12f).coerceAtLeast(140f).toDp() }
+            val menuProgress = if (reduceMotion) clampedProgress else enterProgress.value.coerceIn(0f, 1.04f)
+            val menuScale = 0.92f + 0.08f * menuProgress
+            val menuSlidePx = with(density) { 8.dp.toPx() }
             Surface(
                 modifier = Modifier
                     .offset { IntOffset(menuLeftPx.roundToInt(), menuTopPx.roundToInt()) }
@@ -451,10 +473,11 @@ fun GalleryContextMenuOverlay(
                     .graphicsLayer {
                         scaleX = menuScale
                         scaleY = menuScale
+                        translationY = (1f - clampedProgress) * menuSlidePx
                         alpha = if (hasMeasuredMenu && hasPopupOrigin) (menuProgress * 1.4f).coerceIn(0f, 1f) else 0f
                         transformOrigin = TransformOrigin(
-                            pivotFractionX = if (menuLeftPx >= cardLeftPx) 0f else 1f,
-                            pivotFractionY = if (menuTopPx >= cardTopPx) 0f else 1f
+                            pivotFractionX = if (alignFlushLeft) 0f else 1f,
+                            pivotFractionY = 0f
                         )
                     }
                     .clickable(
@@ -462,10 +485,10 @@ fun GalleryContextMenuOverlay(
                         indication = null,
                         onClick = {}
                     ),
-                shape = RoundedCornerShape(16.dp),
-                color = fluent.surfaceElevated,
-                shadowElevation = 18.dp,
-                border = BorderStroke(1.dp, fluent.borderStrong)
+                shape = RoundedCornerShape(20.dp),
+                color = fluent.surfaceElevated.copy(alpha = 0.96f),
+                shadowElevation = 16.dp,
+                border = BorderStroke(0.5.dp, fluent.textPrimary.copy(alpha = 0.10f))
             ) {
                 Column(
                     modifier = Modifier
@@ -476,62 +499,65 @@ fun GalleryContextMenuOverlay(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        val readShortLabel = if (target.resumePage > 1) "P.${target.resumePage}" else "Read"
-                        QuickMenuIconButton(
+                        val readShortLabel = when {
+                            target.resumePage <= 1 -> "Read"
+                            compactMenuWidthDp >= 216.dp && target.resumePage < 100 -> "Continue P.${target.resumePage}"
+                            else -> "P.${target.resumePage}"
+                        }
+                        PeekQuickActionTile(
                             iconRes = R.drawable.ic_play,
                             label = readShortLabel,
                             tint = fluent.accent,
-                            containerColor = fluent.accentContainer.copy(alpha = 0.55f),
-                            modifier = Modifier.weight(1f),
+                            containerColor = fluent.accentContainer.copy(alpha = 0.62f),
                             onClick = {
-                                if (!interactionsArmed) return@QuickMenuIconButton
+                                if (!interactionsArmed) return@PeekQuickActionTile
                                 onDismiss()
                                 onReadNow(
                                     target.gallery.id.coerceAtLeast(0),
                                     target.resumePage.coerceAtLeast(1),
                                     resolvedLocalPath
                                 )
-                            }
+                            },
+                            modifier = Modifier.weight(1f)
                         )
                         if (target.isDownloaded) {
-                            QuickMenuIconButton(
+                            PeekQuickActionTile(
                                 iconRes = R.drawable.ic_check_circle,
-                                label = "Offline",
+                                label = "Saved",
                                 tint = fluent.success,
-                                containerColor = fluent.surface,
-                                modifier = Modifier.weight(1f),
+                                containerColor = Color.Transparent,
                                 onClick = {
-                                    if (!interactionsArmed) return@QuickMenuIconButton
+                                    if (!interactionsArmed) return@PeekQuickActionTile
                                     onDismiss()
                                     onOpenDetail(target.gallery)
-                                }
+                                },
+                                modifier = Modifier.weight(1f)
                             )
                         } else if (target.gallery.id > 0) {
-                            QuickMenuIconButton(
+                            PeekQuickActionTile(
                                 iconRes = R.drawable.ic_meta_download,
                                 label = "Save",
                                 tint = fluent.textPrimary,
-                                containerColor = fluent.surface,
-                                modifier = Modifier.weight(1f),
+                                containerColor = Color.Transparent,
                                 onClick = {
-                                    if (!interactionsArmed) return@QuickMenuIconButton
+                                    if (!interactionsArmed) return@PeekQuickActionTile
                                     onDismiss()
                                     container.downloadRepository.enqueueById(target.gallery.id)
                                     container.statusFeedback.show("Queued #${target.gallery.id} for download")
-                                }
+                                },
+                                modifier = Modifier.weight(1f)
                             )
                         }
                         if (target.gallery.id > 0) {
-                            QuickMenuIconButton(
+                            PeekQuickActionTile(
                                 iconRes = if (target.isFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border,
-                                label = if (target.isFavorite) "Saved" else "Fav",
+                                label = if (target.isFavorite) "Favorited" else "Fav",
                                 tint = if (target.isFavorite) fluent.danger else fluent.textPrimary,
-                                containerColor = fluent.surface,
-                                modifier = Modifier.weight(1f),
+                                containerColor = Color.Transparent,
                                 onClick = {
-                                    if (!interactionsArmed) return@QuickMenuIconButton
+                                    if (!interactionsArmed) return@PeekQuickActionTile
                                     val gId = target.gallery.id
                                     val nextFav = !target.isFavorite
                                     onDismiss()
@@ -542,14 +568,16 @@ fun GalleryContextMenuOverlay(
                                             onFavoriteChanged?.invoke(gId, nowFav)
                                         }
                                     )
-                                }
+                                },
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
 
                     HorizontalDivider(
-                        color = fluent.border,
-                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                        thickness = 0.5.dp,
+                        color = fluent.textPrimary.copy(alpha = 0.08f),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
                     )
 
                     if (target.gallery.id > 0 && onFindSimilar != null) {
@@ -630,7 +658,7 @@ fun GalleryContextMenuOverlay(
 }
 
 @Composable
-private fun QuickMenuIconButton(
+private fun PeekQuickActionTile(
     @DrawableRes iconRes: Int,
     label: String,
     tint: Color,
@@ -638,15 +666,13 @@ private fun QuickMenuIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val fluent = LocalFluentColors.current
     Surface(
         modifier = modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(11.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(11.dp),
-        color = containerColor,
-        border = BorderStroke(1.dp, fluent.border)
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
@@ -675,16 +701,15 @@ private fun QuickMenuIconButton(
 private fun ContextMenuActionRow(
     @DrawableRes iconRes: Int,
     label: String,
-    tint: Color = LocalFluentColors.current.textPrimary,
-    bold: Boolean = false,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    tint: Color = LocalFluentColors.current.textPrimary
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 40.dp)
+            .heightIn(min = 44.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -692,12 +717,12 @@ private fun ContextMenuActionRow(
             painter = painterResource(iconRes),
             contentDescription = null,
             tint = tint,
-            modifier = Modifier.size(17.dp)
+            modifier = Modifier.size(18.dp)
         )
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Medium,
+            fontWeight = FontWeight.Medium,
             color = tint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -712,12 +737,14 @@ fun QuickSearchFabMenuOverlay(
     clipboardCode: Int?,
     offlineCount: Int,
     onDismiss: () -> Unit,
-    onSearchOnline: () -> Unit,
     onSearchOffline: () -> Unit,
     onOpenCodeDialog: () -> Unit,
     onOpenClipboardCode: (Int) -> Unit,
+    onRandom: (() -> Unit)? = null,
+    randomLabel: String = "Random",
     extraAction: QuickFabExtraAction? = null,
     fabBoundsInWindow: Rect = Rect.Zero,
+    bottomNavBarHeight: Dp = 0.dp,
     fabShape: Shape = RoundedCornerShape(16.dp),
     isSessionLocked: Boolean = false
 ) {
@@ -727,7 +754,7 @@ fun QuickSearchFabMenuOverlay(
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val containerSize = LocalWindowInfo.current.containerSize
-    val hostNavBottomPx = with(density) { WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx() }
+    val hostNavBottomPx = with(density) { rememberMainShellNavBarInset().toPx() }
     val hostStatusTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
@@ -777,7 +804,7 @@ fun QuickSearchFabMenuOverlay(
         }
     }
 
-    val actions = remember(clipboardCode, offlineCount, extraAction) {
+    val actions = remember(clipboardCode, offlineCount, onRandom, randomLabel, extraAction) {
         buildList {
             if (extraAction != null) {
                 add(
@@ -793,18 +820,20 @@ fun QuickSearchFabMenuOverlay(
                     )
                 )
             }
-            add(
-                SpeedDialItem(
-                    key = "online",
-                    label = "Search Online",
-                    iconRes = R.drawable.ic_search,
-                    onClick = {
-                        if (!interactionsArmed) return@SpeedDialItem
-                        onDismiss()
-                        onSearchOnline()
-                    }
+            if (onRandom != null) {
+                add(
+                    SpeedDialItem(
+                        key = "random",
+                        label = randomLabel,
+                        iconRes = R.drawable.ic_shuffle,
+                        onClick = {
+                            if (!interactionsArmed) return@SpeedDialItem
+                            onDismiss()
+                            onRandom()
+                        }
+                    )
                 )
-            )
+            }
             add(
                 SpeedDialItem(
                     key = "offline",
@@ -847,6 +876,10 @@ fun QuickSearchFabMenuOverlay(
         }
     }
 
+    val baseScrimAlpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.38f else 0.62f
+    val bottomBarClearancePx = with(density) { bottomNavBarHeight.toPx() }
+    val verticalSafePadPx = with(density) { 14.dp.toPx() }
+
     Popup(
         alignment = Alignment.TopStart,
         onDismissRequest = onDismiss,
@@ -871,7 +904,7 @@ fun QuickSearchFabMenuOverlay(
                         hasPopupOrigin = true
                     }
                 }
-                .background(Color.Black.copy(alpha = 0.45f * scrimAnim.value))
+                .background(Color.Black.copy(alpha = baseScrimAlpha * scrimAnim.value))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -883,26 +916,35 @@ fun QuickSearchFabMenuOverlay(
             val defaultFabSizePx = with(density) { FloatingControlHeight.toPx() }
             val edgeMarginPx = with(density) { 12.dp.toPx() }
             val dialGapPx = with(density) { 12.dp.toPx() }
+            val safeTopPx = statusTopPx + verticalSafePadPx
+            val safeBottomPx = (rootH - navBottomPx - bottomBarClearancePx - verticalSafePadPx)
+                .coerceAtLeast(safeTopPx + defaultFabSizePx)
 
             val hasFabBounds = fabBoundsInWindow.width > 16f && fabBoundsInWindow.height > 16f
             val fabW = if (hasFabBounds) fabBoundsInWindow.width else defaultFabSizePx
             val fabH = if (hasFabBounds) fabBoundsInWindow.height else defaultFabSizePx
             val fabLeftPx = if (hasFabBounds) {
-                (fabBoundsInWindow.left - popupOriginOnScreen.x).coerceIn(edgeMarginPx, (rootW - fabW - edgeMarginPx).coerceAtLeast(edgeMarginPx))
+                (fabBoundsInWindow.left - popupOriginOnScreen.x).coerceIn(
+                    edgeMarginPx,
+                    (rootW - fabW - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+                )
             } else {
-                rootW - fabW - with(density) { 14.dp.toPx() }
+                rootW - fabW - edgeMarginPx
             }
             val fabTopPx = if (hasFabBounds) {
-                (fabBoundsInWindow.top - popupOriginOnScreen.y).coerceIn(statusTopPx + edgeMarginPx, (rootH - navBottomPx - fabH - edgeMarginPx).coerceAtLeast(statusTopPx + edgeMarginPx))
+                (fabBoundsInWindow.top - popupOriginOnScreen.y).coerceIn(
+                    safeTopPx,
+                    (safeBottomPx - fabH).coerceAtLeast(safeTopPx)
+                )
             } else {
-                (rootH - navBottomPx - with(density) { 78.dp.toPx() } - fabH).coerceAtLeast(statusTopPx + edgeMarginPx)
+                (safeBottomPx - fabH).coerceAtLeast(safeTopPx)
             }
             val fabRightPx = fabLeftPx + fabW
 
             val columnLeftPx = (fabRightPx - dialColumnSize.width)
                 .coerceIn(edgeMarginPx, (rootW - dialColumnSize.width - edgeMarginPx).coerceAtLeast(edgeMarginPx))
             val columnTopPx = (fabTopPx - dialGapPx - dialColumnSize.height)
-                .coerceAtLeast(statusTopPx + edgeMarginPx)
+                .coerceAtLeast(safeTopPx)
 
             Column(
                 modifier = Modifier
@@ -911,7 +953,7 @@ fun QuickSearchFabMenuOverlay(
                     .graphicsLayer { alpha = if (dialColumnSize.width > 0 && hasPopupOrigin) 1f else 0f }
                     .widthIn(max = 264.dp),
                 horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 actions.forEachIndexed { idx, item ->
                     val reverseIdx = (actions.lastIndex - idx).coerceAtLeast(0)
@@ -986,7 +1028,7 @@ private fun SpeedDialActionPill(
         }
     }
 
-    val slidePx = with(density) { 18.dp.toPx() }
+    val slidePx = with(density) { 16.dp.toPx() }
     Surface(
         modifier = Modifier
             .graphicsLayer {
@@ -998,16 +1040,19 @@ private fun SpeedDialActionPill(
                 scaleY = s
                 transformOrigin = TransformOrigin(1f, 0.5f)
             }
-            .heightIn(min = 44.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .heightIn(min = 42.dp)
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = item.onClick),
-        shape = RoundedCornerShape(14.dp),
-        color = if (item.accent) fluent.accentContainer else fluent.surfaceElevated,
-        shadowElevation = 8.dp,
-        border = BorderStroke(1.dp, if (item.accent) fluent.accent else fluent.borderStrong)
+        shape = RoundedCornerShape(16.dp),
+        color = if (item.accent) fluent.accentContainer.copy(alpha = 0.96f) else fluent.surfaceElevated.copy(alpha = 0.96f),
+        shadowElevation = 12.dp,
+        border = BorderStroke(
+            0.5.dp,
+            if (item.accent) fluent.accent.copy(alpha = 0.35f) else fluent.textPrimary.copy(alpha = 0.10f)
+        )
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp)
         ) {
@@ -1034,7 +1079,8 @@ fun JumpToGalleryCodeDialog(
     visible: Boolean,
     initialCode: Int? = null,
     onDismiss: () -> Unit,
-    onOpenGalleryById: (Int) -> Unit
+    onOpenGalleryById: (Int) -> Unit,
+    isSessionLocked: Boolean = false
 ) {
     if (!visible) return
     val fluent = LocalFluentColors.current
@@ -1044,6 +1090,12 @@ fun JumpToGalleryCodeDialog(
         rawText.trim().removePrefix("#").toIntOrNull()?.takeIf { it in 1..9_999_999 }
     }
 
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        onDismiss()
+    }
+    LaunchedEffect(isSessionLocked) {
+        if (isSessionLocked) onDismiss()
+    }
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
     }
@@ -1053,7 +1105,7 @@ fun JumpToGalleryCodeDialog(
         containerColor = fluent.surfaceElevated,
         titleContentColor = fluent.textPrimary,
         textContentColor = fluent.textSecondary,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         title = { Text("Jump to Gallery #ID") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1065,7 +1117,13 @@ fun JumpToGalleryCodeDialog(
                 OutlinedTextField(
                     value = rawText,
                     onValueChange = { next ->
-                        rawText = next.filter { it.isDigit() }.take(7)
+                        val parsedJump = if (next.any { !it.isDigit() }) {
+                            GalleryCodeJumpPolicy.parseJumpTarget(next)
+                        } else {
+                            null
+                        }
+                        rawText = parsedJump?.galleryId?.toString()
+                            ?: next.filter { it.isDigit() }.take(7)
                     },
                     singleLine = true,
                     prefix = { Text("#") },
@@ -1087,6 +1145,7 @@ fun JumpToGalleryCodeDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(focusRequester)
+                        .registerFocusedTextFieldBounds()
                 )
             }
         },

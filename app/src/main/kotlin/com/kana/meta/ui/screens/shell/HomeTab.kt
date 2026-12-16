@@ -56,6 +56,7 @@ import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.ui.components.BookPageTurnStage
 import com.kana.meta.ui.components.FloatingPagerListClearance
+import com.kana.meta.ui.components.FluentBottomBarContentClearance
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
@@ -527,6 +528,7 @@ fun HomeTab(
         onSearchArtist = if (onSearchOnlineQuery != null) {
             { q, _ -> onSearchOnlineQuery(q) }
         } else null,
-        onFavoriteChanged = { _, _ -> viewModel.refreshFavoriteIdsSet() }
+        onFavoriteChanged = { _, _ -> viewModel.refreshFavoriteIdsSet() },
+        bottomNavBarHeight = FluentBottomBarContentClearance
     )
 }

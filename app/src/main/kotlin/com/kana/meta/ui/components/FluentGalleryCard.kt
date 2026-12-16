@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.kana.meta.R
@@ -97,7 +98,9 @@ fun FluentGalleryCard(
     displayMode: LibraryDisplayMode = LibraryDisplayMode.COMFORTABLE,
     subtitleMeta: String? = null,
     relationBadge: String? = null,
-    isHiddenForPeek: Boolean = false
+    isHiddenForPeek: Boolean = false,
+    isPeekClone: Boolean = false,
+    peekCoverMaxHeight: Dp = Dp.Unspecified
 ) {
     if (displayMode == LibraryDisplayMode.DETAILED_LIST) {
         FluentGalleryDetailedRow(
@@ -118,15 +121,24 @@ fun FluentGalleryCard(
             resumePage = resumePage,
             onResumeClick = onResumeClick,
             subtitleMeta = subtitleMeta,
-            isHiddenForPeek = isHiddenForPeek
+            isHiddenForPeek = isHiddenForPeek,
+            isPeekClone = isPeekClone
         )
         return
     }
 
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
-    val borderColor = if (selected) fluent.accent else fluent.border
-    val borderWidth = if (selected) 2.dp else 1.dp
+    val borderColor = when {
+        selected -> fluent.accent
+        isPeekClone -> fluent.textPrimary.copy(alpha = 0.10f)
+        else -> fluent.border
+    }
+    val borderWidth = when {
+        selected -> 2.dp
+        isPeekClone -> 0.5.dp
+        else -> 1.dp
+    }
 
     val effectiveCoverUrl = localCoverPath?.takeIf { it.isNotBlank() } ?: gallery.thumbnailUrl
     val imageRequest = remember(context, effectiveCoverUrl) {
@@ -188,11 +200,19 @@ fun FluentGalleryCard(
                 onLongClick = effectiveLongClick
             )
     ) {
+        val coverSizeMod = if (peekCoverMaxHeight != Dp.Unspecified) {
+            Modifier
+                .fillMaxWidth()
+                .height(peekCoverMaxHeight)
+        } else {
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(100f / 140f)
+        }
         Box(
             modifier = coverModifier
                 .metaSharedGalleryCover(gallery.id, enabled = enableSharedCover)
-                .fillMaxWidth()
-                .aspectRatio(100f / 140f)
+                .then(coverSizeMod)
                 .clip(SharedGalleryCoverShape)
                 .background(fluent.sunken)
         ) {
@@ -522,12 +542,21 @@ fun FluentGalleryDetailedRow(
     resumePage: Int = 0,
     onResumeClick: (() -> Unit)? = null,
     subtitleMeta: String? = null,
-    isHiddenForPeek: Boolean = false
+    isHiddenForPeek: Boolean = false,
+    isPeekClone: Boolean = false
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
-    val borderColor = if (selected) fluent.accent else fluent.border
-    val borderWidth = if (selected) 2.dp else 1.dp
+    val borderColor = when {
+        selected -> fluent.accent
+        isPeekClone -> fluent.textPrimary.copy(alpha = 0.10f)
+        else -> fluent.border
+    }
+    val borderWidth = when {
+        selected -> 2.dp
+        isPeekClone -> 0.5.dp
+        else -> 1.dp
+    }
     val effectiveCoverUrl = localCoverPath?.takeIf { it.isNotBlank() } ?: gallery.thumbnailUrl
     val imageRequest = remember(context, effectiveCoverUrl) {
         CoverImageRequestFactory.build(context, effectiveCoverUrl)

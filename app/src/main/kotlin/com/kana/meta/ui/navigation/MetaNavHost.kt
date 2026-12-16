@@ -548,6 +548,9 @@ fun MetaNavHost(
                 },
                 onOpenGalleryById = { id ->
                     navigateToDetailWithSharedCover(id, enableShared = false)
+                },
+                onOpenRandomGallery = {
+                    navigateToDetailWithSharedCover(0, randomMode = "RANDOM", enableShared = false)
                 }
             )
         }

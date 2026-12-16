@@ -80,6 +80,7 @@ import com.kana.meta.data.cache.CoverImageRequestFactory
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.DirectGalleryCodeBanner
+import com.kana.meta.ui.components.FluentBottomBarContentClearance
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
@@ -904,7 +905,8 @@ fun DownloadedTab(
         },
         onFindSimilar = onOpenRelated,
         onSearchArtist = { q, _ -> onSearchOnlineQuery(q) },
-        onFavoriteChanged = { _, _ -> viewModel.refreshFavoriteIdsSet() }
+        onFavoriteChanged = { _, _ -> viewModel.refreshFavoriteIdsSet() },
+        bottomNavBarHeight = FluentBottomBarContentClearance
     )
 }
 
