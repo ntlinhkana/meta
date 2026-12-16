@@ -4,18 +4,18 @@
   "minSdk": 28,
   "beta": {
     "versionName": "1.2",
-    "buildNumber": 6,
-    "versionCode": 120006,
-    "displayVersion": "1.2(6)",
+    "buildNumber": 7,
+    "versionCode": 120007,
+    "displayVersion": "1.2(7)",
     "channel": "beta",
-    "commitSha": "991c3e9",
-    "commitTitle": "feat(discovery): rebuild Series (Parts 1..N) detection, hard Related relevance gate & dual-direction Reader continuity",
-    "commitTimestamp": "2026-12-16T14:56:11+07:00",
-    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/beta-latest/Meta_beta_1.2_6_991c3e9.apk",
-    "sha256": "481a28da2ac8096b0cfd94490efefc10c648cd56dddc5b2a5597e9bcb97aee47",
+    "commitSha": "17a2dce",
+    "commitTitle": "fix(native): harden Pascal JNI memory safety, ARM64/ARMv7 memory barriers, MLZ5 expansion caps & scanner filters",
+    "commitTimestamp": "2026-12-16T15:10:25+07:00",
+    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/beta-latest/Meta_beta_1.2_7_17a2dce.apk",
+    "sha256": "6b1a4b47343e6c7e1e2bf001220aa1a9ad3e4c48c56e644bf92775012d35a6a0",
     "sizeBytes": 14262835,
-    "publishedAt": "2026-12-16T07:56:01Z",
-    "changelog": "• Rebuild Series (Parts 1..N) detection, hard Related relevance gate & dual-direction Reader continuity"
+    "publishedAt": "2026-12-16T08:10:18Z",
+    "changelog": "• Harden Pascal JNI memory safety, ARM64/ARMv7 memory barriers, MLZ5 expansion caps & scanner filters"
   },
   "stable": {
     "versionName": "1.2",
