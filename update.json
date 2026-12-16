@@ -4,18 +4,18 @@
   "minSdk": 28,
   "beta": {
     "versionName": "1.2",
-    "buildNumber": 21,
-    "versionCode": 120021,
-    "displayVersion": "1.2(21)",
+    "buildNumber": 22,
+    "versionCode": 120022,
+    "displayVersion": "1.2(22)",
     "channel": "beta",
-    "commitSha": "c520574",
-    "commitTitle": "feat(related): stream 1-RTT related batches, remove manual Load More button, and expand multi-part series recall",
-    "commitTimestamp": "2026-12-17T03:57:45+07:00",
-    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/beta-latest/Meta_beta_1.2_21_c520574.apk",
-    "sha256": "3a0ee7469b2b15da113a037bb74c8b3ce2b5f45654ac6b587cba4afc40999b1c",
+    "commitSha": "aec62b9",
+    "commitTitle": "feat(ui): introduce deterministic scroll-to-top state machine, fling preemption, and History scroll persistence",
+    "commitTimestamp": "2026-12-17T04:15:36+07:00",
+    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/beta-latest/Meta_beta_1.2_22_aec62b9.apk",
+    "sha256": "0849f99d1addbee2f2730781c966fbd905a978efc66c140f98bb6251da908de8",
     "sizeBytes": 14250252,
-    "publishedAt": "2026-12-16T20:57:39Z",
-    "changelog": "• Stream 1-RTT related batches, remove manual Load More button, and expand multi-part series recall"
+    "publishedAt": "2026-12-16T21:15:27Z",
+    "changelog": "• Introduce deterministic scroll-to-top state machine, fling preemption, and History scroll persistence"
   },
   "stable": {
     "versionName": "1.2",
