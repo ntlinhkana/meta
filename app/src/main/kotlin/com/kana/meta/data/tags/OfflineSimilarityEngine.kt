@@ -8,7 +8,7 @@ import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.RelatedQueryPlanner
-import com.kana.meta.core.policy.SeriesStemPolicy
+import com.kana.meta.core.policy.WorkRelationClassifier
 import com.kana.meta.data.nativebridge.PascalEngine
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
@@ -149,9 +149,28 @@ object OfflineSimilarityEngine {
                             simList.add(hit.toSummary().withPreferredTitle(preferredTitle))
                         }
                     }
+                    val rawNativePool = ArrayList<GallerySummary>(seriesList.size + simList.size)
+                    rawNativePool.addAll(seriesList)
+                    rawNativePool.addAll(simList)
+                    val classifiedNative = WorkRelationClassifier.classifyPool(
+                        anchor = anchorDetail,
+                        candidates = rawNativePool,
+                        summaryOf = { it },
+                        globalCountLookup = globalCountLookup
+                    )
+                    val excludedEditions = HashSet<String>(classifiedNative.sameWorkEditions.size * 2)
+                    for (ed in classifiedNative.sameWorkEditions) {
+                        if (ed.summary.id > 0) excludedEditions.add("id:${ed.summary.id}")
+                        ed.summary.localFolderPath?.takeIf { it.isNotBlank() }?.let { excludedEditions.add("p:$it") }
+                    }
+                    fun isExcludedEdition(s: GallerySummary): Boolean {
+                        if (s.id > 0 && "id:${s.id}" in excludedEditions) return true
+                        val lp = s.localFolderPath
+                        return !lp.isNullOrBlank() && "p:$lp" in excludedEditions
+                    }
                     return OfflineSimilarityRecommendations(
-                        seriesInLibrary = seriesList,
-                        similarInLibrary = simList
+                        seriesInLibrary = seriesList.filterNot(::isExcludedEdition),
+                        similarInLibrary = simList.filterNot(::isExcludedEdition)
                     )
                 }
             }
@@ -368,9 +387,7 @@ object OfflineSimilarityEngine {
         class SeriesPick(val item: LocalGalleryItem, val summary: GallerySummary, val partNumber: Int?, val score: Double)
         class SimCand(val idx: Int, val item: LocalGalleryItem, val rel: Float, var selected: Boolean = false)
 
-        val seriesPicks = ArrayList<SeriesPick>()
-        val simPool = ArrayList<SimCand>()
-
+        val indexedSummaries = ArrayList<Pair<Int, GallerySummary>>(n)
         for (i in 0 until n) {
             val item = localItems[i]
             if ((anchorDetail.id > 0 && item.id == anchorDetail.id) ||
@@ -378,23 +395,39 @@ object OfflineSimilarityEngine {
             ) {
                 continue
             }
+            indexedSummaries.add(i to item.toSummary())
+        }
+        val poolClassified = WorkRelationClassifier.classifyPool(
+            anchor = anchorDetail,
+            candidates = indexedSummaries,
+            summaryOf = { it.second },
+            globalCountLookup = globalCountLookup
+        )
+        val editionIndices = HashSet<Int>(poolClassified.sameWorkEditions.size * 2)
+        for (ed in poolClassified.sameWorkEditions) {
+            editionIndices.add(ed.item.first)
+        }
+        val seriesByIndex = HashMap<Int, Pair<Int?, Double>>(poolClassified.seriesSiblings.size)
+        for (sib in poolClassified.seriesSiblings) {
+            seriesByIndex[sib.item.first] = sib.classification.resolvedCandidatePart to sib.classification.confidence
+        }
 
-            val candSummary = item.toSummary()
-            if (SeriesStemPolicy.isSameEditionTranslation(anchorDetail, candSummary)) {
-                continue
-            }
+        val seriesPicks = ArrayList<SeriesPick>()
+        val simPool = ArrayList<SimCand>()
+
+        for ((i, candSummary) in indexedSummaries) {
+            if (i in editionIndices) continue
+            val item = localItems[i]
 
             val sameCreator = item.tags.forType(TagType.ARTIST).any { it.name.lowercase(Locale.ROOT) in anchorArtists } ||
                 item.tags.forType(TagType.GROUP).any { it.name.lowercase(Locale.ROOT) in anchorGroups }
             val sameParody = item.tags.forType(TagType.PARODY).any { it.name.lowercase(Locale.ROOT) in anchorParodies }
             val sameChar = item.tags.forType(TagType.CHARACTER).any { it.name.lowercase(Locale.ROOT) in anchorCharacters }
 
-            if (maxSeries > 0) {
-                val serMatch = SeriesStemPolicy.matchSeriesSibling(anchorDetail, candSummary)
-                if (serMatch.isSeries) {
-                    seriesPicks.add(SeriesPick(item, candSummary, serMatch.candidatePart, serMatch.confidence))
-                    continue
-                }
+            val serInfo = if (maxSeries > 0) seriesByIndex[i] else null
+            if (serInfo != null) {
+                seriesPicks.add(SeriesPick(item, candSummary, serInfo.first, serInfo.second))
+                continue
             }
 
             if (anchorNorm > 1e-6f && itemNorms[i] > 1e-6f) {

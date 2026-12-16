@@ -9,12 +9,21 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
+enum class PartResolutionKind {
+    NONE,
+    EXPLICIT_NUMBER,
+    SECOND_OR_THIRD
+}
+
 data class VersionKey(
     val queryStem: String,
     val normalizedKey: String,
     val cjkCount: Int,
     val alnumCount: Int,
-    val partNumber: Int?
+    val partNumber: Int?,
+    val partKind: PartResolutionKind = if (partNumber != null) PartResolutionKind.EXPLICIT_NUMBER else PartResolutionKind.NONE,
+    val isMiddleKanjiMarker: Boolean = false,
+    val stemWithoutPart: String = normalizedKey
 )
 
 data class ParsedSeriesTitle(
@@ -22,48 +31,109 @@ data class ParsedSeriesTitle(
     val queryStem: String,
     val partNumber: Int?,
     val cjkCount: Int,
-    val alnumCount: Int
-)
+    val alnumCount: Int,
+    val partKind: PartResolutionKind = if (partNumber != null) PartResolutionKind.EXPLICIT_NUMBER else PartResolutionKind.NONE,
+    val isMiddleKanjiMarker: Boolean = false
+) {
+    fun resolvePartNumber(clusterHasThreePartSignal: Boolean): Int? {
+        return when (partKind) {
+            PartResolutionKind.NONE -> null
+            PartResolutionKind.EXPLICIT_NUMBER -> partNumber
+            PartResolutionKind.SECOND_OR_THIRD -> if (clusterHasThreePartSignal) 3 else 2
+        }
+    }
+}
 
 data class SeriesMatchResult(
     val isSeries: Boolean,
     val anchorPart: Int? = null,
     val candidatePart: Int? = null,
-    val confidence: Double = 0.0
+    val confidence: Double = 0.0,
+    val anchorPartKind: PartResolutionKind = PartResolutionKind.NONE,
+    val candidatePartKind: PartResolutionKind = PartResolutionKind.NONE
 )
 
 object SeriesStemPolicy {
+    private data class CjkPartSpec(
+        val token: String,
+        val rawPart: Int,
+        val kind: PartResolutionKind,
+        val isMiddleKanji: Boolean = false
+    )
+
+    private data class ExtractedPartMatch(
+        val prefixRaw: String,
+        val rawPart: Int,
+        val kind: PartResolutionKind,
+        val isMiddleKanji: Boolean = false
+    )
+
     private val RELEASE_MARKERS_CJK: Array<String> = arrayOf(
         "完全無修正",
+        "デジタル修正版",
+        "中国語翻訳",
         "中国翻訳",
+        "中文翻訳",
+        "中文翻译",
         "韓国翻訳",
+        "個人漢化",
+        "个人汉化",
         "デジタル版",
+        "同人誌版",
+        "フルカラー",
+        "カラー版",
+        "無修正版",
+        "无修正版",
         "無修正",
         "无修正",
+        "無修版",
+        "无修版",
+        "無修",
+        "无修",
         "修正版",
         "完全版",
+        "電子版",
+        "电子版",
+        "fanza版",
+        "dlsite版",
         "中国語",
         "デジタル",
         "漢化",
         "汉化",
         "英訳",
         "中文",
-        "dl版"
+        "dl版",
+        "修正"
     )
 
     private val RELEASE_MARKERS_LATIN: Set<String> = hashSetOf(
         "decensored",
         "uncensored",
+        "censored",
         "rewrite",
         "english",
         "chinese",
         "japanese",
         "korean",
         "translated",
+        "scanlation",
+        "mtl",
+        "cleaned",
+        "typeset",
+        "redraw",
         "digital",
         "ongoing",
         "colorized",
         "colored",
+        "anthology",
+        "comic",
+        "ver",
+        "version",
+        "edition",
+        "fanza",
+        "dlsite",
+        "fakku",
+        "irodori",
         "raw",
         "dl"
     )
@@ -104,18 +174,42 @@ object SeriesStemPolicy {
         "xii" to 12
     )
 
-    private val JP_SERIES_WORDS: Array<Pair<String, Int>> = arrayOf(
-        "完結編" to 4,
-        "前編" to 1,
-        "中編" to 2,
-        "後編" to 3,
-        "上巻" to 1,
-        "中巻" to 2,
-        "下巻" to 3,
-        "番外編" to 99
+    private val JP_SERIES_WORDS: Array<CjkPartSpec> = arrayOf(
+        CjkPartSpec("完結編", 4, PartResolutionKind.EXPLICIT_NUMBER),
+        CjkPartSpec("完結篇", 4, PartResolutionKind.EXPLICIT_NUMBER),
+        CjkPartSpec("完结篇", 4, PartResolutionKind.EXPLICIT_NUMBER),
+        CjkPartSpec("完结编", 4, PartResolutionKind.EXPLICIT_NUMBER),
+        CjkPartSpec("最終話", 4, PartResolutionKind.EXPLICIT_NUMBER),
+        CjkPartSpec("最终话", 4, PartResolutionKind.EXPLICIT_NUMBER),
+        CjkPartSpec("番外編", 99, PartResolutionKind.EXPLICIT_NUMBER),
+        CjkPartSpec("番外篇", 99, PartResolutionKind.EXPLICIT_NUMBER),
+        CjkPartSpec("前編", 1, PartResolutionKind.EXPLICIT_NUMBER),
+        CjkPartSpec("前篇", 1, PartResolutionKind.EXPLICIT_NUMBER),
+        CjkPartSpec("上巻", 1, PartResolutionKind.EXPLICIT_NUMBER),
+        CjkPartSpec("上卷", 1, PartResolutionKind.EXPLICIT_NUMBER),
+        CjkPartSpec("上篇", 1, PartResolutionKind.EXPLICIT_NUMBER),
+        CjkPartSpec("上冊", 1, PartResolutionKind.EXPLICIT_NUMBER),
+        CjkPartSpec("上册", 1, PartResolutionKind.EXPLICIT_NUMBER),
+        CjkPartSpec("中編", 2, PartResolutionKind.EXPLICIT_NUMBER, isMiddleKanji = true),
+        CjkPartSpec("中篇", 2, PartResolutionKind.EXPLICIT_NUMBER, isMiddleKanji = true),
+        CjkPartSpec("中巻", 2, PartResolutionKind.EXPLICIT_NUMBER, isMiddleKanji = true),
+        CjkPartSpec("中卷", 2, PartResolutionKind.EXPLICIT_NUMBER, isMiddleKanji = true),
+        CjkPartSpec("中冊", 2, PartResolutionKind.EXPLICIT_NUMBER, isMiddleKanji = true),
+        CjkPartSpec("中册", 2, PartResolutionKind.EXPLICIT_NUMBER, isMiddleKanji = true),
+        CjkPartSpec("後編", 2, PartResolutionKind.SECOND_OR_THIRD),
+        CjkPartSpec("後篇", 2, PartResolutionKind.SECOND_OR_THIRD),
+        CjkPartSpec("后篇", 2, PartResolutionKind.SECOND_OR_THIRD),
+        CjkPartSpec("后编", 2, PartResolutionKind.SECOND_OR_THIRD),
+        CjkPartSpec("下巻", 2, PartResolutionKind.SECOND_OR_THIRD),
+        CjkPartSpec("下卷", 2, PartResolutionKind.SECOND_OR_THIRD),
+        CjkPartSpec("下篇", 2, PartResolutionKind.SECOND_OR_THIRD),
+        CjkPartSpec("下冊", 2, PartResolutionKind.SECOND_OR_THIRD),
+        CjkPartSpec("下册", 2, PartResolutionKind.SECOND_OR_THIRD)
     )
 
-    private val JP_COUNTER_SUFFIXES: CharArray = charArrayOf('話', '章', '巻', '部', '回', '幕', '集', '弾', '篇')
+    private val JP_COUNTER_SUFFIXES: CharArray = charArrayOf(
+        '話', '话', '章', '巻', '卷', '部', '回', '幕', '集', '弾', '篇', '冊', '册', '節', '节'
+    )
 
     private val SUBTITLE_SEPARATORS: CharArray = charArrayOf('-', '–', '—', '~', '～', ':', '：', '/', '|', '·', '・')
 
@@ -186,7 +280,14 @@ object SeriesStemPolicy {
                     j++
                 }
                 if (depth == 0) {
-                    sb.append(' ')
+                    val inner = raw.substring(i + 1, j - 1)
+                    if (sb.isNotEmpty() && hasEnoughPrefix(sb.toString()) && isPureBracketPartMarker(inner)) {
+                        sb.append(' ')
+                        sb.append(inner.trim())
+                        sb.append(' ')
+                    } else {
+                        sb.append(' ')
+                    }
                     i = j
                     continue
                 }
@@ -197,6 +298,78 @@ object SeriesStemPolicy {
         return sb.toString()
     }
 
+    private fun isPureBracketPartMarker(rawInner: String): Boolean {
+        val folded = foldAndTrimBracketInner(rawInner)
+        if (folded.isEmpty() || folded.length > 24) return false
+        for (spec in JP_SERIES_WORDS) {
+            if (folded == spec.token) return true
+        }
+        if (folded == "上" || folded == "中" || folded == "下") return true
+        if (folded[0] == '第') {
+            val parsed = readNumberAt(folded, 1, allowKanji = true)
+            if (parsed != null && parsed.first in 1..199 &&
+                parsed.second == folded.length - 1 && folded[parsed.second] in JP_COUNTER_SUFFIXES
+            ) {
+                return true
+            }
+        }
+        if ((folded[0] == 'そ' || folded[0] == '其') && folded.length >= 3 && folded[1] == 'の') {
+            val parsed = readNumberAt(folded, 2, allowKanji = true)
+            if (parsed != null && parsed.first in 1..199 && parsed.second == folded.length) {
+                return true
+            }
+        }
+        if (folded[0] in '0'..'9') {
+            val parsed = readNumberAt(folded, 0, allowKanji = false)
+            if (parsed != null && parsed.first in 1..199 &&
+                parsed.second == folded.length - 1 && folded[parsed.second] in JP_COUNTER_SUFFIXES
+            ) {
+                return true
+            }
+        }
+        val low = folded.lowercase(Locale.ROOT)
+        if (parsePrefixedPartToken(low) != null) return true
+        if (low.startsWith("#") && low.length in 2..4 && low.substring(1).toIntOrNull() in 1..199) {
+            return true
+        }
+        val slashIdx = low.indexOf('/')
+        if (slashIdx in 1..3 && low.length - slashIdx - 1 in 1..3) {
+            val leftNum = low.substring(0, slashIdx).toIntOrNull()
+            val rightNum = low.substring(slashIdx + 1).toIntOrNull()
+            if (leftNum != null && rightNum != null && leftNum in 1..99 && rightNum in leftNum..99) {
+                return true
+            }
+        }
+        val parts = splitWhitespace(low)
+        if (parts.size == 2) {
+            val head = parts[0].trimEnd('.', ':', '-', '#')
+            if (head in LATIN_PART_PREFIXES && parseSimplePartValue(parts[1]) != null) {
+                return true
+            }
+        }
+        if (parts.size == 1) {
+            val single = trimEdgePunctuation(folded)
+            val num = single.toIntOrNull()
+            if (num != null && num in 1..99) return true
+        }
+        return false
+    }
+
+    private fun foldAndTrimBracketInner(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (i in raw.indices) {
+            val ch = raw[i]
+            val circled = circledNumeralValue(ch)
+            if (circled > 0) {
+                if (sb.isNotEmpty() && sb[sb.length - 1] != ' ') sb.append(' ')
+                sb.append(circled)
+            } else {
+                sb.append(foldFullwidthChar(ch))
+            }
+        }
+        return trimEdgePunctuation(collapseSpaces(sb.toString()))
+    }
+
     private fun matchingCloseBracket(ch: Char): Char = when (ch) {
         '[' -> ']'
         '(' -> ')'
@@ -204,10 +377,12 @@ object SeriesStemPolicy {
         '【' -> '】'
         '［' -> '］'
         '（' -> '）'
-        '〈' -> '〉'
-        '《' -> '》'
-        '「' -> '」'
         else -> '\u0000'
+    }
+
+    private fun isTitleQuoteChar(ch: Char): Boolean {
+        return ch == '「' || ch == '」' || ch == '『' || ch == '』' ||
+            ch == '〈' || ch == '〉' || ch == '《' || ch == '》'
     }
 
     private fun cleanRawTitleText(raw: String): String {
@@ -223,7 +398,7 @@ object SeriesStemPolicy {
                 sb.append(' ')
             } else {
                 val folded = foldFullwidthChar(ch)
-                if (folded == '"' || folded == '\\') {
+                if (folded == '"' || folded == '\\' || isTitleQuoteChar(folded)) {
                     sb.append(' ')
                 } else {
                     sb.append(folded)
@@ -321,6 +496,7 @@ object SeriesStemPolicy {
 
     private fun isTrimPunct(c: Char): Boolean {
         return c.isWhitespace() ||
+            isTitleQuoteChar(c) ||
             c == '-' || c == '–' || c == '—' || c == '_' || c == ':' || c == '：' ||
             c == '~' || c == '～' || c == '.' || c == ',' || c == '|' || c == '/' ||
             c == '·' || c == '・' || c == '!' || c == '?' || c == '！' || c == '？' ||
@@ -386,7 +562,7 @@ object SeriesStemPolicy {
     fun extractVersionKey(rawTitle: String): VersionKey {
         val clean = cleanRawTitleText(rawTitle)
         if (clean.isEmpty()) {
-            return VersionKey("", "", 0, 0, null)
+            return VersionKey("", "", 0, 0, null, PartResolutionKind.NONE, false, "")
         }
         val norm = normalizeKey(clean)
         val (cjk, alnum) = countCjkAndAlnum(norm)
@@ -397,22 +573,25 @@ object SeriesStemPolicy {
             normalizedKey = norm,
             cjkCount = cjk,
             alnumCount = alnum,
-            partNumber = parsedSeries.partNumber
+            partNumber = parsedSeries.partNumber,
+            partKind = parsedSeries.partKind,
+            isMiddleKanjiMarker = parsedSeries.isMiddleKanjiMarker,
+            stemWithoutPart = parsedSeries.seriesStem
         )
     }
 
     fun extractSeriesStemAndPart(rawTitle: String): ParsedSeriesTitle {
         val clean = cleanRawTitleText(rawTitle)
         if (clean.isEmpty()) {
-            return ParsedSeriesTitle("", "", null, 0, 0)
+            return ParsedSeriesTitle("", "", null, 0, 0, PartResolutionKind.NONE, false)
         }
 
-        parseJapaneseNarrativeOrCounter(clean)?.let { (stemRaw, part) ->
-            return finalizeParsedSeries(stemRaw, part)
+        parseJapaneseNarrativeOrCounter(clean)?.let { match ->
+            return finalizeParsedSeries(match.prefixRaw, match.rawPart, match.kind, match.isMiddleKanji)
         }
 
         parseLatinOrDigitPart(clean)?.let { (stemRaw, part) ->
-            return finalizeParsedSeries(stemRaw, part)
+            return finalizeParsedSeries(stemRaw, part, PartResolutionKind.EXPLICIT_NUMBER, isMiddleKanji = false)
         }
 
         val norm = normalizeKey(clean)
@@ -422,11 +601,18 @@ object SeriesStemPolicy {
             queryStem = buildSafeQueryStem(clean, maxWords = 6, maxChars = 48),
             partNumber = null,
             cjkCount = cjk,
-            alnumCount = alnum
+            alnumCount = alnum,
+            partKind = PartResolutionKind.NONE,
+            isMiddleKanjiMarker = false
         )
     }
 
-    private fun finalizeParsedSeries(rawStem: String, part: Int): ParsedSeriesTitle {
+    private fun finalizeParsedSeries(
+        rawStem: String,
+        part: Int,
+        partKind: PartResolutionKind,
+        isMiddleKanji: Boolean
+    ): ParsedSeriesTitle {
         val trimmed = trimEdgePunctuation(rawStem)
         val norm = normalizeKey(trimmed)
         val (cjk, alnum) = countCjkAndAlnum(norm)
@@ -435,7 +621,9 @@ object SeriesStemPolicy {
             queryStem = buildSafeQueryStem(trimmed, maxWords = 6, maxChars = 48),
             partNumber = part,
             cjkCount = cjk,
-            alnumCount = alnum
+            alnumCount = alnum,
+            partKind = partKind,
+            isMiddleKanjiMarker = isMiddleKanji
         )
     }
 
@@ -445,36 +633,38 @@ object SeriesStemPolicy {
         return cjk >= 2 || alnum >= 3
     }
 
-    private fun parseJapaneseNarrativeOrCounter(clean: String): Pair<String, Int>? {
+    private fun parseJapaneseNarrativeOrCounter(clean: String): ExtractedPartMatch? {
         val n = clean.length
 
-        for ((word, partNum) in JP_SERIES_WORDS) {
-            val idx = clean.indexOf(word)
+        for (spec in JP_SERIES_WORDS) {
+            val idx = clean.indexOf(spec.token)
             if (idx > 0) {
                 val prefix = clean.substring(0, idx)
-                val afterIdx = idx + word.length
+                val afterIdx = idx + spec.token.length
                 val afterOk = afterIdx == n || clean[afterIdx].isWhitespace() || clean[afterIdx] in SUBTITLE_SEPARATORS
                 if (afterOk && hasEnoughPrefix(prefix)) {
-                    return prefix to partNum
+                    return ExtractedPartMatch(
+                        prefixRaw = prefix,
+                        rawPart = spec.rawPart,
+                        kind = spec.kind,
+                        isMiddleKanji = spec.isMiddleKanji
+                    )
                 }
             }
         }
 
         if (n >= 3) {
             val last = clean[n - 1]
-            val jpSinglePart = when (last) {
-                '上' -> 1
-                '中' -> 2
-                '下' -> 3
-                else -> -1
+            val singleSpec = when (last) {
+                '上' -> ExtractedPartMatch(clean.substring(0, n - 1), 1, PartResolutionKind.EXPLICIT_NUMBER, false)
+                '中' -> ExtractedPartMatch(clean.substring(0, n - 1), 2, PartResolutionKind.EXPLICIT_NUMBER, true)
+                '下' -> ExtractedPartMatch(clean.substring(0, n - 1), 2, PartResolutionKind.SECOND_OR_THIRD, false)
+                else -> null
             }
-            if (jpSinglePart > 0) {
+            if (singleSpec != null) {
                 val prev = clean[n - 2]
-                if (prev.isWhitespace() || prev in SUBTITLE_SEPARATORS) {
-                    val prefix = clean.substring(0, n - 1)
-                    if (hasEnoughPrefix(prefix)) {
-                        return prefix to jpSinglePart
-                    }
+                if ((prev.isWhitespace() || prev in SUBTITLE_SEPARATORS) && hasEnoughPrefix(singleSpec.prefixRaw)) {
+                    return singleSpec
                 }
             }
         }
@@ -489,7 +679,7 @@ object SeriesStemPolicy {
                     if (endNum < n && clean[endNum] in JP_COUNTER_SUFFIXES) {
                         val prefix = clean.substring(0, i)
                         if (hasEnoughPrefix(prefix)) {
-                            return prefix to parsed.first
+                            return ExtractedPartMatch(prefix, parsed.first, PartResolutionKind.EXPLICIT_NUMBER, false)
                         }
                     }
                 }
@@ -500,7 +690,7 @@ object SeriesStemPolicy {
                     val boundaryOk = endNum == n || clean[endNum].isWhitespace() || clean[endNum] in SUBTITLE_SEPARATORS
                     val prefix = clean.substring(0, i)
                     if (boundaryOk && hasEnoughPrefix(prefix)) {
-                        return prefix to parsed.first
+                        return ExtractedPartMatch(prefix, parsed.first, PartResolutionKind.EXPLICIT_NUMBER, false)
                     }
                 }
             } else if (c in '0'..'9' && i > 0) {
@@ -510,7 +700,7 @@ object SeriesStemPolicy {
                     if (endNum < n && clean[endNum] in JP_COUNTER_SUFFIXES) {
                         val prefix = clean.substring(0, i)
                         if (hasEnoughPrefix(prefix)) {
-                            return prefix to parsed.first
+                            return ExtractedPartMatch(prefix, parsed.first, PartResolutionKind.EXPLICIT_NUMBER, false)
                         }
                     }
                 }
@@ -756,19 +946,67 @@ object SeriesStemPolicy {
         return (1.0 - dist.toDouble() / maxLen.toDouble()).coerceIn(0.0, 1.0)
     }
 
-    fun extractBestPartNumber(
+    fun extractBestParsedPart(
         titleJapanese: String,
         titlePretty: String,
         titleEnglish: String,
         fallbackTitle: String = ""
-    ): Int? {
+    ): ParsedSeriesTitle? {
         val variants = arrayOf(titleJapanese, titlePretty, titleEnglish, fallbackTitle)
+        var secondOrThirdFallback: ParsedSeriesTitle? = null
         for (v in variants) {
             if (v.isBlank()) continue
             val parsed = extractSeriesStemAndPart(v)
-            if (parsed.partNumber != null) return parsed.partNumber
+            if (parsed.partKind == PartResolutionKind.EXPLICIT_NUMBER && parsed.partNumber != null) {
+                return parsed
+            }
+            if (parsed.partKind == PartResolutionKind.SECOND_OR_THIRD && secondOrThirdFallback == null) {
+                secondOrThirdFallback = parsed
+            }
         }
-        return null
+        return secondOrThirdFallback
+    }
+
+    fun extractBestPartNumber(
+        titleJapanese: String,
+        titlePretty: String,
+        titleEnglish: String,
+        fallbackTitle: String = "",
+        clusterHasThreePartSignal: Boolean = false
+    ): Int? {
+        val parsed = extractBestParsedPart(titleJapanese, titlePretty, titleEnglish, fallbackTitle)
+            ?: return null
+        return parsed.resolvePartNumber(clusterHasThreePartSignal)
+    }
+
+    fun clusterHasThreePartSignal(parsedTitles: Iterable<ParsedSeriesTitle>): Boolean {
+        for (p in parsedTitles) {
+            if (p.isMiddleKanjiMarker) return true
+            if (p.partKind == PartResolutionKind.EXPLICIT_NUMBER) {
+                val num = p.partNumber
+                if (num != null && num in 3..90) return true
+            }
+        }
+        return false
+    }
+
+    fun scoreSeriesStemPair(
+        a: ParsedSeriesTitle?,
+        c: ParsedSeriesTitle?,
+        sameCreator: Boolean,
+        sameParody: Boolean
+    ): Double = scoreStemPair(a, c, sameCreator, sameParody)
+
+    fun hasColorizedMarker(summary: GallerySummary): Boolean {
+        for (t in summary.tags.forType(TagType.TAG)) {
+            val low = t.name.trim().lowercase(Locale.ROOT)
+            if (low == "full color") return true
+        }
+        val combined = "${summary.titleJapanese} ${summary.titleEnglish} ${summary.title}".lowercase(Locale.ROOT)
+        return combined.contains("full color") ||
+            combined.contains("colorized") ||
+            combined.contains("フルカラー") ||
+            combined.contains("カラー版")
     }
 
     fun extractPreferredSeriesQueryStems(

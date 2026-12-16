@@ -6,12 +6,15 @@ import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.MetaApiException
-import com.kana.meta.core.model.Tag
+import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.ApiCachePolicy
 import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.RelatedQueryPlanner
 import com.kana.meta.core.policy.SeriesStemPolicy
+import com.kana.meta.core.policy.WorkClassification
+import com.kana.meta.core.policy.WorkRelationClassifier
+import com.kana.meta.core.policy.WorkRelationKind
 import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.cache.MetaApiCache
 import com.kana.meta.data.db.MetaDatabase
@@ -51,7 +54,8 @@ class RelatedBlendedRepository(
     private val database: MetaDatabase,
     private val tagSearchIndex: PascalTagSearchIndex,
     private val gallerySearchIndex: PascalGallerySearchIndex,
-    private val networkMonitor: NetworkMonitor
+    private val networkMonitor: NetworkMonitor,
+    private val onSeedOtherVersions: ((GalleryDetail, List<GallerySummary>) -> Unit)? = null
 ) {
     private val sessionExpandedPool = ConcurrentHashMap<String, List<GallerySummary>>()
     private val rateLimitedUntilElapsedMs = AtomicLong(0L)
@@ -162,21 +166,46 @@ class RelatedBlendedRepository(
                 }
             }
         }
+        if (combinedOnlineRaw.isNotEmpty()) {
+            onSeedOtherVersions?.invoke(anchor, combinedOnlineRaw)
+        }
 
         val offlineById = HashMap<Int, LocalGalleryItem>(offlineLibrary.size)
         for (loc in offlineLibrary) {
             if (loc.id > 0) offlineById[loc.id] = loc
         }
 
-        val onlineSeriesMatches = HashMap<Int, com.kana.meta.core.policy.SeriesMatchResult>()
+        val allPoolForCluster = ArrayList<GallerySummary>(
+            combinedOnlineRaw.size + offlineRecs.seriesInLibrary.size + offlineRecs.similarInLibrary.size
+        )
+        allPoolForCluster.addAll(combinedOnlineRaw)
+        allPoolForCluster.addAll(offlineRecs.seriesInLibrary)
+        allPoolForCluster.addAll(offlineRecs.similarInLibrary)
+        val unifiedCluster = WorkRelationClassifier.classifyPool(
+            anchor = anchor,
+            candidates = allPoolForCluster,
+            summaryOf = { it },
+            globalCountLookup = tagSearchIndex::lookupGlobalCount
+        )
+        val clusterThreePart = unifiedCluster.clusterHasThreePartSignal
+        val editionExcludedKeys = HashSet<String>(unifiedCluster.sameWorkEditions.size * 2)
+        for (ed in unifiedCluster.sameWorkEditions) {
+            if (ed.summary.id > 0) editionExcludedKeys.add("id:${ed.summary.id}")
+            ed.summary.localFolderPath?.takeIf { it.isNotBlank() }?.let { editionExcludedKeys.add("p:$it") }
+        }
+        val onlineSeriesMatches = HashMap<Int, WorkClassification>(unifiedCluster.seriesSiblings.size)
+        for (sib in unifiedCluster.seriesSiblings) {
+            if (sib.summary.id > 0) {
+                onlineSeriesMatches[sib.summary.id] = sib.classification
+            }
+        }
+
         val filteredOnline = ArrayList<GallerySummary>(combinedOnlineRaw.size)
         for (g in combinedOnlineRaw) {
             val isAv = RelatedQueryPlanner.hasAvoidedTag(plan, g.tags.allTags)
             if (removeAvoided && isAv) continue
-            if (SeriesStemPolicy.isSameEditionTranslation(anchor, g)) continue
-            val serMatch = SeriesStemPolicy.matchSeriesSibling(anchor, g)
-            if (serMatch.isSeries) {
-                onlineSeriesMatches[g.id] = serMatch
+            if ("id:${g.id}" in editionExcludedKeys) continue
+            if (g.id in onlineSeriesMatches) {
                 filteredOnline.add(g)
                 continue
             }
@@ -200,6 +229,9 @@ class RelatedBlendedRepository(
             offlineRecs.seriesInLibrary.size + onlineSeriesMatches.size
         )
         for (ser in offlineRecs.seriesInLibrary) {
+            val kId = if (ser.id > 0) "id:${ser.id}" else ""
+            val kPath = ser.localFolderPath?.takeIf { it.isNotBlank() }?.let { "p:$it" }.orEmpty()
+            if (kId in editionExcludedKeys || kPath in editionExcludedKeys) continue
             rawSeriesPool.add(ser to true)
         }
         for (onl in rankedOnline) {
@@ -214,7 +246,9 @@ class RelatedBlendedRepository(
             feedLanguage = feedLanguage,
             plan = plan,
             removeAvoided = removeAvoided,
-            titleType = titleType
+            titleType = titleType,
+            clusterHasThreePartSignal = clusterThreePart,
+            globalCountLookup = tagSearchIndex::lookupGlobalCount
         )
 
         val seriesSeenIds = HashSet<Int>(seriesEntries.size * 2)
@@ -242,7 +276,9 @@ class RelatedBlendedRepository(
             if (removeAvoided && isAv) continue
             if (anchor.id > 0 && sim.id == anchor.id) continue
             if (!anchor.localFolderPath.isNullOrBlank() && sim.localFolderPath == anchor.localFolderPath) continue
-            if (SeriesStemPolicy.isSameEditionTranslation(anchor, sim)) continue
+            val kId = if (sim.id > 0) "id:${sim.id}" else ""
+            val kPath = sim.localFolderPath?.takeIf { it.isNotBlank() }?.let { "p:$it" }.orEmpty()
+            if (kId in editionExcludedKeys || kPath in editionExcludedKeys) continue
             val pathKey = sim.localFolderPath?.trim().orEmpty()
             if (sim.id > 0 && !nonSeriesSeenIds.add(sim.id)) continue
             if (sim.id <= 0) {
@@ -252,13 +288,24 @@ class RelatedBlendedRepository(
         }
         for (onl in rankedOnline) {
             if (onl.id in nonSeriesSeenIds) continue
+            if ("id:${onl.id}" in editionExcludedKeys) continue
             nonSeriesSeenIds.add(onl.id)
             mergedNonSeriesRaw.add(onl to (onl.id in offlineById))
         }
 
+        val dedupNonSeriesSummaries = WorkRelationClassifier.deduplicateRelatedEditions(
+            candidates = mergedNonSeriesRaw.map { it.first },
+            preferredLanguage = if (feedLanguage != Language.ALL && feedLanguage != Language.UNKNOWN) feedLanguage else anchor.language,
+            offlineIds = offlineById.keys,
+            globalCountLookup = tagSearchIndex::lookupGlobalCount
+        )
+        val dedupNonSeriesPairs = dedupNonSeriesSummaries.map { sum ->
+            sum to (sum.isLocal || (sum.id > 0 && sum.id in offlineById))
+        }
+
         val mmrNonSeries = RelatedQueryPlanner.rerankWithMmr(
             plan = plan,
-            candidates = mergedNonSeriesRaw,
+            candidates = dedupNonSeriesPairs,
             seriesPredicate = { false },
             lambda = RelatedQueryPlanner.ONLINE_MMR_LAMBDA,
             mmrWindow = 64,
@@ -293,7 +340,9 @@ class RelatedBlendedRepository(
             feedLanguage = feedLanguage,
             plan = plan,
             removeAvoided = removeAvoided,
-            titleType = titleType
+            titleType = titleType,
+            clusterHasThreePartSignal = clusterThreePart,
+            globalCountLookup = tagSearchIndex::lookupGlobalCount
         )
         val offlineOnly = ArrayList<BlendedRelatedEntry>(offlineSeriesOrdered.size + offlineRecs.similarInLibrary.size)
         val offSeen = HashSet<String>()
@@ -307,9 +356,9 @@ class RelatedBlendedRepository(
         for (sim in offlineRecs.similarInLibrary) {
             val isAv = RelatedQueryPlanner.hasAvoidedTag(plan, sim.tags.allTags)
             if (removeAvoided && isAv) continue
-            if (SeriesStemPolicy.isSameEditionTranslation(anchor, sim)) continue
             val lp = sim.localFolderPath?.takeIf { it.isNotBlank() }
             val k = if (sim.id > 0) "id:${sim.id}" else if (lp != null) "p:$lp" else continue
+            if (k in editionExcludedKeys) continue
             if (offSeen.add(k)) {
                 val badge = RelatedQueryPlanner.describeRelationBadge(
                     anchor = anchor,
@@ -335,12 +384,19 @@ class RelatedBlendedRepository(
             feedLanguage = feedLanguage,
             plan = plan,
             removeAvoided = removeAvoided,
-            titleType = titleType
+            titleType = titleType,
+            clusterHasThreePartSignal = clusterThreePart,
+            globalCountLookup = tagSearchIndex::lookupGlobalCount
         )
-        val onlineOnly = ArrayList<BlendedRelatedEntry>(rankedOnline.size)
+        val onlineNonSeriesDedup = WorkRelationClassifier.deduplicateRelatedEditions(
+            candidates = rankedOnline.filter { it.id !in onlineSeriesMatches && "id:${it.id}" !in editionExcludedKeys },
+            preferredLanguage = if (feedLanguage != Language.ALL && feedLanguage != Language.UNKNOWN) feedLanguage else anchor.language,
+            offlineIds = offlineById.keys,
+            globalCountLookup = tagSearchIndex::lookupGlobalCount
+        )
+        val onlineOnly = ArrayList<BlendedRelatedEntry>(onlineSeriesOrdered.size + onlineNonSeriesDedup.size)
         onlineOnly.addAll(onlineSeriesOrdered)
-        for (onl in rankedOnline) {
-            if (onl.id in onlineSeriesMatches) continue
+        for (onl in onlineNonSeriesDedup) {
             val isOff = onl.id in offlineById
             val isAv = RelatedQueryPlanner.hasAvoidedTag(plan, onl.tags.allTags)
             onlineOnly.add(
@@ -497,7 +553,9 @@ class RelatedBlendedRepository(
             feedLanguage: Language,
             plan: RelatedQueryPlanner.Plan,
             removeAvoided: Boolean,
-            titleType: TitleType
+            titleType: TitleType,
+            clusterHasThreePartSignal: Boolean? = null,
+            globalCountLookup: (TagType, String) -> Int = { _, _ -> 0 }
         ): List<BlendedRelatedEntry> {
             if (rawCandidates.isEmpty()) return emptyList()
             class CandidateSlot(
@@ -508,9 +566,24 @@ class RelatedBlendedRepository(
                 val confidence: Double
             )
 
+            val classifiedPool = WorkRelationClassifier.classifyPool(
+                anchor = anchor,
+                candidates = rawCandidates,
+                summaryOf = { it.first },
+                globalCountLookup = globalCountLookup
+            )
+            val effectiveThreePart = clusterHasThreePartSignal ?: classifiedPool.clusterHasThreePartSignal
+            val anchorPart = SeriesStemPolicy.extractBestPartNumber(
+                titleJapanese = anchor.titleJapanese,
+                titlePretty = anchor.titlePretty,
+                titleEnglish = anchor.titleEnglish,
+                clusterHasThreePartSignal = effectiveThreePart
+            )
+
             val byPart = LinkedHashMap<Int, CandidateSlot>(8)
-            val unnumbered = ArrayList<CandidateSlot>(4)
-            val seenUnnumberedKeys = HashSet<String>(8)
+            val unnumberedClusters = ArrayList<CandidateSlot>(4)
+            val seenIds = HashSet<Int>(rawCandidates.size * 2)
+            val seenPaths = HashSet<String>(rawCandidates.size)
             val anchorLang = anchor.language.takeIf { it != Language.UNKNOWN && it != Language.ALL }
             val userLang = feedLanguage.takeIf { it != Language.UNKNOWN && it != Language.ALL }
 
@@ -535,21 +608,27 @@ class RelatedBlendedRepository(
                 if (!anchor.localFolderPath.isNullOrBlank() && rawSum.localFolderPath == anchor.localFolderPath) continue
                 val isAv = RelatedQueryPlanner.hasAvoidedTag(plan, rawSum.tags.allTags)
                 if (removeAvoided && isAv) continue
-                if (SeriesStemPolicy.isSameEditionTranslation(anchor, rawSum)) continue
 
-                val match = SeriesStemPolicy.matchSeriesSibling(anchor, rawSum)
-                val partNum = match.candidatePart ?: SeriesStemPolicy.extractBestPartNumber(
+                val cls = WorkRelationClassifier.classifySingle(
+                    anchor = anchor,
+                    candidate = rawSum,
+                    clusterHasThreePartSignal = effectiveThreePart,
+                    globalCountLookup = globalCountLookup
+                )
+                if (cls.kind == WorkRelationKind.SAME_WORK_EDITION) continue
+
+                val partNum = cls.resolvedCandidatePart ?: SeriesStemPolicy.extractBestPartNumber(
                     titleJapanese = rawSum.titleJapanese,
                     titlePretty = rawSum.titlePretty,
                     titleEnglish = rawSum.titleEnglish,
-                    fallbackTitle = rawSum.title
-                )
-                val anchorPart = match.anchorPart ?: SeriesStemPolicy.extractBestPartNumber(
-                    titleJapanese = anchor.titleJapanese,
-                    titlePretty = anchor.titlePretty,
-                    titleEnglish = anchor.titleEnglish
+                    fallbackTitle = rawSum.title,
+                    clusterHasThreePartSignal = effectiveThreePart
                 )
                 if (anchorPart != null && partNum != null && anchorPart == partNum) continue
+
+                if (rawSum.id > 0 && !seenIds.add(rawSum.id)) continue
+                val lp = rawSum.localFolderPath?.trim().orEmpty()
+                if (rawSum.id <= 0 && (lp.isEmpty() || !seenPaths.add(lp))) continue
 
                 val normalized = rawSum.withPreferredTitle(titleType)
                 val slot = CandidateSlot(
@@ -557,7 +636,7 @@ class RelatedBlendedRepository(
                     isOffline = isOff,
                     isAvoided = isAv,
                     partNumber = partNum,
-                    confidence = if (match.isSeries) match.confidence else 0.70
+                    confidence = if (cls.kind == WorkRelationKind.SERIES_SIBLING) cls.confidence else 0.70
                 )
 
                 if (partNum != null) {
@@ -566,9 +645,25 @@ class RelatedBlendedRepository(
                         byPart[partNum] = slot
                     }
                 } else {
-                    val k = if (normalized.id > 0) "id:${normalized.id}" else "p:${normalized.localFolderPath.orEmpty()}"
-                    if (k != "p:" && seenUnnumberedKeys.add(k)) {
-                        unnumbered.add(slot)
+                    var mergedIdx = -1
+                    for (idx in unnumberedClusters.indices) {
+                        if (WorkRelationClassifier.areSameEdition(
+                                a = unnumberedClusters[idx].summary,
+                                b = normalized,
+                                clusterHasThreePartSignal = effectiveThreePart,
+                                globalCountLookup = globalCountLookup
+                            )
+                        ) {
+                            mergedIdx = idx
+                            break
+                        }
+                    }
+                    if (mergedIdx >= 0) {
+                        if (isBetterEdition(slot, unnumberedClusters[mergedIdx])) {
+                            unnumberedClusters[mergedIdx] = slot
+                        }
+                    } else {
+                        unnumberedClusters.add(slot)
                     }
                 }
             }
@@ -580,7 +675,7 @@ class RelatedBlendedRepository(
                 if (slot.summary.id > 0) numberedIds.add(slot.summary.id)
                 slot.summary.localFolderPath?.takeIf { it.isNotBlank() }?.let { numberedPaths.add(it) }
             }
-            val unnumberedSorted = unnumbered
+            val unnumberedSorted = unnumberedClusters
                 .filterNot { slot ->
                     (slot.summary.id > 0 && slot.summary.id in numberedIds) ||
                         (!slot.summary.localFolderPath.isNullOrBlank() && slot.summary.localFolderPath in numberedPaths)

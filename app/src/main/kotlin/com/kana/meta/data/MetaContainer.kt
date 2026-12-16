@@ -477,7 +477,10 @@ class MetaContainer private constructor(val appContext: Context) {
             database = database,
             tagSearchIndex = tagSearchIndex,
             gallerySearchIndex = gallerySearchIndex,
-            networkMonitor = networkMonitor
+            networkMonitor = networkMonitor,
+            onSeedOtherVersions = { anchor, pool ->
+                otherVersionsRepository.seedPassiveCandidates(anchor, pool)
+            }
         )
     }
     val relatedBlendedRepository: RelatedBlendedRepository by relatedBlendedRepositoryLazy

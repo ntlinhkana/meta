@@ -775,12 +775,28 @@ class MetaApiCache(
             if (g.titlePretty.isNotBlank()) put("tp", g.titlePretty)
             if (g.titleEnglish.isNotBlank()) put("te", g.titleEnglish)
             if (g.titleJapanese.isNotBlank()) put("tj", g.titleJapanese)
+            if (g.rawTagIds.isNotEmpty()) {
+                val idsArr = JSONArray()
+                for (tid in g.rawTagIds) idsArr.put(tid)
+                put("tagIds", idsArr)
+            }
         }
     }
 
     private fun decodeSummary(obj: JSONObject): GallerySummary {
         val lang = runCatching { Language.valueOf(obj.optString("lang", Language.UNKNOWN.name)) }
             .getOrDefault(Language.UNKNOWN)
+        val rawIdsArr = obj.optJSONArray("tagIds")
+        val rawTagIds = if (rawIdsArr != null && rawIdsArr.length() > 0) {
+            HashSet<Int>(rawIdsArr.length()).apply {
+                for (i in 0 until rawIdsArr.length()) {
+                    val tid = rawIdsArr.optInt(i, -1)
+                    if (tid > 0) add(tid)
+                }
+            }
+        } else {
+            emptySet()
+        }
         return GallerySummary(
             id = obj.optInt("id", 0),
             mediaId = obj.optInt("mediaId", 0),
@@ -801,7 +817,8 @@ class MetaApiCache(
             searchTitles = obj.optString("searchTitles", ""),
             titlePretty = obj.optString("tp", ""),
             titleEnglish = obj.optString("te", ""),
-            titleJapanese = obj.optString("tj", "")
+            titleJapanese = obj.optString("tj", ""),
+            rawTagIds = rawTagIds
         )
     }
 

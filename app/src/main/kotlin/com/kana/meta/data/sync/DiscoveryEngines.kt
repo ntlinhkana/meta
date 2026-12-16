@@ -16,7 +16,7 @@ import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.RelatedQueryPlanner
-import com.kana.meta.core.policy.SeriesStemPolicy
+import com.kana.meta.core.policy.WorkRelationClassifier
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.InteractiveChallengePolicy
@@ -164,9 +164,21 @@ class RelatedGalleryPager(
 
     private fun filterBatch(candidates: List<GallerySummary>): List<GallerySummary> {
         val anchor = resolvedAnchor
+        val seriesIds: Set<Int>
         val cleaned = if (anchor != null) {
-            candidates.filterNot { cand -> SeriesStemPolicy.isSameEditionTranslation(anchor, cand) }
+            val classified = WorkRelationClassifier.classifyPool(
+                anchor = anchor,
+                candidates = candidates,
+                summaryOf = { it },
+                globalCountLookup = globalCountLookup
+            )
+            seriesIds = classified.seriesSiblings.mapNotNullTo(HashSet()) { it.summary.id.takeIf { id -> id > 0 } }
+            val out = ArrayList<GallerySummary>(classified.seriesSiblings.size + classified.distinctWorks.size)
+            for (s in classified.seriesSiblings) out.add(s.summary)
+            for (d in classified.distinctWorks) out.add(d.summary)
+            out
         } else {
+            seriesIds = emptySet()
             candidates
         }
         return RelatedQueryPlanner.filterAndRankCandidates(
@@ -178,7 +190,7 @@ class RelatedGalleryPager(
             languageOf = { it.language },
             tagsOf = { it.tags.allTags },
             enforceRelevanceGate = true,
-            isSeriesOf = { cand -> anchor != null && SeriesStemPolicy.matchSeriesSibling(anchor, cand).isSeries }
+            isSeriesOf = { cand -> cand.id > 0 && cand.id in seriesIds }
         )
     }
 

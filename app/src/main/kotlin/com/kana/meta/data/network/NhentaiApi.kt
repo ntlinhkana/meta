@@ -136,12 +136,17 @@ class NhentaiApi(
             val obj = JSONObject(body)
             if (obj.has("error")) throw IOException(obj.optString("error", "Gallery not found"))
             val relatedArr = obj.optJSONArray("related")
-            val shouldHydrateRelated = relatedArr != null && relatedArr.length() > 0 && tagResolver != null
+            val shouldHydrateRelated = relatedArr != null && relatedArr.length() > 0 &&
+                (tagResolver != null || obj.optJSONArray("tags") != null)
             val detail = parseGalleryDetail(obj, parseRelated = !shouldHydrateRelated)
             if (!shouldHydrateRelated) {
                 return@withContext detail
             }
-            val hydratedRelated = hydrateSummaryArray(relatedArr!!, TitleType.PRETTY)
+            val hydratedRelated = hydrateSummaryArray(
+                arr = relatedArr!!,
+                titleType = TitleType.PRETTY,
+                seedTags = detail.tags.allTags
+            )
             detail.copy(related = hydratedRelated)
         }
 
@@ -618,8 +623,21 @@ class NhentaiApi(
             FeedPage(list, page, totalPages)
         }
 
-    private suspend fun hydrateSummaryArray(arr: JSONArray, titleType: TitleType): List<GallerySummary> {
+    private suspend fun hydrateSummaryArray(
+        arr: JSONArray,
+        titleType: TitleType,
+        seedTags: Collection<Tag> = emptyList()
+    ): List<GallerySummary> {
         val rawItems = ArrayList<JSONObject>(arr.length())
+        val seededMap = if (seedTags.isNotEmpty()) {
+            HashMap<Int, Tag>(seedTags.size * 2).apply {
+                for (t in seedTags) {
+                    if (t.id > 0) put(t.id, t)
+                }
+            }
+        } else {
+            emptyMap()
+        }
         val neededTagIds = LinkedHashSet<Int>()
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
@@ -630,16 +648,24 @@ class NhentaiApi(
                 if (idsArr != null) {
                     for (j in 0 until idsArr.length()) {
                         val tid = idsArr.optInt(j, -1)
-                        if (tid > 0) neededTagIds.add(tid)
+                        if (tid > 0 && tid !in seededMap) neededTagIds.add(tid)
                     }
                 }
             }
         }
         val resolver = tagResolver
-        val resolvedTagMap = if (neededTagIds.isNotEmpty() && resolver != null) {
+        val dbResolved = if (neededTagIds.isNotEmpty() && resolver != null) {
             runCatching { resolver.invoke(neededTagIds) }.getOrDefault(emptyMap())
         } else {
             emptyMap()
+        }
+        val resolvedTagMap = when {
+            seededMap.isEmpty() -> dbResolved
+            dbResolved.isEmpty() -> seededMap
+            else -> HashMap<Int, Tag>(seededMap.size + dbResolved.size).apply {
+                putAll(dbResolved)
+                putAll(seededMap)
+            }
         }
         val list = ArrayList<GallerySummary>(rawItems.size)
         for (item in rawItems) {
@@ -704,7 +730,8 @@ class NhentaiApi(
             searchTitles = GallerySummary.combineSearchTitles(rawPretty, rawEng, rawJp),
             titlePretty = rawPretty,
             titleEnglish = rawEng,
-            titleJapanese = rawJp
+            titleJapanese = rawJp,
+            rawTagIds = if (rawTagIds.isEmpty()) emptySet() else rawTagIds.toSet()
         )
     }
 

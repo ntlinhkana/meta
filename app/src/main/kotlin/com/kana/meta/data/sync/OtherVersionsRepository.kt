@@ -6,11 +6,11 @@ import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.SortType
-import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.SeriesStemPolicy
+import com.kana.meta.core.policy.WorkRelationClassifier
 import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.network.NetworkMonitor
 import com.kana.meta.data.network.NhentaiApi
@@ -23,12 +23,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.sqrt
 
 @Immutable
 data class VerifiedOtherVersion(
@@ -58,9 +56,32 @@ class OtherVersionsRepository(
     private val networkMonitor: NetworkMonitor
 ) {
     private val sessionCache = ConcurrentHashMap<String, List<VerifiedOtherVersion>>()
+    private val passivePoolByAnchor = ConcurrentHashMap<String, List<GallerySummary>>()
 
     fun clearMemory() {
         sessionCache.clear()
+        passivePoolByAnchor.clear()
+    }
+
+    fun seedPassiveCandidates(anchor: GalleryDetail, candidates: List<GallerySummary>) {
+        if (candidates.isEmpty()) return
+        val anchorKey = if (anchor.id > 0) "id:${anchor.id}" else "p:${anchor.localFolderPath.orEmpty()}"
+        if (anchorKey == "p:") return
+        passivePoolByAnchor.compute(anchorKey) { _, existing ->
+            val merged = LinkedHashMap<String, GallerySummary>((existing?.size ?: 0) + candidates.size)
+            if (existing != null) {
+                for (item in existing) {
+                    val k = if (item.id > 0) "id:${item.id}" else "p:${item.localFolderPath.orEmpty()}"
+                    if (k != "p:") merged[k] = item
+                }
+            }
+            for (item in candidates) {
+                if (anchor.id > 0 && item.id == anchor.id) continue
+                val k = if (item.id > 0) "id:${item.id}" else "p:${item.localFolderPath.orEmpty()}"
+                if (k != "p:") merged[k] = item
+            }
+            ArrayList(merged.values)
+        }
     }
 
     fun observeOtherVersions(
@@ -111,9 +132,16 @@ class OtherVersionsRepository(
             }
         }
 
-        val offlineCandidates = ArrayList<GallerySummary>(localItems.size)
+        val passiveSeeded = passivePoolByAnchor[anchorKey].orEmpty()
+        val offlineCandidates = ArrayList<GallerySummary>(localItems.size + anchor.related.size + passiveSeeded.size)
         for (loc in localItems) {
             offlineCandidates.add(loc.toSummary())
+        }
+        if (anchor.related.isNotEmpty()) {
+            offlineCandidates.addAll(anchor.related)
+        }
+        if (passiveSeeded.isNotEmpty()) {
+            offlineCandidates.addAll(passiveSeeded)
         }
         val offlineVerified = verifyAndRankCandidates(
             anchor = anchor,
@@ -237,7 +265,13 @@ class OtherVersionsRepository(
         localById: Map<Int, LocalGalleryItem>,
         titleType: TitleType
     ): List<VerifiedOtherVersion> =
-        Companion.verifyAndRankCandidates(anchor, candidates, localById, titleType)
+        Companion.verifyAndRankCandidates(
+            anchor = anchor,
+            candidates = candidates,
+            localById = localById,
+            titleType = titleType,
+            globalCountLookup = tagSearchIndex::lookupGlobalCount
+        )
 
     companion object {
         const val MIN_CONFIDENCE_FLOOR: Double = 0.55
@@ -339,36 +373,22 @@ class OtherVersionsRepository(
             anchor: GalleryDetail,
             candidates: List<GallerySummary>,
             localById: Map<Int, LocalGalleryItem>,
-            titleType: TitleType
+            titleType: TitleType,
+            globalCountLookup: (TagType, String) -> Int = { _, _ -> 0 }
         ): List<VerifiedOtherVersion> {
             val anchorPages = anchor.pageCount.coerceAtLeast(anchor.pages.size)
-            val anchorJpVer = SeriesStemPolicy.extractVersionKey(anchor.titleJapanese)
-            val anchorEnVer = SeriesStemPolicy.extractVersionKey(anchor.titlePretty.ifBlank { anchor.titleEnglish })
-            val anchorPart = SeriesStemPolicy.extractBestPartNumber(
-                titleJapanese = anchor.titleJapanese,
-                titlePretty = anchor.titlePretty,
-                titleEnglish = anchor.titleEnglish
-            )
-            val anchorTagWeights = buildContentTagWeights(anchor.tags.allTags)
-            val anchorNorm = computeNorm(anchorTagWeights)
-            val anchorCreators = extractNormalizedNames(anchor.tags.allTags, TagType.ARTIST, TagType.GROUP)
-            val anchorParodiesAndChars = extractNormalizedNames(anchor.tags.allTags, TagType.PARODY, TagType.CHARACTER)
-
-            val bestById = LinkedHashMap<String, VerifiedOtherVersion>(16)
-
+            val dedupedInput = LinkedHashMap<String, GallerySummary>(candidates.size)
             for (rawCand in candidates) {
                 if (anchor.id > 0 && rawCand.id == anchor.id) continue
                 if (!anchor.localFolderPath.isNullOrBlank() && rawCand.localFolderPath == anchor.localFolderPath) continue
-
                 val dedupKey = if (rawCand.id > 0) "id:${rawCand.id}" else "p:${rawCand.localFolderPath.orEmpty()}"
                 if (dedupKey == "p:") continue
-
                 val localMatch = if (rawCand.id > 0) localById[rawCand.id] else null
-                val isLocal = rawCand.isLocal || localMatch != null
-                val effectiveFolder = rawCand.localFolderPath ?: localMatch?.folderPath
-                val mergedCand = if (rawCand.tags.isEmpty() && localMatch?.detail != null) {
+                val mergedCand = if (localMatch?.detail != null &&
+                    (rawCand.tags.isEmpty() || rawCand.titleJapanese.isBlank() || rawCand.titlePretty.isBlank())
+                ) {
                     rawCand.copy(
-                        tags = localMatch.detail.tags,
+                        tags = if (rawCand.tags.isEmpty()) localMatch.detail.tags else rawCand.tags,
                         titleJapanese = rawCand.titleJapanese.ifBlank { localMatch.detail.titleJapanese },
                         titleEnglish = rawCand.titleEnglish.ifBlank { localMatch.detail.titleEnglish },
                         titlePretty = rawCand.titlePretty.ifBlank { localMatch.detail.titlePretty }
@@ -376,88 +396,34 @@ class OtherVersionsRepository(
                 } else {
                     rawCand
                 }
-
-                val candPart = SeriesStemPolicy.extractBestPartNumber(
-                    titleJapanese = mergedCand.titleJapanese,
-                    titlePretty = mergedCand.titlePretty,
-                    titleEnglish = mergedCand.titleEnglish,
-                    fallbackTitle = mergedCand.title
-                )
-                if (anchorPart != null && candPart != null && candPart != anchorPart) {
-                    continue
+                val prev = dedupedInput[dedupKey]
+                if (prev == null || (mergedCand.tags.allTags.size > prev.tags.allTags.size) || (mergedCand.isLocal && !prev.isLocal)) {
+                    dedupedInput[dedupKey] = mergedCand
                 }
+            }
 
-                val candJpVer = SeriesStemPolicy.extractVersionKey(mergedCand.titleJapanese)
-                val candEnVer = SeriesStemPolicy.extractVersionKey(
-                    mergedCand.titlePretty.ifBlank { mergedCand.titleEnglish.ifBlank { mergedCand.title } }
-                )
+            if (dedupedInput.isEmpty()) return emptyList()
 
-                val jpExact = anchorJpVer.normalizedKey.isNotEmpty() &&
-                    anchorJpVer.normalizedKey == candJpVer.normalizedKey &&
-                    (anchorJpVer.cjkCount >= 2 || anchorJpVer.alnumCount >= 4)
-                val jpOsa = if (!jpExact && anchorJpVer.normalizedKey.isNotEmpty() && candJpVer.normalizedKey.isNotEmpty() &&
-                    (anchorJpVer.cjkCount >= 2 || anchorJpVer.alnumCount >= 4)
-                ) {
-                    SeriesStemPolicy.osaSimilarity(anchorJpVer.normalizedKey, candJpVer.normalizedKey)
-                } else 0.0
-                val jpScore = when {
-                    jpExact -> 0.60
-                    jpOsa >= 0.80 -> 0.45
-                    else -> 0.0
-                }
+            val poolList = ArrayList<GallerySummary>(dedupedInput.values)
+            val classified = WorkRelationClassifier.classifyPool(
+                anchor = anchor,
+                candidates = poolList,
+                summaryOf = { it },
+                globalCountLookup = globalCountLookup
+            )
 
-                val enExact = anchorEnVer.normalizedKey.isNotEmpty() &&
-                    anchorEnVer.normalizedKey == candEnVer.normalizedKey &&
-                    anchorEnVer.alnumCount >= 4
-                val enOsa = if (!enExact && anchorEnVer.normalizedKey.isNotEmpty() && candEnVer.normalizedKey.isNotEmpty() &&
-                    anchorEnVer.alnumCount >= 4
-                ) {
-                    SeriesStemPolicy.osaSimilarity(anchorEnVer.normalizedKey, candEnVer.normalizedKey)
-                } else 0.0
-                val enScore = if (enExact || enOsa >= 0.82) 0.35 else 0.0
+            val bestById = LinkedHashMap<String, VerifiedOtherVersion>(classified.sameWorkEditions.size.coerceAtLeast(4))
+            for (entry in classified.sameWorkEditions) {
+                val mergedCand = entry.summary
+                val confidence = entry.classification.confidence
+                if (confidence < MIN_CONFIDENCE_FLOOR) continue
 
+                val dedupKey = if (mergedCand.id > 0) "id:${mergedCand.id}" else "p:${mergedCand.localFolderPath.orEmpty()}"
+                val localMatch = if (mergedCand.id > 0) localById[mergedCand.id] else null
+                val isLocal = mergedCand.isLocal || localMatch != null
+                val effectiveFolder = mergedCand.localFolderPath ?: localMatch?.folderPath
                 val candPages = mergedCand.pageCount
                 val pageDelta = if (anchorPages > 0 && candPages > 0) abs(candPages - anchorPages) else 0
-                if (anchorPages > 0 && candPages > 0) {
-                    val hardMaxDelta = max(6, (anchorPages * 18) / 100)
-                    if (pageDelta > hardMaxDelta && !jpExact) {
-                        continue
-                    }
-                    if (((anchorPart != null && anchorPart >= 2 && candPart == null) ||
-                            (candPart != null && candPart >= 2 && anchorPart == null)) &&
-                        pageDelta > 3 && !jpExact
-                    ) {
-                        continue
-                    }
-                }
-                val pageScore = if (anchorPages > 0 && candPages > 0) {
-                    when {
-                        pageDelta == 0 -> 0.30
-                        pageDelta <= 2 -> 0.22
-                        pageDelta <= 4 -> 0.10
-                        else -> 0.0
-                    }
-                } else 0.0
-
-                val candCreators = extractNormalizedNames(mergedCand.tags.allTags, TagType.ARTIST, TagType.GROUP)
-                val sameCreator = anchorCreators.isNotEmpty() && candCreators.any { it in anchorCreators }
-                val candParodiesAndChars = extractNormalizedNames(mergedCand.tags.allTags, TagType.PARODY, TagType.CHARACTER)
-                val sameParodyOrChar = anchorParodiesAndChars.isNotEmpty() && candParodiesAndChars.any { it in anchorParodiesAndChars }
-
-                val candTagWeights = buildContentTagWeights(mergedCand.tags.allTags)
-                val tagOverlap = computeWeightedCosine(anchorTagWeights, anchorNorm, candTagWeights)
-                val tagScore = 0.45 * tagOverlap
-
-                val creatorBonus = if (sameCreator) 0.20 else 0.0
-                val parodyCharBonus = if (sameParodyOrChar) 0.10 else 0.0
-
-                val confidence = jpScore + enScore + pageScore + tagScore + creatorBonus + parodyCharBonus
-
-                if (confidence < MIN_CONFIDENCE_FLOOR) continue
-                if (!sameCreator && !jpExact) continue
-                if (jpScore == 0.0 && enScore == 0.0) {
-                    if (!sameCreator || pageScore < 0.22 || tagOverlap < 0.35) continue
-                }
 
                 val normalizedSummary = mergedCand.withPreferredTitle(titleType).let { s ->
                     if (isLocal && !s.isLocal && effectiveFolder != null) {
@@ -471,7 +437,7 @@ class OtherVersionsRepository(
                 }
 
                 val resolvedLocalCover = localMatch?.coverFilePath?.takeIf { it.isNotBlank() }
-                    ?: rawCand.thumbnailUrl.takeIf { rawCand.isLocal && it.isNotBlank() }
+                    ?: mergedCand.thumbnailUrl.takeIf { mergedCand.isLocal && it.isNotBlank() }
                 val badges = buildVersionBadges(normalizedSummary, isLocal)
                 val verified = VerifiedOtherVersion(
                     summary = normalizedSummary,
@@ -497,7 +463,7 @@ class OtherVersionsRepository(
         }
 
         private fun buildVersionBadges(summary: GallerySummary, isLocal: Boolean): List<String> {
-            val out = ArrayList<String>(4)
+            val out = ArrayList<String>(5)
             val isTranslated = summary.tags.forType(TagType.LANGUAGE)
                 .any { it.name.equals("translated", ignoreCase = true) }
             val langLabel = when (summary.language) {
@@ -510,84 +476,13 @@ class OtherVersionsRepository(
             if (SeriesStemPolicy.hasUncensoredMarker(summary)) {
                 out.add("Uncensored")
             }
+            if (SeriesStemPolicy.hasColorizedMarker(summary)) {
+                out.add("Full Color")
+            }
             if (isLocal) {
                 out.add("In Library")
             }
             return out
         }
-
-        private fun extractNormalizedNames(tags: Collection<Tag>, typeA: TagType, typeB: TagType): Set<String> {
-            val out = HashSet<String>(4)
-            for (t in tags) {
-                if (t.type != typeA && t.type != typeB) continue
-                val low = t.name.trim().lowercase(Locale.ROOT)
-                if (low.isEmpty()) continue
-                if (t.type == TagType.PARODY && low == "original") continue
-                out.add(low)
-            }
-            return out
-        }
-
-        private fun buildContentTagWeights(tags: Collection<Tag>): Map<String, Double> {
-            val map = HashMap<String, Double>(tags.size)
-            for (t in tags) {
-                if (t.type == TagType.LANGUAGE || t.type == TagType.CATEGORY || t.type == TagType.UNKNOWN) continue
-                val low = t.name.trim().lowercase(Locale.ROOT)
-                if (low.isEmpty() || low in VERSION_IGNORED_TAGS) continue
-                if (t.type == TagType.PARODY && low == "original") continue
-                val w = when (t.type) {
-                    TagType.ARTIST, TagType.GROUP -> 2.8
-                    TagType.PARODY, TagType.CHARACTER -> 2.4
-                    TagType.TAG -> 1.0
-                    else -> 0.0
-                }
-                if (w > 0.0) {
-                    map["${t.type.single}:$low"] = w
-                }
-            }
-            return map
-        }
-
-        private fun computeNorm(weights: Map<String, Double>): Double {
-            var sumSq = 0.0
-            for (w in weights.values) sumSq += w * w
-            return if (sumSq > 0.0) sqrt(sumSq) else 0.0
-        }
-
-        private fun computeWeightedCosine(
-            aWeights: Map<String, Double>,
-            aNorm: Double,
-            bWeights: Map<String, Double>
-        ): Double {
-            if (aNorm <= 1e-6 || bWeights.isEmpty()) return 0.0
-            var dot = 0.0
-            var bNormSq = 0.0
-            for ((k, bw) in bWeights) {
-                bNormSq += bw * bw
-                val aw = aWeights[k]
-                if (aw != null) dot += aw * bw
-            }
-            val bNorm = if (bNormSq > 0.0) sqrt(bNormSq) else 0.0
-            if (bNorm <= 1e-6) return 0.0
-            return (dot / (aNorm * bNorm)).coerceIn(0.0, 1.0)
-        }
-
-        private val VERSION_IGNORED_TAGS: Set<String> = hashSetOf(
-            "translated",
-            "english",
-            "japanese",
-            "chinese",
-            "korean",
-            "uncensored",
-            "decensored",
-            "mosaic censorship",
-            "full censorship",
-            "rewrite",
-            "digital",
-            "tankoubon",
-            "incomplete",
-            "sample",
-            "replaced"
-        )
     }
 }

@@ -175,7 +175,8 @@ data class GallerySummary(
     val formatBadge: String? = null,
     val titlePretty: String = "",
     val titleEnglish: String = "",
-    val titleJapanese: String = ""
+    val titleJapanese: String = "",
+    val rawTagIds: Set<Int> = emptySet()
 ) {
     val authorDisplay: String?
         get() = tags.creatorAndGroupDisplay()
@@ -323,7 +324,10 @@ data class LocalGalleryItem(
             title,
             folderName
         ),
-        formatBadge = containerFormat.badgeLabel
+        formatBadge = containerFormat.badgeLabel,
+        titlePretty = detail?.titlePretty?.takeIf { it.isNotBlank() } ?: title,
+        titleEnglish = detail?.titleEnglish.orEmpty(),
+        titleJapanese = detail?.titleJapanese.orEmpty()
     )
 }
 
