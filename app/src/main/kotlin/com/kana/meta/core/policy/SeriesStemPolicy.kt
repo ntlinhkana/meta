@@ -1,0 +1,1002 @@
+package com.kana.meta.core.policy
+
+import com.kana.meta.core.model.GalleryDetail
+import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.Tag
+import com.kana.meta.core.model.TagType
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+data class VersionKey(
+    val queryStem: String,
+    val normalizedKey: String,
+    val cjkCount: Int,
+    val alnumCount: Int,
+    val partNumber: Int?
+)
+
+data class ParsedSeriesTitle(
+    val seriesStem: String,
+    val queryStem: String,
+    val partNumber: Int?,
+    val cjkCount: Int,
+    val alnumCount: Int
+)
+
+data class SeriesMatchResult(
+    val isSeries: Boolean,
+    val anchorPart: Int? = null,
+    val candidatePart: Int? = null,
+    val confidence: Double = 0.0
+)
+
+object SeriesStemPolicy {
+    private val RELEASE_MARKERS_CJK: Array<String> = arrayOf(
+        "完全無修正",
+        "中国翻訳",
+        "韓国翻訳",
+        "デジタル版",
+        "無修正",
+        "无修正",
+        "修正版",
+        "完全版",
+        "中国語",
+        "デジタル",
+        "漢化",
+        "汉化",
+        "英訳",
+        "中文",
+        "dl版"
+    )
+
+    private val RELEASE_MARKERS_LATIN: Set<String> = hashSetOf(
+        "decensored",
+        "uncensored",
+        "rewrite",
+        "english",
+        "chinese",
+        "japanese",
+        "korean",
+        "translated",
+        "digital",
+        "ongoing",
+        "colorized",
+        "colored",
+        "raw",
+        "dl"
+    )
+
+    private val LATIN_PART_PREFIXES: Set<String> = hashSetOf(
+        "part",
+        "pt",
+        "ch",
+        "chap",
+        "chapter",
+        "vol",
+        "volume",
+        "ep",
+        "episode",
+        "no",
+        "book",
+        "act",
+        "stage",
+        "round",
+        "story",
+        "case",
+        "issue",
+        "file"
+    )
+
+    private val ROMAN_MAP: Map<String, Int> = hashMapOf(
+        "i" to 1,
+        "ii" to 2,
+        "iii" to 3,
+        "iv" to 4,
+        "v" to 5,
+        "vi" to 6,
+        "vii" to 7,
+        "viii" to 8,
+        "ix" to 9,
+        "x" to 10,
+        "xi" to 11,
+        "xii" to 12
+    )
+
+    private val JP_SERIES_WORDS: Array<Pair<String, Int>> = arrayOf(
+        "完結編" to 4,
+        "前編" to 1,
+        "中編" to 2,
+        "後編" to 3,
+        "上巻" to 1,
+        "中巻" to 2,
+        "下巻" to 3,
+        "番外編" to 99
+    )
+
+    private val JP_COUNTER_SUFFIXES: CharArray = charArrayOf('話', '章', '巻', '部', '回', '幕', '集', '弾', '篇')
+
+    private val SUBTITLE_SEPARATORS: CharArray = charArrayOf('-', '–', '—', '~', '～', ':', '：', '/', '|', '·', '・')
+
+    fun isCjkOrKana(ch: Char): Boolean {
+        val c = ch.code
+        return (c in 0x3040..0x309F) ||
+            (c in 0x30A0..0x30FF) ||
+            (c in 0x3400..0x4DBF) ||
+            (c in 0x4E00..0x9FFF) ||
+            (c in 0xF900..0xFAFF) ||
+            (c in 0xAC00..0xD7AF)
+    }
+
+    fun foldFullwidthChar(ch: Char): Char {
+        val c = ch.code
+        return when {
+            c == 0x3000 -> ' '
+            c in 0xFF01..0xFF5E -> (c - 0xFEE0).toChar()
+            c == 0xFF5E -> '~'
+            else -> ch
+        }
+    }
+
+    fun circledNumeralValue(ch: Char): Int {
+        val c = ch.code
+        return when {
+            c in 0x2460..0x2473 -> (c - 0x2460) + 1
+            c in 0x2474..0x2487 -> (c - 0x2474) + 1
+            c in 0x2488..0x249B -> (c - 0x2488) + 1
+            c in 0x2776..0x277F -> (c - 0x2776) + 1
+            c in 0x3251..0x325F -> (c - 0x3251) + 21
+            else -> -1
+        }
+    }
+
+    private fun kanjiDigitValue(ch: Char): Int = when (ch) {
+        '一', '壱' -> 1
+        '二', '弐' -> 2
+        '三', '参' -> 3
+        '四' -> 4
+        '五' -> 5
+        '六' -> 6
+        '七' -> 7
+        '八' -> 8
+        '九' -> 9
+        '十' -> 10
+        else -> -1
+    }
+
+    fun stripAllBracketPairs(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val sb = StringBuilder(raw.length)
+        var i = 0
+        val len = raw.length
+        while (i < len) {
+            val openCh = raw[i]
+            val closeCh = matchingCloseBracket(openCh)
+            if (closeCh != '\u0000') {
+                var depth = 1
+                var j = i + 1
+                while (j < len && depth > 0) {
+                    val cj = raw[j]
+                    if (cj == openCh) {
+                        depth++
+                    } else if (cj == closeCh) {
+                        depth--
+                    }
+                    j++
+                }
+                if (depth == 0) {
+                    sb.append(' ')
+                    i = j
+                    continue
+                }
+            }
+            sb.append(openCh)
+            i++
+        }
+        return sb.toString()
+    }
+
+    private fun matchingCloseBracket(ch: Char): Char = when (ch) {
+        '[' -> ']'
+        '(' -> ')'
+        '{' -> '}'
+        '【' -> '】'
+        '［' -> '］'
+        '（' -> '）'
+        '〈' -> '〉'
+        '《' -> '》'
+        '「' -> '」'
+        else -> '\u0000'
+    }
+
+    private fun cleanRawTitleText(raw: String): String {
+        if (raw.isBlank()) return ""
+        val withoutBrackets = stripAllBracketPairs(raw)
+        val sb = StringBuilder(withoutBrackets.length + 8)
+        for (i in withoutBrackets.indices) {
+            val ch = withoutBrackets[i]
+            val circled = circledNumeralValue(ch)
+            if (circled > 0) {
+                if (sb.isNotEmpty() && sb[sb.length - 1] != ' ') sb.append(' ')
+                sb.append(circled)
+                sb.append(' ')
+            } else {
+                val folded = foldFullwidthChar(ch)
+                if (folded == '"' || folded == '\\') {
+                    sb.append(' ')
+                } else {
+                    sb.append(folded)
+                }
+            }
+        }
+        var text = collapseSpaces(sb.toString())
+        text = stripReleaseMarkers(text)
+        return trimEdgePunctuation(text)
+    }
+
+    private fun stripReleaseMarkers(input: String): String {
+        if (input.isEmpty()) return ""
+        var cur = input
+        for (marker in RELEASE_MARKERS_CJK) {
+            cur = removeCaseInsensitiveToken(cur, marker)
+        }
+        val words = splitWhitespace(cur)
+        if (words.isEmpty()) return ""
+        val kept = ArrayList<String>(words.size)
+        for (w in words) {
+            val low = trimEdgePunctuation(w).lowercase(Locale.ROOT)
+            if (low.isEmpty()) {
+                if (w.any { it in SUBTITLE_SEPARATORS }) {
+                    kept.add(w)
+                }
+                continue
+            }
+            if (low in RELEASE_MARKERS_LATIN) continue
+            if (low == "full" && kept.isEmpty()) {
+                kept.add(w)
+                continue
+            }
+            kept.add(w)
+        }
+        var end = kept.size
+        while (end >= 2 &&
+            kept[end - 2].lowercase(Locale.ROOT) == "full" &&
+            kept[end - 1].lowercase(Locale.ROOT) == "color"
+        ) {
+            end -= 2
+        }
+        while (end >= 1 && kept[end - 1].lowercase(Locale.ROOT) in RELEASE_MARKERS_LATIN) {
+            end--
+        }
+        return if (end <= 0) "" else kept.subList(0, end).joinToString(" ")
+    }
+
+    private fun removeCaseInsensitiveToken(text: String, needle: String): String {
+        if (text.length < needle.length) return text
+        val lowerText = text.lowercase(Locale.ROOT)
+        val lowerNeedle = needle.lowercase(Locale.ROOT)
+        var start = 0
+        var idx = lowerText.indexOf(lowerNeedle, start)
+        if (idx < 0) return text
+        val sb = StringBuilder(text.length)
+        while (idx >= 0) {
+            sb.append(text, start, idx)
+            sb.append(' ')
+            start = idx + needle.length
+            idx = lowerText.indexOf(lowerNeedle, start)
+        }
+        sb.append(text, start, text.length)
+        return collapseSpaces(sb.toString())
+    }
+
+    private fun collapseSpaces(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        var prevSpace = true
+        for (i in raw.indices) {
+            val c = raw[i]
+            if (c.isWhitespace()) {
+                if (!prevSpace) {
+                    sb.append(' ')
+                    prevSpace = true
+                }
+            } else {
+                sb.append(c)
+                prevSpace = false
+            }
+        }
+        if (sb.isNotEmpty() && sb[sb.length - 1] == ' ') {
+            sb.setLength(sb.length - 1)
+        }
+        return sb.toString()
+    }
+
+    private fun trimEdgePunctuation(raw: String): String {
+        var s = 0
+        var e = raw.length
+        while (s < e && isTrimPunct(raw[s])) s++
+        while (e > s && isTrimPunct(raw[e - 1])) e--
+        return if (s == 0 && e == raw.length) raw else raw.substring(s, e)
+    }
+
+    private fun isTrimPunct(c: Char): Boolean {
+        return c.isWhitespace() ||
+            c == '-' || c == '–' || c == '—' || c == '_' || c == ':' || c == '：' ||
+            c == '~' || c == '～' || c == '.' || c == ',' || c == '|' || c == '/' ||
+            c == '·' || c == '・' || c == '!' || c == '?' || c == '！' || c == '？' ||
+            c == '#' || c == '☆' || c == '★' || c == '♡' || c == '♥' || c == '♪'
+    }
+
+    private fun isNormalizedSeparator(c: Char): Boolean {
+        return c.isWhitespace() || isTrimPunct(c) || c == '\'' || c == '’' || c == '`' || c == '&' || c == '+'
+    }
+
+    private fun normalizeKey(cleanText: String): String {
+        if (cleanText.isEmpty()) return ""
+        val sb = StringBuilder(cleanText.length)
+        var prevSpace = true
+        for (i in cleanText.indices) {
+            val ch = foldFullwidthChar(cleanText[i])
+            if (isNormalizedSeparator(ch)) {
+                if (!prevSpace) {
+                    sb.append(' ')
+                    prevSpace = true
+                }
+            } else {
+                val low = if (ch in 'A'..'Z') (ch.code + 32).toChar() else ch
+                sb.append(low)
+                prevSpace = false
+            }
+        }
+        if (sb.isNotEmpty() && sb[sb.length - 1] == ' ') {
+            sb.setLength(sb.length - 1)
+        }
+        return sb.toString()
+    }
+
+    private fun countCjkAndAlnum(text: String): Pair<Int, Int> {
+        var cjk = 0
+        var alnum = 0
+        for (i in text.indices) {
+            val c = text[i]
+            if (isCjkOrKana(c)) {
+                cjk++
+                alnum++
+            } else if (c.isLetterOrDigit()) {
+                alnum++
+            }
+        }
+        return cjk to alnum
+    }
+
+    private fun splitWhitespace(text: String): List<String> {
+        val out = ArrayList<String>(8)
+        var i = 0
+        val n = text.length
+        while (i < n) {
+            while (i < n && text[i].isWhitespace()) i++
+            if (i >= n) break
+            val start = i
+            while (i < n && !text[i].isWhitespace()) i++
+            out.add(text.substring(start, i))
+        }
+        return out
+    }
+
+    fun extractVersionKey(rawTitle: String): VersionKey {
+        val clean = cleanRawTitleText(rawTitle)
+        if (clean.isEmpty()) {
+            return VersionKey("", "", 0, 0, null)
+        }
+        val norm = normalizeKey(clean)
+        val (cjk, alnum) = countCjkAndAlnum(norm)
+        val parsedSeries = extractSeriesStemAndPart(rawTitle)
+        val query = buildSafeQueryStem(clean, maxWords = 8, maxChars = 64)
+        return VersionKey(
+            queryStem = query,
+            normalizedKey = norm,
+            cjkCount = cjk,
+            alnumCount = alnum,
+            partNumber = parsedSeries.partNumber
+        )
+    }
+
+    fun extractSeriesStemAndPart(rawTitle: String): ParsedSeriesTitle {
+        val clean = cleanRawTitleText(rawTitle)
+        if (clean.isEmpty()) {
+            return ParsedSeriesTitle("", "", null, 0, 0)
+        }
+
+        parseJapaneseNarrativeOrCounter(clean)?.let { (stemRaw, part) ->
+            return finalizeParsedSeries(stemRaw, part)
+        }
+
+        parseLatinOrDigitPart(clean)?.let { (stemRaw, part) ->
+            return finalizeParsedSeries(stemRaw, part)
+        }
+
+        val norm = normalizeKey(clean)
+        val (cjk, alnum) = countCjkAndAlnum(norm)
+        return ParsedSeriesTitle(
+            seriesStem = norm,
+            queryStem = buildSafeQueryStem(clean, maxWords = 6, maxChars = 48),
+            partNumber = null,
+            cjkCount = cjk,
+            alnumCount = alnum
+        )
+    }
+
+    private fun finalizeParsedSeries(rawStem: String, part: Int): ParsedSeriesTitle {
+        val trimmed = trimEdgePunctuation(rawStem)
+        val norm = normalizeKey(trimmed)
+        val (cjk, alnum) = countCjkAndAlnum(norm)
+        return ParsedSeriesTitle(
+            seriesStem = norm,
+            queryStem = buildSafeQueryStem(trimmed, maxWords = 6, maxChars = 48),
+            partNumber = part,
+            cjkCount = cjk,
+            alnumCount = alnum
+        )
+    }
+
+    private fun hasEnoughPrefix(prefixRaw: String): Boolean {
+        val clean = trimEdgePunctuation(prefixRaw)
+        val (cjk, alnum) = countCjkAndAlnum(clean)
+        return cjk >= 2 || alnum >= 3
+    }
+
+    private fun parseJapaneseNarrativeOrCounter(clean: String): Pair<String, Int>? {
+        val n = clean.length
+
+        for ((word, partNum) in JP_SERIES_WORDS) {
+            val idx = clean.indexOf(word)
+            if (idx > 0) {
+                val prefix = clean.substring(0, idx)
+                val afterIdx = idx + word.length
+                val afterOk = afterIdx == n || clean[afterIdx].isWhitespace() || clean[afterIdx] in SUBTITLE_SEPARATORS
+                if (afterOk && hasEnoughPrefix(prefix)) {
+                    return prefix to partNum
+                }
+            }
+        }
+
+        if (n >= 3) {
+            val last = clean[n - 1]
+            val jpSinglePart = when (last) {
+                '上' -> 1
+                '中' -> 2
+                '下' -> 3
+                else -> -1
+            }
+            if (jpSinglePart > 0) {
+                val prev = clean[n - 2]
+                if (prev.isWhitespace() || prev in SUBTITLE_SEPARATORS) {
+                    val prefix = clean.substring(0, n - 1)
+                    if (hasEnoughPrefix(prefix)) {
+                        return prefix to jpSinglePart
+                    }
+                }
+            }
+        }
+
+        var i = 0
+        while (i < n) {
+            val c = clean[i]
+            if (c == '第' && i > 0) {
+                val parsed = readNumberAt(clean, i + 1, allowKanji = true)
+                if (parsed != null && parsed.first in 1..199) {
+                    val endNum = parsed.second
+                    if (endNum < n && clean[endNum] in JP_COUNTER_SUFFIXES) {
+                        val prefix = clean.substring(0, i)
+                        if (hasEnoughPrefix(prefix)) {
+                            return prefix to parsed.first
+                        }
+                    }
+                }
+            } else if ((c == 'そ' || c == '其') && i + 2 < n && clean[i + 1] == 'の' && i > 0) {
+                val parsed = readNumberAt(clean, i + 2, allowKanji = true)
+                if (parsed != null && parsed.first in 1..199) {
+                    val endNum = parsed.second
+                    val boundaryOk = endNum == n || clean[endNum].isWhitespace() || clean[endNum] in SUBTITLE_SEPARATORS
+                    val prefix = clean.substring(0, i)
+                    if (boundaryOk && hasEnoughPrefix(prefix)) {
+                        return prefix to parsed.first
+                    }
+                }
+            } else if (c in '0'..'9' && i > 0) {
+                val parsed = readNumberAt(clean, i, allowKanji = false)
+                if (parsed != null && parsed.first in 1..199) {
+                    val endNum = parsed.second
+                    if (endNum < n && clean[endNum] in JP_COUNTER_SUFFIXES) {
+                        val prefix = clean.substring(0, i)
+                        if (hasEnoughPrefix(prefix)) {
+                            return prefix to parsed.first
+                        }
+                    }
+                }
+            }
+            i++
+        }
+        return null
+    }
+
+    private fun readNumberAt(text: String, startIdx: Int, allowKanji: Boolean): Pair<Int, Int>? {
+        val n = text.length
+        var idx = startIdx
+        while (idx < n && text[idx].isWhitespace()) idx++
+        if (idx >= n) return null
+        if (text[idx] in '0'..'9') {
+            var num = 0
+            var digits = 0
+            while (idx < n && text[idx] in '0'..'9' && digits < 4) {
+                num = num * 10 + (text[idx] - '0')
+                idx++
+                digits++
+            }
+            if (digits > 0 && idx < n && text[idx] in '0'..'9') return null
+            return if (digits > 0) num to idx else null
+        }
+        if (allowKanji) {
+            val k = kanjiDigitValue(text[idx])
+            if (k > 0) {
+                idx++
+                if (k == 10 && idx < n) {
+                    val nextK = kanjiDigitValue(text[idx])
+                    if (nextK in 1..9) {
+                        return (10 + nextK) to (idx + 1)
+                    }
+                }
+                return k to idx
+            }
+        }
+        return null
+    }
+
+    private fun parseLatinOrDigitPart(clean: String): Pair<String, Int>? {
+        val n = clean.length
+        val tokens = ArrayList<Triple<String, Int, Int>>(12)
+        var i = 0
+        while (i < n) {
+            while (i < n && clean[i].isWhitespace()) i++
+            if (i >= n) break
+            val s = i
+            while (i < n && !clean[i].isWhitespace()) i++
+            tokens.add(Triple(clean.substring(s, i), s, i))
+        }
+        if (tokens.isEmpty()) return null
+
+        for (tIdx in tokens.indices) {
+            val (tok, startOff, _) = tokens[tIdx]
+            val low = tok.lowercase(Locale.ROOT)
+
+            parsePrefixedPartToken(low)?.let { num ->
+                val prefix = clean.substring(0, startOff)
+                if (hasEnoughPrefix(prefix)) {
+                    return prefix to num
+                }
+            }
+
+            val strippedLow = low.trimEnd('.', ':', '-', '#')
+            if (strippedLow in LATIN_PART_PREFIXES && tIdx + 1 < tokens.size) {
+                val nextTok = tokens[tIdx + 1].first.lowercase(Locale.ROOT)
+                val nextNum = parseSimplePartValue(nextTok)
+                if (nextNum != null) {
+                    val prefix = clean.substring(0, startOff)
+                    if (hasEnoughPrefix(prefix)) {
+                        return prefix to nextNum
+                    }
+                }
+            }
+
+            if (low.startsWith("#") && low.length in 2..4) {
+                val num = low.substring(1).toIntOrNull()
+                if (num != null && num in 1..199) {
+                    val prefix = clean.substring(0, startOff)
+                    if (hasEnoughPrefix(prefix)) {
+                        return prefix to num
+                    }
+                }
+            }
+
+            val slashIdx = low.indexOf('/')
+            if (slashIdx in 1..3 && low.length - slashIdx - 1 in 1..3) {
+                val leftNum = low.substring(0, slashIdx).toIntOrNull()
+                val rightNum = low.substring(slashIdx + 1).toIntOrNull()
+                if (leftNum != null && rightNum != null && leftNum in 1..99 && rightNum in leftNum..99) {
+                    val prefix = clean.substring(0, startOff)
+                    if (hasEnoughPrefix(prefix)) {
+                        return prefix to leftNum
+                    }
+                }
+            }
+        }
+
+        for (tIdx in 1 until tokens.size) {
+            val (tok, startOff, _) = tokens[tIdx]
+            val nextTok = tokens.getOrNull(tIdx + 1)?.first
+            val followedBySubSep = nextTok != null && (
+                (nextTok.isNotEmpty() && nextTok[0] in SUBTITLE_SEPARATORS) ||
+                    (tok.isNotEmpty() && tok[tok.lastIndex] in SUBTITLE_SEPARATORS)
+                )
+            val isLast = tIdx == tokens.lastIndex
+            if (isLast || followedBySubSep) {
+                val core = trimEdgePunctuation(tok)
+                val num = parseStandalonePartNumber(core, allowRoman = true)
+                if (num != null) {
+                    val prefix = clean.substring(0, startOff)
+                    if (hasEnoughPrefix(prefix)) {
+                        return prefix to num
+                    }
+                }
+            }
+        }
+
+        val lastTok = tokens.last()
+        val rawLast = trimEdgePunctuation(lastTok.first)
+        if (rawLast.length >= 2) {
+            var digitStart = rawLast.length
+            while (digitStart > 0 && rawLast[digitStart - 1] in '0'..'9') {
+                digitStart--
+            }
+            val digitLen = rawLast.length - digitStart
+            if (digitStart > 0 && digitLen in 1..3) {
+                val num = rawLast.substring(digitStart).toIntOrNull()
+                val prevCh = rawLast[digitStart - 1]
+                val attachedOk = isCjkOrKana(prevCh) || prevCh in SUBTITLE_SEPARATORS || prevCh == '.'
+                if (num != null && num in 1..199 && attachedOk) {
+                    val cutPos = lastTok.second + digitStart
+                    val prefix = clean.substring(0, cutPos.coerceAtMost(clean.length))
+                    if (hasEnoughPrefix(prefix)) {
+                        return prefix to num
+                    }
+                }
+            }
+        }
+
+        return null
+    }
+
+    private fun parsePrefixedPartToken(low: String): Int? {
+        for (prefix in LATIN_PART_PREFIXES) {
+            if (low.length > prefix.length && low.startsWith(prefix)) {
+                var rest = low.substring(prefix.length)
+                if (rest.startsWith(".") || rest.startsWith("-") || rest.startsWith("#") || rest.startsWith(":")) {
+                    rest = rest.substring(1)
+                }
+                if (rest.isNotEmpty() && rest[0] in '0'..'9') {
+                    val endDigits = rest.takeWhile { it in '0'..'9' }
+                    if (endDigits.length == rest.length || rest[endDigits.length] in SUBTITLE_SEPARATORS) {
+                        val num = endDigits.toIntOrNull()
+                        if (num != null && num in 1..199) return num
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun parseSimplePartValue(rawLow: String): Int? {
+        val core = trimEdgePunctuation(rawLow)
+        if (core.isEmpty()) return null
+        val asInt = core.toIntOrNull()
+        if (asInt != null && asInt in 1..199) return asInt
+        return ROMAN_MAP[core]
+    }
+
+    private fun parseStandalonePartNumber(core: String, allowRoman: Boolean): Int? {
+        if (core.isEmpty()) return null
+        val asInt = core.toIntOrNull()
+        if (asInt != null) {
+            if (asInt in 1900..2099) return null
+            if (asInt in 1..199) return asInt
+            return null
+        }
+        if (allowRoman) {
+            val isUpperOrMixedRoman = core.all { it in "IVXivx" }
+            if (isUpperOrMixedRoman) {
+                val low = core.lowercase(Locale.ROOT)
+                val roman = ROMAN_MAP[low]
+                if (roman != null) {
+                    if (low == "i" && core != "I") return null
+                    return roman
+                }
+            }
+        }
+        return null
+    }
+
+    private fun buildSafeQueryStem(clean: String, maxWords: Int, maxChars: Int): String {
+        val trimmed = trimEdgePunctuation(clean)
+        if (trimmed.isEmpty()) return ""
+        val words = splitWhitespace(trimmed)
+        val joined = if (words.size <= maxWords) trimmed else words.take(maxWords).joinToString(" ")
+        return if (joined.length <= maxChars) joined else joined.substring(0, maxChars).trim()
+    }
+
+    fun osaDistance(a: String, b: String, maxDist: Int = 64): Int {
+        val n = min(a.length, 96)
+        val m = min(b.length, 96)
+        if (abs(n - m) > maxDist) return maxDist + 1
+        if (n == 0) return m
+        if (m == 0) return n
+
+        var prev2 = IntArray(m + 1)
+        var prev1 = IntArray(m + 1) { it }
+        var curr = IntArray(m + 1)
+
+        for (i in 1..n) {
+            curr[0] = i
+            var rowMin = i
+            val ca = a[i - 1]
+            for (j in 1..m) {
+                val cb = b[j - 1]
+                val cost = if (ca == cb) 0 else 1
+                var best = min(min(prev1[j] + 1, curr[j - 1] + 1), prev1[j - 1] + cost)
+                if (i > 1 && j > 1 && ca == b[j - 2] && a[i - 2] == cb) {
+                    best = min(best, prev2[j - 2] + 1)
+                }
+                curr[j] = best
+                if (best < rowMin) rowMin = best
+            }
+            if (rowMin > maxDist) return maxDist + 1
+            val tmp = prev2
+            prev2 = prev1
+            prev1 = curr
+            curr = tmp
+        }
+        return prev1[m]
+    }
+
+    fun osaSimilarity(a: String, b: String): Double {
+        if (a.isEmpty() || b.isEmpty()) return 0.0
+        if (a == b) return 1.0
+        val maxLen = max(min(a.length, 96), min(b.length, 96))
+        if (maxLen <= 0) return 0.0
+        val dist = osaDistance(a, b, maxDist = maxLen)
+        return (1.0 - dist.toDouble() / maxLen.toDouble()).coerceIn(0.0, 1.0)
+    }
+
+    fun extractBestPartNumber(
+        titleJapanese: String,
+        titlePretty: String,
+        titleEnglish: String,
+        fallbackTitle: String = ""
+    ): Int? {
+        val variants = arrayOf(titleJapanese, titlePretty, titleEnglish, fallbackTitle)
+        for (v in variants) {
+            if (v.isBlank()) continue
+            val parsed = extractSeriesStemAndPart(v)
+            if (parsed.partNumber != null) return parsed.partNumber
+        }
+        return null
+    }
+
+    fun extractPreferredSeriesQueryStems(
+        titleJapanese: String,
+        titlePretty: String,
+        titleEnglish: String,
+        fallbackTitle: String = ""
+    ): Pair<ParsedSeriesTitle?, ParsedSeriesTitle?> {
+        val jp = if (titleJapanese.isNotBlank()) {
+            extractSeriesStemAndPart(titleJapanese).takeIf { it.cjkCount >= 3 || it.alnumCount >= 4 }
+        } else null
+        val enSrc = titlePretty.ifBlank { titleEnglish.ifBlank { fallbackTitle } }
+        val en = if (enSrc.isNotBlank()) {
+            extractSeriesStemAndPart(enSrc).takeIf { it.cjkCount >= 3 || it.alnumCount >= 4 }
+        } else null
+        return jp to en
+    }
+
+    fun looksLikeNumberedSeriesWork(detail: GalleryDetail): Boolean {
+        if (extractBestPartNumber(detail.titleJapanese, detail.titlePretty, detail.titleEnglish) != null) {
+            return true
+        }
+        for (t in detail.tags.forType(TagType.TAG)) {
+            val low = t.name.trim().lowercase(Locale.ROOT)
+            if (low == "multi-work series" || low == "story arc") {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun isSameEditionTranslation(
+        anchorJp: String,
+        anchorPretty: String,
+        anchorEng: String,
+        anchorPages: Int,
+        anchorPart: Int?,
+        candJp: String,
+        candPretty: String,
+        candEng: String,
+        candPages: Int,
+        candPart: Int?,
+        sameCreator: Boolean
+    ): Boolean {
+        if (anchorPart != null && candPart != null && anchorPart != candPart) {
+            return false
+        }
+        val aJpVer = extractVersionKey(anchorJp)
+        val cJpVer = extractVersionKey(candJp)
+        val jpExact = aJpVer.normalizedKey.isNotEmpty() &&
+            aJpVer.normalizedKey == cJpVer.normalizedKey &&
+            (aJpVer.cjkCount >= 2 || aJpVer.alnumCount >= 4)
+        if (jpExact) {
+            if (anchorPages <= 0 || candPages <= 0) return true
+            val delta = abs(candPages - anchorPages)
+            if (delta <= max(6, anchorPages * 18 / 100)) return true
+        }
+        if (sameCreator && anchorPages > 0 && candPages > 0) {
+            val delta = abs(candPages - anchorPages)
+            if (delta <= max(2, anchorPages * 5 / 100)) {
+                val aEnVer = extractVersionKey(anchorPretty.ifBlank { anchorEng })
+                val cEnVer = extractVersionKey(candPretty.ifBlank { candEng })
+                if (aEnVer.normalizedKey.isNotEmpty() && aEnVer.normalizedKey == cEnVer.normalizedKey) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    fun matchSeriesSibling(
+        anchorTitleJp: String,
+        anchorTitlePretty: String,
+        anchorTitleEng: String,
+        anchorPages: Int,
+        anchorTags: Collection<Tag>?,
+        candTitleJp: String,
+        candTitlePretty: String,
+        candTitleEng: String,
+        candFallbackTitle: String,
+        candPages: Int,
+        candTags: Collection<Tag>?
+    ): SeriesMatchResult {
+        val (sameCreator, sameParody) = checkCreatorAndParodyOverlap(anchorTags, candTags)
+
+        val aJp = if (anchorTitleJp.isNotBlank()) extractSeriesStemAndPart(anchorTitleJp) else null
+        val aEnSrc = anchorTitlePretty.ifBlank { anchorTitleEng }
+        val aEn = if (aEnSrc.isNotBlank()) extractSeriesStemAndPart(aEnSrc) else null
+        val cJp = if (candTitleJp.isNotBlank()) extractSeriesStemAndPart(candTitleJp) else null
+        val cEnSrc = candTitlePretty.ifBlank { candTitleEng.ifBlank { candFallbackTitle } }
+        val cEn = if (cEnSrc.isNotBlank()) extractSeriesStemAndPart(cEnSrc) else null
+
+        val anchorPart = aJp?.partNumber ?: aEn?.partNumber
+        val candPart = cJp?.partNumber ?: cEn?.partNumber
+
+        if (isSameEditionTranslation(
+                anchorJp = anchorTitleJp,
+                anchorPretty = anchorTitlePretty,
+                anchorEng = anchorTitleEng,
+                anchorPages = anchorPages,
+                anchorPart = anchorPart,
+                candJp = candTitleJp,
+                candPretty = candTitlePretty,
+                candEng = candTitleEng,
+                candPages = candPages,
+                candPart = candPart,
+                sameCreator = sameCreator
+            )
+        ) {
+            return SeriesMatchResult(isSeries = false, anchorPart = anchorPart, candidatePart = candPart)
+        }
+
+        val jpStemScore = scoreStemPair(aJp, cJp, sameCreator, sameParody)
+        val enStemScore = scoreStemPair(aEn, cEn, sameCreator, sameParody)
+        val bestStemScore = max(jpStemScore, enStemScore)
+        if (bestStemScore <= 0.0) {
+            return SeriesMatchResult(isSeries = false, anchorPart = anchorPart, candidatePart = candPart)
+        }
+
+        val differentParts = (anchorPart != null && candPart != null && anchorPart != candPart) ||
+            (anchorPart == null && candPart != null) ||
+            (anchorPart != null && candPart == null)
+        val distinctPageCount = anchorPages > 0 && candPages > 0 &&
+            abs(candPages - anchorPages) > max(3, anchorPages * 8 / 100)
+
+        if (!differentParts && !distinctPageCount) {
+            return SeriesMatchResult(isSeries = false, anchorPart = anchorPart, candidatePart = candPart)
+        }
+
+        val bonus = if (differentParts) 0.15 else 0.0
+        return SeriesMatchResult(
+            isSeries = true,
+            anchorPart = anchorPart,
+            candidatePart = candPart,
+            confidence = (bestStemScore + bonus).coerceAtMost(1.0)
+        )
+    }
+
+    private fun scoreStemPair(
+        a: ParsedSeriesTitle?,
+        c: ParsedSeriesTitle?,
+        sameCreator: Boolean,
+        sameParody: Boolean
+    ): Double {
+        if (a == null || c == null) return 0.0
+        val sa = a.seriesStem
+        val sc = c.seriesStem
+        val minCjk = min(a.cjkCount, c.cjkCount)
+        val minAlnum = min(a.alnumCount, c.alnumCount)
+        val validMin = minCjk >= 2 || minAlnum >= 4
+        if (!validMin) return 0.0
+
+        val allowWithoutCreator = sameParody && (minCjk >= 4 || minAlnum >= 8)
+        if (!sameCreator && !allowWithoutCreator) {
+            if (sa == sc && (minCjk >= 6 || minAlnum >= 12) &&
+                a.partNumber != null && c.partNumber != null && a.partNumber != c.partNumber
+            ) {
+                return 0.78
+            }
+            return 0.0
+        }
+
+        if (sa == sc) {
+            return if (sameCreator) 0.92 else 0.80
+        }
+
+        val minLen = min(sa.length, sc.length)
+        val maxLen = max(sa.length, sc.length)
+        val prefixEnough = minCjk >= 4 || minLen >= 6
+        if (prefixEnough && maxLen - minLen <= 20 && (sa.startsWith(sc) || sc.startsWith(sa))) {
+            val longer = if (sa.length >= sc.length) sa else sc
+            val boundaryOk = minCjk >= 4 || longer[minLen] == ' '
+            if (boundaryOk) {
+                return if (sameCreator) 0.84 else 0.72
+            }
+        }
+
+        if (abs(sa.length - sc.length) <= 2 && (minCjk >= 4 || minLen >= 6)) {
+            val allowedDist = if (minLen >= 10) 2 else 1
+            val dist = osaDistance(sa, sc, maxDist = allowedDist)
+            if (dist <= allowedDist) {
+                return if (sameCreator) 0.82 - dist * 0.06 else 0.70 - dist * 0.06
+            }
+        }
+
+        return 0.0
+    }
+
+    fun checkCreatorAndParodyOverlap(
+        anchorTags: Collection<Tag>?,
+        candTags: Collection<Tag>?
+    ): Pair<Boolean, Boolean> {
+        if (anchorTags.isNullOrEmpty() || candTags.isNullOrEmpty()) return false to false
+        val aCreators = HashSet<String>(4)
+        val aParodies = HashSet<String>(4)
+        for (t in anchorTags) {
+            val low = t.name.trim().lowercase(Locale.ROOT)
+            if (low.isEmpty()) continue
+            when (t.type) {
+                TagType.ARTIST, TagType.GROUP -> aCreators.add(low)
+                TagType.PARODY -> if (low != "original") aParodies.add(low)
+                else -> Unit
+            }
+        }
+        var sameCreator = false
+        var sameParody = false
+        for (t in candTags) {
+            val low = t.name.trim().lowercase(Locale.ROOT)
+            if (low.isEmpty()) continue
+            when (t.type) {
+                TagType.ARTIST, TagType.GROUP -> if (low in aCreators) sameCreator = true
+                TagType.PARODY -> if (low in aParodies) sameParody = true
+                else -> Unit
+            }
+            if (sameCreator && sameParody) break
+        }
+        return sameCreator to sameParody
+    }
+
+    fun hasUncensoredMarker(summary: GallerySummary): Boolean {
+        for (t in summary.tags.forType(TagType.TAG)) {
+            val low = t.name.trim().lowercase(Locale.ROOT)
+            if (low == "uncensored" || low == "decensored") return true
+        }
+        val combined = "${summary.titleJapanese} ${summary.titleEnglish} ${summary.title}".lowercase(Locale.ROOT)
+        return combined.contains("無修正") ||
+            combined.contains("无修正") ||
+            combined.contains("uncensored") ||
+            combined.contains("decensored")
+    }
+}

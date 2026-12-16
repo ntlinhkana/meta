@@ -126,6 +126,7 @@ import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.OtherVersionsSheet
 import com.kana.meta.ui.components.RandomHistorySheet
 import com.kana.meta.ui.components.RangeDownloadSheet
 import com.kana.meta.ui.components.ReadingStatusSheet
@@ -199,6 +200,7 @@ fun GalleryDetailScreen(
     var showRangeSheet by remember { mutableStateOf(false) }
     var showStatusSheet by remember { mutableStateOf(false) }
     var showNotesSheet by remember { mutableStateOf(false) }
+    var showOtherVersionsSheet by remember { mutableStateOf(false) }
     var showRandomHistorySheet by remember { mutableStateOf(false) }
     var pendingJumpPage by remember { mutableStateOf<Int?>(null) }
     var shuffleFabVisible by remember { mutableStateOf(true) }
@@ -543,8 +545,18 @@ fun GalleryDetailScreen(
                             val isCompletedAtEnd = resumePage > 0 && resumePage >= totalPagesForCta
 
                             item(span = { GridItemSpan(maxLineSpan) }, key = "hero_card", contentType = "hero") {
-                                val otherVersionsTarget = remember(shownDetail.id, shownDetail.titlePretty, displayTitle, shownDetail.tags) {
-                                    buildOtherVersionsSearchTarget(shownDetail, displayTitle)
+                                val canFindOtherVersions = remember(
+                                    shownDetail.id,
+                                    shownDetail.titleJapanese,
+                                    shownDetail.titlePretty,
+                                    shownDetail.titleEnglish,
+                                    shownDetail.tags
+                                ) {
+                                    shownDetail.tags.forType(TagType.ARTIST).isNotEmpty() ||
+                                        shownDetail.tags.forType(TagType.GROUP).isNotEmpty() ||
+                                        shownDetail.titleJapanese.isNotBlank() ||
+                                        shownDetail.titlePretty.isNotBlank() ||
+                                        shownDetail.titleEnglish.isNotBlank()
                                 }
                                 HeroDetailCard(
                                     detail = shownDetail,
@@ -603,10 +615,8 @@ fun GalleryDetailScreen(
                                         k != null && annotationsByKey[k]?.isEmpty == false
                                     },
                                     onOpenNotesSheet = { showNotesSheet = true },
-                                    onFindOtherVersions = if (otherVersionsTarget != null) {
-                                        {
-                                            onOpenTagSearch(otherVersionsTarget.first, otherVersionsTarget.second)
-                                        }
+                                    onFindOtherVersions = if (canFindOtherVersions) {
+                                        { showOtherVersionsSheet = true }
                                     } else null,
                                     onGoOnline = if (!uiState.forceOnline && shownDetail.isLocal && shownDetail.id > 0) {
                                         {
@@ -1090,6 +1100,17 @@ fun GalleryDetailScreen(
             onOpenTappedProtected = {
                 openReaderSafely(currentDetail.id, jumpTarget, currentDetail.localFolderPath, true)
             }
+        )
+    }
+
+    if (showOtherVersionsSheet && currentDetail != null) {
+        OtherVersionsSheet(
+            anchor = currentDetail,
+            titleType = settings.titleType,
+            repository = container.otherVersionsRepository,
+            onDismiss = { showOtherVersionsSheet = false },
+            onOpenGallery = { target -> onOpenGallery(target) },
+            onFallbackSearch = { query, label -> onOpenTagSearch(query, label) }
         )
     }
 
@@ -2344,71 +2365,4 @@ private fun PagePreviewThumb(
             )
         }
     }
-}
-
-private val MULTI_SPACE_REGEX = Regex("""\s+""")
-
-private fun stripBracketedMetadataSegments(raw: String): String {
-    if (raw.isEmpty()) return ""
-    val sb = StringBuilder(raw.length)
-    var i = 0
-    val len = raw.length
-    while (i < len) {
-        val closeTarget = when (raw[i]) {
-            '[' -> ']'
-            '(' -> ')'
-            '{' -> '}'
-            '【' -> '】'
-            '［' -> '］'
-            '（' -> '）'
-            else -> '\u0000'
-        }
-        if (closeTarget != '\u0000') {
-            val closeIdx = raw.indexOf(closeTarget, startIndex = i + 1)
-            if (closeIdx > i) {
-                sb.append(' ')
-                i = closeIdx + 1
-                continue
-            }
-        }
-        sb.append(raw[i])
-        i++
-    }
-    return sb.toString()
-}
-
-private fun extractCoreWorkTitleStem(detail: GalleryDetail, displayTitle: String): String {
-    val candidates = listOf(detail.titlePretty, displayTitle, detail.titleEnglish, detail.titleJapanese)
-    for (raw in candidates) {
-        if (raw.isBlank()) continue
-        val stripped = stripBracketedMetadataSegments(raw)
-            .replace("\"", " ")
-            .replace("\\", " ")
-            .trim(' ', '-', '|', '~', ':', '/', '·')
-            .let { MULTI_SPACE_REGEX.replace(it, " ").trim() }
-        if (stripped.length >= 2 && stripped.any { it.isLetterOrDigit() }) {
-            val tokens = stripped.split(' ').filter { it.isNotBlank() }
-            return tokens.take(6).joinToString(" ")
-        }
-    }
-    return ""
-}
-
-private fun buildOtherVersionsSearchTarget(detail: GalleryDetail, displayTitle: String): Pair<String, String>? {
-    val stem = extractCoreWorkTitleStem(detail, displayTitle)
-    val primaryArtist = detail.tags.forType(TagType.ARTIST).firstOrNull()
-    val primaryGroup = detail.tags.forType(TagType.GROUP).firstOrNull()
-    if (stem.isBlank() && primaryArtist == null && primaryGroup == null) return null
-    val creatorClause = when {
-        primaryArtist != null -> primaryArtist.toQueryTag()
-        primaryGroup != null -> primaryGroup.toQueryTag()
-        else -> ""
-    }
-    val query = when {
-        stem.isNotBlank() && creatorClause.isNotBlank() -> "$stem $creatorClause"
-        stem.isNotBlank() -> "\"$stem\""
-        else -> return null
-    }
-    val labelStem = if (stem.length > 28) "${stem.take(26)}…" else stem
-    return query to "Versions · $labelStem"
 }

@@ -48,6 +48,7 @@ import com.kana.meta.data.storage.PageImageSaver
 import com.kana.meta.data.storage.StorageTree
 import com.kana.meta.data.sync.FavoriteSyncEngine
 import com.kana.meta.data.sync.LoginManager
+import com.kana.meta.data.sync.OtherVersionsRepository
 import com.kana.meta.data.sync.RelatedBlendedRepository
 import com.kana.meta.data.sync.MetaScrapeTagsWorker
 import com.kana.meta.data.sync.RandomGalleryPool
@@ -172,6 +173,9 @@ class MetaContainer private constructor(val appContext: Context) {
         apiCache.clearFeedMemoryOnly()
         if (relatedBlendedRepositoryLazy.isInitialized()) {
             relatedBlendedRepositoryLazy.value.clearMemory()
+        }
+        if (otherVersionsRepositoryLazy.isInitialized()) {
+            otherVersionsRepositoryLazy.value.clearMemory()
         }
         appScope.launch {
             runSuspendCatching { apiCache.invalidateAllFeeds() }
@@ -394,6 +398,16 @@ class MetaContainer private constructor(val appContext: Context) {
     }
     val relatedBlendedRepository: RelatedBlendedRepository by relatedBlendedRepositoryLazy
 
+    private val otherVersionsRepositoryLazy = lazy {
+        OtherVersionsRepository(
+            api = api,
+            localLibraryIndex = localLibraryIndex,
+            tagSearchIndex = tagSearchIndex,
+            networkMonitor = networkMonitor
+        )
+    }
+    val otherVersionsRepository: OtherVersionsRepository by otherVersionsRepositoryLazy
+
     val favoriteSyncEngine: FavoriteSyncEngine by lazy {
         FavoriteSyncEngine(
             database = database,
@@ -517,6 +531,12 @@ class MetaContainer private constructor(val appContext: Context) {
 
     fun clearApiCacheAsync(onDone: (() -> Unit)? = null) {
         apiCache.clearMemoryOnly()
+        if (relatedBlendedRepositoryLazy.isInitialized()) {
+            relatedBlendedRepositoryLazy.value.clearMemory()
+        }
+        if (otherVersionsRepositoryLazy.isInitialized()) {
+            otherVersionsRepositoryLazy.value.clearMemory()
+        }
         appScope.launch {
             runSuspendCatching { apiCache.clearAll() }
             onDone?.invoke()
