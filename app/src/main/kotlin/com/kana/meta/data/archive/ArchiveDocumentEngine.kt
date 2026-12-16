@@ -33,6 +33,7 @@ import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.LocalSortComparators
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.util.MetaLog
+import com.kana.meta.core.util.WyHash
 import com.kana.meta.data.storage.LocalLibrarySnapshotEntry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -907,7 +908,7 @@ object ArchiveDocumentEngine {
         val archive = File(parsed.filePath)
         if (!archive.isFile) return null
         val tempDir = File(cacheDir, "meta_archive_pages").apply { mkdirs() }
-        val hash = sha1Hex("$uriString|${archive.lastModified()}|${archive.length()}")
+        val hash = WyHash.diskFileName128("$uriString|${archive.lastModified()}|${archive.length()}")
         return when (parsed) {
             is ParsedArchiveUri.ZipEntryRef -> {
                 val ext = SavedImageConfig.normalizeExtension(parsed.entryName)
@@ -1185,7 +1186,7 @@ object ArchiveDocumentEngine {
                 }
 
                 val coverDir = File(cacheDir, "meta_archive_covers").apply { mkdirs() }
-                val coverFile = File(coverDir, "${sha1Hex("$absPath|$mtimeSec|$fileSize")}.jpg")
+                val coverFile = resolveOrMigrateCoverFile(coverDir, "$absPath|$mtimeSec|$fileSize")
                 if (!coverFile.isFile || coverFile.length() <= 0L) {
                     runCatching {
                         val firstEntry = zf.getEntry(imageEntries[0])
@@ -1250,7 +1251,7 @@ object ArchiveDocumentEngine {
             var firstH = 0
 
             val coverDir = File(cacheDir, "meta_archive_covers").apply { mkdirs() }
-            val coverFile = File(coverDir, "${sha1Hex("$absPath|$mtimeSec|$fileSize")}.jpg")
+            val coverFile = resolveOrMigrateCoverFile(coverDir, "$absPath|$mtimeSec|$fileSize")
             val needCover = !coverFile.isFile || coverFile.length() <= 0L
 
             renderer.openPage(0).use { firstPage ->
@@ -1448,8 +1449,27 @@ object ArchiveDocumentEngine {
         }
     }
 
-    private fun sha1Hex(input: String): String {
-        val digest = MessageDigest.getInstance("SHA-1").digest(input.toByteArray(StandardCharsets.UTF_8))
+    private fun resolveOrMigrateCoverFile(coverDir: File, key: String): File {
+        val wyFile = File(coverDir, WyHash.diskFileName128(key, suffix = ".jpg"))
+        if (wyFile.isFile && wyFile.length() > 0L) {
+            return wyFile
+        }
+        val legacyFile = File(coverDir, "${legacySha1Hex(key)}.jpg")
+        if (legacyFile.isFile && legacyFile.length() > 0L) {
+            if (runCatching { legacyFile.renameTo(wyFile) }.getOrDefault(false) && wyFile.isFile) {
+                return wyFile
+            }
+            return legacyFile
+        }
+        return wyFile
+    }
+
+    private val legacySha1Digest = ThreadLocal.withInitial { MessageDigest.getInstance("SHA-1") }
+
+    private fun legacySha1Hex(input: String): String {
+        val md = legacySha1Digest.get()!!
+        md.reset()
+        val digest = md.digest(input.toByteArray(StandardCharsets.UTF_8))
         val chars = CharArray(digest.size * 2)
         val hex = "0123456789abcdef"
         for (i in digest.indices) {

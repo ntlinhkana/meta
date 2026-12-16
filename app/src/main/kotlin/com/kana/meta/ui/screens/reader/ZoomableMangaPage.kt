@@ -527,7 +527,7 @@ fun ZoomableMangaPage(
     val doubleTapSlopPx = with(density) { 42.dp.toPx() }
     val quickScaleSpanPx = with(density) { 200.dp.toPx() }
     val decaySpec = remember(density) { splineBasedDecay<Float>(density) }
-    var windowLeftPx by remember { mutableFloatStateOf(0f) }
+    val windowLeftPxRef = remember { FloatArray(1) }
 
     fun handleZoomedPanOrTurn(action: ReaderTapAction) {
         if (!navigateToPan || currentScale <= 1.08f) {
@@ -583,7 +583,7 @@ fun ZoomableMangaPage(
         .onGloballyPositioned { coords ->
             if (!coords.isAttached) return@onGloballyPositioned
             val rect = coords.boundsInWindow()
-            windowLeftPx = rect.left
+            windowLeftPxRef[0] = rect.left
             val plan = tallPlan ?: return@onGloballyPositioned
             if (plan.slices.isEmpty()) return@onGloballyPositioned
             val windowH = hostView.height.toFloat().coerceAtLeast(1f)
@@ -626,7 +626,7 @@ fun ZoomableMangaPage(
                 val vw = viewportSize.width.toFloat().coerceAtLeast(1f)
                 val vh = viewportSize.height.toFloat().coerceAtLeast(1f)
                 val screenW = hostView.width.toFloat().coerceAtLeast(vw)
-                val screenX = windowLeftPx + downPos.x
+                val screenX = windowLeftPxRef[0] + downPos.x
                 val inBackBezel = downPos.x < backBezelPx || downPos.x > (vw - backBezelPx)
                 val inPalmEdgeMargin = downPos.x < palmEdgeMarginPx ||
                     downPos.x > (vw - palmEdgeMarginPx) ||
@@ -1303,7 +1303,7 @@ fun DoublePairMangaSpread(
     val doubleTapSlopPx = with(density) { 42.dp.toPx() }
     val quickScaleSpanPx = with(density) { 200.dp.toPx() }
     val decaySpec = remember(density) { splineBasedDecay<Float>(density) }
-    var windowLeftPx by remember { mutableFloatStateOf(0f) }
+    val windowLeftPxRef = remember { FloatArray(1) }
 
     LaunchedEffect(viewportSize, combinedRatio) {
         if (viewportSize.width > 0 && viewportSize.height > 0) {
@@ -1326,7 +1326,7 @@ fun DoublePairMangaSpread(
             }
             .onGloballyPositioned { coords ->
                 if (coords.isAttached) {
-                    windowLeftPx = coords.boundsInWindow().left
+                    windowLeftPxRef[0] = coords.boundsInWindow().left
                 }
             }
             .pointerInput(galleryId, firstPage.index, secondPage.index, rtlOrder, tapZoneLayout, tapInvertMode, navigateToPan) {
@@ -1343,7 +1343,7 @@ fun DoublePairMangaSpread(
                     val vw = viewportSize.width.toFloat().coerceAtLeast(1f)
                     val vh = viewportSize.height.toFloat().coerceAtLeast(1f)
                     val screenW = hostView.width.toFloat().coerceAtLeast(vw)
-                    val screenX = windowLeftPx + downPos.x
+                    val screenX = windowLeftPxRef[0] + downPos.x
                     val inBackBezel = downPos.x < backBezelPx || downPos.x > (vw - backBezelPx)
                     val inPalmEdgeMargin = downPos.x < palmEdgeMarginPx ||
                         downPos.x > (vw - palmEdgeMarginPx) ||
@@ -1767,7 +1767,7 @@ fun WebtoonZoomContainer(
     val doubleTapSlopPx = with(density) { 42.dp.toPx() }
     val quickScaleSpanPx = with(density) { 200.dp.toPx() }
     val decaySpec = remember(density) { splineBasedDecay<Float>(density) }
-    var windowLeftPx by remember { mutableFloatStateOf(0f) }
+    val windowLeftPxRef = remember { FloatArray(1) }
 
     fun resolvePageIndexAtTouchY(touchY: Float): Int? {
         if (pageCount <= 0) return null
@@ -1794,7 +1794,7 @@ fun WebtoonZoomContainer(
             }
             .onGloballyPositioned { coords ->
                 if (coords.isAttached) {
-                    windowLeftPx = coords.boundsInWindow().left
+                    windowLeftPxRef[0] = coords.boundsInWindow().left
                 }
             }
             .pointerInput(pageCount, hasTopSpacerItem, tapZoneLayout, tapInvertMode) {
@@ -1811,7 +1811,7 @@ fun WebtoonZoomContainer(
                     val vw = viewportSize.width.toFloat().coerceAtLeast(1f)
                     val vh = viewportSize.height.toFloat().coerceAtLeast(1f)
                     val screenW = hostView.width.toFloat().coerceAtLeast(vw)
-                    val screenX = windowLeftPx + downPos.x
+                    val screenX = windowLeftPxRef[0] + downPos.x
                     val inBackBezel = downPos.x < backBezelPx || downPos.x > (vw - backBezelPx)
                     val inPalmEdgeMargin = downPos.x < palmEdgeMarginPx ||
                         downPos.x > (vw - palmEdgeMarginPx) ||

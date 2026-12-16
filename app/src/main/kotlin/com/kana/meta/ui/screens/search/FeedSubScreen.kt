@@ -650,7 +650,9 @@ fun FeedSubScreen(
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
     val resumeById by container.resumePagesById.collectAsState()
     val previousChained by container.previousChainedSearch.collectAsState()
-    val offlineCount = container.localLibraryIndex.items.collectAsState().value.size
+    val isVpnActive by container.networkMonitor.isVpnActive.collectAsState()
+    val canOfferIspBypassRescue = !settings.ispBypassEnabled && !isVpnActive
+    val offlineCount by container.localLibraryIndex.itemCount.collectAsState()
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var revealedAvoidedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
@@ -976,8 +978,16 @@ fun FeedSubScreen(
                     FluentInlineNetworkBanner(
                         visible = errorMessage != null && galleries.isNotEmpty(),
                         message = errorMessage.orEmpty(),
-                        retryLabel = state.failedPage?.takeIf { it != page }?.let { "Retry Page $it" } ?: "Retry",
                         onRetry = { viewModel.retryFailedRequest() },
+                        retryLabel = state.failedPage?.takeIf { it != page }?.let { "Retry Page $it" } ?: "Retry",
+                        rescueLabel = if (canOfferIspBypassRescue) "Enable ISP Bypass" else null,
+                        onRescue = if (canOfferIspBypassRescue) {
+                            {
+                                container.enableIspBypassAndRetry {
+                                    viewModel.retryFailedRequest()
+                                }
+                            }
+                        } else null,
                         offlineLabel = if (offlineCount > 0 && onOpenOfflineLibrary != null) "Open Offline ($offlineCount)" else null,
                         onOpenOffline = if (offlineCount > 0 && onOpenOfflineLibrary != null) {
                             {
@@ -1095,7 +1105,10 @@ fun FeedSubScreen(
                                                     }
                                                 }
                                             }
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
                                                 Button(
                                                     onClick = {
                                                         if (errorMessage != null) {
@@ -1111,6 +1124,22 @@ fun FeedSubScreen(
                                                     )
                                                 ) {
                                                     Text(if (errorMessage != null) "Retry Online" else "Refine Search")
+                                                }
+                                                if (errorMessage != null && canOfferIspBypassRescue) {
+                                                    androidx.compose.material3.OutlinedButton(
+                                                        onClick = {
+                                                            container.enableIspBypassAndRetry {
+                                                                viewModel.fetchPage(page, sort, forceNetwork = true)
+                                                            }
+                                                        },
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        border = BorderStroke(1.dp, fluent.accent)
+                                                    ) {
+                                                        Text(
+                                                            text = "Enable ISP Bypass",
+                                                            color = fluent.accent
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -1263,10 +1292,18 @@ fun FeedSubScreen(
                                 actionLabel = "Retry",
                                 emptyKind = FluentEmptyKind.HOME_OFFLINE,
                                 onAction = { viewModel.retryFailedRequest() },
-                                secondaryActionLabel = if (offlineCount > 0 && onOpenOfflineLibrary != null) {
+                                secondaryActionLabel = if (canOfferIspBypassRescue) "Enable ISP Bypass" else null,
+                                onSecondaryAction = if (canOfferIspBypassRescue) {
+                                    {
+                                        container.enableIspBypassAndRetry {
+                                            viewModel.retryFailedRequest()
+                                        }
+                                    }
+                                } else null,
+                                tertiaryActionLabel = if (offlineCount > 0 && onOpenOfflineLibrary != null) {
                                     "Open Offline Library ($offlineCount)"
                                 } else null,
-                                onSecondaryAction = if (offlineCount > 0 && onOpenOfflineLibrary != null) {
+                                onTertiaryAction = if (offlineCount > 0 && onOpenOfflineLibrary != null) {
                                     { onOpenOfflineLibrary() }
                                 } else null
                             )

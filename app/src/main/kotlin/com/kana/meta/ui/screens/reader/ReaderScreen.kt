@@ -293,6 +293,10 @@ fun ReaderScreen(
         readerForegrounded = false
     }
 
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        WebtoonTileDecoder.clearPool()
+    }
+
     LaunchedEffect(activeGalleryId, activeLocalPathForNotes) {
         container.readingAnalyticsStore.recordSessionOpened(incognito = container.incognitoActive.value)
     }
@@ -679,9 +683,12 @@ fun ReaderScreen(
     DisposableEffect(readerSessionToken) {
         onDispose {
             val activity = context.findActivity()
-            if (activity != null && container.activeReaderSessionToken.get() == readerSessionToken) {
-                WindowCompat.getInsetsController(activity.window, view)
-                    .show(WindowInsetsCompat.Type.systemBars())
+            if (container.activeReaderSessionToken.get() == readerSessionToken) {
+                WebtoonTileDecoder.clearPool()
+                if (activity != null) {
+                    WindowCompat.getInsetsController(activity.window, view)
+                        .show(WindowInsetsCompat.Type.systemBars())
+                }
             }
             val d = detail
             val session = resumeSession

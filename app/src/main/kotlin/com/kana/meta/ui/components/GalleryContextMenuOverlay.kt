@@ -30,9 +30,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -95,6 +97,7 @@ import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.LibraryDisplayMode
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -196,12 +199,15 @@ fun GalleryContextMenuOverlay(
 ) {
     if (target == null) return
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val containerSize = LocalWindowInfo.current.containerSize
     val isSessionLocked by container.isSessionLocked.collectAsState()
+    val hostStatusTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
+    val hostNavBottomPx = with(density) { WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx() }
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         onDismiss()
@@ -219,19 +225,30 @@ fun GalleryContextMenuOverlay(
         }
     }
 
-    val enterProgress = remember(target.gallery.id, target.localPath) { Animatable(0f) }
+    var interactionsArmed by remember(target.gallery.id, target.localPath) { mutableStateOf(false) }
     LaunchedEffect(target.gallery.id, target.localPath) {
-        enterProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioLowBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            )
-        )
+        delay(170L)
+        interactionsArmed = true
     }
 
-    val statusTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
-    val navBottomPx = with(density) { WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx() }
+    val enterProgress = remember(target.gallery.id, target.localPath) { Animatable(0f) }
+    LaunchedEffect(target.gallery.id, target.localPath, reduceMotion) {
+        if (reduceMotion) {
+            enterProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 110)
+            )
+        } else {
+            enterProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+    }
+
     val edgeMarginPx = with(density) { 12.dp.toPx() }
     val gapPx = with(density) { 10.dp.toPx() }
     var measuredMenuHeightPx by remember(target.gallery.id, target.localPath) {
@@ -260,11 +277,15 @@ fun GalleryContextMenuOverlay(
         properties = PopupProperties(
             focusable = true,
             dismissOnBackPress = true,
-            dismissOnClickOutside = true,
+            dismissOnClickOutside = false,
             clippingEnabled = false
         )
     ) {
         val popupView = LocalView.current
+        val popupStatusTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
+        val popupNavBottomPx = with(density) { WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx() }
+        val statusTopPx = maxOf(hostStatusTopPx, popupStatusTopPx)
+        val navBottomPx = maxOf(hostNavBottomPx, popupNavBottomPx)
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
@@ -278,7 +299,7 @@ fun GalleryContextMenuOverlay(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = onDismiss
+                    onClick = { if (interactionsArmed) onDismiss() }
                 )
         ) {
             val rootWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
@@ -379,7 +400,7 @@ fun GalleryContextMenuOverlay(
             }
 
             if (hasValidBounds) {
-                val p = enterProgress.value.coerceIn(0f, 1.1f)
+                val p = if (reduceMotion) enterProgress.value.coerceIn(0f, 1f) else enterProgress.value.coerceIn(0f, 1.1f)
                 val liftScale = 1f + 0.03f * p
                 val animatedCardTop = localTop + (cardTopPx - localTop) * p.coerceIn(0f, 1f)
                 Box(
@@ -397,6 +418,7 @@ fun GalleryContextMenuOverlay(
                     FluentGalleryCard(
                         gallery = target.gallery,
                         onClick = {
+                            if (!interactionsArmed) return@FluentGalleryCard
                             onDismiss()
                             onOpenDetail(target.gallery)
                         },
@@ -414,12 +436,14 @@ fun GalleryContextMenuOverlay(
                 }
             }
 
-            val menuProgress = enterProgress.value.coerceIn(0f, 1.08f)
+            val menuProgress = if (reduceMotion) enterProgress.value.coerceIn(0f, 1f) else enterProgress.value.coerceIn(0f, 1.08f)
             val menuScale = 0.90f + 0.10f * menuProgress
+            val maxMenuHeightDp = with(density) { (safeHeightPx - 12f).coerceAtLeast(140f).toDp() }
             Surface(
                 modifier = Modifier
                     .offset { IntOffset(menuLeftPx.roundToInt(), menuTopPx.roundToInt()) }
                     .width(compactMenuWidthDp)
+                    .heightIn(max = maxMenuHeightDp)
                     .onSizeChanged {
                         measuredMenuHeightPx = it.height
                         hasMeasuredMenu = true
@@ -443,7 +467,11 @@ fun GalleryContextMenuOverlay(
                 shadowElevation = 18.dp,
                 border = BorderStroke(1.dp, fluent.borderStrong)
             ) {
-                Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 6.dp)
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -458,6 +486,7 @@ fun GalleryContextMenuOverlay(
                             containerColor = fluent.accentContainer.copy(alpha = 0.55f),
                             modifier = Modifier.weight(1f),
                             onClick = {
+                                if (!interactionsArmed) return@QuickMenuIconButton
                                 onDismiss()
                                 onReadNow(
                                     target.gallery.id.coerceAtLeast(0),
@@ -474,6 +503,7 @@ fun GalleryContextMenuOverlay(
                                 containerColor = fluent.surface,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
+                                    if (!interactionsArmed) return@QuickMenuIconButton
                                     onDismiss()
                                     onOpenDetail(target.gallery)
                                 }
@@ -486,6 +516,7 @@ fun GalleryContextMenuOverlay(
                                 containerColor = fluent.surface,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
+                                    if (!interactionsArmed) return@QuickMenuIconButton
                                     onDismiss()
                                     container.downloadRepository.enqueueById(target.gallery.id)
                                     container.statusFeedback.show("Queued #${target.gallery.id} for download")
@@ -500,6 +531,7 @@ fun GalleryContextMenuOverlay(
                                 containerColor = fluent.surface,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
+                                    if (!interactionsArmed) return@QuickMenuIconButton
                                     val gId = target.gallery.id
                                     val nextFav = !target.isFavorite
                                     onDismiss()
@@ -525,6 +557,7 @@ fun GalleryContextMenuOverlay(
                             iconRes = R.drawable.ic_search,
                             label = "Find Similar",
                             onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
                                 onDismiss()
                                 onFindSimilar(target.gallery.id, target.gallery.title)
                             }
@@ -536,6 +569,7 @@ fun GalleryContextMenuOverlay(
                             iconRes = R.drawable.ic_person,
                             label = "More by ${primaryCreatorTag.name}",
                             onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
                                 onDismiss()
                                 onSearchArtist(primaryCreatorTag.toQueryTag(TagStatus.ACCEPTED), primaryCreatorTag.name)
                             }
@@ -547,6 +581,7 @@ fun GalleryContextMenuOverlay(
                             iconRes = R.drawable.ic_hashtag,
                             label = "Copy #${target.gallery.id}",
                             onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
                                 onDismiss()
                                 ClipboardFeedbackHelper.copyWithFeedback(
                                     context = context,
@@ -563,6 +598,7 @@ fun GalleryContextMenuOverlay(
                             iconRes = R.drawable.ic_content_copy,
                             label = "Copy Title",
                             onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
                                 onDismiss()
                                 ClipboardFeedbackHelper.copyWithFeedback(
                                     context = context,
@@ -581,6 +617,7 @@ fun GalleryContextMenuOverlay(
                             iconRes = R.drawable.ic_select_all,
                             label = "Select Multiple",
                             onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
                                 onDismiss()
                                 target.onSelectMultiple.invoke()
                             }
@@ -686,9 +723,12 @@ fun QuickSearchFabMenuOverlay(
 ) {
     if (!visible) return
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val containerSize = LocalWindowInfo.current.containerSize
+    val hostNavBottomPx = with(density) { WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx() }
+    val hostStatusTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         onDismiss()
@@ -706,26 +746,34 @@ fun QuickSearchFabMenuOverlay(
         }
     }
 
-    val navBottomPx = with(density) { WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx() }
-    val statusTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
+    var interactionsArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(170L)
+        interactionsArmed = true
+    }
+
     val scrimAnim = remember { Animatable(0f) }
     val fabMorphAnim = remember { Animatable(0f) }
     var popupOriginOnScreen by remember { mutableStateOf(Offset.Zero) }
     var hasPopupOrigin by remember { mutableStateOf(false) }
     var dialColumnSize by remember { mutableStateOf(IntSize.Zero) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reduceMotion) {
         launch {
-            scrimAnim.animateTo(1f, tween(durationMillis = 160))
+            scrimAnim.animateTo(1f, tween(durationMillis = if (reduceMotion) 100 else 160))
         }
         launch {
-            fabMorphAnim.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessMedium
+            if (reduceMotion) {
+                fabMorphAnim.animateTo(1f, tween(durationMillis = 110))
+            } else {
+                fabMorphAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -738,6 +786,7 @@ fun QuickSearchFabMenuOverlay(
                         label = extraAction.label,
                         iconRes = extraAction.iconRes,
                         onClick = {
+                            if (!interactionsArmed) return@SpeedDialItem
                             onDismiss()
                             extraAction.onClick()
                         }
@@ -750,6 +799,7 @@ fun QuickSearchFabMenuOverlay(
                     label = "Search Online",
                     iconRes = R.drawable.ic_search,
                     onClick = {
+                        if (!interactionsArmed) return@SpeedDialItem
                         onDismiss()
                         onSearchOnline()
                     }
@@ -761,6 +811,7 @@ fun QuickSearchFabMenuOverlay(
                     label = if (offlineCount > 0) "Search Offline ($offlineCount)" else "Search Offline",
                     iconRes = R.drawable.ic_folder,
                     onClick = {
+                        if (!interactionsArmed) return@SpeedDialItem
                         onDismiss()
                         onSearchOffline()
                     }
@@ -772,6 +823,7 @@ fun QuickSearchFabMenuOverlay(
                     label = "Jump to #ID",
                     iconRes = R.drawable.ic_hashtag,
                     onClick = {
+                        if (!interactionsArmed) return@SpeedDialItem
                         onDismiss()
                         onOpenCodeDialog()
                     }
@@ -785,6 +837,7 @@ fun QuickSearchFabMenuOverlay(
                         iconRes = R.drawable.ic_hashtag,
                         accent = true,
                         onClick = {
+                            if (!interactionsArmed) return@SpeedDialItem
                             onDismiss()
                             onOpenClipboardCode(clipboardCode)
                         }
@@ -800,11 +853,15 @@ fun QuickSearchFabMenuOverlay(
         properties = PopupProperties(
             focusable = true,
             dismissOnBackPress = true,
-            dismissOnClickOutside = true,
+            dismissOnClickOutside = false,
             clippingEnabled = false
         )
     ) {
         val popupView = LocalView.current
+        val popupNavBottomPx = with(density) { WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx() }
+        val popupStatusTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
+        val navBottomPx = maxOf(hostNavBottomPx, popupNavBottomPx)
+        val statusTopPx = maxOf(hostStatusTopPx, popupStatusTopPx)
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
@@ -818,7 +875,7 @@ fun QuickSearchFabMenuOverlay(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = onDismiss
+                    onClick = { if (interactionsArmed) onDismiss() }
                 )
         ) {
             val rootW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
@@ -836,7 +893,7 @@ fun QuickSearchFabMenuOverlay(
                 rootW - fabW - with(density) { 14.dp.toPx() }
             }
             val fabTopPx = if (hasFabBounds) {
-                (fabBoundsInWindow.top - popupOriginOnScreen.y).coerceIn(statusTopPx + edgeMarginPx, (rootH - fabH - edgeMarginPx).coerceAtLeast(statusTopPx + edgeMarginPx))
+                (fabBoundsInWindow.top - popupOriginOnScreen.y).coerceIn(statusTopPx + edgeMarginPx, (rootH - navBottomPx - fabH - edgeMarginPx).coerceAtLeast(statusTopPx + edgeMarginPx))
             } else {
                 (rootH - navBottomPx - with(density) { 78.dp.toPx() } - fabH).coerceAtLeast(statusTopPx + edgeMarginPx)
             }
@@ -860,7 +917,8 @@ fun QuickSearchFabMenuOverlay(
                     val reverseIdx = (actions.lastIndex - idx).coerceAtLeast(0)
                     SpeedDialActionPill(
                         item = item,
-                        staggerDelayMs = reverseIdx * 24L
+                        staggerDelayMs = if (reduceMotion) 0L else reverseIdx * 24L,
+                        reduceMotion = reduceMotion
                     )
                 }
             }
@@ -876,7 +934,7 @@ fun QuickSearchFabMenuOverlay(
             ) {
                 EditorialScreentoneSurface(
                     shape = fabShape,
-                    onClick = onDismiss,
+                    onClick = { if (interactionsArmed) onDismiss() },
                     elevation = 10.dp,
                     pressedScale = 0.94f,
                     modifier = Modifier.fillMaxSize()
@@ -888,8 +946,9 @@ fun QuickSearchFabMenuOverlay(
                         modifier = Modifier
                             .size(24.dp)
                             .graphicsLayer {
-                                rotationZ = -45f + 45f * fabMorphAnim.value
-                                val s = 0.85f + 0.15f * fabMorphAnim.value
+                                val mv = if (reduceMotion) fabMorphAnim.value.coerceIn(0f, 1f) else fabMorphAnim.value
+                                rotationZ = -45f + 45f * mv
+                                val s = 0.85f + 0.15f * mv
                                 scaleX = s
                                 scaleY = s
                             }
@@ -903,30 +962,35 @@ fun QuickSearchFabMenuOverlay(
 @Composable
 private fun SpeedDialActionPill(
     item: SpeedDialItem,
-    staggerDelayMs: Long
+    staggerDelayMs: Long,
+    reduceMotion: Boolean
 ) {
     val fluent = LocalFluentColors.current
     val density = LocalDensity.current
     val anim = remember(item.key) { Animatable(0f) }
 
-    LaunchedEffect(item.key) {
+    LaunchedEffect(item.key, reduceMotion) {
         if (staggerDelayMs > 0L) {
             delay(staggerDelayMs)
         }
-        anim.animateTo(
-            targetValue = 1f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioLowBouncy,
-                stiffness = Spring.StiffnessMediumLow
+        if (reduceMotion) {
+            anim.animateTo(1f, tween(durationMillis = 100))
+        } else {
+            anim.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
             )
-        )
+        }
     }
 
     val slidePx = with(density) { 18.dp.toPx() }
     Surface(
         modifier = Modifier
             .graphicsLayer {
-                val v = anim.value
+                val v = if (reduceMotion) anim.value.coerceIn(0f, 1f) else anim.value
                 alpha = (v * 1.4f).coerceIn(0f, 1f)
                 translationY = (1f - v.coerceIn(0f, 1f)) * slidePx
                 val s = 0.88f + 0.12f * v

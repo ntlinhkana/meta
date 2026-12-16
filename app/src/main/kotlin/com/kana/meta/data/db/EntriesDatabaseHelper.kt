@@ -1,10 +1,13 @@
 package com.kana.meta.data.db
 
+import android.app.ActivityManager
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.graphics.Color
+import android.os.Build
+import androidx.core.database.sqlite.transaction
 import com.kana.meta.R
 import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.model.SpecialTagIds
@@ -62,11 +65,27 @@ class EntriesDatabaseHelper(private val appContext: Context) :
         ensureTagIndices(db)
     }
 
-    override fun onOpen(db: SQLiteDatabase) {
-        super.onOpen(db)
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        runCatching { db.disableWriteAheadLogging() }
         runCatching {
             db.rawQuery("PRAGMA busy_timeout = 5000", null).use { it.moveToFirst() }
         }
+        runCatching {
+            db.rawQuery("PRAGMA temp_store = MEMORY", null).use { it.moveToFirst() }
+        }
+        val isLowRamOr32Bit = runCatching {
+            val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            (am?.isLowRamDevice == true) || Build.SUPPORTED_64_BIT_ABIS.isEmpty()
+        }.getOrDefault(true)
+        val cachePragma = if (isLowRamOr32Bit) "PRAGMA cache_size = -4096" else "PRAGMA cache_size = -8192"
+        runCatching {
+            db.rawQuery(cachePragma, null).use { it.moveToFirst() }
+        }
+    }
+
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
         if (!db.isReadOnly) {
             ensureTagIndicesIfMissing(db)
         }
@@ -90,11 +109,12 @@ class EntriesDatabaseHelper(private val appContext: Context) :
         val existingCount = runCatching {
             db.rawQuery(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN (" +
-                    "'idx_tags_type_count_name', 'idx_tags_type_name', 'idx_tags_status', 'idx_tags_online')",
+                    "'idx_tags_type_count_name', 'idx_tags_type_name', 'idx_tags_status', 'idx_tags_online', " +
+                    "'idx_favorite_time', 'idx_status_manga_name_time', 'idx_history_time')",
                 null
             ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
         }.getOrDefault(0)
-        if (existingCount < 4) {
+        if (existingCount < 7) {
             ensureTagIndices(db)
         }
     }
@@ -104,12 +124,14 @@ class EntriesDatabaseHelper(private val appContext: Context) :
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_type_name ON Tags(type, name ASC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_status ON Tags(status)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_online ON Tags(online)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_favorite_time ON Favorite(time DESC, id_gallery)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_status_manga_name_time ON StatusManga(name, time DESC, gallery)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_history_time ON History(time DESC, id)")
     }
 
     internal fun clearOrphanedGalleries(db: SQLiteDatabase) {
-        db.beginTransaction()
-        try {
-            db.delete(
+        db.transaction {
+            delete(
                 "Gallery",
                 "NOT EXISTS (SELECT 1 FROM Downloads WHERE Downloads.id_gallery = Gallery.idGallery) AND " +
                     "NOT EXISTS (SELECT 1 FROM Favorite WHERE Favorite.id_gallery = Gallery.idGallery) AND " +
@@ -118,24 +140,21 @@ class EntriesDatabaseHelper(private val appContext: Context) :
                     "NOT EXISTS (SELECT 1 FROM Resume WHERE Resume.id_gallery = Gallery.idGallery)",
                 null
             )
-            db.delete(
+            delete(
                 "GalleryTags",
                 "NOT EXISTS (SELECT 1 FROM Gallery WHERE Gallery.idGallery = GalleryTags.id_gallery)",
                 null
             )
-            db.delete(
+            delete(
                 "Favorite",
                 "NOT EXISTS (SELECT 1 FROM Gallery WHERE Gallery.idGallery = Favorite.id_gallery)",
                 null
             )
-            db.delete(
+            delete(
                 "Downloads",
                 "NOT EXISTS (SELECT 1 FROM Gallery WHERE Gallery.idGallery = Downloads.id_gallery)",
                 null
             )
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 

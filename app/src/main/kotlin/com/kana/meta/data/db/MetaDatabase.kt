@@ -3,7 +3,9 @@ package com.kana.meta.data.db
 import android.content.ContentValues
 import android.database.CharArrayBuffer
 import android.database.Cursor
+import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteDoneException
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
@@ -231,8 +233,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
                 val v2Existing = HashSet<Int>(sliceIds.size)
                 for (idChunk in chunkIdsForInClause(sliceIds)) {
-                    val placeholders = buildPlaceholders(idChunk.size)
-                    val args = Array(idChunk.size) { idChunk[it].toString() }
+                    val (placeholders, args) = buildBucketedInClause(idChunk)
                     d.rawQuery("SELECT idGallery, pages FROM Gallery WHERE idGallery IN ($placeholders)", args).use { c ->
                         while (c.moveToNext()) {
                             val rawPages = c.getString(1)
@@ -323,37 +324,33 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
     suspend fun loadGalleryBadges(galleryId: Int): GalleryBadgesSnapshot = withContext(Dispatchers.IO) {
         val d = db
-        val idArg = arrayOf(galleryId.toString())
-        val isFav = if (galleryId > 0) {
-            d.rawQuery("SELECT 1 FROM Favorite WHERE id_gallery = ? LIMIT 1", idArg).use { it.moveToFirst() }
-        } else {
-            false
-        }
-        val resume = if (galleryId > 0) {
-            d.rawQuery("SELECT page FROM Resume WHERE id_gallery = ? LIMIT 1", idArg).use { c ->
-                if (c.moveToFirst()) c.getInt(0) else -1
+        var isFav = false
+        var resume = -1
+        var status: ReadingStatus? = null
+        var pendingDl = false
+        if (galleryId > 0) {
+            val idStr = galleryId.toString()
+            val badgeSql = "SELECT " +
+                "EXISTS(SELECT 1 FROM Favorite WHERE id_gallery = ?), " +
+                "COALESCE((SELECT page FROM Resume WHERE id_gallery = ? LIMIT 1), -1), " +
+                "EXISTS(SELECT 1 FROM Downloads WHERE id_gallery = ?), " +
+                "(SELECT Status.name FROM StatusManga INNER JOIN Status ON Status.name = StatusManga.name WHERE StatusManga.gallery = ? LIMIT 1), " +
+                "(SELECT Status.color FROM StatusManga INNER JOIN Status ON Status.name = StatusManga.name WHERE StatusManga.gallery = ? LIMIT 1)"
+            d.rawQuery(badgeSql, arrayOf(idStr, idStr, idStr, idStr, idStr)).use { c ->
+                if (c.moveToFirst()) {
+                    isFav = c.getInt(0) != 0
+                    resume = c.getInt(1)
+                    pendingDl = c.getInt(2) != 0
+                    if (!c.isNull(3)) {
+                        status = ReadingStatus(c.getString(3), c.getInt(4))
+                    }
+                }
             }
-        } else {
-            -1
-        }
-        val status = if (galleryId > 0) {
-            val statusSql = "SELECT Status.name, Status.color FROM StatusManga " +
-                "INNER JOIN Status ON Status.name = StatusManga.name WHERE StatusManga.gallery = ? LIMIT 1"
-            d.rawQuery(statusSql, idArg).use { c ->
-                if (c.moveToFirst()) ReadingStatus(c.getString(0), c.getInt(1)) else null
-            }
-        } else {
-            null
         }
         val allStatuses = d.rawQuery("SELECT name, color FROM Status ORDER BY name ASC", null).use { c ->
             val out = ArrayList<ReadingStatus>(c.count)
             while (c.moveToNext()) out.add(ReadingStatus(c.getString(0), c.getInt(1)))
             out
-        }
-        val pendingDl = if (galleryId > 0) {
-            d.rawQuery("SELECT 1 FROM Downloads WHERE id_gallery = ? LIMIT 1", idArg).use { it.moveToFirst() }
-        } else {
-            false
         }
         GalleryBadgesSnapshot(
             isFavorite = isFav,
@@ -403,36 +400,35 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
     suspend fun isFavorite(galleryId: Int): Boolean = withContext(Dispatchers.IO) {
         if (galleryId <= 0) return@withContext false
-        db.rawQuery("SELECT 1 FROM Favorite WHERE id_gallery = ? LIMIT 1", arrayOf(galleryId.toString())).use {
-            it.moveToFirst()
-        }
+        queryLongScalar(db, "SELECT EXISTS(SELECT 1 FROM Favorite WHERE id_gallery = ?)", arrayOf(galleryId.toString()), 0L) != 0L
     }
 
     suspend fun getRawFavoriteTableCount(): Int = withContext(Dispatchers.IO) {
-        db.rawQuery("SELECT COUNT(*) FROM Favorite", null).use {
-            if (it.moveToFirst()) it.getInt(0) else 0
-        }
+        queryLongScalar(db, "SELECT COUNT(*) FROM Favorite", null, 0L).toInt()
     }
 
     suspend fun getAssignedStatusMangaCount(): Int = withContext(Dispatchers.IO) {
-        db.rawQuery("SELECT COUNT(*) FROM StatusManga", null).use {
-            if (it.moveToFirst()) it.getInt(0) else 0
-        }
+        queryLongScalar(db, "SELECT COUNT(*) FROM StatusManga", null, 0L).toInt()
     }
 
     suspend fun getFavoriteCount(query: String = ""): Int = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
-            db.rawQuery("SELECT COUNT(*) FROM Favorite INNER JOIN Gallery ON Favorite.id_gallery = Gallery.idGallery", null).use {
-                if (it.moveToFirst()) it.getInt(0) else 0
-            }
+            queryLongScalar(
+                db,
+                "SELECT COUNT(*) FROM Favorite INNER JOIN Gallery ON Favorite.id_gallery = Gallery.idGallery",
+                null,
+                0L
+            ).toInt()
         } else {
             val like = "%$trimmed%"
-            db.rawQuery(
+            queryLongScalar(
+                db,
                 "SELECT COUNT(*) FROM Favorite INNER JOIN Gallery ON Favorite.id_gallery = Gallery.idGallery " +
                     "WHERE title_eng LIKE ? OR title_jp LIKE ? OR title_pretty LIKE ?",
-                arrayOf(like, like, like)
-            ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+                arrayOf(like, like, like),
+                0L
+            ).toInt()
         }
     }
 
@@ -673,7 +669,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             offset = offset
         )
         db.rawQuery(built.sql, built.args.toTypedArray()).use { c ->
-            readAllTagRows(c)
+            readAllTagRowsPositional(c)
         }
     }
 
@@ -853,7 +849,16 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     }
 
     private fun countHistoryInternal(d: SQLiteDatabase): Int {
-        return d.rawQuery("SELECT COUNT(*) FROM History", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        return queryLongScalar(d, "SELECT COUNT(*) FROM History", null, 0L).toInt()
+    }
+
+    private fun hasLegacySecondsHistory(d: SQLiteDatabase): Boolean {
+        return queryLongScalar(
+            d,
+            "SELECT EXISTS(SELECT 1 FROM History WHERE time > 0 AND time < 100000000000 LIMIT 1)",
+            null,
+            0L
+        ) != 0L
     }
 
     suspend fun getHistoryCount(): Int = withContext(Dispatchers.IO) {
@@ -880,24 +885,32 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         userExplicitlyLowered: Boolean
     ): Int {
         val existingCount = countHistoryInternal(d)
-        val alreadyPresent = d.rawQuery(
-            "SELECT 1 FROM History WHERE id = ? LIMIT 1",
-            arrayOf(summary.id.toString())
-        ).use { it.moveToFirst() }
-        val cv = ContentValues(5).apply {
-            put("id", summary.id)
-            put("mediaId", summary.mediaId)
-            put("title", summary.title)
-            put("thumbType", summary.thumbnailUrl)
-            put("time", System.currentTimeMillis())
+        val alreadyPresent = queryLongScalar(
+            d,
+            "SELECT EXISTS(SELECT 1 FROM History WHERE id = ?)",
+            arrayOf(summary.id.toString()),
+            0L
+        ) != 0L
+        val stmt = d.compileStatement(
+            "INSERT OR REPLACE INTO History(id, mediaId, title, thumbType, time) VALUES(?, ?, ?, ?, ?)"
+        )
+        try {
+            stmt.bindLong(1, summary.id.toLong())
+            stmt.bindLong(2, summary.mediaId.toLong())
+            stmt.bindString(3, summary.title)
+            stmt.bindString(4, summary.thumbnailUrl)
+            stmt.bindLong(5, System.currentTimeMillis())
+            stmt.executeInsert()
+        } finally {
+            stmt.close()
         }
-        d.insertWithOnConflict("History", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         val newCount = if (alreadyPresent) existingCount else existingCount + 1
         val effectiveCap = HistoryPruningPolicy.computeEffectiveCap(configuredCap, existingCount, userExplicitlyLowered)
         val excess = HistoryPruningPolicy.rowsToPrune(newCount, effectiveCap)
         if (excess > 0) {
+            val orderExpr = if (hasLegacySecondsHistory(d)) SQL_NORMALIZED_HISTORY_TIME else "time"
             d.execSQL(
-                "DELETE FROM History WHERE id IN (SELECT id FROM History ORDER BY $SQL_NORMALIZED_HISTORY_TIME ASC LIMIT ?)",
+                "DELETE FROM History WHERE id IN (SELECT id FROM History ORDER BY $orderExpr ASC LIMIT ?)",
                 arrayOf(excess)
             )
             return (newCount - excess).coerceAtLeast(0)
@@ -910,8 +923,9 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         val current = countHistoryInternal(d)
         val excess = HistoryPruningPolicy.rowsToPrune(current, cap)
         if (excess > 0) {
+            val orderExpr = if (hasLegacySecondsHistory(d)) SQL_NORMALIZED_HISTORY_TIME else "time"
             d.execSQL(
-                "DELETE FROM History WHERE id IN (SELECT id FROM History ORDER BY $SQL_NORMALIZED_HISTORY_TIME ASC LIMIT ?)",
+                "DELETE FROM History WHERE id IN (SELECT id FROM History ORDER BY $orderExpr ASC LIMIT ?)",
                 arrayOf(excess)
             )
         }
@@ -921,15 +935,21 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         getHistoryWithTimestamps(limit).map { it.summary }
 
     suspend fun getHistoryWithTimestamps(limit: Int = 1000): List<TimestampedGallerySummary> = withContext(Dispatchers.IO) {
+        class RawHistoryRow(
+            val id: Int,
+            val mediaId: Int,
+            val title: String,
+            val thumbUrl: String,
+            val timeMs: Long
+        )
         val lim = if (limit <= 0) "" else "LIMIT $limit"
-        val rawRows = ArrayList<GallerySummary>()
-        val rowTimestamps = ArrayList<Long>()
+        val orderExpr = if (hasLegacySecondsHistory(db)) SQL_NORMALIZED_HISTORY_TIME else "time"
+        val rawRows = ArrayList<RawHistoryRow>()
         db.rawQuery(
-            "SELECT id, mediaId, title, thumbType, time FROM History ORDER BY $SQL_NORMALIZED_HISTORY_TIME DESC $lim",
+            "SELECT id, mediaId, title, thumbType, time FROM History ORDER BY $orderExpr DESC $lim",
             null
         ).use { c ->
             rawRows.ensureCapacity(c.count)
-            rowTimestamps.ensureCapacity(c.count)
             while (c.moveToNext()) {
                 val id = c.getInt(0)
                 val mediaId = c.getInt(1)
@@ -937,15 +957,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                 val rawThumb = c.getString(3).orEmpty()
                 val timeMs = HistoryPruningPolicy.normalizeEpochMillis(c.getLong(4))
                 val thumbUrl = resolveHistoryThumb(rawThumb, mediaId)
-                rawRows.add(
-                    GallerySummary(
-                        id = id,
-                        mediaId = mediaId,
-                        title = title,
-                        thumbnailUrl = thumbUrl
-                    )
-                )
-                rowTimestamps.add(timeMs)
+                rawRows.add(RawHistoryRow(id, mediaId, title, thumbUrl, timeMs))
             }
         }
         if (rawRows.isEmpty()) return@withContext emptyList()
@@ -959,16 +971,20 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         val statusByGallery = readStatusesForGalleriesSync(ids)
         val out = ArrayList<TimestampedGallerySummary>(rawRows.size)
         for (i in rawRows.indices) {
-            val item = rawRows[i]
-            val tags = tagsByGallery[item.id] ?: TagList()
+            val row = rawRows[i]
+            val tags = tagsByGallery[row.id] ?: TagList()
             val lang = if (!tags.isEmpty()) tags.language() else Language.UNKNOWN
-            val meta = galleryMetaById[item.id]
-            val pageCount = meta?.first ?: item.pageCount
-            val searchTitles = GallerySummary.combineSearchTitles(item.title, meta?.second)
-            val status = statusByGallery[item.id]
+            val meta = galleryMetaById[row.id]
+            val pageCount = meta?.first ?: 0
+            val searchTitles = GallerySummary.combineSearchTitles(row.title, meta?.second)
+            val status = statusByGallery[row.id]
             out.add(
                 TimestampedGallerySummary(
-                    summary = item.copy(
+                    summary = GallerySummary(
+                        id = row.id,
+                        mediaId = row.mediaId,
+                        title = row.title,
+                        thumbnailUrl = row.thumbUrl,
                         pageCount = pageCount,
                         language = lang,
                         tags = tags,
@@ -976,7 +992,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                         statusColorArgb = status?.colorArgb,
                         searchTitles = searchTitles
                     ),
-                    timestampMs = rowTimestamps[i]
+                    timestampMs = row.timeMs
                 )
             )
         }
@@ -1012,9 +1028,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
     suspend fun getResumePage(galleryId: Int): Int = withContext(Dispatchers.IO) {
         if (galleryId <= 0) return@withContext -1
-        db.rawQuery("SELECT page FROM Resume WHERE id_gallery = ? LIMIT 1", arrayOf(galleryId.toString())).use { c ->
-            if (c.moveToFirst()) c.getInt(0) else -1
-        }
+        queryLongScalar(db, "SELECT page FROM Resume WHERE id_gallery = ? LIMIT 1", arrayOf(galleryId.toString()), -1L).toInt()
     }
 
     suspend fun getAllResumePages(): Map<Int, Int> = withContext(Dispatchers.IO) {
@@ -1030,9 +1044,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     }
 
     suspend fun getMostRecentHistoryGalleryId(): Int = withContext(Dispatchers.IO) {
-        db.rawQuery("SELECT id FROM History ORDER BY time DESC LIMIT 1", null).use { c ->
-            if (c.moveToFirst()) c.getInt(0) else -1
-        }
+        queryLongScalar(db, "SELECT id FROM History ORDER BY time DESC LIMIT 1", null, -1L).toInt()
     }
 
     suspend fun setResumePage(galleryId: Int, pageOneBased: Int) = runWrite { d ->
@@ -1176,9 +1188,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
     suspend fun isPendingDownload(galleryId: Int): Boolean = withContext(Dispatchers.IO) {
         if (galleryId <= 0) return@withContext false
-        db.rawQuery("SELECT 1 FROM Downloads WHERE id_gallery = ? LIMIT 1", arrayOf(galleryId.toString())).use {
-            it.moveToFirst()
-        }
+        queryLongScalar(db, "SELECT EXISTS(SELECT 1 FROM Downloads WHERE id_gallery = ?)", arrayOf(galleryId.toString()), 0L) != 0L
     }
 
     suspend fun getAllPendingDownloads(): List<Triple<GalleryDetail, Int, Int>> = withContext(Dispatchers.IO) {
@@ -1502,8 +1512,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         if (chunks.isEmpty()) return emptyMap()
         val result = HashMap<Int, Tag>(ids.size)
         for (chunk in chunks) {
-            val placeholders = buildPlaceholders(chunk.size)
-            val args = Array(chunk.size) { chunk[it].toString() }
+            val (placeholders, args) = buildBucketedInClause(chunk)
             db.rawQuery(
                 "SELECT idTag, name, count, type, status, online FROM Tags WHERE idTag IN ($placeholders)",
                 args
@@ -1528,8 +1537,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         if (galleryIds.isEmpty()) return emptyMap()
         val grouped = HashMap<Int, MutableList<Tag>>(galleryIds.size)
         for (chunk in chunkIdsForInClause(galleryIds)) {
-            val placeholders = buildPlaceholders(chunk.size)
-            val args = Array(chunk.size) { chunk[it].toString() }
+            val (placeholders, args) = buildBucketedInClause(chunk)
             val sql = "SELECT GalleryTags.id_gallery, Tags.idTag, Tags.name, Tags.count, Tags.type, Tags.status, Tags.online " +
                 "FROM Tags INNER JOIN GalleryTags ON Tags.idTag = GalleryTags.id_tag " +
                 "WHERE GalleryTags.id_gallery IN ($placeholders)"
@@ -1559,8 +1567,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         if (galleryIds.isEmpty()) return emptyMap()
         val out = HashMap<Int, Pair<Int?, String>>(galleryIds.size)
         for (chunk in chunkIdsForInClause(galleryIds)) {
-            val placeholders = buildPlaceholders(chunk.size)
-            val args = Array(chunk.size) { chunk[it].toString() }
+            val (placeholders, args) = buildBucketedInClause(chunk)
             db.rawQuery(
                 "SELECT idGallery, mediaId, pages, title_pretty, title_eng, title_jp FROM Gallery WHERE idGallery IN ($placeholders)",
                 args
@@ -1599,8 +1606,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         if (galleryIds.isEmpty()) return emptyMap()
         val out = HashMap<Int, ReadingStatus>(galleryIds.size)
         for (chunk in chunkIdsForInClause(galleryIds)) {
-            val placeholders = buildPlaceholders(chunk.size)
-            val args = Array(chunk.size) { chunk[it].toString() }
+            val (placeholders, args) = buildBucketedInClause(chunk)
             val sql = "SELECT StatusManga.gallery, Status.name, Status.color " +
                 "FROM StatusManga INNER JOIN Status ON Status.name = StatusManga.name " +
                 "WHERE StatusManga.gallery IN ($placeholders)"
@@ -1628,6 +1634,31 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         return if (mediaId > 0) "https://${UrlUtils.thumbHost()}/galleries/$mediaId/thumb.$ext" else ""
     }
 
+    private fun queryLongScalar(d: SQLiteDatabase, sql: String, args: Array<String>?, defaultValue: Long): Long {
+        return try {
+            DatabaseUtils.longForQuery(d, sql, args)
+        } catch (_: SQLiteDoneException) {
+            defaultValue
+        }
+    }
+
+    private fun buildBucketedInClause(chunk: List<Int>): Pair<String, Array<String>> {
+        val rawSize = chunk.size
+        var bucketIdx = SQL_IN_BUCKETS.lastIndex
+        for (i in SQL_IN_BUCKETS.indices) {
+            if (rawSize <= SQL_IN_BUCKETS[i]) {
+                bucketIdx = i
+                break
+            }
+        }
+        val bucketSize = SQL_IN_BUCKETS[bucketIdx]
+        val padStr = chunk[rawSize - 1].toString()
+        val args = Array(bucketSize) { idx ->
+            if (idx < rawSize) chunk[idx].toString() else padStr
+        }
+        return SQL_IN_BUCKET_PLACEHOLDERS[bucketIdx] to args
+    }
+
     private fun buildPlaceholders(count: Int): String {
         if (count <= 1) return "?"
         val sb = StringBuilder(count * 2 - 1)
@@ -1640,6 +1671,20 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
     companion object {
         const val SQL_IN_CHUNK_SIZE: Int = 400
+        private val SQL_IN_BUCKETS: IntArray = intArrayOf(1, 4, 8, 16, 25, 64, 200, 400)
+        private val SQL_IN_BUCKET_PLACEHOLDERS: Array<String> = Array(SQL_IN_BUCKETS.size) { idx ->
+            val count = SQL_IN_BUCKETS[idx]
+            if (count <= 1) {
+                "?"
+            } else {
+                val sb = StringBuilder(count * 2 - 1)
+                sb.append('?')
+                for (i in 1 until count) {
+                    sb.append(",?")
+                }
+                sb.toString()
+            }
+        }
         private const val SQL_NORMALIZED_HISTORY_TIME: String =
             "(CASE WHEN time > 0 AND time < 100000000000 THEN time * 1000 ELSE time END)"
 

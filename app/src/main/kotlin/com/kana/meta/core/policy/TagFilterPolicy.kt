@@ -73,23 +73,33 @@ object TagFilterPolicy {
         limit: Int,
         offset: Int
     ): PagedSqlQuery {
-        val sb = StringBuilder("SELECT * FROM Tags WHERE 1=1 ")
+        val sb = StringBuilder("SELECT idTag, name, count, type, status, online FROM Tags ")
         val args = ArrayList<String>(4)
+        var hasWhere = false
+        fun appendClause(clause: String) {
+            if (!hasWhere) {
+                sb.append("WHERE ")
+                hasWhere = true
+            } else {
+                sb.append("AND ")
+            }
+            sb.append(clause)
+        }
         if (onlyOnline) {
-            sb.append("AND online=1 ")
+            appendClause("online=1 ")
         } else if (onlyApplied) {
-            sb.append("AND status IN (1, 2) ")
+            appendClause("status IN (1, 2) ")
         } else if (type != null) {
-            sb.append("AND type=? ")
+            appendClause("type=? ")
             args.add(type.id.toString())
             if (minCount > 0) {
-                sb.append("AND count>=? ")
+                appendClause("count>=? ")
                 args.add(minCount.toString())
             }
         }
         val trimmed = normalizeQuery(query)
         if (trimmed.isNotEmpty()) {
-            sb.append("AND name LIKE ? ")
+            appendClause("name LIKE ? ")
             args.add("%$trimmed%")
         }
         sb.append("ORDER BY ")

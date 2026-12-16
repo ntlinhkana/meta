@@ -107,7 +107,135 @@ data class TallStripPlan(
 }
 
 object WebtoonTileDecoder {
+    private const val MAX_POOLED_DECODERS: Int = 3
     private val decodeSemaphore = Semaphore(2)
+    private val poolLock = Any()
+
+    private class PooledRegionDecoder(
+        val key: String,
+        val lastModified: Long,
+        val length: Long,
+        val decoder: BitmapRegionDecoder
+    ) {
+        val decodeLock = Any()
+        var activeLeases: Int = 0
+        var evicted: Boolean = false
+        var recycled: Boolean = false
+    }
+
+    private val decoderPool = LinkedHashMap<String, PooledRegionDecoder>(MAX_POOLED_DECODERS + 2, 0.75f, true)
+
+    fun clearPool() {
+        val toRecycleNow = ArrayList<PooledRegionDecoder>(MAX_POOLED_DECODERS)
+        synchronized(poolLock) {
+            for (entry in decoderPool.values) {
+                entry.evicted = true
+                if (entry.activeLeases == 0 && !entry.recycled) {
+                    entry.recycled = true
+                    toRecycleNow.add(entry)
+                }
+            }
+            decoderPool.clear()
+        }
+        for (entry in toRecycleNow) {
+            runCatching { entry.decoder.recycle() }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquireDecoder(file: File): PooledRegionDecoder? {
+        val path = file.absolutePath
+        val mtime = file.lastModified()
+        val len = file.length()
+        if (len <= 0L) return null
+
+        var staleToRecycle: PooledRegionDecoder? = null
+        synchronized(poolLock) {
+            val existing = decoderPool[path]
+            if (existing != null) {
+                if (existing.lastModified == mtime && existing.length == len && !existing.evicted && !existing.recycled) {
+                    existing.activeLeases++
+                    return existing
+                }
+                decoderPool.remove(path)
+                existing.evicted = true
+                if (existing.activeLeases == 0 && !existing.recycled) {
+                    existing.recycled = true
+                    staleToRecycle = existing
+                }
+            }
+        }
+        staleToRecycle?.let { runCatching { it.decoder.recycle() } }
+
+        val freshDecoder = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                BitmapRegionDecoder.newInstance(path)
+            } else {
+                BitmapRegionDecoder.newInstance(path, false)
+            }
+        }.getOrNull() ?: return null
+
+        val created = PooledRegionDecoder(path, mtime, len, freshDecoder)
+        val evictedIdle = ArrayList<PooledRegionDecoder>(2)
+        var duplicateCreated: PooledRegionDecoder? = null
+        val chosen: PooledRegionDecoder
+        synchronized(poolLock) {
+            val raced = decoderPool[path]
+            if (raced != null && raced.lastModified == mtime && raced.length == len && !raced.evicted && !raced.recycled) {
+                raced.activeLeases++
+                duplicateCreated = created
+                chosen = raced
+            } else {
+                if (raced != null) {
+                    raced.evicted = true
+                    if (raced.activeLeases == 0 && !raced.recycled) {
+                        raced.recycled = true
+                        evictedIdle.add(raced)
+                    }
+                }
+                created.activeLeases = 1
+                decoderPool[path] = created
+                chosen = created
+                while (decoderPool.size > MAX_POOLED_DECODERS) {
+                    val iter = decoderPool.entries.iterator()
+                    if (!iter.hasNext()) break
+                    val eldest = iter.next().value
+                    if (eldest === created) break
+                    iter.remove()
+                    eldest.evicted = true
+                    if (eldest.activeLeases == 0 && !eldest.recycled) {
+                        eldest.recycled = true
+                        evictedIdle.add(eldest)
+                    }
+                }
+            }
+        }
+        duplicateCreated?.let { runCatching { it.decoder.recycle() } }
+        for (entry in evictedIdle) {
+            runCatching { entry.decoder.recycle() }
+        }
+        return chosen
+    }
+
+    private fun releaseDecoder(entry: PooledRegionDecoder, invalidateOnError: Boolean = false) {
+        var shouldRecycle = false
+        synchronized(poolLock) {
+            if (invalidateOnError) {
+                if (decoderPool[entry.key] === entry) {
+                    decoderPool.remove(entry.key)
+                }
+                entry.evicted = true
+            }
+            entry.activeLeases = (entry.activeLeases - 1).coerceAtLeast(0)
+            if (entry.evicted && entry.activeLeases == 0 && !entry.recycled) {
+                entry.recycled = true
+                shouldRecycle = true
+            }
+        }
+        if (shouldRecycle) {
+            runCatching { entry.decoder.recycle() }
+        }
+    }
 
     suspend fun inspectPlan(
         localPath: String?,
@@ -248,7 +376,6 @@ object WebtoonTileDecoder {
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun decodeFromResolvedFile(
         file: File,
         plan: TallStripPlan,
@@ -257,16 +384,11 @@ object WebtoonTileDecoder {
         isCancelled: () -> Boolean
     ): Map<Int, ImageBitmap> {
         if (isCancelled()) return emptyMap()
-        val decoder = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                BitmapRegionDecoder.newInstance(file.absolutePath)
-            } else {
-                BitmapRegionDecoder.newInstance(file.absolutePath, false)
-            }
-        }.getOrNull() ?: return emptyMap()
+        val pooled = acquireDecoder(file) ?: return emptyMap()
 
         val out = LinkedHashMap<Int, ImageBitmap>(requestedIndices.size)
         val rawWorkerPairs = ArrayList<Pair<Int, Bitmap>>(requestedIndices.size)
+        var failed = false
         try {
             val preferredConfig = if (plan.hasAlpha) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
             val opts = BitmapFactory.Options().apply {
@@ -278,7 +400,9 @@ object WebtoonTileDecoder {
                 if (sliceIdx !in plan.slices.indices) continue
                 val slice = plan.slices[sliceIdx]
                 val rect = Rect(slice.left, slice.top, slice.right, slice.bottom)
-                val bmp = decoder.decodeRegion(rect, opts) ?: continue
+                val bmp = synchronized(pooled.decodeLock) {
+                    if (pooled.recycled) null else pooled.decoder.decodeRegion(rect, opts)
+                } ?: continue
                 if (isCancelled()) {
                     if (!bmp.isRecycled) bmp.recycle()
                     break
@@ -296,12 +420,13 @@ object WebtoonTileDecoder {
             }
             return out
         } catch (_: Throwable) {
+            failed = true
             for ((_, bmp) in rawWorkerPairs) {
                 if (!bmp.isRecycled) bmp.recycle()
             }
             return emptyMap()
         } finally {
-            runCatching { decoder.recycle() }
+            releaseDecoder(pooled, invalidateOnError = failed)
         }
     }
 }

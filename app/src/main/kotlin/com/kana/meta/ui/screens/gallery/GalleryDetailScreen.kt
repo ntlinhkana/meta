@@ -197,6 +197,8 @@ fun GalleryDetailScreen(
     val resumeById by container.resumePagesById.collectAsState()
     val archiveResumeByPath by container.archiveResumeStore.pagesByPath.collectAsState()
     val annotationsByKey by container.galleryNotesStore.annotationsByKey.collectAsState()
+    val isVpnActive by container.networkMonitor.isVpnActive.collectAsState()
+    val canOfferIspBypassRescue = !settings.ispBypassEnabled && !isVpnActive
     val currentActiveId by rememberUpdatedState(uiState.activeId)
 
     var showRangeSheet by remember { mutableStateOf(false) }
@@ -468,10 +470,18 @@ fun GalleryDetailScreen(
                         onAction = {
                             viewModel.loadGallery(uiState.activeId, uiState.activeLocalPath, uiState.forceOnline)
                         },
-                        secondaryActionLabel = if (offlineItems.isNotEmpty() && onOpenOfflineLibrary != null) {
+                        secondaryActionLabel = if (canOfferIspBypassRescue) "Enable ISP Bypass" else null,
+                        onSecondaryAction = if (canOfferIspBypassRescue) {
+                            {
+                                container.enableIspBypassAndRetry {
+                                    viewModel.loadGallery(uiState.activeId, uiState.activeLocalPath, uiState.forceOnline)
+                                }
+                            }
+                        } else null,
+                        tertiaryActionLabel = if (offlineItems.isNotEmpty() && onOpenOfflineLibrary != null) {
                             "Open Offline Library (${offlineItems.size})"
                         } else null,
-                        onSecondaryAction = if (offlineItems.isNotEmpty() && onOpenOfflineLibrary != null) {
+                        onTertiaryAction = if (offlineItems.isNotEmpty() && onOpenOfflineLibrary != null) {
                             { onOpenOfflineLibrary() }
                         } else null
                     )

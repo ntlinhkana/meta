@@ -45,7 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -148,11 +148,11 @@ fun FluentGalleryCard(
     }
     val showResumePill = resumePage > 1 && !maskedByAvoid && !selectionMode && onResumeClick != null
     val hostView = LocalView.current
-    var layoutCoordsRef by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val layoutCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val effectiveLongClick: (() -> Unit)? = when {
         onLongClickWithBounds != null -> {
             {
-                val coords = layoutCoordsRef
+                val coords = layoutCoordsRef[0]
                 val bounds = if (coords != null && coords.isAttached) {
                     computeScreenBounds(hostView, coords)
                 } else {
@@ -168,9 +168,9 @@ fun FluentGalleryCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .onGloballyPositioned { coords ->
+            .onPlaced { coords ->
                 if (onLongClickWithBounds != null) {
-                    layoutCoordsRef = coords
+                    layoutCoordsRef[0] = coords
                 }
             }
             .graphicsLayer { alpha = if (isHiddenForPeek) 0f else 1f }
@@ -543,11 +543,11 @@ fun FluentGalleryDetailedRow(
     }
 
     val hostView = LocalView.current
-    var rowCoordsRef by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val rowCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val effectiveRowLongClick: (() -> Unit)? = when {
         onLongClickWithBounds != null -> {
             {
-                val coords = rowCoordsRef
+                val coords = rowCoordsRef[0]
                 val bounds = if (coords != null && coords.isAttached) {
                     computeScreenBounds(hostView, coords)
                 } else {
@@ -563,9 +563,9 @@ fun FluentGalleryDetailedRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .onGloballyPositioned { coords ->
+            .onPlaced { coords ->
                 if (onLongClickWithBounds != null) {
-                    rowCoordsRef = coords
+                    rowCoordsRef[0] = coords
                 }
             }
             .graphicsLayer { alpha = if (isHiddenForPeek) 0f else 1f }

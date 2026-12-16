@@ -60,7 +60,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -101,21 +100,22 @@ private val SkeletonBarShape = RoundedCornerShape(6.dp)
 private val SkeletonHeroShape = RoundedCornerShape(16.dp)
 
 @OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
 fun Modifier.metaSharedGalleryCover(
     galleryId: Int,
     enabled: Boolean = true
-): Modifier = composed {
+): Modifier {
     if (!enabled || galleryId <= 0 || !LocalTabActive.current || LocalReduceMotion.current) {
-        return@composed this
+        return this
     }
     val activeSharedId = LocalSharedCoverGalleryId.current
     if (activeSharedId != 0 && activeSharedId != galleryId) {
-        return@composed this
+        return this
     }
-    val sharedScope = LocalSharedTransitionScope.current ?: return@composed this
-    val animScope = LocalAnimatedVisibilityScope.current ?: return@composed this
-    with(sharedScope) {
-        this@composed.sharedElement(
+    val sharedScope = LocalSharedTransitionScope.current ?: return this
+    val animScope = LocalAnimatedVisibilityScope.current ?: return this
+    return with(sharedScope) {
+        this@metaSharedGalleryCover.sharedElement(
             sharedContentState = rememberSharedContentState(key = "gallery_cover_$galleryId"),
             animatedVisibilityScope = animScope,
             boundsTransform = { _, _ ->
@@ -128,29 +128,31 @@ fun Modifier.metaSharedGalleryCover(
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
 fun Modifier.renderAboveSharedCoverOverlay(
     enabled: Boolean = true,
     zIndex: Float = 2f
-): Modifier = composed {
-    if (!enabled) return@composed this
-    val sharedScope = LocalSharedTransitionScope.current ?: return@composed this
-    with(sharedScope) {
-        this@composed.renderInSharedTransitionScopeOverlay(
+): Modifier {
+    if (!enabled) return this
+    val sharedScope = LocalSharedTransitionScope.current ?: return this
+    return with(sharedScope) {
+        this@renderAboveSharedCoverOverlay.renderInSharedTransitionScopeOverlay(
             zIndexInOverlay = zIndex
         )
     }
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
 fun Modifier.renderTopChromeAboveSharedCover(
     enabled: Boolean = true,
     zIndex: Float = 2f
-): Modifier = composed {
-    if (!enabled) return@composed this
-    val sharedScope = LocalSharedTransitionScope.current ?: return@composed this
+): Modifier {
+    if (!enabled) return this
+    val sharedScope = LocalSharedTransitionScope.current ?: return this
     val animScope = LocalAnimatedVisibilityScope.current
-    with(sharedScope) {
-        this@composed.renderInSharedTransitionScopeOverlay(
+    return with(sharedScope) {
+        this@renderTopChromeAboveSharedCover.renderInSharedTransitionScopeOverlay(
             renderInOverlay = {
                 isTransitionActive &&
                     (animScope == null || animScope.transition.targetState == EnterExitState.Visible)
@@ -160,22 +162,24 @@ fun Modifier.renderTopChromeAboveSharedCover(
     }
 }
 
-fun Modifier.animateTopChromeFade(): Modifier = composed {
-    if (LocalReduceMotion.current) return@composed this
-    val animScope = LocalAnimatedVisibilityScope.current ?: return@composed this
-    with(animScope) {
-        this@composed.animateEnterExit(
+@Composable
+fun Modifier.animateTopChromeFade(): Modifier {
+    if (LocalReduceMotion.current) return this
+    val animScope = LocalAnimatedVisibilityScope.current ?: return this
+    return with(animScope) {
+        this@animateTopChromeFade.animateEnterExit(
             enter = fadeIn(tween(220, easing = SmoothOutEasing)),
             exit = fadeOut(tween(180, easing = SmoothOutEasing))
         )
     }
 }
 
-fun Modifier.animateBottomChromeSlide(): Modifier = composed {
-    if (LocalReduceMotion.current) return@composed this
-    val animScope = LocalAnimatedVisibilityScope.current ?: return@composed this
-    with(animScope) {
-        this@composed.animateEnterExit(
+@Composable
+fun Modifier.animateBottomChromeSlide(): Modifier {
+    if (LocalReduceMotion.current) return this
+    val animScope = LocalAnimatedVisibilityScope.current ?: return this
+    return with(animScope) {
+        this@animateBottomChromeSlide.animateEnterExit(
             enter = slideInVertically(tween(320, easing = SmoothOutEasing)) { it } +
                 fadeIn(tween(240, easing = SmoothOutEasing)),
             exit = slideOutVertically(tween(260, easing = SmoothOutEasing)) { it } +
@@ -184,11 +188,12 @@ fun Modifier.animateBottomChromeSlide(): Modifier = composed {
     }
 }
 
-fun Modifier.animateEndFabSlide(): Modifier = composed {
-    if (LocalReduceMotion.current) return@composed this
-    val animScope = LocalAnimatedVisibilityScope.current ?: return@composed this
-    with(animScope) {
-        this@composed.animateEnterExit(
+@Composable
+fun Modifier.animateEndFabSlide(): Modifier {
+    if (LocalReduceMotion.current) return this
+    val animScope = LocalAnimatedVisibilityScope.current ?: return this
+    return with(animScope) {
+        this@animateEndFabSlide.animateEnterExit(
             enter = slideInHorizontally(tween(320, easing = SmoothOutEasing)) { it + 72 } +
                 fadeIn(tween(240, easing = SmoothOutEasing)),
             exit = slideOutHorizontally(tween(260, easing = SmoothOutEasing)) { it + 72 } +

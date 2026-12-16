@@ -4,11 +4,13 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.data.prefs.SettingsStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 enum class TransportKind {
@@ -22,8 +24,12 @@ class NetworkMonitor(
     private val settingsStore: SettingsStore
 ) {
     private val started = AtomicBoolean(false)
+    private val activeVpnNetworks = ConcurrentHashMap.newKeySet<Network>()
     private val _transport = MutableStateFlow(readCurrentTransport())
     val transport: StateFlow<TransportKind> = _transport.asStateFlow()
+
+    private val _isVpnActive = MutableStateFlow(readCurrentVpnActive())
+    val isVpnActive: StateFlow<Boolean> = _isVpnActive.asStateFlow()
 
     val isOnline: Boolean
         get() = readCurrentTransport() != TransportKind.OFFLINE
@@ -39,42 +45,132 @@ class NetworkMonitor(
     fun start() {
         if (!started.compareAndSet(false, true)) return
         val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        var defaultRegistered = false
         runCatching {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    _transport.value = readCurrentTransport()
+                    refreshSnapshots()
                 }
 
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                     if (cm.activeNetwork == network) {
-                        _transport.value = mapCapabilities(networkCapabilities)
+                        _transport.value = resolveTransportForCapabilities(cm, networkCapabilities)
+                        _isVpnActive.value = readCurrentVpnActive()
                     } else {
-                        _transport.value = readCurrentTransport()
+                        refreshSnapshots()
                     }
                 }
 
                 override fun onLost(network: Network) {
-                    _transport.value = readCurrentTransport()
+                    refreshSnapshots()
                 }
             })
+            defaultRegistered = true
         }.onFailure {
             started.set(false)
         }
+        if (!defaultRegistered) return
+
+        runCatching {
+            val vpnRequest = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            cm.registerNetworkCallback(vpnRequest, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    activeVpnNetworks.add(network)
+                    refreshSnapshots()
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    if (networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                        activeVpnNetworks.add(network)
+                    } else {
+                        activeVpnNetworks.remove(network)
+                    }
+                    refreshSnapshots()
+                }
+
+                override fun onLost(network: Network) {
+                    activeVpnNetworks.remove(network)
+                    refreshSnapshots()
+                }
+            })
+        }
+        refreshSnapshots()
+    }
+
+    private fun refreshSnapshots() {
+        _isVpnActive.value = readCurrentVpnActive()
+        _transport.value = readCurrentTransport()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readCurrentVpnActive(): Boolean {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val activeCaps = runCatching { cm.activeNetwork?.let { cm.getNetworkCapabilities(it) } }.getOrNull()
+        if (activeCaps != null && activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+            return true
+        }
+        if (activeVpnNetworks.isNotEmpty()) {
+            val iter = activeVpnNetworks.iterator()
+            while (iter.hasNext()) {
+                val net = iter.next()
+                val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull()
+                if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    return true
+                }
+            }
+        }
+        val all = runCatching { cm.allNetworks }.getOrNull() ?: return false
+        for (net in all) {
+            val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull() ?: continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                    runCatching { cm.getLinkProperties(net)?.routes?.isNotEmpty() == true }.getOrDefault(false))
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun readCurrentTransport(): TransportKind {
         val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return TransportKind.OFFLINE
         val active = cm.activeNetwork ?: return TransportKind.OFFLINE
         val caps = cm.getNetworkCapabilities(active) ?: return TransportKind.OFFLINE
-        return mapCapabilities(caps)
+        return resolveTransportForCapabilities(cm, caps)
     }
 
-    private fun mapCapabilities(caps: NetworkCapabilities): TransportKind {
+    @Suppress("DEPRECATION")
+    private fun resolveTransportForCapabilities(cm: ConnectivityManager, caps: NetworkCapabilities): TransportKind {
         if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return TransportKind.OFFLINE
         return when {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> TransportKind.WIFI
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> TransportKind.CELLULAR
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> {
+                var sawCellular = false
+                val all = runCatching { cm.allNetworks }.getOrNull().orEmpty()
+                for (net in all) {
+                    val other = runCatching { cm.getNetworkCapabilities(net) }.getOrNull() ?: continue
+                    if (other.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                    if (!other.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+                    if (other.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        other.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    ) {
+                        return TransportKind.WIFI
+                    }
+                    if (other.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                        sawCellular = true
+                    }
+                }
+                if (sawCellular || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) {
+                    TransportKind.CELLULAR
+                } else {
+                    TransportKind.WIFI
+                }
+            }
             else -> TransportKind.WIFI
         }
     }

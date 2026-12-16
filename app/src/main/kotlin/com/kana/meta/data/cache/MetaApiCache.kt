@@ -67,6 +67,8 @@ class MetaApiCache(
     private val diskIndex = HashMap<String, DiskMeta>(64)
     private var totalDiskBytes: Long = 0L
     private var diskIndexLoaded: Boolean = false
+    @Volatile
+    private var hasLegacy40HexFiles: Boolean = false
 
     private val pendingWrites = ConcurrentHashMap<String, PendingDiskWrite>()
     private val entryInvalidatedSeq = ConcurrentHashMap<String, Long>()
@@ -106,7 +108,7 @@ class MetaApiCache(
         }
         val seqBefore = seqGenerator.get()
         val fileName = ApiCachePolicy.diskFileNameForKey(key, PREFIX_FEED)
-        val disk = readEnvelope(key, PREFIX_FEED, ::decodeFeedPage) ?: return CacheLookup(null, CacheFreshness.MISS)
+        val disk = readEnvelope(key, PREFIX_FEED, fileName, ::decodeFeedPage) ?: return CacheLookup(null, CacheFreshness.MISS)
         synchronized(feedLock) {
             if (feedL1[key] == null && !isWriteSupersededOrInvalidated(fileName, PREFIX_FEED, seqBefore)) {
                 feedL1[key] = disk
@@ -142,7 +144,7 @@ class MetaApiCache(
         }
         val seqBefore = seqGenerator.get()
         val fileName = ApiCachePolicy.diskFileNameForKey(key, PREFIX_DETAIL)
-        val disk = readEnvelope(key, PREFIX_DETAIL, ::decodeGalleryDetail)
+        val disk = readEnvelope(key, PREFIX_DETAIL, fileName, ::decodeGalleryDetail)
             ?: return CacheLookup(null, CacheFreshness.MISS)
         synchronized(detailLock) {
             if (detailL1[key] == null && !isWriteSupersededOrInvalidated(fileName, PREFIX_DETAIL, seqBefore)) {
@@ -181,7 +183,7 @@ class MetaApiCache(
         }
         val seqBefore = seqGenerator.get()
         val fileName = ApiCachePolicy.diskFileNameForKey(key, PREFIX_COMMENTS)
-        val disk = readEnvelope(key, PREFIX_COMMENTS, ::decodeCommentsPage)
+        val disk = readEnvelope(key, PREFIX_COMMENTS, fileName, ::decodeCommentsPage)
             ?: return CacheLookup(null, CacheFreshness.MISS)
         synchronized(commentsLock) {
             if (commentsL1[key] == null && !isWriteSupersededOrInvalidated(fileName, PREFIX_COMMENTS, seqBefore)) {
@@ -220,7 +222,7 @@ class MetaApiCache(
         }
         val seqBefore = seqGenerator.get()
         val fileName = ApiCachePolicy.diskFileNameForKey(key, PREFIX_RELATED)
-        val disk = readEnvelope(key, PREFIX_RELATED, ::decodeRelatedList)
+        val disk = readEnvelope(key, PREFIX_RELATED, fileName, ::decodeRelatedList)
             ?: return CacheLookup(null, CacheFreshness.MISS)
         synchronized(relatedLock) {
             if (relatedL1[key] == null && !isWriteSupersededOrInvalidated(fileName, PREFIX_RELATED, seqBefore)) {
@@ -263,7 +265,7 @@ class MetaApiCache(
         }
         val seqBefore = seqGenerator.get()
         val fileName = ApiCachePolicy.diskFileNameForKey(key, PREFIX_RELATED_EXPANDED)
-        val disk = readEnvelope(key, PREFIX_RELATED_EXPANDED, ::decodeRelatedList)
+        val disk = readEnvelope(key, PREFIX_RELATED_EXPANDED, fileName, ::decodeRelatedList)
             ?: return CacheLookup(null, CacheFreshness.MISS)
         synchronized(relatedLock) {
             if (relatedL1[key] == null && !isWriteSupersededOrInvalidated(fileName, PREFIX_RELATED_EXPANDED, seqBefore)) {
@@ -444,6 +446,9 @@ class MetaApiCache(
                     val len = file.length().coerceAtLeast(0L)
                     diskIndex[name] = DiskMeta(len, file.lastModified())
                     totalDiskBytes += len
+                    if (ApiCachePolicy.isLegacy40HexFileName(name)) {
+                        hasLegacy40HexFiles = true
+                    }
                 }
             }
         }
@@ -602,9 +607,9 @@ class MetaApiCache(
     private fun <T> readEnvelope(
         rawKey: String,
         prefix: String,
+        fileName: String,
         decoder: (JSONObject) -> T
     ): TimedEntry<T>? {
-        val fileName = ApiCachePolicy.diskFileNameForKey(rawKey, prefix)
         val pending = pendingWrites[fileName]
         if (pending != null &&
             pending.rawKey == rawKey &&
@@ -614,17 +619,30 @@ class MetaApiCache(
                 TimedEntry(decoder(pending.payload), pending.storedAtMs)
             }.getOrNull()
         }
+        synchronized(indexLock) {
+            ensureDiskIndexLoadedLocked()
+        }
         var sawFileOnDisk = false
+        var migratedLegacyName: String? = null
         val rawText = diskRwLock.read {
-            val file = File(diskDir, fileName)
+            var file = File(diskDir, fileName)
+            if (!file.isFile && hasLegacy40HexFiles) {
+                val legacyName = ApiCachePolicy.legacySha256DiskFileNameForKey(rawKey, prefix)
+                val legacyFile = File(diskDir, legacyName)
+                if (legacyFile.isFile) {
+                    migratedLegacyName = legacyName
+                    file = legacyFile
+                }
+            }
             if (!file.isFile) return@read null
             sawFileOnDisk = true
             val fileBytes = runCatching { file.readBytes() }.getOrNull() ?: return@read null
             val decodedBytes = runCatching { MetaLz4Codec.decompressAuto(fileBytes) }.getOrNull() ?: return@read null
             runCatching { String(decodedBytes, StandardCharsets.UTF_8) }.getOrNull()
         }
+        val legacySourceName = migratedLegacyName
         if (rawText == null) {
-            if (sawFileOnDisk) purgeCorruptDiskEntry(fileName)
+            if (sawFileOnDisk) purgeCorruptDiskEntry(legacySourceName ?: fileName)
             return null
         }
         val parsed = runCatching {
@@ -637,12 +655,33 @@ class MetaApiCache(
             TimedEntry(decoder(payload), storedAt)
         }.getOrNull()
         if (parsed == null) {
-            purgeCorruptDiskEntry(fileName)
+            purgeCorruptDiskEntry(legacySourceName ?: fileName)
             return null
         }
         val now = clockMs()
-        synchronized(indexLock) {
-            diskIndex[fileName]?.lastAccessedMs = now
+        if (legacySourceName != null) {
+            diskRwLock.write {
+                val legacyFile = File(diskDir, legacySourceName)
+                val targetFile = File(diskDir, fileName)
+                val renamed = legacyFile.isFile && !targetFile.exists() && runCatching { legacyFile.renameTo(targetFile) }.getOrDefault(false)
+                if (renamed) {
+                    synchronized(indexLock) {
+                        val moved = diskIndex.remove(legacySourceName)
+                        if (moved != null) {
+                            moved.lastAccessedMs = now
+                            diskIndex[fileName] = moved
+                        } else {
+                            val len = targetFile.length().coerceAtLeast(0L)
+                            diskIndex[fileName] = DiskMeta(len, now)
+                            totalDiskBytes += len
+                        }
+                    }
+                }
+            }
+        } else {
+            synchronized(indexLock) {
+                diskIndex[fileName]?.lastAccessedMs = now
+            }
         }
         return parsed
     }

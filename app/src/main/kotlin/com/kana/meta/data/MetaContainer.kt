@@ -56,6 +56,7 @@ import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.data.tags.PascalTagSearchIndex
 import com.kana.meta.data.update.AppUpdateManager
 import com.kana.meta.ui.components.StatusFeedbackController
+import com.kana.meta.ui.screens.reader.WebtoonTileDecoder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -329,6 +330,12 @@ class MetaContainer private constructor(val appContext: Context) {
             challengeBridge = cloudflareBridge,
             customDns = dpiBypassManager.dohDns,
             customProxySelector = dpiBypassManager.okHttpProxySelector,
+            onProtectedTransportSuccess = { host ->
+                dpiBypassManager.onProtectedTransportSuccess(host)
+            },
+            onProtectedTransportFailure = { host, error, ua, canceled ->
+                dpiBypassManager.onProtectedTransportFailure(host, error, ua, canceled)
+            },
             onSessionRejected = {
                 if (loginManagerLazy.isInitialized()) {
                     loginManager.onSessionExpiredFromInterceptor()
@@ -344,14 +351,24 @@ class MetaContainer private constructor(val appContext: Context) {
     val dpiBypassManager: MetaDpiBypassManager = MetaDpiBypassManager(
         settingsStore = settingsStore,
         isOnlineSupplier = { networkMonitor.isOnline },
+        isVpnActiveSupplier = { networkMonitor.isVpnActive.value },
         initialIsCellular = networkMonitor.transport.value == TransportKind.CELLULAR,
         onRoutingChanged = {
             if (httpProviderLazy.isInitialized()) {
                 httpProviderLazy.value.evictAllConnections()
             }
+        },
+        onAutoSwitchedStrategy = { mode ->
+            statusFeedback.show("Connection recovered · Switched bypass to ${mode.displayLabel}", 2800L)
         }
     )
     val httpProvider: HttpClientProvider by httpProviderLazy
+
+    fun enableIspBypassAndRetry(onReady: () -> Unit) {
+        settingsStore.setIspBypassEnabled(true)
+        statusFeedback.show("ISP Bypass enabled (Auto)")
+        dpiBypassManager.applyCurrentSettingsAsync(onApplied = onReady)
+    }
 
     val api: NhentaiApi by lazy {
         NhentaiApi(
@@ -620,6 +637,7 @@ class MetaContainer private constructor(val appContext: Context) {
             galleryDetailCache.clear()
             readerCropRepository.clearCache()
             ArchiveDocumentEngine.closeAllPdfSessions()
+            WebtoonTileDecoder.clearPool()
             synchronized(previewLock) {
                 gallerySummaryPreviews.clear()
             }
@@ -651,6 +669,15 @@ class MetaContainer private constructor(val appContext: Context) {
                 }
                 if (kind != TransportKind.OFFLINE && loginManager.accountState.value.canSyncFavorites) {
                     favoriteSyncEngine.replayPendingAsync()
+                }
+            }
+        }
+        appScope.launch {
+            var lastVpnActive = networkMonitor.isVpnActive.value
+            networkMonitor.isVpnActive.collect { vpnActive ->
+                if (vpnActive != lastVpnActive) {
+                    lastVpnActive = vpnActive
+                    dpiBypassManager.onVpnStateChanged(vpnActive)
                 }
             }
         }

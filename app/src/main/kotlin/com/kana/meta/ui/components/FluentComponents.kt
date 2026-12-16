@@ -41,6 +41,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -488,6 +490,8 @@ fun FluentEmptyState(
     onAction: (() -> Unit)? = null,
     secondaryActionLabel: String? = null,
     onSecondaryAction: (() -> Unit)? = null,
+    tertiaryActionLabel: String? = null,
+    onTertiaryAction: (() -> Unit)? = null,
     emptyKind: FluentEmptyKind? = null
 ) {
     val fluent = LocalFluentColors.current
@@ -522,7 +526,8 @@ fun FluentEmptyState(
         )
         val hasPrimary = !actionLabel.isNullOrBlank() && onAction != null
         val hasSecondary = !secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null
-        if (hasPrimary || hasSecondary) {
+        val hasTertiary = !tertiaryActionLabel.isNullOrBlank() && onTertiaryAction != null
+        if (hasPrimary || hasSecondary || hasTertiary) {
             Spacer(Modifier.height(16.dp))
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -555,6 +560,20 @@ fun FluentEmptyState(
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = fluent.accent
+                        )
+                    }
+                }
+                if (hasTertiary) {
+                    OutlinedButton(
+                        onClick = onTertiaryAction!!,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, fluent.borderStrong)
+                    ) {
+                        Text(
+                            text = tertiaryActionLabel!!,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.textPrimary
                         )
                     }
                 }
@@ -945,16 +964,19 @@ fun SpinningRefreshIconButton(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FluentInlineNetworkBanner(
     visible: Boolean,
     message: String,
-    retryLabel: String = "Retry",
     onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+    retryLabel: String = "Retry",
+    rescueLabel: String? = null,
+    onRescue: (() -> Unit)? = null,
     offlineLabel: String? = null,
     onOpenOffline: (() -> Unit)? = null,
-    onDismiss: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    onDismiss: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     AnimatedVisibility(
@@ -1007,9 +1029,9 @@ fun FluentInlineNetworkBanner(
                         }
                     }
                 }
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Surface(
                         modifier = Modifier
@@ -1027,20 +1049,38 @@ fun FluentInlineNetworkBanner(
                             modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
                         )
                     }
+                    if (!rescueLabel.isNullOrBlank() && onRescue != null) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable(onClick = onRescue),
+                            shape = RoundedCornerShape(9.dp),
+                            color = fluent.accentContainer,
+                            border = BorderStroke(1.dp, fluent.accent)
+                        ) {
+                            Text(
+                                text = rescueLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.accent,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
                     if (!offlineLabel.isNullOrBlank() && onOpenOffline != null) {
                         Surface(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(9.dp))
                                 .clickable(onClick = onOpenOffline),
                             shape = RoundedCornerShape(9.dp),
-                            color = fluent.accentContainer,
-                            border = BorderStroke(1.dp, fluent.accent)
+                            color = fluent.surface,
+                            border = BorderStroke(1.dp, fluent.borderStrong)
                         ) {
                             Text(
                                 text = offlineLabel,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = fluent.accent,
+                                color = fluent.textPrimary,
                                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
                             )
                         }

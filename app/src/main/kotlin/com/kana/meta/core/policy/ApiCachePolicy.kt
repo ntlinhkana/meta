@@ -4,6 +4,7 @@ import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.util.WyHash
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
@@ -104,6 +105,10 @@ object ApiCachePolicy {
     ): String = "related_expanded_v2:$galleryId|l=${feedLanguage.name}|t=$tagSignature"
 
     fun diskFileNameForKey(rawKey: String, prefix: String): String {
+        return WyHash.diskFileName128(rawKey, prefix = prefix, suffix = ".json")
+    }
+
+    fun legacySha256DiskFileNameForKey(rawKey: String, prefix: String): String {
         val md = SHA256_DIGEST.get()!!
         md.reset()
         val digest = md.digest(rawKey.toByteArray(StandardCharsets.UTF_8))
@@ -116,6 +121,12 @@ object ApiCachePolicy {
         }
         sb.append(".json")
         return sb.toString()
+    }
+
+    fun isLegacy40HexFileName(fileName: String): Boolean {
+        val us = fileName.lastIndexOf('_')
+        if (us <= 0 || !fileName.endsWith(".json")) return false
+        return (fileName.length - (us + 1) - 5) == 40
     }
 
     fun selectDiskEvictions(

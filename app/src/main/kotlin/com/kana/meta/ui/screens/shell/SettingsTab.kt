@@ -1386,6 +1386,8 @@ fun SettingsTab(
             if (sectionMatches("Data Usage") || sectionMatches("Network")) {
                 item(key = "sec_network") {
                     val ispRuntime by container.dpiBypassManager.runtimeStatus.collectAsState()
+                    val isVpnActive by container.networkMonitor.isVpnActive.collectAsState()
+                    val vpnPaused = settings.ispBypassEnabled && (ispRuntime.vpnPassthroughActive || isVpnActive)
                     val activeCellular = ispRuntime.activeProfileCellular
                     var editingCellularProfile by remember(activeCellular) { mutableStateOf(activeCellular) }
                     val configuredProfileMode = settings.configuredBypassModeFor(editingCellularProfile)
@@ -1394,24 +1396,29 @@ fun SettingsTab(
                     SettingsSectionCard(title = "Data Usage & Network") {
                         SettingsToggleRow(
                             title = "Built-in ISP Bypass (DoH + DPI)",
-                            subtitle = if (settings.ispBypassEnabled) {
-                                val configuredActive = settings.configuredBypassModeFor(activeCellular)
-                                val modeText = if (configuredActive == IspBypassMode.AUTO) {
-                                    "Auto (${effectiveActiveMode.displayLabel})"
-                                } else {
-                                    effectiveActiveMode.displayLabel
+                            subtitle = when {
+                                vpnPaused -> "Paused while external VPN is active · Auto-resumes when VPN disconnects"
+                                settings.ispBypassEnabled -> {
+                                    val configuredActive = settings.configuredBypassModeFor(activeCellular)
+                                    val modeText = if (configuredActive == IspBypassMode.AUTO) {
+                                        "Auto (${effectiveActiveMode.displayLabel})"
+                                    } else {
+                                        effectiveActiveMode.displayLabel
+                                    }
+                                    "Active ($activeProfileName) · $modeText · ${settings.dohProvider.displayLabel}"
                                 }
-                                "Active ($activeProfileName) · $modeText · ${settings.dohProvider.displayLabel}"
-                            } else {
-                                "Bypass ISP DNS poisoning & SNI blocks without a VPN (routes nhentai & challenge hosts only)"
+                                else -> "Bypass ISP DNS poisoning & SNI blocks without a VPN (routes nhentai & challenge hosts only)"
                             },
                             checked = settings.ispBypassEnabled,
                             onCheckedChange = { enabled ->
                                 container.settingsStore.setIspBypassEnabled(enabled)
                                 container.dpiBypassManager.applyCurrentSettingsAsync()
                                 viewModel.showToast(
-                                    if (enabled) "Built-in ISP Bypass enabled ($activeProfileName · ${effectiveActiveMode.shortLabel})"
-                                    else "Built-in ISP Bypass disabled"
+                                    when {
+                                        enabled && isVpnActive -> "ISP Bypass enabled (will auto-activate when VPN disconnects)"
+                                        enabled -> "Built-in ISP Bypass enabled ($activeProfileName · ${effectiveActiveMode.shortLabel})"
+                                        else -> "Built-in ISP Bypass disabled"
+                                    }
                                 )
                             }
                         )
@@ -1487,7 +1494,7 @@ fun SettingsTab(
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    if (ispRuntime.isTesting) return@OutlinedButton
+                                    if (ispRuntime.isTesting || isVpnActive || ispRuntime.vpnPassthroughActive) return@OutlinedButton
                                     container.dpiBypassManager.launchTestAndAutoSelect(
                                         userAgent = container.httpProvider.userAgent,
                                         targetCellular = editingCellularProfile
@@ -1495,17 +1502,20 @@ fun SettingsTab(
                                         container.statusFeedback.show(result.summary)
                                     }
                                 },
-                                enabled = !ispRuntime.isTesting,
+                                enabled = !ispRuntime.isTesting && !isVpnActive && !ispRuntime.vpnPassthroughActive,
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Text(if (ispRuntime.isTesting) "Testing..." else "Test & Auto-Select")
                             }
-                            val statusLine = ispRuntime.lastProbeSummary
-                                ?: if (ispRuntime.proxyPort > 0) {
-                                    "NIO loopback active · WebView ${if (ispRuntime.webViewProxyApplied) "synced" else "direct"}"
-                                } else {
-                                    "Benchmarks API + CDN + warm HTTP/2 burst"
-                                }
+                            val statusLine = when {
+                                ispRuntime.isTesting -> ispRuntime.probeStageLabel ?: "Testing DoH -> API -> CDN -> Burst..."
+                                isVpnActive || ispRuntime.vpnPassthroughActive ->
+                                    "External VPN active — routing directly through VPN. Disconnect VPN to benchmark."
+                                ispRuntime.lastProbeSummary != null -> ispRuntime.lastProbeSummary.orEmpty()
+                                ispRuntime.proxyPort > 0 ->
+                                    "Bypass active · WebView ${if (ispRuntime.webViewProxyApplied) "protected" else "direct"}"
+                                else -> "Benchmarks API + CDN + warm connection burst"
+                            }
                             Text(
                                 text = statusLine,
                                 style = MaterialTheme.typography.bodySmall,

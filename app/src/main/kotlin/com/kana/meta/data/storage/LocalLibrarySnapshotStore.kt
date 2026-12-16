@@ -416,12 +416,13 @@ class LocalLibrarySnapshotStore(
             val tmpFile = File(snapshotFile.parentFile, "${snapshotFile.name}.tmp")
             try {
                 val rawBuffer = ByteArrayOutputStream(maxOf(4096, entries.size * 384))
+                val utf8Scratch = ByteArray(4096)
                 DataOutputStream(rawBuffer).use { out ->
                     out.writeInt(SNAPSHOT_MAGIC)
                     out.writeInt(FORMAT_VERSION)
                     out.writeInt(entries.size)
                     for (entry in entries) {
-                        writeString(out, entry.dirPath, MAX_STRING_BYTES)
+                        writeString(out, entry.dirPath, MAX_STRING_BYTES, utf8Scratch)
                         out.writeLong(entry.dirMtimeSec)
                         out.writeLong(entry.nomediaMtimeSec)
                         out.writeLong(entry.totalSizeBytes.coerceAtLeast(0L))
@@ -431,10 +432,10 @@ class LocalLibrarySnapshotStore(
                         out.writeInt(entry.favoriteCount)
                         out.writeInt(entry.expectedTotalPages)
                         out.writeByte(if (entry.hasNomediaMetadata) 1 else 0)
-                        writeString(out, entry.titlePretty, MAX_STRING_BYTES)
-                        writeString(out, entry.titleEnglish, MAX_STRING_BYTES)
-                        writeString(out, entry.titleJapanese, MAX_STRING_BYTES)
-                        writeString(out, entry.coverRelativeName, MAX_FILENAME_BYTES)
+                        writeString(out, entry.titlePretty, MAX_STRING_BYTES, utf8Scratch)
+                        writeString(out, entry.titleEnglish, MAX_STRING_BYTES, utf8Scratch)
+                        writeString(out, entry.titleJapanese, MAX_STRING_BYTES, utf8Scratch)
+                        writeString(out, entry.coverRelativeName, MAX_FILENAME_BYTES, utf8Scratch)
 
                         val pCount = minOf(entry.pageRelativeNames.size, entry.pageNumbers.size, MAX_PAGES_PER_ENTRY)
                         out.writeInt(pCount)
@@ -444,7 +445,7 @@ class LocalLibrarySnapshotStore(
                             val h = if (p < entry.pageHeights.size) entry.pageHeights[p].coerceIn(0, 65535) else 0
                             out.writeShort(w)
                             out.writeShort(h)
-                            writeString(out, entry.pageRelativeNames[p], MAX_FILENAME_BYTES)
+                            writeString(out, entry.pageRelativeNames[p], MAX_FILENAME_BYTES, utf8Scratch)
                         }
 
                         val allTags = entry.tags.allTags
@@ -455,7 +456,7 @@ class LocalLibrarySnapshotStore(
                             out.writeInt(tag.id)
                             out.writeByte(tag.type.id)
                             out.writeInt(tag.count)
-                            writeString(out, tag.name, MAX_FILENAME_BYTES)
+                            writeString(out, tag.name, MAX_FILENAME_BYTES, utf8Scratch)
                         }
                     }
                     out.writeInt(SNAPSHOT_END_MAGIC)
@@ -505,10 +506,50 @@ class LocalLibrarySnapshotStore(
         runCatching { snapshotFile.delete() }
     }
 
-    private fun writeString(out: DataOutputStream, value: String, maxBytes: Int) {
+    private fun writeString(out: DataOutputStream, value: String, maxBytes: Int, scratch: ByteArray) {
         if (value.isEmpty()) {
             out.writeInt(0)
             return
+        }
+        val strLen = value.length
+        if (strLen * 3 <= scratch.size && strLen * 3 <= maxBytes) {
+            var pos = 0
+            var i = 0
+            while (i < strLen) {
+                val ch = value[i].code
+                if (ch < 0x80) {
+                    scratch[pos++] = ch.toByte()
+                    i++
+                } else if (ch < 0x800) {
+                    scratch[pos++] = (0xC0 or (ch ushr 6)).toByte()
+                    scratch[pos++] = (0x80 or (ch and 0x3F)).toByte()
+                    i++
+                } else if (ch in 0xD800..0xDBFF && i + 1 < strLen) {
+                    val low = value[i + 1].code
+                    if (low in 0xDC00..0xDFFF) {
+                        val cp = 0x10000 + ((ch - 0xD800) shl 10) + (low - 0xDC00)
+                        if (pos + 4 > scratch.size) break
+                        scratch[pos++] = (0xF0 or (cp ushr 18)).toByte()
+                        scratch[pos++] = (0x80 or ((cp ushr 12) and 0x3F)).toByte()
+                        scratch[pos++] = (0x80 or ((cp ushr 6) and 0x3F)).toByte()
+                        scratch[pos++] = (0x80 or (cp and 0x3F)).toByte()
+                        i += 2
+                    } else {
+                        scratch[pos++] = 0x3F
+                        i++
+                    }
+                } else {
+                    scratch[pos++] = (0xE0 or (ch ushr 12)).toByte()
+                    scratch[pos++] = (0x80 or ((ch ushr 6) and 0x3F)).toByte()
+                    scratch[pos++] = (0x80 or (ch and 0x3F)).toByte()
+                    i++
+                }
+            }
+            if (i == strLen) {
+                out.writeInt(pos)
+                out.write(scratch, 0, pos)
+                return
+            }
         }
         val rawBytes = value.toByteArray(StandardCharsets.UTF_8)
         if (rawBytes.size <= maxBytes) {

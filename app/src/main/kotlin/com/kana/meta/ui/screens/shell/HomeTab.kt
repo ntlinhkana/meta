@@ -113,9 +113,9 @@ fun HomeTab(
         viewModel.container.localLibraryIndex.coverPathsById.value
     }
     val offlineCount = if (isTabActive) {
-        viewModel.container.localLibraryIndex.items.collectAsState().value.size
+        viewModel.container.localLibraryIndex.itemCount.collectAsState().value
     } else {
-        viewModel.container.localLibraryIndex.items.value.size
+        viewModel.container.localLibraryIndex.itemCount.value
     }
     val resumeById = if (isTabActive) {
         viewModel.container.resumePagesById.collectAsState().value
@@ -123,6 +123,8 @@ fun HomeTab(
         viewModel.container.resumePagesById.value
     }
     val incognitoActive by viewModel.container.incognitoActive.collectAsState()
+    val isVpnActive by viewModel.container.networkMonitor.isVpnActive.collectAsState()
+    val canOfferIspBypassRescue = !settings.ispBypassEnabled && !isVpnActive
     val avoidedIds by viewModel.avoidedTagIds.collectAsState()
     val revealedIds by viewModel.revealedGalleryIds.collectAsState()
     val tagFilterRevision by viewModel.container.tagFilterRevision.collectAsState()
@@ -356,8 +358,16 @@ fun HomeTab(
                 FluentInlineNetworkBanner(
                     visible = state.errorMessage != null && state.galleries.isNotEmpty(),
                     message = state.errorMessage.orEmpty(),
-                    retryLabel = state.failedPage?.takeIf { it != state.page }?.let { "Retry Page $it" } ?: "Retry",
                     onRetry = { viewModel.retryFailedHomeRequest() },
+                    retryLabel = state.failedPage?.takeIf { it != state.page }?.let { "Retry Page $it" } ?: "Retry",
+                    rescueLabel = if (canOfferIspBypassRescue) "Enable ISP Bypass" else null,
+                    onRescue = if (canOfferIspBypassRescue) {
+                        {
+                            viewModel.container.enableIspBypassAndRetry {
+                                viewModel.retryFailedHomeRequest()
+                            }
+                        }
+                    } else null,
                     offlineLabel = if (offlineCount > 0) "Open Offline ($offlineCount)" else null,
                     onOpenOffline = if (offlineCount > 0) {
                         {
@@ -407,12 +417,20 @@ fun HomeTab(
                                 actionLabel = "Retry",
                                 emptyKind = FluentEmptyKind.HOME_OFFLINE,
                                 onAction = { viewModel.loadHome(page = state.page, forceNetwork = true) },
-                                secondaryActionLabel = if (offlineCount > 0) {
+                                secondaryActionLabel = if (canOfferIspBypassRescue) "Enable ISP Bypass" else null,
+                                onSecondaryAction = if (canOfferIspBypassRescue) {
+                                    {
+                                        viewModel.container.enableIspBypassAndRetry {
+                                            viewModel.loadHome(page = state.page, forceNetwork = true)
+                                        }
+                                    }
+                                } else null,
+                                tertiaryActionLabel = if (offlineCount > 0) {
                                     "Open Offline Library ($offlineCount)"
                                 } else {
                                     "Open Offline Library"
                                 },
-                                onSecondaryAction = { viewModel.selectTab(MainShellTab.DOWNLOADED) }
+                                onTertiaryAction = { viewModel.selectTab(MainShellTab.DOWNLOADED) }
                             )
                         }
                         state.galleries.isEmpty() -> {

@@ -1,5 +1,7 @@
 package com.kana.meta.data.network
 
+import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.webkit.CookieManager
@@ -10,6 +12,7 @@ import coil3.gif.AnimatedImageDecoder
 import coil3.gif.GifDecoder
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.allowRgb565
 import com.franmontiel.persistentcookiejar.PersistentCookieJar
 import com.franmontiel.persistentcookiejar.cache.SetCookieCache
 import com.franmontiel.persistentcookiejar.persistence.SharedPrefsCookiePersistor
@@ -151,6 +154,8 @@ class HttpClientProvider(
     private val challengeBridge: CloudflareChallengeBridge,
     private val customDns: Dns = Dns.SYSTEM,
     private val customProxySelector: ProxySelector? = null,
+    private val onProtectedTransportSuccess: ((host: String) -> Unit)? = null,
+    private val onProtectedTransportFailure: ((host: String, error: IOException, userAgent: String, callCanceled: Boolean) -> Unit)? = null,
     private val onSessionRejected: () -> Unit,
     private val onSessionRefreshed: (AuthSessionPayload) -> Unit = {}
 ) {
@@ -230,6 +235,7 @@ class HttpClientProvider(
             .addInterceptor(IdempotentGetRetryInterceptor())
             .addInterceptor(UserAgentAndCloudflareInterceptor())
             .addInterceptor(AuthHeaderInterceptor())
+            .addInterceptor(DpiCircuitBreakerInterceptor())
             .build()
     }
 
@@ -253,12 +259,18 @@ class HttpClientProvider(
                     .build()
                 chain.proceed(req)
             }
+            .addInterceptor(DpiCircuitBreakerInterceptor())
             .build()
     }
 
+    @SuppressLint("ObsoleteSdkInt")
     private fun buildCoilImageLoader(): ImageLoader {
         val diskDir = File(appContext.cacheDir, "coil_image_cache").apply { mkdirs() }
+        val isLowRam = runCatching {
+            (appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
+        }.getOrDefault(false)
         return ImageLoader.Builder(appContext)
+            .allowRgb565(isLowRam)
             .components {
                 add(NoOpDiskOnlyDecoder.Factory())
                 add(ArchiveCoilFetcherFactory(appContext))
@@ -271,7 +283,7 @@ class HttpClientProvider(
             }
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(appContext, 0.40)
+                    .maxSizePercent(appContext, if (isLowRam) 0.25 else 0.35)
                     .build()
             }
             .diskCache {
@@ -479,6 +491,21 @@ class HttpClientProvider(
                 .header("Authorization", "User $replayToken")
                 .build()
             return chain.proceed(retryReq)
+        }
+    }
+
+    private inner class DpiCircuitBreakerInterceptor : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): Response {
+            val req = chain.request()
+            val host = req.url.host
+            return try {
+                val response = chain.proceed(req)
+                onProtectedTransportSuccess?.invoke(host)
+                response
+            } catch (ioe: IOException) {
+                onProtectedTransportFailure?.invoke(host, ioe, userAgent, chain.call().isCanceled())
+                throw ioe
+            }
         }
     }
 }

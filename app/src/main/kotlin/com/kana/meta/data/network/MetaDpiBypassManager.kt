@@ -2,14 +2,17 @@ package com.kana.meta.data.network
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
+import com.kana.meta.core.model.MetaApiException
 import com.kana.meta.core.policy.IspBypassMode
 import com.kana.meta.core.policy.IspBypassPolicy
 import com.kana.meta.core.policy.TlsClientHelloDesync
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.core.util.UrlUtils
+import com.kana.meta.data.prefs.MetaSettingsSnapshot
 import com.kana.meta.data.prefs.SettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -27,19 +30,26 @@ import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.CookieJar
 import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.io.OutputStream
+import java.net.ConnectException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ProxySelector
 import java.net.Socket
 import java.net.SocketAddress
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.URI
+import java.net.UnknownHostException
 import java.nio.ByteBuffer
 import java.nio.channels.CancelledKeyException
 import java.nio.channels.SelectionKey
@@ -59,6 +69,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.SSLException
 
 data class IspBypassProbeStep(
     val mode: IspBypassMode,
@@ -84,15 +95,19 @@ data class IspBypassRuntimeStatus(
     val activeProfileCellular: Boolean = false,
     val proxyPort: Int = 0,
     val webViewProxyApplied: Boolean = false,
+    val vpnPassthroughActive: Boolean = false,
     val isTesting: Boolean = false,
+    val probeStageLabel: String? = null,
     val lastProbeSummary: String? = null
 )
 
 class MetaDpiBypassManager(
     private val settingsStore: SettingsStore,
     private val isOnlineSupplier: () -> Boolean = { true },
+    private val isVpnActiveSupplier: () -> Boolean = { false },
     private val initialIsCellular: Boolean = false,
-    private val onRoutingChanged: () -> Unit = {}
+    private val onRoutingChanged: () -> Unit = {},
+    private val onAutoSwitchedStrategy: ((IspBypassMode) -> Unit)? = null
 ) {
     private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -139,14 +154,25 @@ class MetaDpiBypassManager(
     private val isTestingAtomic = AtomicBoolean(false)
     private val activeTestDeferred = AtomicReference<Deferred<IspBypassProbeResult>?>(null)
     private val failedIpCooldownUntilMs = ConcurrentHashMap<String, Long>()
+    private val consecutiveTransportFailures = AtomicInteger(0)
+    private val lastFailureWaveElapsedMs = AtomicLong(0L)
+    private val lastSelfHealElapsedMs = AtomicLong(0L)
+    private val selfHealingInFlight = AtomicBoolean(false)
 
     private val _runtimeStatus = MutableStateFlow(
-        IspBypassRuntimeStatus(activeProfileCellular = initialIsCellular)
+        IspBypassRuntimeStatus(
+            activeProfileCellular = initialIsCellular,
+            vpnPassthroughActive = settingsStore.current.ispBypassEnabled && isVpnActiveSupplier()
+        )
     )
     val runtimeStatus: StateFlow<IspBypassRuntimeStatus> = _runtimeStatus.asStateFlow()
 
+    fun isBypassEffectivelyActive(snap: MetaSettingsSnapshot = settingsStore.current): Boolean {
+        return snap.ispBypassEnabled && !isVpnActiveSupplier()
+    }
+
     val dohDns: MetaDohDns = MetaDohDns(
-        isEnabledProvider = { settingsStore.current.ispBypassEnabled },
+        isEnabledProvider = { isBypassEffectivelyActive() },
         dohProviderSupplier = { settingsStore.current.dohProvider },
         isOnlineSupplier = isOnlineSupplier
     )
@@ -155,7 +181,7 @@ class MetaDpiBypassManager(
         override fun select(uri: URI?): List<Proxy> {
             val host = uri?.host ?: return listOf(Proxy.NO_PROXY)
             val snap = settingsStore.current
-            if (!snap.ispBypassEnabled) return listOf(Proxy.NO_PROXY)
+            if (!isBypassEffectivelyActive(snap)) return listOf(Proxy.NO_PROXY)
             val effective = snap.effectiveBypassModeFor(activeOnlineCellular)
             if (effective == IspBypassMode.DOH_ONLY) return listOf(Proxy.NO_PROXY)
             if (!IspBypassPolicy.shouldRouteOkHttpThroughProxy(host, UrlUtils.baseHost())) {
@@ -171,9 +197,12 @@ class MetaDpiBypassManager(
         }
     }
 
-    fun applyCurrentSettingsAsync() {
+    fun applyCurrentSettingsAsync(onApplied: (() -> Unit)? = null) {
         managerScope.launch {
             applyCurrentSettings()
+            if (onApplied != null) {
+                mainHandler.post { onApplied() }
+            }
         }
     }
 
@@ -183,49 +212,74 @@ class MetaDpiBypassManager(
         }
     }
 
+    fun onVpnStateChanged(vpnActive: Boolean) {
+        consecutiveTransportFailures.set(0)
+        failedIpCooldownUntilMs.clear()
+        dohDns.clearCache()
+        dohDns.evictBootstrapConnections()
+        applyCurrentSettingsAsync()
+        MetaLog.i("External VPN state changed: active=$vpnActive")
+    }
+
     fun applyCurrentSettings() {
+        var clearWebViewAndStop = false
         val shouldNotifyRouting = synchronized(lifecycleLock) {
             val snap = settingsStore.current
-            val enabled = snap.ispBypassEnabled
+            val prefEnabled = snap.ispBypassEnabled
+            val vpnActive = isVpnActiveSupplier()
+            val effectivelyActive = prefEnabled && !vpnActive
             val isCell = activeOnlineCellular
             val effective = snap.effectiveBypassModeFor(isCell)
             val port: Int
-            val webViewApplied: Boolean
-            if (enabled) {
+            if (effectivelyActive) {
                 port = ensureProxyStartedLockedIfNeeded()
-                webViewApplied = syncWebViewProxyOverride(port)
+                syncWebViewProxyOverride(port)
                 _runtimeStatus.update {
                     it.copy(
                         enabled = true,
                         effectiveMode = effective,
                         activeProfileCellular = isCell,
                         proxyPort = port,
-                        webViewProxyApplied = webViewApplied
+                        vpnPassthroughActive = false
                     )
                 }
             } else {
                 port = 0
-                webViewApplied = false
-                stopProxyInternalLocked()
-                syncWebViewProxyOverride(0)
+                clearWebViewAndStop = true
                 _runtimeStatus.update {
                     it.copy(
-                        enabled = false,
+                        enabled = prefEnabled,
                         effectiveMode = effective,
                         activeProfileCellular = isCell,
                         proxyPort = 0,
-                        webViewProxyApplied = false
+                        webViewProxyApplied = false,
+                        vpnPassthroughActive = prefEnabled && vpnActive
                     )
                 }
             }
-            val nextKey = "$enabled|${effective.storageKey}|$port|$isCell"
+            val nextKey = "$prefEnabled|$vpnActive|${effective.storageKey}|$port|$isCell"
             val changed = lastAppliedRoutingKey != null && lastAppliedRoutingKey != nextKey
             lastAppliedRoutingKey = nextKey
             changed
         }
+        if (clearWebViewAndStop) {
+            syncWebViewProxyOverride(0) {
+                managerScope.launch {
+                    stopProxyIfInactive()
+                }
+            }
+        }
         if (shouldNotifyRouting) {
             nioRelay.closeAllTunnels()
             onRoutingChanged()
+        }
+    }
+
+    private fun stopProxyIfInactive() {
+        synchronized(lifecycleLock) {
+            if (!isBypassEffectivelyActive()) {
+                stopProxyInternalLocked()
+            }
         }
     }
 
@@ -239,7 +293,7 @@ class MetaDpiBypassManager(
                 activeOnlineCellular = nextCellular
                 val snap = settingsStore.current
                 val effective = snap.effectiveBypassModeFor(nextCellular)
-                lastAppliedRoutingKey = "${snap.ispBypassEnabled}|${effective.storageKey}|$activePort|$nextCellular"
+                lastAppliedRoutingKey = "${snap.ispBypassEnabled}|${isVpnActiveSupplier()}|${effective.storageKey}|$activePort|$nextCellular"
                 _runtimeStatus.update {
                     it.copy(
                         activeProfileCellular = nextCellular,
@@ -250,6 +304,7 @@ class MetaDpiBypassManager(
             }
         }
         if (changed) {
+            consecutiveTransportFailures.set(0)
             failedIpCooldownUntilMs.clear()
             dohDns.clearCache()
             dohDns.evictBootstrapConnections()
@@ -260,6 +315,7 @@ class MetaDpiBypassManager(
     }
 
     fun onDohProviderChanged() {
+        consecutiveTransportFailures.set(0)
         failedIpCooldownUntilMs.clear()
         dohDns.clearCache()
         dohDns.evictBootstrapConnections()
@@ -267,10 +323,120 @@ class MetaDpiBypassManager(
         onRoutingChanged()
     }
 
+    fun onProtectedTransportSuccess(host: String) {
+        if (!IspBypassPolicy.shouldRouteOkHttpThroughProxy(host, UrlUtils.baseHost())) return
+        if (consecutiveTransportFailures.get() != 0) {
+            consecutiveTransportFailures.set(0)
+        }
+    }
+
+    fun onProtectedTransportFailure(
+        host: String,
+        error: IOException,
+        userAgent: String,
+        callCanceled: Boolean
+    ) {
+        if (callCanceled) return
+        if (error is MetaApiException || error is NhentaiApi.HttpStatusException) return
+        if (error is InterruptedIOException && Thread.currentThread().isInterrupted) return
+        if (!isOnlineSupplier() || isVpnActiveSupplier()) return
+        val snap = settingsStore.current
+        if (!isBypassEffectivelyActive(snap)) return
+        if (isTestingAtomic.get() || selfHealingInFlight.get()) return
+        if (!IspBypassPolicy.shouldRouteOkHttpThroughProxy(host, UrlUtils.baseHost())) return
+        if (!isQualifyingTransportFailure(error)) return
+
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val prevWave = lastFailureWaveElapsedMs.get()
+        if (nowElapsed - prevWave < FAILURE_BURST_COALESCE_MS) return
+        if (!lastFailureWaveElapsedMs.compareAndSet(prevWave, nowElapsed)) return
+
+        val streak = consecutiveTransportFailures.incrementAndGet()
+        if (streak < SELF_HEAL_FAILURE_THRESHOLD) return
+
+        val prevHeal = lastSelfHealElapsedMs.get()
+        if (prevHeal > 0L && nowElapsed - prevHeal < SELF_HEAL_COOLDOWN_MS) return
+        if (!lastSelfHealElapsedMs.compareAndSet(prevHeal, nowElapsed)) return
+
+        consecutiveTransportFailures.set(0)
+        triggerSelfHealingAsync(userAgent)
+    }
+
+    private fun isQualifyingTransportFailure(error: IOException): Boolean {
+        var cur: Throwable? = error
+        var depth = 0
+        while (cur != null && depth < 6) {
+            if (cur is MetaApiException || cur is NhentaiApi.HttpStatusException) return false
+            if (cur is SSLException ||
+                cur is SocketException ||
+                cur is EOFException ||
+                cur is SocketTimeoutException ||
+                cur is ConnectException ||
+                cur is UnknownHostException
+            ) {
+                return true
+            }
+            val msg = cur.message.orEmpty()
+            if (msg.contains("CONNECT: 502", ignoreCase = true) ||
+                msg.contains("Connection reset", ignoreCase = true) ||
+                msg.contains("broken pipe", ignoreCase = true)
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
+    private fun triggerSelfHealingAsync(userAgent: String) {
+        if (!selfHealingInFlight.compareAndSet(false, true)) return
+        managerScope.launch {
+            try {
+                if (!isOnlineSupplier() || isVpnActiveSupplier() || !isBypassEffectivelyActive()) return@launch
+                val targetCellular = activeOnlineCellular
+                val snap = settingsStore.current
+                val prevEffective = snap.effectiveBypassModeFor(targetCellular)
+                val configured = snap.configuredBypassModeFor(targetCellular)
+
+                MetaLog.w("ISP Bypass circuit breaker tripped (3+ transport waves); flushing pools & DoH cache")
+                failedIpCooldownUntilMs.clear()
+                dohDns.clearCache()
+                dohDns.evictBootstrapConnections()
+                nioRelay.closeAllTunnels()
+                onRoutingChanged()
+
+                if (configured == IspBypassMode.AUTO && isOnlineSupplier() && !isVpnActiveSupplier()) {
+                    val result = testAndAutoSelect(
+                        userAgent = userAgent,
+                        targetCellular = targetCellular,
+                        preserveAutoConfiguredMode = true
+                    )
+                    val chosen = result.selectedMode
+                    if (result.succeeded && chosen != null && chosen != prevEffective) {
+                        onAutoSwitchedStrategy?.let { cb ->
+                            mainHandler.post { cb(chosen) }
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                MetaLog.w("ISP Bypass self-healing cycle ended with error: ${t.message}")
+            } finally {
+                selfHealingInFlight.set(false)
+            }
+        }
+    }
+
     fun shutdown() {
+        syncWebViewProxyOverride(0) {
+            synchronized(lifecycleLock) {
+                stopProxyInternalLocked()
+            }
+        }
         synchronized(lifecycleLock) {
             stopProxyInternalLocked()
-            syncWebViewProxyOverride(0)
         }
         nioRelay.shutdown()
         handshakeExecutor.shutdownNow()
@@ -321,20 +487,42 @@ class MetaDpiBypassManager(
         nioRelay.closeAllTunnels()
     }
 
-    private fun syncWebViewProxyOverride(port: Int): Boolean {
+    private fun syncWebViewProxyOverride(
+        port: Int,
+        onCleared: (() -> Unit)? = null
+    ) {
         if (port == lastAppliedWebViewPort) {
-            return port > 0
+            if (port == 0) {
+                onCleared?.invoke()
+            }
+            return
         }
-        val supported = runCatching {
-            WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
-        }.getOrDefault(false)
-        if (!supported) return false
         lastAppliedWebViewPort = port
         val gen = webViewSyncGen.incrementAndGet()
-        mainHandler.post {
-            if (gen != webViewSyncGen.get()) return@post
+        val clearedFired = AtomicBoolean(false)
+        val finishClear = {
+            if (onCleared != null && clearedFired.compareAndSet(false, true)) {
+                onCleared()
+            }
+        }
+        if (port == 0 && onCleared != null) {
+            mainHandler.postDelayed({ finishClear() }, WEBVIEW_CLEAR_FALLBACK_TIMEOUT_MS)
+        }
+        val runOnMain = Runnable {
+            if (gen != webViewSyncGen.get()) {
+                finishClear()
+                return@Runnable
+            }
             try {
-                val directExecutor = Executor { runnable -> runnable.run() }
+                if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+                    if (gen == webViewSyncGen.get()) {
+                        lastAppliedWebViewPort = -1
+                        _runtimeStatus.update { it.copy(webViewProxyApplied = false) }
+                    }
+                    finishClear()
+                    return@Runnable
+                }
+                val mainExecutor = Executor { runnable -> mainHandler.post(runnable) }
                 val controller = ProxyController.getInstance()
                 if (port > 0) {
                     val config = ProxyConfig.Builder()
@@ -351,18 +539,19 @@ class MetaDpiBypassManager(
                         .addBypassRule("*.github.com")
                         .addBypassRule("*.githubusercontent.com")
                         .build()
-                    controller.setProxyOverride(config, directExecutor) {
+                    controller.setProxyOverride(config, mainExecutor) {
                         MetaLog.d("WebView ProxyController applied for 127.0.0.1:$port")
-                    }
-                    if (gen == webViewSyncGen.get()) {
-                        _runtimeStatus.update { it.copy(webViewProxyApplied = true) }
+                        if (gen == webViewSyncGen.get()) {
+                            _runtimeStatus.update { it.copy(webViewProxyApplied = true) }
+                        }
                     }
                 } else {
-                    controller.clearProxyOverride(directExecutor) {
+                    controller.clearProxyOverride(mainExecutor) {
                         MetaLog.d("WebView ProxyController cleared")
-                    }
-                    if (gen == webViewSyncGen.get()) {
-                        _runtimeStatus.update { it.copy(webViewProxyApplied = false) }
+                        if (gen == webViewSyncGen.get()) {
+                            _runtimeStatus.update { it.copy(webViewProxyApplied = false) }
+                        }
+                        finishClear()
                     }
                 }
             } catch (t: Throwable) {
@@ -371,9 +560,14 @@ class MetaDpiBypassManager(
                     lastAppliedWebViewPort = -1
                     _runtimeStatus.update { it.copy(webViewProxyApplied = false) }
                 }
+                finishClear()
             }
         }
-        return port > 0
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runOnMain.run()
+        } else {
+            mainHandler.post(runOnMain)
+        }
     }
 
     private fun runAcceptLoop(
@@ -434,8 +628,13 @@ class MetaDpiBypassManager(
                 return
             }
 
+            val drainingDirect = fixedMode == null && !isBypassEffectivelyActive()
             val resolvedIps = try {
-                dohDns.lookupOrderedForConnect(targetHost, forceDoh = true)
+                if (drainingDirect) {
+                    Dns.SYSTEM.lookup(targetHost)
+                } else {
+                    dohDns.lookupOrderedForConnect(targetHost, forceDoh = true)
+                }
             } catch (_: Exception) {
                 emptyList()
             }
@@ -456,7 +655,8 @@ class MetaDpiBypassManager(
             clientOut.flush()
 
             val activeMode = fixedMode ?: settingsStore.current.effectiveBypassModeFor(activeOnlineCellular)
-            val shouldDesync = activeMode != IspBypassMode.DOH_ONLY &&
+            val shouldDesync = !drainingDirect &&
+                activeMode != IspBypassMode.DOH_ONLY &&
                 IspBypassPolicy.shouldApplyDpiDesync(targetHost, UrlUtils.baseHost())
 
             if (shouldDesync) {
@@ -642,9 +842,26 @@ class MetaDpiBypassManager(
         targetCellular: Boolean = activeOnlineCellular,
         onComplete: ((IspBypassProbeResult) -> Unit)? = null
     ) {
+        if (isVpnActiveSupplier()) {
+            val paused = IspBypassProbeResult(
+                succeeded = false,
+                selectedMode = null,
+                latencyMs = 0L,
+                summary = "External VPN active — disconnect VPN to benchmark ISP bypass.",
+                steps = emptyList()
+            )
+            if (onComplete != null) {
+                mainHandler.post { onComplete(paused) }
+            }
+            return
+        }
         if (!isTestingAtomic.compareAndSet(false, true)) return
         val deferred = managerScope.async {
-            val res = runIsolatedProbeBenchmark(userAgent = userAgent, targetCellular = targetCellular)
+            val res = runIsolatedProbeBenchmark(
+                userAgent = userAgent,
+                targetCellular = targetCellular,
+                preserveAutoConfiguredMode = false
+            )
             if (onComplete != null) {
                 mainHandler.post { onComplete(res) }
             }
@@ -655,8 +872,18 @@ class MetaDpiBypassManager(
 
     suspend fun testAndAutoSelect(
         userAgent: String,
-        targetCellular: Boolean = activeOnlineCellular
+        targetCellular: Boolean = activeOnlineCellular,
+        preserveAutoConfiguredMode: Boolean = false
     ): IspBypassProbeResult {
+        if (isVpnActiveSupplier()) {
+            return IspBypassProbeResult(
+                succeeded = false,
+                selectedMode = null,
+                latencyMs = 0L,
+                summary = "External VPN active — disconnect VPN to benchmark ISP bypass.",
+                steps = emptyList()
+            )
+        }
         val existing = activeTestDeferred.get()
         if (existing != null && existing.isActive) {
             return existing.await()
@@ -665,7 +892,11 @@ class MetaDpiBypassManager(
             activeTestDeferred.get()?.let { return it.await() }
         }
         val deferred = managerScope.async {
-            runIsolatedProbeBenchmark(userAgent = userAgent, targetCellular = targetCellular)
+            runIsolatedProbeBenchmark(
+                userAgent = userAgent,
+                targetCellular = targetCellular,
+                preserveAutoConfiguredMode = preserveAutoConfiguredMode
+            )
         }
         activeTestDeferred.set(deferred)
         return deferred.await()
@@ -673,9 +904,15 @@ class MetaDpiBypassManager(
 
     private suspend fun runIsolatedProbeBenchmark(
         userAgent: String,
-        targetCellular: Boolean
+        targetCellular: Boolean,
+        preserveAutoConfiguredMode: Boolean
     ): IspBypassProbeResult = withContext(Dispatchers.IO) {
-        _runtimeStatus.update { it.copy(isTesting = true) }
+        _runtimeStatus.update {
+            it.copy(
+                isTesting = true,
+                probeStageLabel = "Testing DoH..."
+            )
+        }
         val steps = ArrayList<IspBypassProbeStep>(IspBypassPolicy.AUTO_DETECT_ORDER.size)
         val probeModeRef = AtomicReference(IspBypassMode.TLS_RECORD_SPLIT)
         val probeRelay = NioTunnelRelay()
@@ -754,7 +991,9 @@ class MetaDpiBypassManager(
 
             if (winner != null) {
                 settingsStore.setIspBypassEnabled(true)
-                settingsStore.setIspBypassModeForProfile(targetCellular, winner.mode)
+                if (!preserveAutoConfiguredMode) {
+                    settingsStore.setIspBypassModeForProfile(targetCellular, winner.mode)
+                }
                 settingsStore.setIspBypassAutoResolvedModeForProfile(targetCellular, winner.mode)
                 applyCurrentSettings()
                 val summary = if (winner.cdnPassed) {
@@ -762,7 +1001,7 @@ class MetaDpiBypassManager(
                 } else {
                     "$profileLabel: ${winner.mode.displayLabel} · API OK (${winner.latencyMs} ms)"
                 }
-                _runtimeStatus.update { it.copy(lastProbeSummary = summary) }
+                _runtimeStatus.update { it.copy(lastProbeSummary = summary, probeStageLabel = null) }
                 IspBypassProbeResult(
                     succeeded = true,
                     selectedMode = winner.mode,
@@ -772,7 +1011,7 @@ class MetaDpiBypassManager(
                 )
             } else {
                 val summary = "No bypass strategy reached ${UrlUtils.baseHost()} ($profileLabel). Try another DoH provider."
-                _runtimeStatus.update { it.copy(lastProbeSummary = summary) }
+                _runtimeStatus.update { it.copy(lastProbeSummary = summary, probeStageLabel = null) }
                 IspBypassProbeResult(
                     succeeded = false,
                     selectedMode = null,
@@ -788,7 +1027,7 @@ class MetaDpiBypassManager(
                 probeRelay.shutdown()
                 runCatching { probeDns.evictBootstrapConnections() }
                 runCatching { probeDispatcher.executorService.shutdown() }
-                _runtimeStatus.update { it.copy(isTesting = false) }
+                _runtimeStatus.update { it.copy(isTesting = false, probeStageLabel = null) }
                 activeTestDeferred.set(null)
                 isTestingAtomic.set(false)
             }
@@ -834,6 +1073,7 @@ class MetaDpiBypassManager(
         val startNs = System.nanoTime()
 
         return try {
+            _runtimeStatus.update { it.copy(probeStageLabel = "Testing ${mode.shortLabel}: DoH -> API...") }
             val apiCode = executeApiProbe(client, apiUrl, userAgent)
             val apiElapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
             val apiOk = apiCode in 200..299 || apiCode == 403 || apiCode == 503
@@ -847,6 +1087,7 @@ class MetaDpiBypassManager(
                 )
             }
 
+            _runtimeStatus.update { it.copy(probeStageLabel = "Testing ${mode.shortLabel}: CDN...") }
             val cdnFut1 = probeDispatcher.executorService.submit(Callable {
                 executeCdnHeadProbe(client, thumbUrl, userAgent)
             })
@@ -869,6 +1110,7 @@ class MetaDpiBypassManager(
                 )
             }
 
+            _runtimeStatus.update { it.copy(probeStageLabel = "Testing ${mode.shortLabel}: Warm burst...") }
             val burstStartNs = System.nanoTime()
             val b1 = probeDispatcher.executorService.submit(Callable {
                 val c = executeApiProbe(client, apiUrl, userAgent)
@@ -1276,6 +1518,10 @@ class MetaDpiBypassManager(
         private const val IP_COOLDOWN_MS: Long = 120_000L
         private const val FAST_PASS_BURST_THRESHOLD_MS: Long = 800L
         private const val SEGMENT_FLUSH_GAP_MS: Long = 2L
+        private const val WEBVIEW_CLEAR_FALLBACK_TIMEOUT_MS: Long = 400L
+        private const val FAILURE_BURST_COALESCE_MS: Long = 250L
+        private const val SELF_HEAL_FAILURE_THRESHOLD: Int = 3
+        private const val SELF_HEAL_COOLDOWN_MS: Long = 60_000L
         private val EMPTY_BYTES: ByteArray = ByteArray(0)
         private val CONNECT_OK_RESPONSE: ByteArray =
             "HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray(Charsets.ISO_8859_1)

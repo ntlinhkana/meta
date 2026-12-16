@@ -86,6 +86,8 @@ fun RelatedGalleriesScreen(
     val offlineItems by container.localLibraryIndex.items.collectAsState()
     val resumeById by container.resumePagesById.collectAsState()
     val archiveResumeByPath by container.archiveResumeStore.pagesByPath.collectAsState()
+    val isVpnActive by container.networkMonitor.isVpnActive.collectAsState()
+    val canOfferIspBypassRescue = !settings.ispBypassEnabled && !isVpnActive
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
 
@@ -528,10 +530,22 @@ fun RelatedGalleriesScreen(
                                 loadMore(initial = true)
                             }
                         },
-                        secondaryActionLabel = if (totalOfflineMatches > 0) {
+                        secondaryActionLabel = if (canOfferIspBypassRescue) "Enable ISP Bypass" else null,
+                        onSecondaryAction = if (canOfferIspBypassRescue) {
+                            {
+                                container.enableIspBypassAndRetry {
+                                    if (pager == null) {
+                                        retryNonce += 1
+                                    } else {
+                                        loadMore(initial = true)
+                                    }
+                                }
+                            }
+                        } else null,
+                        tertiaryActionLabel = if (totalOfflineMatches > 0) {
                             "Show Similar in Offline Library ($totalOfflineMatches)"
                         } else null,
-                        onSecondaryAction = if (totalOfflineMatches > 0) {
+                        onTertiaryAction = if (totalOfflineMatches > 0) {
                             { filterMode = 1 }
                         } else null
                     )
@@ -554,6 +568,14 @@ fun RelatedGalleriesScreen(
                         visible = errorMessage != null && activeGridEntries.isNotEmpty(),
                         message = errorMessage.orEmpty(),
                         onRetry = { loadMore(initial = false) },
+                        rescueLabel = if (canOfferIspBypassRescue) "Enable ISP Bypass" else null,
+                        onRescue = if (canOfferIspBypassRescue) {
+                            {
+                                container.enableIspBypassAndRetry {
+                                    loadMore(initial = false)
+                                }
+                            }
+                        } else null,
                         offlineLabel = if (totalOfflineMatches > 0 && filterMode != 1) "In Library ($totalOfflineMatches)" else null,
                         onOpenOffline = if (totalOfflineMatches > 0 && filterMode != 1) {
                             {

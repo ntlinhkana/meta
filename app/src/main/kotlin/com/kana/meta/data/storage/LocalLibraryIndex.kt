@@ -133,6 +133,9 @@ class LocalLibraryIndex(
     private val _items = MutableStateFlow<List<LocalGalleryItem>>(emptyList())
     val items: StateFlow<List<LocalGalleryItem>> = _items.asStateFlow()
 
+    private val _itemCount = MutableStateFlow(0)
+    val itemCount: StateFlow<Int> = _itemCount.asStateFlow()
+
     private val _hasHydratedOrScanned = MutableStateFlow(false)
     val hasHydratedOrScanned: StateFlow<Boolean> = _hasHydratedOrScanned.asStateFlow()
 
@@ -257,6 +260,7 @@ class LocalLibraryIndex(
                 _downloadedIds.value = rebuiltRecords.keys.toSet()
                 _coverPathsById.value = buildCoverPathsMap(rebuiltRecords)
                 _items.value = hydratedItems
+                _itemCount.value = hydratedItems.size
                 _hasHydratedOrScanned.value = true
                 hasHydratedFromSnapshot = true
             }
@@ -560,6 +564,7 @@ class LocalLibraryIndex(
             _downloadedIds.value = builtMap.keys.toSet()
             _coverPathsById.value = buildCoverPathsMap(builtMap)
             _items.value = outItems
+            _itemCount.value = outItems.size
             _hasHydratedOrScanned.value = true
             mutationVersion++
             if (markCompleted) {
@@ -764,6 +769,7 @@ class LocalLibraryIndex(
                 _coverPathsById.value = nextCovers
             }
             _items.value = updatedItems
+            _itemCount.value = updatedItems.size
             mutationVersion++
             updatedItems to snapshotByPath.values.toList()
         }
@@ -798,6 +804,7 @@ class LocalLibraryIndex(
                     _downloadedIds.value = rebuiltRecords.keys.toSet()
                     _coverPathsById.value = buildCoverPathsMap(rebuiltRecords)
                     _items.value = rebuiltItems
+                    _itemCount.value = rebuiltItems.size
                     mutationVersion++
                     true
                 }
@@ -865,6 +872,7 @@ class LocalLibraryIndex(
                 _coverPathsById.value = nextCovers
             }
             _items.value = updatedItems
+            _itemCount.value = updatedItems.size
             _hasHydratedOrScanned.value = true
             mutationVersion++
             updatedItems to snapshotByPath.values.toList()
