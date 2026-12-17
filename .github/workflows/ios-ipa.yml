@@ -112,16 +112,20 @@ jobs:
       - name: Step A2 — Build and verify Free Pascal iOS static libraries (libmeta_pascal.a)
         run: bash native/pascal/build_ios_native.sh
 
+      - name: Cache Kotlin/Native toolchain and LLVM dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-macos-arm64-${{ hashFiles('gradle/libs.versions.toml') }}-v1
+          restore-keys: |
+            konan-macos-arm64-
+
       - name: Step B — Run shared JVM and native iOS Simulator tests
         env:
           SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
           FULL_SHA: ${{ steps.meta.outputs.full_sha }}
         run: |
-          ./gradlew :shared:jvmTest \
-            -PmetaCommitSha="$SHORT_SHA" \
-            -PmetaCommitFullSha="$FULL_SHA" \
-            --no-daemon
-          ./gradlew :shared:iosSimulatorArm64Test \
+          ./gradlew :shared:jvmTest :shared:iosSimulatorArm64Test \
             -PmetaCommitSha="$SHORT_SHA" \
             -PmetaCommitFullSha="$FULL_SHA" \
             --no-daemon
@@ -278,14 +282,15 @@ jobs:
           PUBLISHED_AT: ${{ steps.meta.outputs.published_at }}
           CHANGELOG: ${{ steps.meta.outputs.changelog }}
         run: |
+          git reset --hard
           git fetch origin ios
-          git checkout -B ios origin/ios
+          git checkout -f -B ios origin/ios
           python3 .github/scripts/ios_update_manifest.py
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add update-ios.json
           if ! git diff --cached --quiet; then
             git commit -m "chore(ios-ota): publish ${DISPLAY_VERSION} ${CHANNEL} (${SHORT_SHA}) [skip ci]"
-            git pull --rebase origin ios
+            git pull --rebase --autostash origin ios
             git push origin HEAD:ios
           fi
