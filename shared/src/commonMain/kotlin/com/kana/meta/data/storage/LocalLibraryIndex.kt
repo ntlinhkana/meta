@@ -839,20 +839,42 @@ class LocalLibraryIndex(
         }
     }
 
-    @Suppress("UNUSED_PARAMETER")
     fun onGalleryDownloadCompleted(galleryId: Int, folder: Path, detailOverride: GalleryDetail? = null) {
         if (galleryId <= 0) return
         scanner.invalidateCache(folder.toString())
-        val parsed = runCatching {
-            scanner.parseLocalFolderDetailed(folder, titleTypeProvider())
-        }.getOrNull() ?: return
+        val isArchiveFile = runCatching { fs.metadataOrNull(folder)?.isRegularFile == true }.getOrDefault(false) &&
+            ArchiveDocumentEngine.isSupportedArchiveFileName(folder.name)
+        val parsedPair: Pair<LocalGalleryItem, LocalLibrarySnapshotEntry>? = if (isArchiveFile) {
+            val basePair = runCatching {
+                ArchiveDocumentEngine.scanArchiveFile(
+                    archivePath = folder,
+                    coverRootDir = archiveCoverRootDirProvider(),
+                    preferredTitle = titleTypeProvider(),
+                    fs = fs
+                )
+            }.getOrNull()
+            if (basePair != null && detailOverride != null) {
+                ArchiveDocumentEngine.enrichSnapshotWithDetail(
+                    snapshot = basePair.second,
+                    detail = detailOverride,
+                    preferredTitle = titleTypeProvider()
+                )
+            } else {
+                basePair
+            }
+        } else {
+            runCatching {
+                scanner.parseLocalFolderDetailed(folder, titleTypeProvider())
+            }.getOrNull()?.let { it.item to it.snapshot }
+        }
+        val (item, snap) = parsedPair ?: return
         val rec = buildRecordFromItem(
-            item = parsed.item,
-            expectedTotalPagesOverride = parsed.snapshot.expectedTotalPages,
+            item = item,
+            expectedTotalPagesOverride = snap.expectedTotalPages,
             trustPreScanned = true,
             fs = fs
         ) ?: return
-        upsertRecord(rec, parsed.snapshot)
+        upsertRecord(rec, snap)
     }
 
     fun onGalleryDeleted(galleryId: Int, folderPath: String? = null) {

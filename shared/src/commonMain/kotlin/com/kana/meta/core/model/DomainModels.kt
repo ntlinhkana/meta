@@ -447,6 +447,58 @@ data class FeedPage(
     val totalPages: Int
 )
 
+enum class GalleryDownloadFormat(
+    val prefValue: String,
+    val label: String,
+    val fileExtension: String?
+) {
+    FOLDER("folder", "Folder (NClientV3)", null),
+    CBZ("cbz", "CBZ Archive", "cbz"),
+    ZIP("zip", "ZIP Archive", "zip");
+
+    companion object {
+        fun fromPrefValue(raw: String?): GalleryDownloadFormat {
+            val cleaned = raw?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.prefValue == cleaned } ?: FOLDER
+        }
+    }
+}
+
+enum class GalleryExportFormat(
+    val prefValue: String,
+    val label: String,
+    val fileExtension: String
+) {
+    CBZ("cbz", "CBZ", "cbz"),
+    ZIP("zip", "ZIP", "zip"),
+    PDF("pdf", "PDF", "pdf");
+
+    companion object {
+        fun fromPrefValue(raw: String?): GalleryExportFormat {
+            val cleaned = raw?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.prefValue == cleaned } ?: ZIP
+        }
+    }
+}
+
+enum class AutoBackupFrequency(
+    val prefValue: String,
+    val label: String,
+    val intervalMillis: Long
+) {
+    OFF("off", "Off", 0L),
+    DAILY("daily", "Daily", 86_400_000L),
+    WEEKLY("weekly", "Weekly", 7L * 86_400_000L),
+    MONTHLY("monthly", "Monthly", 30L * 86_400_000L);
+
+    companion object {
+        fun fromPrefValue(raw: String?): AutoBackupFrequency {
+            val cleaned = raw?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.prefValue == cleaned } ?: OFF
+        }
+    }
+}
+
 @Immutable
 data class ActiveDownloadState(
     val galleryId: Int,
@@ -460,7 +512,8 @@ data class ActiveDownloadState(
     val queueOrder: Long = 0L,
     val bytesPerSecond: Long = 0L,
     val etaSeconds: Int = -1,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val downloadFormat: GalleryDownloadFormat = GalleryDownloadFormat.FOLDER
 ) {
     val progressPercent: Int
         get() = if (totalPages <= 0) 0 else ((downloadedPages * 100) / totalPages).coerceIn(0, 100)

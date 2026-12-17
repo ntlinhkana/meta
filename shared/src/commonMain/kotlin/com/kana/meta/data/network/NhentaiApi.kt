@@ -131,6 +131,34 @@ class NhentaiApi(
         return detail.copy(related = hydratedRelated)
     }
 
+    suspend fun requestGalleryArchiveDownloadUrl(
+        galleryId: Int,
+        formatExtension: String
+    ): String? {
+        if (galleryId <= 0) return null
+        val fmt = formatExtension.trim().lowercase()
+        if (fmt != "cbz" && fmt != "zip") return null
+        val url = buildUrl("${UrlUtils.apiBaseUrl()}galleries/$galleryId/download") {
+            parameters.append("format", fmt)
+        }
+        return try {
+            val resp = httpProvider.executeApiRequest(
+                method = HttpMethod.Post,
+                url = url,
+                jsonBody = null,
+                allowRetry = false,
+                allowInteractiveChallenge = false
+            )
+            if (resp.statusCode !in 200..299 || resp.bodyText.isBlank()) return null
+            val signedUrl = MetaJson.parseObjectOrNull(resp.bodyText)?.optString("url")?.trim().orEmpty()
+            signedUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     suspend fun fetchRandomGallery(): GalleryDetail {
         val randomBody = executeStringGet("${UrlUtils.apiBaseUrl()}galleries/random")
         val id = MetaJson.parseObjectOrNull(randomBody)?.optInt("id", -1) ?: -1

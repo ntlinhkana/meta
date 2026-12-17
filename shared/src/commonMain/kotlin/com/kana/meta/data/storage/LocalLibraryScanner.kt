@@ -916,37 +916,7 @@ class LocalLibraryScanner(
 
     fun writeNomediaMetadata(folder: Path, detail: GalleryDetail) {
         runCatching {
-            val root = buildJsonObject {
-                put("id", detail.id)
-                put("media_id", detail.mediaId.toString())
-                put("upload_date", detail.uploadDateMillis / 1000L)
-                put("num_favorites", detail.favoriteCount)
-                put("num_pages", detail.pageCount)
-                put(
-                    "title",
-                    buildJsonObject {
-                        put("pretty", detail.titlePretty)
-                        put("english", detail.titleEnglish)
-                        put("japanese", detail.titleJapanese)
-                    }
-                )
-                put(
-                    "tags",
-                    buildJsonArray {
-                        for (tag in detail.tags.allTags) {
-                            add(
-                                buildJsonObject {
-                                    put("id", tag.id)
-                                    put("name", tag.name)
-                                    put("type", tag.type.single)
-                                    put("count", tag.count)
-                                }
-                            )
-                        }
-                    }
-                )
-            }
-            PlatformFs.atomicWriteBytes(folder / ".nomedia", root.toString().encodeToByteArray())
+            PlatformFs.atomicWriteBytes(folder / ".nomedia", encodeNomediaMetadataBytes(detail))
             if (detail.id > 0) {
                 val marker = folder / ".${detail.id}"
                 if (!fs.exists(marker)) {
@@ -1171,6 +1141,40 @@ class LocalLibraryScanner(
                     name.regionMatches(extStart, "jpeg", 0, 4, ignoreCase = true)
                 else -> false
             }
+        }
+
+        fun encodeNomediaMetadataBytes(detail: GalleryDetail): ByteArray {
+            val root = buildJsonObject {
+                put("id", detail.id)
+                put("media_id", detail.mediaId.toString())
+                put("upload_date", detail.uploadDateMillis / 1000L)
+                put("num_favorites", detail.favoriteCount)
+                put("num_pages", detail.pageCount)
+                put(
+                    "title",
+                    buildJsonObject {
+                        put("pretty", detail.titlePretty)
+                        put("english", detail.titleEnglish)
+                        put("japanese", detail.titleJapanese)
+                    }
+                )
+                put(
+                    "tags",
+                    buildJsonArray {
+                        for (tag in detail.tags.allTags) {
+                            add(
+                                buildJsonObject {
+                                    put("id", tag.id)
+                                    put("name", tag.name)
+                                    put("type", tag.type.single)
+                                    put("count", tag.count)
+                                }
+                            )
+                        }
+                    }
+                )
+            }
+            return root.toString().encodeToByteArray()
         }
     }
 }

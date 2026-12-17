@@ -58,6 +58,10 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         helper.clearOrphanedGalleries(d)
     }
 
+    fun ensureDefaultStatusesInsideTx(tx: MetaSqliteDb) {
+        helper.seedDefaultStatuses(tx)
+    }
+
     fun close() {
         helper.close()
     }

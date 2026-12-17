@@ -171,7 +171,7 @@ class EntriesDatabaseHelper(
         }
     }
 
-    private fun seedDefaultStatuses(db: MetaSqliteDb) {
+    internal fun seedDefaultStatuses(db: MetaSqliteDb) {
         val statuses = listOf(
             "Reading" to (0x0000FF or 0x7F000000),
             "Completed" to (0x00FF00 or 0x7F000000),

@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.kana.meta.core.model.DataUsageType
+import com.kana.meta.core.model.GalleryDownloadFormat
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.model.SortType
@@ -63,6 +64,9 @@ import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.nativebridge.PascalEngine
 import com.kana.meta.data.prefs.SettingsStore
+import com.kana.meta.data.storage.BackupDiffPreview
+import com.kana.meta.data.storage.BackupRestoreMode
+import com.kana.meta.data.storage.LocalBackupEntry
 import com.kana.meta.data.storage.StorageBreakdownSnapshot
 import com.kana.meta.data.update.AppBuildInfo
 import com.kana.meta.data.update.OtaPhase
@@ -88,6 +92,7 @@ import com.kana.meta.resources.ic_refresh
 import com.kana.meta.resources.ic_sync
 import com.kana.meta.resources.ic_view_2
 import com.kana.meta.ui.components.BackupMigrationSheet
+import com.kana.meta.ui.components.BackupRestoreDiffPreviewSheet
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
@@ -157,6 +162,10 @@ fun SettingsTab(
     var searchQuery by remember { mutableStateOf("") }
     var showColumnsEditor by remember { mutableStateOf(false) }
     var showBackupSheet by remember { mutableStateOf(false) }
+    var selectedRestoreMode by remember { mutableStateOf(BackupRestoreMode.MERGE) }
+    var pendingBackupPreview by remember { mutableStateOf<BackupDiffPreview?>(null) }
+    var restoringBackup by remember { mutableStateOf(false) }
+    var localBackups by remember { mutableStateOf<List<LocalBackupEntry>>(emptyList()) }
     var showClearCacheConfirm by remember { mutableStateOf(false) }
     var showClearCookiesConfirm by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
@@ -661,6 +670,20 @@ fun SettingsTab(
                             }
                         }
                         SettingsDivider()
+                        SettingsSubheading("Default Download Format")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            GalleryDownloadFormat.entries.forEach { fmt ->
+                                FluentChip(
+                                    label = fmt.label,
+                                    selected = settings.downloadFormat == fmt,
+                                    onClick = { container.settingsStore.setDownloadFormat(fmt) }
+                                )
+                            }
+                        }
+                        SettingsDivider()
                         SettingsSubheading("Saved Page Image Destination")
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -828,7 +851,12 @@ fun SettingsTab(
                             iconRes = Res.drawable.ic_archive,
                             title = "Backup & Restore (ZIP)",
                             subtitle = "100% compatible with Meta Android and NClientV3 backups",
-                            onClick = { showBackupSheet = true }
+                            onClick = {
+                                scope.launch {
+                                    localBackups = container.backupManager.listLocalBackups()
+                                    showBackupSheet = true
+                                }
+                            }
                         )
                         SettingsDivider()
                         SettingsActionRow(
@@ -1061,11 +1089,38 @@ fun SettingsTab(
     if (showBackupSheet) {
         BackupMigrationSheet(
             onDismiss = { showBackupSheet = false },
+            restoreMode = selectedRestoreMode,
+            onRestoreModeChange = { selectedRestoreMode = it },
+            autoBackupFrequency = settings.autoBackupFrequency,
+            lastAutoBackupMillis = settings.lastAutoBackupMillis,
+            onUpdateAutoBackupFrequency = { freq ->
+                container.settingsStore.setAutoBackupFrequency(freq)
+            },
+            onCreateLocalAutoBackupNow = {
+                scope.launch {
+                    val res = container.backupManager.createAutoBackupNow()
+                    localBackups = container.backupManager.listLocalBackups()
+                    viewModel.showToast(res.message)
+                }
+            },
+            localBackups = localBackups,
+            onRestoreLocalBackup = { entry, mode ->
+                selectedRestoreMode = mode
+                scope.launch {
+                    val inspected = container.backupManager.inspectFromPath(entry.path, deleteStagedOnClose = false)
+                    if (inspected.success && inspected.preview != null) {
+                        pendingBackupPreview = inspected.preview
+                    } else {
+                        viewModel.showToast(inspected.message)
+                    }
+                }
+            },
             onExportZip = {
                 scope.launch {
                     container.storageTree.ensureDirectories()
                     val outPath = container.storageTree.backupFolder / "Meta_Backup_${AppBuildInfo.VERSION_NAME}.zip"
                     val res = container.backupManager.exportToPath(outPath)
+                    localBackups = container.backupManager.listLocalBackups()
                     if (res.success) {
                         PlatformPhotosAndShare.presentBackupExportPicker(outPath) { ok, msg ->
                             viewModel.showToast(if (ok) msg else "Saved to Files: NClientV3/Backup/${outPath.name}")
@@ -1075,29 +1130,60 @@ fun SettingsTab(
                     }
                 }
             },
-            onImportZip = {
+            onImportZip = { mode ->
+                selectedRestoreMode = mode
                 PlatformPhotosAndShare.presentBackupImportPicker { pickedPath ->
                     if (pickedPath != null) {
                         scope.launch {
-                            try {
-                                val res = container.backupManager.importFromPath(pickedPath)
-                                viewModel.showToast(res.message)
-                                if (res.success) {
-                                    container.tagSearchIndex.invalidate()
-                                    container.notifyTagFiltersChanged()
-                                    container.notifyFavoritesChanged()
-                                    container.notifyStatusChanged()
-                                    viewModel.refreshAvoidedTagCache()
-                                    viewModel.syncFromSettingsAndReloadHome()
-                                    viewModel.loadFavorites(page = 1)
-                                    viewModel.loadDownloaded(forceRescan = true)
-                                }
-                            } finally {
+                            val inspected = container.backupManager.inspectFromPath(pickedPath)
+                            if (inspected.success && inspected.preview != null) {
+                                pendingBackupPreview = inspected.preview
+                            } else {
                                 if (pickedPath.name.startsWith("meta_import_") && pickedPath.name.endsWith(".zip")) {
-                                    runCatching { PlatformFs.fileSystem.delete(pickedPath) }
+                                    runCatching { PlatformFs.fileSystem.delete(pickedPath, mustExist = false) }
                                 }
+                                viewModel.showToast(inspected.message)
                             }
                         }
+                    }
+                }
+            }
+        )
+    }
+
+    val activePreview = pendingBackupPreview
+    if (activePreview != null) {
+        BackupRestoreDiffPreviewSheet(
+            preview = activePreview,
+            selectedMode = selectedRestoreMode,
+            onSelectMode = { selectedRestoreMode = it },
+            restoring = restoringBackup,
+            onDismiss = {
+                if (!restoringBackup) {
+                    container.backupManager.discardPreview(activePreview)
+                    pendingBackupPreview = null
+                }
+            },
+            onConfirmRestore = { confirmedMode ->
+                restoringBackup = true
+                scope.launch {
+                    try {
+                        val res = container.backupManager.executeConfirmedRestore(activePreview, confirmedMode)
+                        viewModel.showToast(res.message)
+                        if (res.success) {
+                            localBackups = container.backupManager.listLocalBackups()
+                            container.tagSearchIndex.invalidate()
+                            container.notifyTagFiltersChanged()
+                            container.notifyFavoritesChanged()
+                            container.notifyStatusChanged()
+                            viewModel.refreshAvoidedTagCache()
+                            viewModel.syncFromSettingsAndReloadHome()
+                            viewModel.loadFavorites(page = 1)
+                            viewModel.loadDownloaded(forceRescan = true)
+                        }
+                    } finally {
+                        restoringBackup = false
+                        pendingBackupPreview = null
                     }
                 }
             }

@@ -14,6 +14,8 @@ import platform.Foundation.NSDate
 import platform.Foundation.NSDocumentDirectory
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileModificationDate
+import platform.Foundation.NSFileSystemFreeSize
+import platform.Foundation.NSNumber
 import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
 import platform.Foundation.NSUserDomainMask
@@ -171,5 +173,23 @@ actual object PlatformFs {
 
     actual fun toFileUri(path: Path): String {
         return NSURL.fileURLWithPath(path.toString()).absoluteString ?: "file://${path}"
+    }
+
+    @OptIn(ExperimentalForeignApi::class)
+    actual fun availableDiskSpaceBytes(path: Path): Long {
+        val fm = NSFileManager.defaultManager
+        var probe: Path? = path
+        while (probe != null) {
+            val probeStr = probe.toString()
+            if (fm.fileExistsAtPath(probeStr)) {
+                val attrs = fm.attributesOfFileSystemForPath(probeStr, error = null)
+                val freeNum = attrs?.get(NSFileSystemFreeSize) as? NSNumber
+                val freeBytes = freeNum?.longLongValue ?: -1L
+                if (freeBytes >= 0L) return freeBytes
+                break
+            }
+            probe = probe.parent
+        }
+        return Long.MAX_VALUE
     }
 }

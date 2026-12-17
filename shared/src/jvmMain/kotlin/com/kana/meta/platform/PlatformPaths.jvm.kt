@@ -84,4 +84,13 @@ actual object PlatformFs {
     actual fun toFileUri(path: Path): String {
         return File(path.toString()).toURI().toString()
     }
+
+    actual fun availableDiskSpaceBytes(path: Path): Long {
+        var probe: File? = File(path.toString())
+        while (probe != null && !probe.exists()) {
+            probe = probe.parentFile
+        }
+        val usable = probe?.usableSpace ?: 0L
+        return if (usable > 0L) usable else Long.MAX_VALUE
+    }
 }

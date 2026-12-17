@@ -33,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +72,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import com.kana.meta.core.model.AutoBackupFrequency
+import com.kana.meta.core.model.GalleryExportFormat
 import com.kana.meta.core.model.LocalSortConfig
 import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.policy.ChangePageDraftPolicy
@@ -77,6 +81,9 @@ import com.kana.meta.core.policy.ChangePageDraftState
 import com.kana.meta.core.policy.OtaUpdatePolicy
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.prefs.RandomHistoryItem
+import com.kana.meta.data.storage.BackupDiffPreview
+import com.kana.meta.data.storage.BackupRestoreMode
+import com.kana.meta.data.storage.LocalBackupEntry
 import com.kana.meta.data.update.AppBuildInfo
 import com.kana.meta.data.update.AppUpdateUiState
 import com.kana.meta.data.update.OtaPhase
@@ -430,7 +437,7 @@ fun RangeDownloadSheet(
                 }
                 Button(
                     onClick = {
-                        onConfirmRange(startPage - 1, endPage - 1)
+                        onConfirmRange(startPage, endPage)
                         onDismiss()
                     },
                     modifier = Modifier.weight(1.4f),
@@ -920,12 +927,20 @@ fun FavoriteSyncSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BackupMigrationSheet(
     onDismiss: () -> Unit,
     onExportZip: () -> Unit,
-    onImportZip: () -> Unit
+    onImportZip: (BackupRestoreMode) -> Unit,
+    restoreMode: BackupRestoreMode = BackupRestoreMode.MERGE,
+    onRestoreModeChange: (BackupRestoreMode) -> Unit = {},
+    autoBackupFrequency: AutoBackupFrequency = AutoBackupFrequency.OFF,
+    lastAutoBackupMillis: Long = 0L,
+    onUpdateAutoBackupFrequency: (AutoBackupFrequency) -> Unit = {},
+    onCreateLocalAutoBackupNow: (() -> Unit)? = null,
+    localBackups: List<LocalBackupEntry> = emptyList(),
+    onRestoreLocalBackup: ((LocalBackupEntry, BackupRestoreMode) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     ModalBottomSheet(
@@ -940,6 +955,7 @@ fun BackupMigrationSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -949,17 +965,54 @@ fun BackupMigrationSheet(
                 color = fluent.textPrimary
             )
             Text(
-                text = "ZIP archives are 100% bidirectionally compatible with Meta Android and legacy NClientV3 backups (Entries.db, Settings, History, Favorites, Statuses, and Tag filters).",
-                style = MaterialTheme.typography.bodyMedium,
+                text = "Verified ZIP backups include all 11 database tables, settings, tag filters, archive resumes, and random history while staying 100% compatible with Meta Android and NClientV3.",
+                style = MaterialTheme.typography.bodySmall,
                 color = fluent.textSecondary
             )
+
+            Text(
+                text = "Restore Mode",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = fluent.textPrimary
+            )
+            BackupRestoreMode.entries.forEach { mode ->
+                val selected = restoreMode == mode
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onRestoreModeChange(mode) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (selected) fluent.accentContainer else fluent.surface,
+                    border = BorderStroke(1.dp, if (selected) fluent.accent else fluent.border)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = mode.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selected) fluent.accent else fluent.textPrimary
+                        )
+                        Text(
+                            text = mode.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = fluent.textSecondary
+                        )
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
                     onClick = {
-                        onImportZip()
+                        onImportZip(restoreMode)
                         onDismiss()
                     },
                     modifier = Modifier.weight(1f),
@@ -980,6 +1033,439 @@ fun BackupMigrationSheet(
                     )
                 ) {
                     Text("Export ZIP")
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Rolling Auto-Backup (Keeps Latest 4)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary
+                    )
+                    if (lastAutoBackupMillis > 0L) {
+                        Text(
+                            text = "Last: ${FormattingUtils.formatShortDate(lastAutoBackupMillis)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fluent.textSecondary
+                        )
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AutoBackupFrequency.entries.forEach { freq ->
+                        FluentChip(
+                            label = freq.label,
+                            selected = autoBackupFrequency == freq,
+                            onClick = { onUpdateAutoBackupFrequency(freq) }
+                        )
+                    }
+                    if (onCreateLocalAutoBackupNow != null) {
+                        FluentChip(
+                            label = "Save Snapshot Now",
+                            selected = false,
+                            onClick = onCreateLocalAutoBackupNow
+                        )
+                    }
+                }
+            }
+
+            if (localBackups.isNotEmpty() && onRestoreLocalBackup != null) {
+                Text(
+                    text = "Local Snapshots (${localBackups.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary
+                )
+                localBackups.take(6).forEach { entry ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(11.dp),
+                        color = fluent.surface,
+                        border = BorderStroke(1.dp, fluent.border)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = if (entry.isPreRestoreSnapshot) "Safety · ${entry.name}" else entry.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${FormattingUtils.formatByteSize(entry.sizeBytes)} · ${FormattingUtils.formatShortDate(entry.modifiedAtMillis)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = fluent.textSecondary
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    onRestoreLocalBackup(entry, restoreMode)
+                                    onDismiss()
+                                }
+                            ) {
+                                Text("Restore")
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BackupRestoreDiffPreviewSheet(
+    preview: BackupDiffPreview,
+    selectedMode: BackupRestoreMode,
+    onSelectMode: (BackupRestoreMode) -> Unit,
+    restoring: Boolean,
+    onDismiss: () -> Unit,
+    onConfirmRestore: (BackupRestoreMode) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val isLargeFont = LocalDensity.current.fontScale >= 1.35f
+    ModalBottomSheet(
+        onDismissRequest = {
+            if (!restoring) onDismiss()
+        },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = fluent.surfaceElevated,
+        contentColor = fluent.textPrimary,
+        dragHandle = { FluentSheetDragHandle() },
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = "Confirm Backup Restore",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = fluent.textPrimary
+                )
+                Text(
+                    text = "${preview.displayName} · ${FormattingUtils.formatByteSize(preview.sizeBytes)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = fluent.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = fluent.surface,
+                    border = BorderStroke(1.dp, fluent.border)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Data Category",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textSecondary,
+                                modifier = Modifier.weight(1.3f)
+                            )
+                            Text(
+                                text = "Backup ZIP",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.accent,
+                                modifier = Modifier.weight(0.85f)
+                            )
+                            Text(
+                                text = "This Device",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textSecondary,
+                                modifier = Modifier.weight(0.85f)
+                            )
+                        }
+                        HorizontalDivider(color = fluent.border)
+                        BackupDiffMetricRow(
+                            label = "Favorites",
+                            backupValue = preview.backupCounts.favorites.toString(),
+                            deviceValue = preview.deviceCounts.favorites.toString()
+                        )
+                        BackupDiffMetricRow(
+                            label = "Reading History",
+                            backupValue = preview.backupCounts.history.toString(),
+                            deviceValue = preview.deviceCounts.history.toString()
+                        )
+                        BackupDiffMetricRow(
+                            label = "Reading Statuses",
+                            backupValue = preview.backupCounts.statuses.toString(),
+                            deviceValue = preview.deviceCounts.statuses.toString()
+                        )
+                        BackupDiffMetricRow(
+                            label = "Resumes / Random",
+                            backupValue = "${preview.backupCounts.archiveResumes} / ${preview.backupCounts.randomRolls}",
+                            deviceValue = "${preview.deviceCounts.archiveResumes} / ${preview.deviceCounts.randomRolls}"
+                        )
+                        BackupDiffMetricRow(
+                            label = "Notes & Stats",
+                            backupValue = "${preview.backupCounts.notesAndBookmarks} / ${preview.backupCounts.insightsDays}d",
+                            deviceValue = "${preview.deviceCounts.notesAndBookmarks} / ${preview.deviceCounts.insightsDays}d"
+                        )
+                    }
+                }
+
+                BackupRestoreMode.entries.forEach { mode ->
+                    val selected = selectedMode == mode
+                    val isReplace = mode == BackupRestoreMode.REPLACE
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = !restoring) { onSelectMode(mode) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = when {
+                            selected && isReplace -> fluent.danger.copy(alpha = 0.12f)
+                            selected -> fluent.accentContainer
+                            else -> fluent.surface
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            when {
+                                selected && isReplace -> fluent.danger
+                                selected -> fluent.accent
+                                else -> fluent.border
+                            }
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = when {
+                                    selected && isReplace -> fluent.danger
+                                    selected -> fluent.accent
+                                    else -> fluent.textPrimary
+                                }
+                            )
+                            Text(
+                                text = mode.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fluent.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            val confirmText = when {
+                restoring -> "Restoring..."
+                selectedMode == BackupRestoreMode.MERGE -> "Merge Backup"
+                else -> "Replace All Data"
+            }
+            val confirmColors = ButtonDefaults.buttonColors(
+                containerColor = if (selectedMode == BackupRestoreMode.REPLACE) fluent.danger else fluent.accent,
+                contentColor = fluent.onAccent
+            )
+            if (isLargeFont) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { onConfirmRestore(selectedMode) },
+                        enabled = !restoring,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = confirmColors
+                    ) {
+                        Text(confirmText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        enabled = !restoring,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Cancel", maxLines = 1)
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        enabled = !restoring,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Cancel", maxLines = 1)
+                    }
+                    Button(
+                        onClick = { onConfirmRestore(selectedMode) },
+                        enabled = !restoring,
+                        modifier = Modifier.weight(1.25f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = confirmColors
+                    ) {
+                        Text(confirmText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+    }
+}
+
+@Composable
+private fun BackupDiffMetricRow(
+    label: String,
+    backupValue: String,
+    deviceValue: String
+) {
+    val fluent = LocalFluentColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = fluent.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1.3f)
+        )
+        Text(
+            text = backupValue,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = fluent.accent,
+            maxLines = 1,
+            modifier = Modifier.weight(0.85f)
+        )
+        Text(
+            text = deviceValue,
+            style = MaterialTheme.typography.labelLarge,
+            color = fluent.textPrimary,
+            maxLines = 1,
+            modifier = Modifier.weight(0.85f)
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LocalGalleryToolsSheet(
+    title: String,
+    onDismiss: () -> Unit,
+    onVerifyAndRepair: () -> Unit,
+    onExportFormat: (GalleryExportFormat) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = fluent.surfaceElevated,
+        contentColor = fluent.textPrimary,
+        dragHandle = { FluentSheetDragHandle() },
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Offline Library Tools",
+                style = MaterialTheme.typography.titleLarge,
+                color = fluent.textPrimary
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodySmall,
+                color = fluent.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Button(
+                onClick = {
+                    onVerifyAndRepair()
+                    onDismiss()
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = fluent.accent,
+                    contentColor = fluent.onAccent
+                )
+            ) {
+                Text("Verify & Repair Pages")
+            }
+            Text(
+                text = "Export & Share",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = fluent.textPrimary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                GalleryExportFormat.entries.forEach { format ->
+                    OutlinedButton(
+                        onClick = {
+                            onExportFormat(format)
+                            onDismiss()
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(format.label)
+                    }
                 }
             }
             Spacer(Modifier.height(6.dp))

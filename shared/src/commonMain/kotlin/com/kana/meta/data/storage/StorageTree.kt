@@ -177,6 +177,55 @@ class StorageTree(
         return null
     }
 
+    fun collectExistingGalleryContainerIds(): Set<Int> {
+        val ids = HashSet<Int>(128)
+        for (dir in resolveDownloadDirs()) {
+            if (runCatching { fs.metadataOrNull(dir)?.isDirectory != true }.getOrDefault(true)) continue
+            val children = runCatching { fs.list(dir) }.getOrDefault(emptyList())
+            for (sub in children) {
+                if (sub.name.startsWith(".")) continue
+                val meta = runCatching { fs.metadataOrNull(sub) }.getOrNull() ?: continue
+                if (meta.isDirectory) {
+                    val inner = runCatching { fs.list(sub) }.getOrDefault(emptyList())
+                    var found = -1
+                    for (f in inner) {
+                        val parsed = parseDotIdFileName(f.name)
+                        if (parsed > 0) {
+                            found = parsed
+                            break
+                        }
+                    }
+                    if (found <= 0) {
+                        val nomedia = sub / ".nomedia"
+                        val nmMeta = runCatching { fs.metadataOrNull(nomedia) }.getOrNull()
+                        if (nmMeta?.isRegularFile == true && (nmMeta.size ?: 0L) > 2L) {
+                            val raw = runCatching { fs.read(nomedia) { readUtf8() } }.getOrDefault("")
+                            val m = Regex(""""id"\s*:\s*(\d+)""").find(raw)
+                            found = m?.groupValues?.getOrNull(1)?.toIntOrNull() ?: -1
+                        }
+                    }
+                    if (found > 0) ids.add(found)
+                } else if (meta.isRegularFile && ArchiveDocumentEngine.isSupportedArchiveFileName(sub.name)) {
+                    val stem = sub.name.substringBeforeLast('.', sub.name)
+                    val parsed = ArchiveDocumentEngine.extractBracketGalleryId(stem)
+                    if (parsed > 0) ids.add(parsed)
+                }
+            }
+        }
+        for (dir in resolveArchiveScanDirs()) {
+            val children = runCatching { fs.list(dir) }.getOrDefault(emptyList())
+            for (child in children) {
+                if (child.name.startsWith(".")) continue
+                val meta = runCatching { fs.metadataOrNull(child) }.getOrNull() ?: continue
+                if (!meta.isRegularFile || !ArchiveDocumentEngine.isSupportedArchiveFileName(child.name)) continue
+                val stem = child.name.substringBeforeLast('.', child.name)
+                val parsed = ArchiveDocumentEngine.extractBracketGalleryId(stem)
+                if (parsed > 0) ids.add(parsed)
+            }
+        }
+        return ids
+    }
+
     fun isExternalStorageManager(): Boolean = true
 
     fun findGalleryFolder(galleryId: Int, fallbackTitle: String? = null): Path? {

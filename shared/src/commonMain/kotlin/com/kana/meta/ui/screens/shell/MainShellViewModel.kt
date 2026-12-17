@@ -816,13 +816,7 @@ class MainShellViewModel(
                 showToast("No favorites to download")
                 return@launch
             }
-            var queued = 0
-            for (id in ids) {
-                if (container.storageTree.findGalleryFolder(id) == null) {
-                    container.downloadRepository.enqueueById(id)
-                    queued++
-                }
-            }
+            val queued = container.downloadRepository.enqueueBatchLazyByIds(ids)
             showToast(if (queued > 0) "Queued $queued favorites for download" else "All favorites are already downloaded")
         }
     }

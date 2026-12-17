@@ -101,6 +101,7 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.cache.CoverImageRequestFactory
 import com.kana.meta.platform.PlatformPhotosAndShare
 import com.kana.meta.resources.Res
+import com.kana.meta.resources.ic_archive
 import com.kana.meta.resources.ic_bookmark_border
 import com.kana.meta.resources.ic_chat_bubble
 import com.kana.meta.resources.ic_check_circle
@@ -120,7 +121,9 @@ import com.kana.meta.ui.components.FluentDetailSkeleton
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
+import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.LocalGalleryToolsSheet
 import com.kana.meta.ui.components.MetaIcons
 import com.kana.meta.ui.components.RandomHistorySheet
 import com.kana.meta.ui.components.RangeDownloadSheet
@@ -172,6 +175,7 @@ fun GalleryDetailScreen(
     var showRangeSheet by remember { mutableStateOf(false) }
     var showStatusSheet by remember { mutableStateOf(false) }
     var showRandomHistorySheet by remember { mutableStateOf(false) }
+    var showLocalToolsSheet by remember { mutableStateOf(false) }
     var pendingJumpPage by remember { mutableStateOf<Int?>(null) }
     var shuffleFabVisible by remember { mutableStateOf(true) }
 
@@ -270,6 +274,13 @@ fun GalleryDetailScreen(
                     onBack = onBack,
                     modifier = Modifier.animateTopChromeFade(),
                     actions = {
+                        if (currentDetail != null && (currentDetail.isLocal || offlineRecords.containsKey(currentDetail.id))) {
+                            FluentIconButton(
+                                iconRes = Res.drawable.ic_archive,
+                                contentDescription = "Offline verify and export",
+                                onClick = { showLocalToolsSheet = true }
+                            )
+                        }
                         if (isRandomSession) {
                             Surface(
                                 modifier = Modifier
@@ -640,9 +651,34 @@ fun GalleryDetailScreen(
             totalPages = currentDetail.pageCount,
             onDismiss = { showRangeSheet = false },
             onConfirmRange = { start, end ->
-                container.downloadRepository.enqueue(currentDetail, start + 1, end + 1)
+                container.downloadRepository.enqueue(currentDetail, start, end)
                 viewModel.markDownloadPending()
                 container.statusFeedback.show("Range download started")
+            }
+        )
+    }
+
+    if (showLocalToolsSheet && currentDetail != null) {
+        val displayTitleForTools = currentDetail.displayTitle(settings.titleType)
+        LocalGalleryToolsSheet(
+            title = displayTitleForTools,
+            onDismiss = { showLocalToolsSheet = false },
+            onVerifyAndRepair = {
+                scope.launch {
+                    val report = container.downloadRepository.verifyAndRepairLocalGallery(currentDetail)
+                    container.statusFeedback.show(report.message)
+                    viewModel.refreshBadgesOnResume()
+                }
+            },
+            onExportFormat = { format ->
+                scope.launch {
+                    container.statusFeedback.show("Exporting ${format.label}...")
+                    val res = container.downloadRepository.exportGallery(currentDetail, format)
+                    container.statusFeedback.show(res.message)
+                    if (res.success && res.outputPath != null) {
+                        PlatformPhotosAndShare.shareFile(res.outputPath, displayTitleForTools)
+                    }
+                }
             }
         )
     }

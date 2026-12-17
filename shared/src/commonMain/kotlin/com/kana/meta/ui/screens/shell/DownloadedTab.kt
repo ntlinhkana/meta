@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
@@ -41,19 +42,23 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.kana.meta.core.model.ActiveDownloadState
 import com.kana.meta.core.model.DownloadStatus
+import com.kana.meta.core.model.GalleryDownloadFormat
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.ScrollFabVisibilityController
+import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.platform.PlatformCoilSupport
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_archive
 import com.kana.meta.resources.ic_close
 import com.kana.meta.resources.ic_delete
+import com.kana.meta.resources.ic_first_page
 import com.kana.meta.resources.ic_open_in_new
 import com.kana.meta.resources.ic_pause
 import com.kana.meta.resources.ic_pdf
 import com.kana.meta.resources.ic_play
+import com.kana.meta.resources.ic_refresh
 import com.kana.meta.resources.ic_select_all
 import com.kana.meta.resources.ic_sort
 import com.kana.meta.ui.components.ConfirmActionSheet
@@ -107,7 +112,7 @@ fun DownloadedTab(
                     it.status == DownloadStatus.DOWNLOADING ||
                     it.status == DownloadStatus.PAUSED
             }
-            .sortedBy { it.galleryId }
+            .sortedWith(compareBy<ActiveDownloadState> { it.queueOrder }.thenBy { it.galleryId })
     }
 
     var filterText by remember { mutableStateOf(state.query) }
@@ -306,16 +311,19 @@ fun DownloadedTab(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             if (activeDownloads.isNotEmpty()) {
-                                items(
+                                itemsIndexed(
                                     items = activeDownloads,
-                                    key = { "active_${it.galleryId}" },
-                                    span = { GridItemSpan(maxLineSpan) },
-                                    contentType = { "active_download" }
-                                ) { active ->
+                                    key = { _, it -> "active_${it.galleryId}" },
+                                    span = { _, _ -> GridItemSpan(maxLineSpan) },
+                                    contentType = { _, _ -> "active_download" }
+                                ) { idx, active ->
                                     ActiveDownloadCompactCard(
                                         item = active,
+                                        canMoveToTop = idx > 0,
                                         onOpenOriginal = { onOpenOriginalGallery(active.galleryId) },
+                                        onMoveToTop = { viewModel.container.downloadRepository.moveToTop(active.galleryId) },
                                         onTogglePause = { viewModel.container.downloadRepository.togglePause(active.galleryId) },
+                                        onRetry = { viewModel.container.downloadRepository.retryDownload(active.galleryId) },
                                         onCancel = { viewModel.container.downloadRepository.cancel(active.galleryId) }
                                     )
                                 }
@@ -383,15 +391,30 @@ fun DownloadedTab(
 @Composable
 private fun ActiveDownloadCompactCard(
     item: ActiveDownloadState,
+    canMoveToTop: Boolean,
     onOpenOriginal: () -> Unit,
+    onMoveToTop: () -> Unit,
     onTogglePause: () -> Unit,
+    onRetry: () -> Unit,
     onCancel: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val fmtBadge = item.downloadFormat.fileExtension?.uppercase()?.let { " · $it" }.orEmpty()
+    val speedBadge = if (item.status == DownloadStatus.DOWNLOADING && item.bytesPerSecond > 0L) {
+        " · ${FormattingUtils.formatByteSize(item.bytesPerSecond)}/s"
+    } else {
+        ""
+    }
+    val etaBadge = if (item.status == DownloadStatus.DOWNLOADING && item.etaSeconds > 0) {
+        val etaStr = if (item.etaSeconds >= 60) "${item.etaSeconds / 60}m" else "${item.etaSeconds}s"
+        " · ~$etaStr"
+    } else {
+        ""
+    }
     val statusText = when (item.status) {
-        DownloadStatus.NOT_STARTED -> "Queued"
-        DownloadStatus.DOWNLOADING -> "${item.progressPercent}% · ${item.downloadedPages}/${item.totalPages}"
-        DownloadStatus.PAUSED -> "Paused · ${item.downloadedPages}/${item.totalPages}"
+        DownloadStatus.NOT_STARTED -> "Queued$fmtBadge"
+        DownloadStatus.DOWNLOADING -> "${item.progressPercent}% · ${item.downloadedPages}/${item.totalPages}$fmtBadge$speedBadge$etaBadge"
+        DownloadStatus.PAUSED -> "Paused · ${item.downloadedPages}/${item.totalPages}$fmtBadge"
         DownloadStatus.FINISHED -> "Completed"
         DownloadStatus.CANCELED -> "Canceled"
     }
@@ -400,7 +423,7 @@ private fun ActiveDownloadCompactCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = fluent.surfaceElevated,
-        border = BorderStroke(1.dp, fluent.border)
+        border = BorderStroke(1.dp, if (!item.errorMessage.isNullOrBlank()) fluent.danger.copy(alpha = 0.6f) else fluent.border)
     ) {
         Row(
             modifier = Modifier
@@ -446,8 +469,20 @@ private fun ActiveDownloadCompactCard(
                 Text(
                     text = statusText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = fluent.textSecondary
+                    color = fluent.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                val err = item.errorMessage
+                if (!err.isNullOrBlank()) {
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fluent.danger,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (item.status == DownloadStatus.NOT_STARTED || item.totalPages <= 0) {
                     LinearProgressIndicator(
                         modifier = Modifier
@@ -464,36 +499,61 @@ private fun ActiveDownloadCompactCard(
                             .fillMaxWidth()
                             .height(4.dp)
                             .clip(RoundedCornerShape(2.dp)),
-                        color = if (item.status == DownloadStatus.PAUSED) fluent.warning else fluent.accent,
+                        color = when {
+                            !item.errorMessage.isNullOrBlank() -> fluent.danger
+                            item.status == DownloadStatus.PAUSED -> fluent.warning
+                            else -> fluent.accent
+                        },
                         trackColor = fluent.border
                     )
                 }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (canMoveToTop) {
+                    FluentIconButton(
+                        iconRes = Res.drawable.ic_first_page,
+                        contentDescription = "Move to top of queue",
+                        onClick = onMoveToTop,
+                        size = 36.dp,
+                        iconSize = 18.dp,
+                        containerColor = fluent.surface
+                    )
+                }
                 FluentIconButton(
                     iconRes = Res.drawable.ic_open_in_new,
                     contentDescription = "Open original gallery",
                     onClick = onOpenOriginal,
-                    size = 40.dp,
-                    iconSize = 20.dp,
+                    size = 36.dp,
+                    iconSize = 18.dp,
                     containerColor = fluent.surface
                 )
-                FluentIconButton(
-                    iconRes = if (item.status == DownloadStatus.PAUSED) Res.drawable.ic_play else Res.drawable.ic_pause,
-                    contentDescription = if (item.status == DownloadStatus.PAUSED) "Resume" else "Pause",
-                    onClick = onTogglePause,
-                    size = 40.dp,
-                    iconSize = 20.dp,
-                    containerColor = fluent.surface
-                )
+                if (item.status == DownloadStatus.PAUSED && !item.errorMessage.isNullOrBlank()) {
+                    FluentIconButton(
+                        iconRes = Res.drawable.ic_refresh,
+                        contentDescription = "Retry download",
+                        onClick = onRetry,
+                        size = 36.dp,
+                        iconSize = 18.dp,
+                        containerColor = fluent.surface
+                    )
+                } else {
+                    FluentIconButton(
+                        iconRes = if (item.status == DownloadStatus.PAUSED) Res.drawable.ic_play else Res.drawable.ic_pause,
+                        contentDescription = if (item.status == DownloadStatus.PAUSED) "Resume" else "Pause",
+                        onClick = onTogglePause,
+                        size = 36.dp,
+                        iconSize = 18.dp,
+                        containerColor = fluent.surface
+                    )
+                }
                 FluentIconButton(
                     iconRes = Res.drawable.ic_close,
                     contentDescription = "Cancel download",
                     tint = fluent.danger,
                     onClick = onCancel,
-                    size = 40.dp,
-                    iconSize = 20.dp,
+                    size = 36.dp,
+                    iconSize = 18.dp,
                     containerColor = fluent.surface
                 )
             }

@@ -298,7 +298,8 @@ class HttpClientProvider(
         method: HttpMethod = HttpMethod.Get,
         url: String,
         jsonBody: String? = null,
-        allowRetry: Boolean = (method == HttpMethod.Get)
+        allowRetry: Boolean = (method == HttpMethod.Get),
+        allowInteractiveChallenge: Boolean = true
     ): ApiHttpResult {
         val target = if (useAuthClient) authRefreshClient else apiClient
         var attempt = 0
@@ -328,7 +329,9 @@ class HttpClientProvider(
                 if (statusCode == 403 || statusCode == 503) {
                     val ct = result.headers[HttpHeaders.ContentType]
                     val cfMit = result.headers["cf-mitigated"]
-                    if (ApiErrorParser.isCloudflareManagedChallenge(statusCode, ct, cfMit, result.bodyText)) {
+                    if (allowInteractiveChallenge &&
+                        ApiErrorParser.isCloudflareManagedChallenge(statusCode, ct, cfMit, result.bodyText)
+                    ) {
                         val solved = cloudflareBridge.awaitChallengeResolution(url)
                         if (solved) {
                             importWebViewCookiesSuspend()

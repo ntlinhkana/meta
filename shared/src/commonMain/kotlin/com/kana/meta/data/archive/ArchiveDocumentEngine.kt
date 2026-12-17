@@ -1148,6 +1148,63 @@ class ArchiveResumeStore(
         return _pagesByPath.value[archivePath] ?: 0
     }
 
+    fun exportEntries(): Map<String, Int> = lock.withLock { LinkedHashMap(_pagesByPath.value) }
+
+    fun replaceAll(entries: Map<String, Int>) {
+        val sanitized = LinkedHashMap<String, Int>()
+        for ((p, pg) in entries) {
+            if (p.isNotBlank() && pg > 0) {
+                sanitized[p] = pg
+                if (sanitized.size >= MAX_ENTRIES) break
+            }
+        }
+        val gen = lock.withLock {
+            _pagesByPath.value = sanitized
+            genLock.withLock {
+                saveGeneration += 1L
+                saveGeneration
+            }
+        }
+        scope.launch {
+            writeMutex.withLock {
+                val latestGen = genLock.withLock { saveGeneration }
+                if (gen < latestGen) return@withLock
+                saveSync(sanitized)
+            }
+        }
+    }
+
+    fun mergeAll(incoming: Map<String, Int>) {
+        if (incoming.isEmpty()) return
+        val gen = lock.withLock {
+            val next = LinkedHashMap(_pagesByPath.value)
+            for ((p, pg) in incoming) {
+                if (p.isBlank() || pg <= 0) continue
+                val prev = next[p] ?: 0
+                if (pg > prev) {
+                    next[p] = pg
+                }
+            }
+            while (next.size > MAX_ENTRIES) {
+                val firstKey = next.keys.firstOrNull() ?: break
+                next.remove(firstKey)
+            }
+            _pagesByPath.value = next
+            genLock.withLock {
+                saveGeneration += 1L
+                saveGeneration
+            }
+        }
+        scope.launch {
+            writeMutex.withLock {
+                val latestGen = genLock.withLock { saveGeneration }
+                if (gen < latestGen) return@withLock
+                val latest = lock.withLock { LinkedHashMap(_pagesByPath.value) }
+                saveSync(latest)
+            }
+        }
+    }
+
     fun reloadFromDisk() {
         genLock.withLock { saveGeneration += 1L }
         runBlocking {

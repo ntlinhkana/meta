@@ -59,6 +59,7 @@ expect object PlatformBackgroundTask {
 
 expect object PlatformPdfExporter {
     fun exportImagesToPdf(imagePaths: List<Path>, outputPdfPath: Path): Boolean
+    fun exportPagesToPdf(pageRefs: List<String>, outputPdfPath: Path): Boolean
 }
 
 expect object PlatformPhotosAndShare {

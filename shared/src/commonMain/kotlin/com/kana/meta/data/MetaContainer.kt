@@ -247,7 +247,15 @@ class MetaContainer internal constructor(
             imageHttpClient = httpProvider.imageClient
         )
     }
-    val backupManager: BackupManager = BackupManager(database, settingsStore, searchHistoryStore)
+    val backupManager: BackupManager = BackupManager(
+        database = database,
+        settingsStore = settingsStore,
+        searchHistoryStore = searchHistoryStore,
+        storageTree = storageTree,
+        archiveResumeStore = archiveResumeStore,
+        randomHistoryStore = randomHistoryStore,
+        appSupportDir = appSupportDir
+    )
     val downloadRepository: DownloadRepository by lazy {
         DownloadRepository(
             database = database,
@@ -458,6 +466,7 @@ class MetaContainer internal constructor(
             downloadRepository.restorePendingFromDatabase()
             appUpdateManager.cleanupStalePackages()
             cacheHygieneManager.scheduleStartupHygiene()
+            runCatching { backupManager.runAutoBackupIfDue() }
             tagsRefreshScheduler.schedule(force = false)
             loginManager.ensureIdentityLoaded(force = false)
         }

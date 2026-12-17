@@ -5,11 +5,17 @@ import androidx.compose.ui.graphics.asComposeImageBitmap
 import coil3.PlatformContext
 import com.kana.meta.MetaIosRuntimeBridge
 import com.kana.meta.core.util.MetaLog
+import com.kana.meta.data.archive.ArchiveDocumentEngine
+import com.kana.meta.data.archive.ArchivePageUri
 import com.kana.meta.ui.screens.reader.TallStripTilingPolicy
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.alloc
 import kotlinx.cinterop.autoreleasepool
+import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.useContents
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -41,8 +47,14 @@ import platform.CoreGraphics.CGImageCreateWithImageInRect
 import platform.CoreGraphics.CGImageGetHeight
 import platform.CoreGraphics.CGImageGetWidth
 import platform.CoreGraphics.CGImageRelease
+import platform.CoreGraphics.CGPDFContextBeginPage
+import platform.CoreGraphics.CGPDFContextClose
+import platform.CoreGraphics.CGPDFContextCreateWithURL
+import platform.CoreGraphics.CGPDFContextEndPage
+import platform.CoreGraphics.CGRect
 import platform.CoreGraphics.CGRectMake
 import platform.CoreGraphics.kCGBitmapByteOrder32Big
+import platform.CoreGraphics.kCGPDFContextMediaBox
 import platform.Foundation.CFBridgingRetain
 import platform.Foundation.NSData
 import platform.Foundation.NSFileManager
@@ -55,6 +67,7 @@ import platform.Foundation.create
 import platform.ImageIO.CGImageSourceCopyPropertiesAtIndex
 import platform.ImageIO.CGImageSourceCreateImageAtIndex
 import platform.ImageIO.CGImageSourceCreateThumbnailAtIndex
+import platform.ImageIO.CGImageSourceCreateWithData
 import platform.ImageIO.CGImageSourceCreateWithURL
 import platform.ImageIO.CGImageSourceGetCount
 import platform.ImageIO.kCGImagePropertyOrientation
@@ -76,8 +89,6 @@ import platform.UIKit.UIApplication
 import platform.UIKit.UIBackgroundTaskInvalid
 import platform.UIKit.UIDocumentPickerDelegateProtocol
 import platform.UIKit.UIDocumentPickerViewController
-import platform.UIKit.UIGraphicsPDFRenderer
-import platform.UIKit.UIGraphicsPDFRendererFormat
 import platform.UIKit.UIImage
 import platform.UIKit.UIPasteboard
 import platform.UIKit.UIPresentationController
@@ -219,33 +230,162 @@ actual object PlatformBackgroundTask {
 
 @OptIn(ExperimentalForeignApi::class)
 actual object PlatformPdfExporter {
+    private const val MAX_PDF_DIM_PX: Int = 2400
+
     actual fun exportImagesToPdf(imagePaths: List<Path>, outputPdfPath: Path): Boolean {
-        if (imagePaths.isEmpty()) return false
+        return exportPagesToPdf(imagePaths.map { it.toString() }, outputPdfPath)
+    }
+
+    actual fun exportPagesToPdf(pageRefs: List<String>, outputPdfPath: Path): Boolean {
+        if (pageRefs.isEmpty()) return false
+        val fm = NSFileManager.defaultManager
         outputPdfPath.parent?.let { parent ->
-            NSFileManager.defaultManager.createDirectoryAtPath(
+            fm.createDirectoryAtPath(
                 parent.toString(),
                 withIntermediateDirectories = true,
                 attributes = null,
                 error = null
             )
         }
-        val outUrl = NSURL.fileURLWithPath(outputPdfPath.toString())
-        val firstBounds = CGRectMake(0.0, 0.0, 595.0, 842.0)
-        val renderer = UIGraphicsPDFRenderer(bounds = firstBounds, format = UIGraphicsPDFRendererFormat())
-        return runCatching {
-            renderer.writePDFToURL(outUrl, withActions = { ctx ->
-                for (imgPath in imagePaths) {
-                    autoreleasepool {
-                        val uiImage = UIImage.imageWithContentsOfFile(imgPath.toString()) ?: return@autoreleasepool
-                        val (w, h) = uiImage.size.useContents { width to height }
-                        if (w <= 0.0 || h <= 0.0) return@autoreleasepool
-                        val pageRect = CGRectMake(0.0, 0.0, w, h)
-                        ctx?.beginPageWithBounds(pageRect, pageInfo = emptyMap<Any?, Any?>())
-                        uiImage.drawInRect(pageRect)
+        val finalStr = outputPdfPath.toString()
+        val tmpStr = "$finalStr.${PlatformTime.currentTimeMillis()}.tmp"
+        if (fm.fileExistsAtPath(tmpStr)) {
+            fm.removeItemAtPath(tmpStr, error = null)
+        }
+        val tmpUrl = NSURL.fileURLWithPath(tmpStr)
+        val cfOutUrl = CFBridgingRetain(tmpUrl) ?: return false
+        val pdfCtx = try {
+            CGPDFContextCreateWithURL(cfOutUrl as platform.CoreFoundation.CFURLRef, null, null)
+        } finally {
+            platform.CoreFoundation.CFRelease(cfOutUrl)
+        } ?: return false
+
+        var writtenPages = 0
+        var closed = false
+        try {
+            for (ref in pageRefs) {
+                autoreleasepool {
+                    val imgSource = openImageSource(ref) ?: return@autoreleasepool
+                    try {
+                        val cgImg = decodeBoundedCgImage(imgSource, MAX_PDF_DIM_PX) ?: return@autoreleasepool
+                        try {
+                            val w = CGImageGetWidth(cgImg).toDouble()
+                            val h = CGImageGetHeight(cgImg).toDouble()
+                            if (w <= 0.0 || h <= 0.0) return@autoreleasepool
+                            memScoped {
+                                val box = alloc<CGRect>()
+                                box.origin.x = 0.0
+                                box.origin.y = 0.0
+                                box.size.width = w
+                                box.size.height = h
+                                val boxData = NSData.create(
+                                    bytes = box.ptr,
+                                    length = sizeOf<CGRect>().toULong()
+                                )
+                                val cfBoxData = CFBridgingRetain(boxData)
+                                val pageInfo = CFDictionaryCreateMutable(
+                                    null,
+                                    1,
+                                    kCFTypeDictionaryKeyCallBacks.ptr,
+                                    kCFTypeDictionaryValueCallBacks.ptr
+                                )
+                                if (cfBoxData != null && pageInfo != null) {
+                                    try {
+                                        CFDictionaryAddValue(pageInfo, kCGPDFContextMediaBox, cfBoxData)
+                                        CGPDFContextBeginPage(pdfCtx, pageInfo as CFDictionaryRef)
+                                        CGContextDrawImage(pdfCtx, CGRectMake(0.0, 0.0, w, h), cgImg)
+                                        CGPDFContextEndPage(pdfCtx)
+                                        writtenPages++
+                                    } finally {
+                                        CFRelease(pageInfo)
+                                        CFRelease(cfBoxData)
+                                    }
+                                } else {
+                                    if (pageInfo != null) CFRelease(pageInfo)
+                                    if (cfBoxData != null) CFRelease(cfBoxData)
+                                }
+                            }
+                        } finally {
+                            CGImageRelease(cgImg)
+                        }
+                    } finally {
+                        CFRelease(imgSource)
                     }
                 }
-            }, error = null)
-        }.getOrDefault(false)
+            }
+            CGPDFContextClose(pdfCtx)
+            closed = true
+        } finally {
+            if (!closed) {
+                runCatching { CGPDFContextClose(pdfCtx) }
+            }
+            CGContextRelease(pdfCtx)
+        }
+
+        if (writtenPages <= 0 || !fm.fileExistsAtPath(tmpStr)) {
+            if (fm.fileExistsAtPath(tmpStr)) fm.removeItemAtPath(tmpStr, error = null)
+            return false
+        }
+        ArchiveDocumentEngine.closeSessionsSync(finalStr)
+        if (fm.fileExistsAtPath(finalStr)) {
+            fm.removeItemAtPath(finalStr, error = null)
+        }
+        val moved = fm.moveItemAtPath(tmpStr, toPath = finalStr, error = null)
+        if (!moved) {
+            if (fm.fileExistsAtPath(tmpStr)) fm.removeItemAtPath(tmpStr, error = null)
+            return false
+        }
+        return fm.fileExistsAtPath(finalStr)
+    }
+
+    private fun openImageSource(ref: String): platform.ImageIO.CGImageSourceRef? {
+        return if (ArchivePageUri.isArchiveUri(ref)) {
+            val bytes = ArchiveDocumentEngine.readArchivePageBytes(ref) ?: return null
+            if (bytes.size < 8) return null
+            val nsData = bytes.usePinned { pinned ->
+                NSData.create(bytes = pinned.addressOf(0), length = bytes.size.toULong())
+            }
+            val cfData = CFBridgingRetain(nsData) ?: return null
+            try {
+                CGImageSourceCreateWithData(cfData as platform.CoreFoundation.CFDataRef, null)
+            } finally {
+                CFRelease(cfData)
+            }
+        } else {
+            val nsUrl = NSURL.fileURLWithPath(ref)
+            val cfUrl = CFBridgingRetain(nsUrl) ?: return null
+            try {
+                CGImageSourceCreateWithURL(cfUrl as platform.CoreFoundation.CFURLRef, null)
+            } finally {
+                CFRelease(cfUrl)
+            }
+        }
+    }
+
+    private fun decodeBoundedCgImage(
+        source: platform.ImageIO.CGImageSourceRef,
+        maxEdgePx: Int
+    ): platform.CoreGraphics.CGImageRef? {
+        val opts = CFDictionaryCreateMutable(
+            null,
+            4,
+            kCFTypeDictionaryKeyCallBacks.ptr,
+            kCFTypeDictionaryValueCallBacks.ptr
+        ) ?: return null
+        val cfMaxPx = CFBridgingRetain(NSNumber(int = maxEdgePx.coerceIn(64, 4096))) ?: run {
+            CFRelease(opts)
+            return null
+        }
+        return try {
+            CFDictionaryAddValue(opts, kCGImageSourceShouldCache, kCFBooleanFalse)
+            CFDictionaryAddValue(opts, kCGImageSourceCreateThumbnailFromImageAlways, kCFBooleanTrue)
+            CFDictionaryAddValue(opts, kCGImageSourceCreateThumbnailWithTransform, kCFBooleanTrue)
+            CFDictionaryAddValue(opts, kCGImageSourceThumbnailMaxPixelSize, cfMaxPx)
+            CGImageSourceCreateThumbnailAtIndex(source, 0uL, opts as CFDictionaryRef)
+        } finally {
+            CFRelease(opts)
+            CFRelease(cfMaxPx)
+        }
     }
 }
 

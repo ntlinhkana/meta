@@ -135,7 +135,7 @@ class SqliteV15AndBackupRoundtripTest {
             val exporter = BackupManager(db, settingsStore, searchStore)
             val expRes = exporter.exportToPath(backupPath)
             assertTrue(expRes.success, expRes.message)
-            assertEquals(10, expRes.restoredTables)
+            assertEquals(11, expRes.restoredTables)
             db.close()
 
             val paths2 = testPaths(tmp / "restored")
@@ -146,7 +146,7 @@ class SqliteV15AndBackupRoundtripTest {
             val importer = BackupManager(db2, settings2, search2)
             val impRes = importer.importFromPath(backupPath)
             assertTrue(impRes.success, impRes.message)
-            assertEquals(10, impRes.restoredTables)
+            assertEquals(11, impRes.restoredTables)
 
             assertTrue(db2.isFavorite(177013))
             assertEquals(2, db2.getResumePage(177013))

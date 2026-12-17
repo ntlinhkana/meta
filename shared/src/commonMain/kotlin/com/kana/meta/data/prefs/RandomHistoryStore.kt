@@ -212,6 +212,47 @@ class RandomHistoryStore(
         }
     }
 
+    fun exportItems(): List<RandomHistoryItem> = _items.value
+
+    fun replaceAll(items: List<RandomHistoryItem>) {
+        val cleaned = items.filter { it.id > 0 }
+            .distinctBy { it.id }
+            .take(RandomHistoryCodec.MAX_ITEMS)
+        lock.withLock {
+            _items.value = cleaned.toImmutableList()
+            persistToDisk(cleaned)
+        }
+    }
+
+    fun mergeAll(incoming: List<RandomHistoryItem>) {
+        if (incoming.isEmpty()) return
+        lock.withLock {
+            val bestById = LinkedHashMap<Int, RandomHistoryItem>()
+            for (item in _items.value) {
+                if (item.id > 0) bestById[item.id] = item
+            }
+            for (item in incoming) {
+                if (item.id <= 0) continue
+                val existing = bestById[item.id]
+                if (existing == null || item.rolledAtMs > existing.rolledAtMs) {
+                    bestById[item.id] = item
+                }
+            }
+            val merged = bestById.values
+                .sortedByDescending { it.rolledAtMs }
+                .take(RandomHistoryCodec.MAX_ITEMS)
+            _items.value = merged.toImmutableList()
+            persistToDisk(merged)
+        }
+    }
+
+    fun reloadFromDisk() {
+        val loaded = loadFromDisk().toImmutableList()
+        lock.withLock {
+            _items.value = loaded
+        }
+    }
+
     private fun loadFromDisk(): List<RandomHistoryItem> {
         val fs = PlatformFs.fileSystem
         if (!fs.exists(storageFile)) return emptyList()

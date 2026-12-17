@@ -1,7 +1,9 @@
 package com.kana.meta.data.prefs
 
 import androidx.compose.runtime.Immutable
+import com.kana.meta.core.model.AutoBackupFrequency
 import com.kana.meta.core.model.DataUsageType
+import com.kana.meta.core.model.GalleryDownloadFormat
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.LocalSortConfig
 import com.kana.meta.core.model.ReadingMode
@@ -81,7 +83,10 @@ data class MetaSettingsSnapshot(
     val checkUpdateOnStartup: Boolean,
     val receiveBetaUpdates: Boolean,
     val externalArchivesPath: String = "",
-    val externalArchivesBookmarkBase64: String = ""
+    val externalArchivesBookmarkBase64: String = "",
+    val downloadFormat: GalleryDownloadFormat = GalleryDownloadFormat.FOLDER,
+    val autoBackupFrequency: AutoBackupFrequency = AutoBackupFrequency.OFF,
+    val lastAutoBackupMillis: Long = 0L
 ) {
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
@@ -431,6 +436,22 @@ class SettingsStore(
         )
     }
 
+    fun setDownloadFormat(format: GalleryDownloadFormat) {
+        prefs.edit { putString(KEY_DOWNLOAD_FORMAT, format.prefValue) }
+        _state.value = _state.value.copy(downloadFormat = format)
+    }
+
+    fun setAutoBackupFrequency(frequency: AutoBackupFrequency) {
+        prefs.edit { putString(KEY_AUTO_BACKUP_FREQ, frequency.prefValue) }
+        _state.value = _state.value.copy(autoBackupFrequency = frequency)
+    }
+
+    fun setLastAutoBackupMillis(millis: Long) {
+        val safe = millis.coerceAtLeast(0L)
+        prefs.edit { putLong(KEY_LAST_AUTO_BACKUP_MS, safe) }
+        _state.value = _state.value.copy(lastAutoBackupMillis = safe)
+    }
+
     fun defaultStorageRoot(): String = paths.documentsDir.toString()
 
     private fun readSnapshot(): MetaSettingsSnapshot {
@@ -546,7 +567,10 @@ class SettingsStore(
             checkUpdateOnStartup = getBooleanSafe(KEY_CHECK_UPDATE, true),
             receiveBetaUpdates = getBooleanSafe(KEY_BETA_UPDATES, DEFAULT_RECEIVE_BETA_UPDATES),
             externalArchivesPath = getStringSafe(KEY_EXTERNAL_ARCHIVES_PATH, "") ?: "",
-            externalArchivesBookmarkBase64 = getStringSafe(KEY_EXTERNAL_ARCHIVES_BOOKMARK, "") ?: ""
+            externalArchivesBookmarkBase64 = getStringSafe(KEY_EXTERNAL_ARCHIVES_BOOKMARK, "") ?: "",
+            downloadFormat = GalleryDownloadFormat.fromPrefValue(getStringSafe(KEY_DOWNLOAD_FORMAT, null)),
+            autoBackupFrequency = AutoBackupFrequency.fromPrefValue(getStringSafe(KEY_AUTO_BACKUP_FREQ, null)),
+            lastAutoBackupMillis = getLongSafe(KEY_LAST_AUTO_BACKUP_MS, 0L)
         )
     }
 
@@ -617,5 +641,8 @@ class SettingsStore(
         const val DEFAULT_RECEIVE_BETA_UPDATES: Boolean = false
         const val KEY_EXTERNAL_ARCHIVES_PATH: String = "meta_external_archives_path"
         const val KEY_EXTERNAL_ARCHIVES_BOOKMARK: String = "meta_external_archives_bookmark"
+        const val KEY_DOWNLOAD_FORMAT: String = "meta_download_format"
+        const val KEY_AUTO_BACKUP_FREQ: String = "meta_auto_backup_freq"
+        const val KEY_LAST_AUTO_BACKUP_MS: String = "meta_last_auto_backup_ms"
     }
 }
