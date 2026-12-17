@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.MetaApiError
 import com.kana.meta.core.model.MetaApiException
 import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.policy.CacheFreshness
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 
 @Immutable
 data class GalleryDetailUiState(
@@ -48,7 +50,9 @@ data class GalleryDetailUiState(
     val hasPendingDbDownload: Boolean = false,
     val onDiskPageCount: Int = 0,
     val shuffling: Boolean = false,
-    val deadUpstream404: Boolean = false
+    val deadUpstream404: Boolean = false,
+    val servingStaleOnRateLimit: Boolean = false,
+    val isRateLimitedError: Boolean = false
 )
 
 class GalleryDetailViewModel(
@@ -244,6 +248,8 @@ class GalleryDetailViewModel(
                     loading = false,
                     errorMessage = null,
                     deadUpstream404 = false,
+                    servingStaleOnRateLimit = false,
+                    isRateLimitedError = false,
                     isFavorite = cached.isFavorite,
                     resumePage = cached.resumePage,
                     commentCount = if (cached.commentCount >= 0) cached.commentCount else cached.detail.commentCount,
@@ -272,7 +278,9 @@ class GalleryDetailViewModel(
                     activeLocalPath = localPath,
                     loading = prev.detail == null || prev.activeId != targetId,
                     errorMessage = null,
-                    deadUpstream404 = false
+                    deadUpstream404 = false,
+                    servingStaleOnRateLimit = false,
+                    isRateLimitedError = false
                 )
             }
             val titleType = container.settingsStore.current.titleType
@@ -287,6 +295,8 @@ class GalleryDetailViewModel(
                 null
             }
             var recoveredFromDead404 = false
+            var recoveredFromRateLimit = false
+            var recoveredFromRateLimitAnonymous = false
             val resolved: Result<GalleryDetail> = try {
                 val built: GalleryDetail = run {
                     if (!localPath.isNullOrBlank()) {
@@ -352,6 +362,11 @@ class GalleryDetailViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
+                val isRateLimited = isRateLimitError(err)
+                val isAnonymous = isAnonymousAccount()
+                if (isTransportNetworkError(err)) {
+                    container.maybeAutoEnableIspBypassOnError(err)
+                }
                 val httpCode = when (err) {
                     is MetaApiException -> err.statusCode
                     is NhentaiApi.HttpStatusException -> err.code
@@ -374,6 +389,9 @@ class GalleryDetailViewModel(
                 if (fallback != null) {
                     if (isUpstreamGone) {
                         recoveredFromDead404 = true
+                    } else if (isRateLimited) {
+                        recoveredFromRateLimit = true
+                        recoveredFromRateLimitAnonymous = isAnonymous
                     }
                     val mergedFallback = if (rescueLocal != null) {
                         LocalLibraryIndex.mergeLocalPagesIntoDetail(fallback, rescueLocal)
@@ -439,22 +457,41 @@ class GalleryDetailViewModel(
                         allStatuses = statuses.toImmutableList(),
                         hasPendingDbDownload = pendingDl,
                         onDiskPageCount = diskCount,
-                        deadUpstream404 = recoveredFromDead404
+                        deadUpstream404 = recoveredFromDead404,
+                        servingStaleOnRateLimit = recoveredFromRateLimit,
+                        isRateLimitedError = false
                     )
                 }
 
                 container.chapterPreloadManager.startFromDetail(loaded, resume.coerceAtLeast(1))
-                fetchBackgroundMeta(loaded)
-                if (loaded.id > 0) {
-                    persistLoadedGalleryAsync(loaded, titleType)
+                if (recoveredFromRateLimit) {
+                    val pillMsg = if (recoveredFromRateLimitAnonymous) {
+                        "Rate limited · Sign in or add API key in Settings for 2× limits"
+                    } else {
+                        "Rate limited · Showing cached page"
+                    }
+                    container.statusFeedback.show(pillMsg, 2400L)
+                    if (!container.incognitoActive.value && !isRandomSession && loaded.id > 0) {
+                        recordReadingHistoryIfEligible(loaded)
+                    }
+                } else {
+                    fetchBackgroundMeta(loaded)
+                    if (loaded.id > 0) {
+                        persistLoadedGalleryAsync(loaded, titleType)
+                    }
                 }
             }.onFailure { err ->
-                val friendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network connection or VPN.")
+                val isRateLimited = isRateLimitError(err)
+                val isAnonymous = isAnonymousAccount()
+                val rawFriendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network connection or VPN.")
+                val friendly = if (isRateLimited) formatRateLimitMessage(rawFriendly, isAnonymous) else rawFriendly
                 val hadDetail = _uiState.value.detail != null
                 _uiState.update {
                     it.copy(
                         loading = false,
-                        errorMessage = friendly
+                        errorMessage = friendly,
+                        servingStaleOnRateLimit = false,
+                        isRateLimitedError = isRateLimited
                     )
                 }
                 if (hadDetail) {
@@ -472,9 +509,15 @@ class GalleryDetailViewModel(
         if (cachedFreshness == CacheFreshness.FRESH && cachedValue != null && cachedValue.pages.isNotEmpty()) {
             return cachedValue
         }
-        val fetched = runSuspendCatching {
+        val fetchResult = runSuspendCatching {
             container.api.fetchGalleryDetail(galleryId, includeRelatedAndFav = true)
-        }.getOrNull()
+        }
+        fetchResult.onFailure { err ->
+            if (isTransportNetworkError(err)) {
+                container.maybeAutoEnableIspBypassOnError(err)
+            }
+        }
+        val fetched = fetchResult.getOrNull()
         if (fetched != null) {
             withContext(Dispatchers.IO) {
                 runSuspendCatching { container.apiCache.putDetail(fetched) }
@@ -632,7 +675,7 @@ class GalleryDetailViewModel(
     }
 
     fun dismissError() {
-        _uiState.update { it.copy(errorMessage = null) }
+        _uiState.update { it.copy(errorMessage = null, isRateLimitedError = false) }
     }
 
     fun toggleFavorite(onToast: (String) -> Unit) {
@@ -729,6 +772,9 @@ class GalleryDetailViewModel(
                             related = next.related.toImmutableList(),
                             loading = false,
                             errorMessage = null,
+                            deadUpstream404 = false,
+                            servingStaleOnRateLimit = false,
+                            isRateLimitedError = false,
                             isFavorite = isFav,
                             resumePage = resume,
                             commentCount = -1,
@@ -746,11 +792,54 @@ class GalleryDetailViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                onToast(NhentaiApi.friendlyErrorMessage(e, "Cannot reach nhentai. Check network or VPN."))
+                if (isTransportNetworkError(e)) {
+                    container.maybeAutoEnableIspBypassOnError(e)
+                }
+                val rawFriendly = NhentaiApi.friendlyErrorMessage(e, "Cannot reach nhentai. Check network or VPN.")
+                val friendly = if (isRateLimitError(e)) {
+                    formatRateLimitMessage(rawFriendly, isAnonymousAccount())
+                } else {
+                    rawFriendly
+                }
+                onToast(friendly)
             } finally {
                 _uiState.update { it.copy(shuffling = false) }
             }
         }
+    }
+
+    private fun isRateLimitError(err: Throwable): Boolean {
+        return when (err) {
+            is MetaApiException -> err.statusCode == 429 || err.apiError is MetaApiError.RateLimited
+            is NhentaiApi.RateLimitException -> true
+            is NhentaiApi.HttpStatusException -> err.code == 429
+            else -> false
+        }
+    }
+
+    private fun isTransportNetworkError(err: Throwable): Boolean {
+        return when (err) {
+            is MetaApiException -> err.statusCode == null && err.apiError is MetaApiError.NetworkTransport
+            is NhentaiApi.HttpStatusException -> false
+            is IOException -> true
+            else -> false
+        }
+    }
+
+    private fun isAnonymousAccount(): Boolean {
+        return !container.loginManager.accountState.value.canSyncFavorites &&
+            container.authStore.getAuthorizationHeader() == null
+    }
+
+    private fun formatRateLimitMessage(baseFriendly: String, isAnonymous: Boolean): String {
+        if (!isAnonymous) return baseFriendly
+        if (baseFriendly.contains("2×") ||
+            baseFriendly.contains("2x", ignoreCase = true) ||
+            baseFriendly.contains("Sign in", ignoreCase = true)
+        ) {
+            return baseFriendly
+        }
+        return "$baseFriendly Sign in or add an API key in Settings for 2× higher rate limits."
     }
 
     private fun persistLoadedGalleryAsync(

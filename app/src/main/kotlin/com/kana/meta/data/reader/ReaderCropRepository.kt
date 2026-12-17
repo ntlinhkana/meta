@@ -6,6 +6,7 @@ import androidx.compose.runtime.Immutable
 import coil3.ImageLoader
 import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.archive.ArchivePageUri
+import com.kana.meta.data.archive.ParsedArchiveUri
 import com.kana.meta.data.nativebridge.PascalEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
@@ -570,8 +571,14 @@ data class PageCropMetrics(
         val currentWidth = widthFrac
         if (currentWidth >= clampedTarget - 0.005f) return this
         val expandTotal = clampedTarget - currentWidth
-        var newLeft = leftFrac - expandTotal * 0.5f
-        var newRight = rightFrac + expandTotal * 0.5f
+        val availLeft = leftFrac.coerceAtLeast(0f)
+        val availRight = (1f - rightFrac).coerceAtLeast(0f)
+        val availTotal = availLeft + availRight
+        if (availTotal <= 0.0001f) return this
+        val leftWeight = availLeft / availTotal
+        val rightWeight = availRight / availTotal
+        var newLeft = leftFrac - expandTotal * leftWeight
+        var newRight = rightFrac + expandTotal * rightWeight
         if (newLeft < 0f) {
             newRight = (newRight - newLeft).coerceAtMost(1f)
             newLeft = 0f
@@ -585,6 +592,38 @@ data class PageCropMetrics(
         return copy(
             leftFrac = newLeft,
             rightFrac = newRight,
+            isCropped = stillCropped,
+            retainedAreaPercent = nextRetained
+        )
+    }
+
+    fun withMinimumVerticalSpan(targetHeightFrac: Float): PageCropMetrics {
+        if (isWideSpread || !isCropped) return this
+        val clampedTarget = targetHeightFrac.coerceIn(0.1f, 1f)
+        val currentHeight = heightFrac
+        if (currentHeight >= clampedTarget - 0.005f) return this
+        val expandTotal = clampedTarget - currentHeight
+        val availTop = topFrac.coerceAtLeast(0f)
+        val availBottom = (1f - bottomFrac).coerceAtLeast(0f)
+        val availTotal = availTop + availBottom
+        if (availTotal <= 0.0001f) return this
+        val topWeight = availTop / availTotal
+        val bottomWeight = availBottom / availTotal
+        var newTop = topFrac - expandTotal * topWeight
+        var newBottom = bottomFrac + expandTotal * bottomWeight
+        if (newTop < 0f) {
+            newBottom = (newBottom - newTop).coerceAtMost(1f)
+            newTop = 0f
+        }
+        if (newBottom > 1f) {
+            newTop = (newTop - (newBottom - 1f)).coerceAtLeast(0f)
+            newBottom = 1f
+        }
+        val stillCropped = leftFrac > 0.005f || newTop > 0.005f || rightFrac < 0.995f || newBottom < 0.995f
+        val nextRetained = (((rightFrac - leftFrac) * (newBottom - newTop)) * 100f).toInt().coerceIn(60, 100)
+        return copy(
+            topFrac = newTop,
+            bottomFrac = newBottom,
             isCropped = stillCropped,
             retainedAreaPercent = nextRetained
         )
@@ -670,13 +709,8 @@ class ReaderCropRepository(
             val computed = withContext(Dispatchers.IO) {
                 if (localFile != null && localFile.isFile && localFile.length() > 0L) {
                     analyzeImageFile(localFile)
-                } else if (ArchivePageUri.isArchiveUri(diskCacheKey) && cacheDir != null) {
-                    val tempFile = ArchiveDocumentEngine.materializeTempPageFile(cacheDir, diskCacheKey)
-                    if (tempFile != null && tempFile.isFile && tempFile.length() > 0L) {
-                        analyzeImageFile(tempFile)
-                    } else {
-                        null
-                    }
+                } else if (ArchivePageUri.isArchiveUri(diskCacheKey)) {
+                    analyzeArchiveUriInMemory(diskCacheKey, cacheDir)
                 } else if (diskCacheKey.isNotEmpty()) {
                     val snapshot = runCatching {
                         imageLoaderProvider().diskCache?.openSnapshot(diskCacheKey)
@@ -707,34 +741,93 @@ class ReaderCropRepository(
 
     fun stabilizeForPage(
         pageIndex: Int,
-        rawByPageIndex: Map<Int, PageCropMetrics>
+        rawByPageIndex: Map<Int, PageCropMetrics>,
+        stabilizeVertical: Boolean = true
     ): PageCropMetrics {
         val raw = rawByPageIndex[pageIndex] ?: return PageCropMetrics.IDENTITY
         if (raw.isWideSpread || !raw.isCropped) return raw
         val windowWidths = FloatArray(5)
+        val windowHeights = FloatArray(5)
         var count = 0
         for (idx in (pageIndex - 2)..(pageIndex + 2)) {
             val neighbor = rawByPageIndex[idx] ?: continue
             if (!neighbor.isWideSpread) {
-                windowWidths[count++] = neighbor.widthFrac
+                windowWidths[count] = neighbor.widthFrac
+                windowHeights[count] = neighbor.heightFrac
+                count++
             }
         }
         if (count < 3) return raw
+        sortFloatPrefix(windowWidths, count)
+        val medianWidth = windowWidths[count / 2]
+        var stabilized = raw.withMinimumHorizontalSpan(medianWidth)
+        if (stabilizeVertical) {
+            sortFloatPrefix(windowHeights, count)
+            val medianHeight = windowHeights[count / 2]
+            stabilized = stabilized.withMinimumVerticalSpan(medianHeight)
+        }
+        return stabilized
+    }
+
+    private fun sortFloatPrefix(arr: FloatArray, count: Int) {
         for (i in 1 until count) {
-            val v = windowWidths[i]
+            val v = arr[i]
             var j = i - 1
-            while (j >= 0 && windowWidths[j] > v) {
-                windowWidths[j + 1] = windowWidths[j]
+            while (j >= 0 && arr[j] > v) {
+                arr[j + 1] = arr[j]
                 j--
             }
-            windowWidths[j + 1] = v
+            arr[j + 1] = v
         }
-        val medianWidth = windowWidths[count / 2]
-        return raw.withMinimumHorizontalSpan(medianWidth)
+    }
+
+    private suspend fun analyzeArchiveUriInMemory(
+        archiveUri: String,
+        cacheDir: File?
+    ): PageCropMetrics? {
+        val parsed = ArchivePageUri.parse(archiveUri) ?: return null
+        return when (parsed) {
+            is ParsedArchiveUri.ZipEntryRef -> {
+                val archiveFile = File(parsed.filePath)
+                if (!archiveFile.isFile) return null
+                val (bytes, overLimit) = ArchiveDocumentEngine.readPooledZipEntry(
+                    archiveFile = archiveFile,
+                    entryName = parsed.entryName
+                )
+                if (bytes != null && bytes.isNotEmpty()) {
+                    val proxy = decodeSoftwareProxyBytes(bytes, PROXY_TARGET_MAX_DIM) ?: return null
+                    analyzeProxyBitmap(proxy)
+                } else if (overLimit && cacheDir != null) {
+                    val tempFile = ArchiveDocumentEngine.materializeTempPageFile(cacheDir, archiveUri)
+                    if (tempFile != null && tempFile.isFile && tempFile.length() > 0L) {
+                        analyzeImageFile(tempFile)
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+            }
+            is ParsedArchiveUri.PdfPageRef -> {
+                val pdfFile = File(parsed.filePath)
+                if (!pdfFile.isFile) return null
+                val proxy = ArchiveDocumentEngine.renderPdfPageBitmap(
+                    pdfFile = pdfFile,
+                    pageZeroBased = parsed.pageZeroBased,
+                    maxWidthPx = PROXY_TARGET_MAX_DIM,
+                    maxHeightPx = 384
+                ) ?: return null
+                analyzeProxyBitmap(proxy)
+            }
+        }
     }
 
     private fun analyzeImageFile(file: File): PageCropMetrics? {
         val proxy = decodeSoftwareProxy(file, PROXY_TARGET_MAX_DIM) ?: return null
+        return analyzeProxyBitmap(proxy)
+    }
+
+    private fun analyzeProxyBitmap(proxy: Bitmap): PageCropMetrics {
         return try {
             val nativeArr = PascalEngine.analyzeBitmapCrop(proxy)
             if (nativeArr != null && nativeArr.size >= 8) {
@@ -746,6 +839,31 @@ class ReaderCropRepository(
             if (!proxy.isRecycled) {
                 proxy.recycle()
             }
+        }
+    }
+
+    private fun decodeSoftwareProxyBytes(bytes: ByteArray, targetMaxDim: Int): Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val srcW = bounds.outWidth
+            val srcH = bounds.outHeight
+            if (srcW < 8 || srcH < 8) return null
+            var sample = 1
+            while ((srcW / (sample * 2)) >= targetMaxDim || (srcH / (sample * 2)) >= targetMaxDim) {
+                sample *= 2
+            }
+            while ((srcW / sample) > MAX_SAFE_PROXY_DIM || (srcH / sample) > MAX_SAFE_PROXY_DIM) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inMutable = false
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -804,60 +922,266 @@ class ReaderCropRepository(
             luma[i] = (77 * r + 150 * g + 29 * b) shr 8
         }
 
-        val patch = max(1, min(4, min(w, h) / 16))
-        val cornerR = ArrayList<Int>(64)
-        val cornerG = ArrayList<Int>(64)
-        val cornerB = ArrayList<Int>(64)
-        val corners = arrayOf(0 to 0, (w - patch) to 0, 0 to (h - patch), (w - patch) to (h - patch))
-        for ((cx, cy) in corners) {
-            for (dy in 0 until patch) {
-                val rowOff = (cy + dy) * w
-                for (dx in 0 until patch) {
-                    val idx = rowOff + cx + dx
-                    cornerR.add(rPlane[idx])
-                    cornerG.add(gPlane[idx])
-                    cornerB.add(bPlane[idx])
+        fun rowSpanMeanLuma(y: Int, spanL: Int, spanR: Int): Int {
+            val count = spanR - spanL + 1
+            if (count <= 0) return 0
+            val rowOff = y * w
+            var sum = 0L
+            for (x in spanL..spanR) sum += luma[rowOff + x]
+            return (sum / count.toLong()).toInt()
+        }
+
+        fun colSpanMeanLuma(x: Int, spanT: Int, spanB: Int): Int {
+            val count = spanB - spanT + 1
+            if (count <= 0) return 0
+            var sum = 0L
+            for (y in spanT..spanB) sum += luma[y * w + x]
+            return (sum / count.toLong()).toInt()
+        }
+
+        fun countWindowHits(hitsArr: IntArray, startIdx: Int, stepDir: Int, boundIdx: Int, minHits: Int): Int {
+            var passed = 0
+            for (k in 0..2) {
+                val idx = startIdx + k * stepDir
+                if ((stepDir > 0 && idx > boundIdx) || (stepDir < 0 && idx < boundIdx)) break
+                if (hitsArr[idx] >= minHits) passed++
+            }
+            return passed
+        }
+
+        var maxRimX = ((w * 4) / 100).coerceIn(4, 18)
+        if (maxRimX > w / 8) maxRimX = w / 8
+        var maxRimY = ((h * 4) / 100).coerceIn(4, 18)
+        if (maxRimY > h / 8) maxRimY = h / 8
+
+        var spanL = maxRimX
+        var spanR = w - 1 - maxRimX
+        if (spanR <= spanL) {
+            spanL = 0
+            spanR = w - 1
+        }
+        var spanT = maxRimY
+        var spanB = h - 1 - maxRimY
+        if (spanB <= spanT) {
+            spanT = 0
+            spanB = h - 1
+        }
+
+        var peelT = 0
+        run {
+            val edgeLuma = rowSpanMeanLuma(0, spanL, spanR)
+            if (edgeLuma <= 145) {
+                var rimSum = edgeLuma
+                for (k in 1..maxRimY) {
+                    val cand = rowSpanMeanLuma(k, spanL, spanR)
+                    if (cand >= edgeLuma + 85 && cand >= 175) {
+                        val probeEnd = min(k + 2, h - 1)
+                        var intSum = 0
+                        var probeCount = 0
+                        var probeOk = true
+                        for (p in k..probeEnd) {
+                            val lv = rowSpanMeanLuma(p, spanL, spanR)
+                            if (lv < 165) probeOk = false
+                            intSum += lv
+                            probeCount++
+                        }
+                        if (probeOk && probeCount > 0) {
+                            val intMean = intSum / probeCount
+                            val rimMean = rimSum / k
+                            if (intMean >= rimMean + 85 && intMean >= 175 && rimMean <= 145) {
+                                peelT = k
+                            }
+                        }
+                        break
+                    }
+                    rimSum += cand
                 }
             }
         }
-        cornerR.sort()
-        cornerG.sort()
-        cornerB.sort()
-        val bgR = cornerR[cornerR.size / 2]
-        val bgG = cornerG[cornerG.size / 2]
-        val bgB = cornerB[cornerB.size / 2]
+
+        var peelB = 0
+        run {
+            val edgeLuma = rowSpanMeanLuma(h - 1, spanL, spanR)
+            if (edgeLuma <= 145) {
+                var rimSum = edgeLuma
+                for (k in 1..maxRimY) {
+                    val cand = rowSpanMeanLuma(h - 1 - k, spanL, spanR)
+                    if (cand >= edgeLuma + 85 && cand >= 175) {
+                        val probeEnd = max(0, h - 1 - k - 2)
+                        var intSum = 0
+                        var probeCount = 0
+                        var probeOk = true
+                        for (p in (h - 1 - k) downTo probeEnd) {
+                            val lv = rowSpanMeanLuma(p, spanL, spanR)
+                            if (lv < 165) probeOk = false
+                            intSum += lv
+                            probeCount++
+                        }
+                        if (probeOk && probeCount > 0) {
+                            val intMean = intSum / probeCount
+                            val rimMean = rimSum / k
+                            if (intMean >= rimMean + 85 && intMean >= 175 && rimMean <= 145) {
+                                peelB = k
+                            }
+                        }
+                        break
+                    }
+                    rimSum += cand
+                }
+            }
+        }
+
+        var peelL = 0
+        run {
+            val edgeLuma = colSpanMeanLuma(0, spanT, spanB)
+            if (edgeLuma <= 145) {
+                var rimSum = edgeLuma
+                for (k in 1..maxRimX) {
+                    val cand = colSpanMeanLuma(k, spanT, spanB)
+                    if (cand >= edgeLuma + 85 && cand >= 175) {
+                        val probeEnd = min(k + 2, w - 1)
+                        var intSum = 0
+                        var probeCount = 0
+                        var probeOk = true
+                        for (p in k..probeEnd) {
+                            val lv = colSpanMeanLuma(p, spanT, spanB)
+                            if (lv < 165) probeOk = false
+                            intSum += lv
+                            probeCount++
+                        }
+                        if (probeOk && probeCount > 0) {
+                            val intMean = intSum / probeCount
+                            val rimMean = rimSum / k
+                            if (intMean >= rimMean + 85 && intMean >= 175 && rimMean <= 145) {
+                                peelL = k
+                            }
+                        }
+                        break
+                    }
+                    rimSum += cand
+                }
+            }
+        }
+
+        var peelR = 0
+        run {
+            val edgeLuma = colSpanMeanLuma(w - 1, spanT, spanB)
+            if (edgeLuma <= 145) {
+                var rimSum = edgeLuma
+                for (k in 1..maxRimX) {
+                    val cand = colSpanMeanLuma(w - 1 - k, spanT, spanB)
+                    if (cand >= edgeLuma + 85 && cand >= 175) {
+                        val probeEnd = max(0, w - 1 - k - 2)
+                        var intSum = 0
+                        var probeCount = 0
+                        var probeOk = true
+                        for (p in (w - 1 - k) downTo probeEnd) {
+                            val lv = colSpanMeanLuma(p, spanT, spanB)
+                            if (lv < 165) probeOk = false
+                            intSum += lv
+                            probeCount++
+                        }
+                        if (probeOk && probeCount > 0) {
+                            val intMean = intSum / probeCount
+                            val rimMean = rimSum / k
+                            if (intMean >= rimMean + 85 && intMean >= 175 && rimMean <= 145) {
+                                peelR = k
+                            }
+                        }
+                        break
+                    }
+                    rimSum += cand
+                }
+            }
+        }
+
+        var scanL = peelL
+        var scanR = w - 1 - peelR
+        var scanT = peelT
+        var scanB = h - 1 - peelB
+        if (scanR - scanL + 1 < 16 || scanB - scanT + 1 < 16) {
+            peelL = 0
+            peelR = 0
+            peelT = 0
+            peelB = 0
+            scanL = 0
+            scanR = w - 1
+            scanT = 0
+            scanB = h - 1
+        }
+        val scanW = scanR - scanL + 1
+        val scanH = scanB - scanT + 1
+
+        val histR = IntArray(256)
+        val histG = IntArray(256)
+        val histB = IntArray(256)
+        var borderSamples = 0
+        for (y in scanT..scanB) {
+            val rowOff = y * w
+            if (y < scanT + 2 || y > scanB - 2) {
+                for (x in scanL..scanR) {
+                    val idx = rowOff + x
+                    histR[rPlane[idx]]++
+                    histG[gPlane[idx]]++
+                    histB[bPlane[idx]]++
+                    borderSamples++
+                }
+            } else {
+                for (x in scanL..(scanL + 1)) {
+                    val idx = rowOff + x
+                    histR[rPlane[idx]]++
+                    histG[gPlane[idx]]++
+                    histB[bPlane[idx]]++
+                    borderSamples++
+                }
+                for (x in (scanR - 1)..scanR) {
+                    val idx = rowOff + x
+                    histR[rPlane[idx]]++
+                    histG[gPlane[idx]]++
+                    histB[bPlane[idx]]++
+                    borderSamples++
+                }
+            }
+        }
+        fun histMedian(hist: IntArray, totalCount: Int): Int {
+            if (totalCount <= 0) return 255
+            val target = (totalCount + 1) ushr 1
+            var acc = 0
+            for (i in 0..255) {
+                acc += hist[i]
+                if (acc >= target) return i
+            }
+            return 255
+        }
+        val bgR = histMedian(histR, borderSamples)
+        val bgG = histMedian(histG, borderSamples)
+        val bgB = histMedian(histB, borderSamples)
         val bgLuma = (77 * bgR + 150 * bgG + 29 * bgB) shr 8
         val bgArgb = (0xFF shl 24) or (bgR shl 16) or (bgG shl 8) or bgB
 
         val grad = IntArray(total)
-        for (y in 0 until h) {
-            val yNext = if (y + 1 < h) y + 1 else y
+        val noiseHist = IntArray(65)
+        var noiseSamples = 0
+        for (y in scanT..scanB) {
             val rowOff = y * w
-            val nextRowOff = yNext * w
-            for (x in 0 until w) {
-                val xNext = if (x + 1 < w) x + 1 else x
+            for (x in scanL..scanR) {
                 val cur = luma[rowOff + x]
-                val gVal = abs(cur - luma[rowOff + xNext]) + abs(cur - luma[nextRowOff + x])
+                val gx = if (x < scanR) abs(cur - luma[rowOff + x + 1]) else 0
+                val gy = if (y < scanB) abs(cur - luma[(y + 1) * w + x]) else 0
+                val gVal = gx + gy
                 grad[rowOff + x] = min(255, gVal)
+                if ((y < scanT + 2 || y > scanB - 2 || x < scanL + 2 || x > scanR - 2) &&
+                    x < scanR && y < scanB
+                ) {
+                    noiseHist[gVal.coerceIn(0, 64)]++
+                    noiseSamples++
+                }
             }
         }
-
-        val noiseHist = IntArray(256)
-        var noiseSamples = 0
-        for (x in 0 until w) {
-            noiseHist[grad[x]]++
-            noiseHist[grad[(h - 1) * w + x]]++
-            noiseSamples += 2
-        }
-        for (y in 1 until (h - 1)) {
-            noiseHist[grad[y * w]]++
-            noiseHist[grad[y * w + (w - 1)]]++
-            noiseSamples += 2
-        }
-        val targetRank = (noiseSamples * 90) / 100
+        val targetRank = ((noiseSamples.toLong() * 90L) / 100L).toInt().coerceAtLeast(1)
         var acc = 0
         var noiseP90 = 4
-        for (i in 0..255) {
+        for (i in 0..64) {
             acc += noiseHist[i]
             if (acc >= targetRank) {
                 noiseP90 = i
@@ -868,9 +1192,9 @@ class ReaderCropRepository(
         val lumaDiffThresh = (noiseP90 * 2 + 12).coerceIn(16, 34)
 
         val fg = BooleanArray(total)
-        for (y in 1 until (h - 1)) {
+        for (y in (scanT + 1) until scanB) {
             val rowOff = y * w
-            for (x in 1 until (w - 1)) {
+            for (x in (scanL + 1) until scanR) {
                 val idx = rowOff + x
                 if (grad[idx] >= gradThresh) {
                     var votes = 0
@@ -900,53 +1224,68 @@ class ReaderCropRepository(
             }
         }
 
-        val minRowHits = max(3, (w * 12) / 1000)
-        val minColHits = max(3, (h * 12) / 1000)
-        var topY = 0
-        var foundTop = false
-        for (y in 0 until h) {
+        val minRowHits = max(5, (scanW * 20) / 1000)
+        val strongRowHits = max(10, (scanW * 45) / 1000)
+        val minColHits = max(5, (scanH * 20) / 1000)
+        val strongColHits = max(10, (scanH * 45) / 1000)
+
+        val rowHits = IntArray(h)
+        for (y in scanT..scanB) {
             var hits = 0
             val rOff = y * w
-            for (x in 0 until w) if (fg[rOff + x]) hits++
-            if (hits >= minRowHits) {
+            for (x in scanL..scanR) if (fg[rOff + x]) hits++
+            rowHits[y] = hits
+        }
+
+        var topY = scanT
+        var foundTop = false
+        for (y in scanT..scanB) {
+            if (rowHits[y] >= strongRowHits ||
+                (rowHits[y] >= minRowHits && countWindowHits(rowHits, y, 1, scanB, minRowHits) >= 2)
+            ) {
                 topY = y
                 foundTop = true
                 break
             }
         }
-        var bottomY = h - 1
+        var bottomY = scanB
         var foundBottom = false
         if (foundTop) {
-            for (y in (h - 1) downTo topY) {
-                var hits = 0
-                val rOff = y * w
-                for (x in 0 until w) if (fg[rOff + x]) hits++
-                if (hits >= minRowHits) {
+            for (y in scanB downTo topY) {
+                if (rowHits[y] >= strongRowHits ||
+                    (rowHits[y] >= minRowHits && countWindowHits(rowHits, y, -1, topY, minRowHits) >= 2)
+                ) {
                     bottomY = y
                     foundBottom = true
                     break
                 }
             }
         }
-        var leftX = 0
+        var leftX = scanL
         var foundLeft = false
-        var rightX = w - 1
+        var rightX = scanR
         var foundRight = false
         if (foundTop && foundBottom && bottomY > topY) {
-            for (x in 0 until w) {
+            val colHits = IntArray(w)
+            for (x in scanL..scanR) {
                 var hits = 0
                 for (y in topY..bottomY) if (fg[y * w + x]) hits++
-                if (hits >= minColHits) {
+                colHits[x] = hits
+            }
+            for (x in scanL..scanR) {
+                if (colHits[x] >= strongColHits ||
+                    (colHits[x] >= minColHits && countWindowHits(colHits, x, 1, scanR, minColHits) >= 2)
+                ) {
                     leftX = x
                     foundLeft = true
                     break
                 }
             }
             if (foundLeft) {
-                for (x in (w - 1) downTo leftX) {
-                    var hits = 0
-                    for (y in topY..bottomY) if (fg[y * w + x]) hits++
-                    if (hits >= minColHits) {
+                for (x in scanR downTo leftX) {
+                    if (colHits[x] >= strongColHits ||
+                        (colHits[x] >= minColHits && countWindowHits(colHits, x, -1, leftX, minColHits) >= 2)
+                    ) {
                         rightX = x
                         foundRight = true
                         break
@@ -956,17 +1295,17 @@ class ReaderCropRepository(
         }
 
         if (!foundLeft || !foundRight || rightX <= leftX || bottomY <= topY) {
-            leftX = 0
-            topY = 0
-            rightX = w
-            bottomY = h
+            leftX = scanL
+            topY = scanT
+            rightX = scanR + 1
+            bottomY = scanB + 1
         } else {
             val padX = max(1, (w * 12 + 500) / 1000)
             val padY = max(1, (h * 12 + 500) / 1000)
-            leftX = (leftX - padX).coerceIn(0, w - 1)
-            topY = (topY - padY).coerceIn(0, h - 1)
-            rightX = (rightX + 1 + padX).coerceIn(leftX + 1, w)
-            bottomY = (bottomY + 1 + padY).coerceIn(topY + 1, h)
+            leftX = (leftX - padX).coerceIn(scanL, scanR)
+            topY = (topY - padY).coerceIn(scanT, scanB)
+            rightX = (rightX + 1 + padX).coerceIn(leftX + 1, scanR + 1)
+            bottomY = (bottomY + 1 + padY).coerceIn(topY + 1, scanB + 1)
 
             val maxTrimX = (w * 22) / 100
             val maxTrimY = (h * 20) / 100
@@ -977,20 +1316,20 @@ class ReaderCropRepository(
 
             val minArea = (total * 60) / 100
             while ((rightX - leftX) * (bottomY - topY) < minArea &&
-                (leftX > 0 || topY > 0 || rightX < w || bottomY < h)
+                (leftX > scanL || topY > scanT || rightX < scanR + 1 || bottomY < scanB + 1)
             ) {
-                leftX = (leftX - 2).coerceAtLeast(0)
-                rightX = (rightX + 2).coerceAtMost(w)
-                topY = (topY - 2).coerceAtLeast(0)
-                bottomY = (bottomY + 2).coerceAtMost(h)
+                leftX = (leftX - 2).coerceAtLeast(scanL)
+                rightX = (rightX + 2).coerceAtMost(scanR + 1)
+                topY = (topY - 2).coerceAtLeast(scanT)
+                bottomY = (bottomY + 2).coerceAtMost(scanB + 1)
             }
         }
 
-        if (leftX <= 1 && rightX >= w - 1) {
+        if (peelL == 0 && peelR == 0 && leftX <= 1 && rightX >= w - 1) {
             leftX = 0
             rightX = w
         }
-        if (topY <= 1 && bottomY >= h - 1) {
+        if (peelT == 0 && peelB == 0 && topY <= 1 && bottomY >= h - 1) {
             topY = 0
             bottomY = h
         }
@@ -1023,8 +1362,8 @@ class ReaderCropRepository(
         var blackPoint = 0
         var whitePoint = 255
         if (interiorSamples > 0) {
-            val rankLo = ((interiorSamples * 2) / 100).coerceAtLeast(1)
-            val rankHi = ((interiorSamples * 98) / 100).coerceAtLeast(1)
+            val rankLo = ((interiorSamples.toLong() * 4L) / 1000L).toInt().coerceAtLeast(1)
+            val rankHi = ((interiorSamples.toLong() * 98L) / 100L).toInt().coerceAtLeast(1)
             var accLo = 0
             for (v in 0..255) {
                 accLo += interiorHist[v]

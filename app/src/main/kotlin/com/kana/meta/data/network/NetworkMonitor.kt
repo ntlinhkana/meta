@@ -35,6 +35,20 @@ class NetworkMonitor(
     val isOnline: Boolean
         get() = readCurrentTransport() != TransportKind.OFFLINE
 
+    fun networkFingerprint(): String {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return "${_transport.value.name}|vpn=${_isVpnActive.value}|none"
+        val active = cm.activeNetwork
+            ?: return "${_transport.value.name}|vpn=${_isVpnActive.value}|none"
+        val handle = active.networkHandle
+        val transportKind = readCurrentTransport()
+        val vpn = readCurrentVpnActive()
+        val lp = runCatching { cm.getLinkProperties(active) }.getOrNull()
+        val iface = lp?.interfaceName.orEmpty()
+        val dnsHash = lp?.dnsServers?.joinToString(",") { it.hostAddress.orEmpty() }?.hashCode() ?: 0
+        return "${transportKind.name}|vpn=$vpn|net=$handle|if=$iface|dns=$dnsHash"
+    }
+
     fun hasGlobalUnicastIpv6(): Boolean {
         val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
         val active = cm.activeNetwork ?: return false

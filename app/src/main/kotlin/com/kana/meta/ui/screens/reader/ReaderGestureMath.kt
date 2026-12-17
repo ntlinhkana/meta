@@ -57,6 +57,36 @@ object ReaderGestureMath {
     const val TRANSFORM_FLAG_OFFSET: Int = 2
     const val TRANSFORM_FLAG_ROLLBACK: Int = 4
     const val TRANSFORM_FLAG_FLING: Int = 8
+    const val TRANSFORM_FLAG_DRAG: Int = 16
+    const val TRANSFORM_FLAG_FAST_DRAG: Int = 32
+    const val TRANSFORM_MASK_PAUSE_TILES: Int =
+        TRANSFORM_FLAG_SCALE or TRANSFORM_FLAG_OFFSET or TRANSFORM_FLAG_ROLLBACK or TRANSFORM_FLAG_FLING or TRANSFORM_FLAG_FAST_DRAG
+
+    fun computeDoubleTapFillScale(
+        viewport: IntSize,
+        contentAspectRatio: Float,
+        fillWidthLayout: Boolean,
+        minScale: Float = 2.0f,
+        maxScale: Float = 3.6f
+    ): Float {
+        val vw = viewport.width.toFloat()
+        val vh = viewport.height.toFloat()
+        if (vw <= 1f || vh <= 1f) return 2.4f.coerceIn(minScale, maxScale)
+        if (fillWidthLayout) return minScale.coerceIn(2.0f, maxScale)
+        val safeRatio = contentAspectRatio.coerceIn(0.015f, 6.0f)
+        val viewRatio = vw / vh
+        val fitW: Float
+        val fitH: Float
+        if (safeRatio >= viewRatio) {
+            fitW = vw
+            fitH = (vw / safeRatio).coerceAtLeast(1f)
+        } else {
+            fitH = vh
+            fitW = (vh * safeRatio).coerceAtLeast(1f)
+        }
+        val fillContainerScale = maxOf(vw / fitW, vh / fitH)
+        return fillContainerScale.coerceIn(minScale, maxScale)
+    }
 
     fun computeBounds(
         viewport: IntSize,

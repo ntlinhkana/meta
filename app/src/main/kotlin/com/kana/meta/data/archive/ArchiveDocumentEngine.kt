@@ -3,8 +3,11 @@ package com.kana.meta.data.archive
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -773,9 +776,20 @@ object ArchiveDocumentEngine {
         scale: Float,
         offsetX: Float,
         offsetY: Float,
-        fillWidthLayout: Boolean
+        fillWidthLayout: Boolean,
+        cropU0: Float = 0f,
+        cropV0: Float = 0f,
+        cropU1: Float = 1f,
+        cropV1: Float = 1f
     ): Bitmap? {
         if (viewportWidth < 32 || viewportHeight < 32 || scale <= 1.50f) return null
+        val u0 = cropU0.coerceIn(0f, 0.90f)
+        val v0 = cropV0.coerceIn(0f, 0.90f)
+        val u1 = cropU1.coerceIn(u0 + 0.10f, 1f)
+        val v1 = cropV1.coerceIn(v0 + 0.10f, 1f)
+        val spanU = (u1 - u0).coerceIn(0.10f, 1f)
+        val spanV = (v1 - v0).coerceIn(0.10f, 1f)
+
         repeat(2) {
             val session = acquirePdfSession(pdfFile) ?: return null
             var closedObserved = false
@@ -799,29 +813,35 @@ object ArchiveDocumentEngine {
                         var vh = (viewportHeight.toFloat() * effectiveDownFactor).roundToInt().coerceIn(1, MAX_ZOOM_RENDER_HEIGHT_PX)
 
                         val pageRatio = pw / ph
-                        val fitW: Float
-                        val fitH: Float
-                        val fitLeft: Float
-                        val fitTop: Float
+                        val effectiveRatio = (pageRatio * (spanU / spanV)).coerceIn(0.05f, 8.0f)
+                        val frameW: Float
+                        val frameH: Float
+                        val frameLeft: Float
+                        val frameTop: Float
                         if (fillWidthLayout) {
-                            fitW = viewportWidth.toFloat()
-                            fitH = fitW / pageRatio
-                            fitLeft = 0f
-                            fitTop = 0f
+                            frameW = viewportWidth.toFloat()
+                            frameH = viewportHeight.toFloat()
+                            frameLeft = 0f
+                            frameTop = 0f
                         } else {
                             val viewRatio = viewportWidth.toFloat() / viewportHeight.toFloat()
-                            if (pageRatio >= viewRatio) {
-                                fitW = viewportWidth.toFloat()
-                                fitH = fitW / pageRatio
-                                fitLeft = 0f
-                                fitTop = (viewportHeight - fitH) * 0.5f
+                            if (effectiveRatio >= viewRatio) {
+                                frameW = viewportWidth.toFloat()
+                                frameH = frameW / effectiveRatio
+                                frameLeft = 0f
+                                frameTop = (viewportHeight - frameH) * 0.5f
                             } else {
-                                fitH = viewportHeight.toFloat()
-                                fitW = fitH * pageRatio
-                                fitLeft = (viewportWidth - fitW) * 0.5f
-                                fitTop = 0f
+                                frameH = viewportHeight.toFloat()
+                                frameW = frameH * effectiveRatio
+                                frameLeft = (viewportWidth - frameW) * 0.5f
+                                frameTop = 0f
                             }
                         }
+
+                        val fullW = frameW / spanU
+                        val fullH = frameH / spanV
+                        val fullLeft = frameLeft - u0 * fullW
+                        val fullTop = frameTop - v0 * fullH
 
                         val created = try {
                             createBitmap(vw, vh)
@@ -831,19 +851,36 @@ object ArchiveDocumentEngine {
                             vh = (viewportHeight.toFloat() * effectiveDownFactor).roundToInt().coerceIn(1, MAX_ZOOM_RENDER_HEIGHT_PX)
                             createBitmap(vw, vh)
                         }
-                        created.eraseColor(Color.WHITE)
                         bmp = created
 
+                        val clipL = ((frameLeft * scale + offsetX) * effectiveDownFactor).roundToInt().coerceIn(0, vw)
+                        val clipT = ((frameTop * scale + offsetY) * effectiveDownFactor).roundToInt().coerceIn(0, vh)
+                        val clipR = (((frameLeft + frameW) * scale + offsetX) * effectiveDownFactor).roundToInt().coerceIn(clipL, vw)
+                        val clipB = (((frameTop + frameH) * scale + offsetY) * effectiveDownFactor).roundToInt().coerceIn(clipT, vh)
+                        if (clipR <= clipL || clipB <= clipT) {
+                            if (!created.isRecycled) created.recycle()
+                            bmp = null
+                            return@withLock null
+                        }
+
+                        created.eraseColor(Color.TRANSPARENT)
+                        val destClip = Rect(clipL, clipT, clipR, clipB)
+                        val whitePaint = Paint().apply {
+                            color = Color.WHITE
+                            style = Paint.Style.FILL
+                        }
+                        Canvas(created).drawRect(destClip, whitePaint)
+
                         val matrix = Matrix().apply {
-                            val sx = (fitW / pw) * scale * effectiveDownFactor
-                            val sy = (fitH / ph) * scale * effectiveDownFactor
+                            val sx = (fullW / pw) * scale * effectiveDownFactor
+                            val sy = (fullH / ph) * scale * effectiveDownFactor
                             postScale(sx, sy)
                             postTranslate(
-                                (fitLeft * scale + offsetX) * effectiveDownFactor,
-                                (fitTop * scale + offsetY) * effectiveDownFactor
+                                (fullLeft * scale + offsetX) * effectiveDownFactor,
+                                (fullTop * scale + offsetY) * effectiveDownFactor
                             )
                         }
-                        page.render(created, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        page.render(created, destClip, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                         created
                     }
                 } catch (_: Throwable) {

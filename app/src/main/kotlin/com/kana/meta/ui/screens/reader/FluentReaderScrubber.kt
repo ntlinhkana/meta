@@ -1,5 +1,6 @@
 package com.kana.meta.ui.screens.reader
 
+import android.os.SystemClock
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -21,9 +22,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -48,6 +51,7 @@ fun FluentReaderScrubber(
 ) {
     val fluent = LocalFluentColors.current
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val safeTotal = totalPages.coerceAtLeast(1)
     val clampedPage = currentPageOneBased.coerceIn(1, safeTotal)
 
@@ -55,6 +59,10 @@ fun FluentReaderScrubber(
     val currentOnPagePreview by rememberUpdatedState(onPagePreview)
     val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
     val currentOnFineScaleChanged by rememberUpdatedState(onFineScrubScaleChanged)
+    val currentBookmarkedPage by rememberUpdatedState(bookmarkedPageOneBased)
+    val currentPinnedPage by rememberUpdatedState(pinnedPageOneBased)
+    val currentCheckpointPages by rememberUpdatedState(checkpointPagesOneBased)
+    val currentNamedBookmarkPages by rememberUpdatedState(namedBookmarkPagesOneBased)
 
     val widthPxState = remember { mutableIntStateOf(0) }
     val heightPxState = remember { mutableIntStateOf(0) }
@@ -117,6 +125,35 @@ fun FluentReaderScrubber(
                     var prevX = down.position.x
                     var lastScale = 1f
                     var lastPage = fractionToPage(currentFrac)
+                    var lastHapticUptimeMs = 0L
+
+                    fun triggerRateLimitedHaptic(type: HapticFeedbackType) {
+                        val now = SystemClock.uptimeMillis()
+                        if (now - lastHapticUptimeMs >= 40L) {
+                            lastHapticUptimeMs = now
+                            haptic.performHapticFeedback(type)
+                        }
+                    }
+
+                    fun crossedPinOrBookmark(fromPage: Int, toPage: Int): Boolean {
+                        if (fromPage == toPage) return false
+                        val lo = minOf(fromPage, toPage)
+                        val hi = maxOf(fromPage, toPage)
+                        fun hitsMarker(marker: Int): Boolean {
+                            return marker in 1..safeTotal && marker != fromPage && marker in lo..hi
+                        }
+                        if (hitsMarker(currentPinnedPage) || hitsMarker(currentBookmarkedPage)) return true
+                        val named = currentNamedBookmarkPages
+                        for (i in named.indices) {
+                            if (hitsMarker(named[i])) return true
+                        }
+                        val checkpoints = currentCheckpointPages
+                        for (i in checkpoints.indices) {
+                            if (hitsMarker(checkpoints[i])) return true
+                        }
+                        return false
+                    }
+
                     dragFractionState.floatValue = currentFrac
                     currentOnPagePreview(lastPage)
                     down.consume()
@@ -134,6 +171,7 @@ fun FluentReaderScrubber(
                             if (scale != lastScale) {
                                 lastScale = scale
                                 currentOnFineScaleChanged?.invoke(scale)
+                                triggerRateLimitedHaptic(HapticFeedbackType.TextHandleMove)
                             }
                             val dx = change.position.x - prevX
                             prevX = change.position.x
@@ -143,8 +181,12 @@ fun FluentReaderScrubber(
                             dragFractionState.floatValue = nextFrac
                             val nextPage = fractionToPage(nextFrac)
                             if (nextPage != lastPage) {
+                                val prevPage = lastPage
                                 lastPage = nextPage
                                 currentOnPagePreview(nextPage)
+                                if (crossedPinOrBookmark(prevPage, nextPage)) {
+                                    triggerRateLimitedHaptic(HapticFeedbackType.LongPress)
+                                }
                             }
                             change.consume()
                         }

@@ -167,6 +167,9 @@ class MetaContainer private constructor(val appContext: Context) {
     private val _tagFilterRevision = MutableStateFlow(0L)
     val tagFilterRevision: StateFlow<Long> = _tagFilterRevision.asStateFlow()
 
+    private val _memoryTrimEpoch = MutableStateFlow(0)
+    val memoryTrimEpoch: StateFlow<Int> = _memoryTrimEpoch.asStateFlow()
+
     private val _resumePagesById = MutableStateFlow<Map<Int, Int>>(emptyMap())
     val resumePagesById: StateFlow<Map<Int, Int>> = _resumePagesById.asStateFlow()
 
@@ -379,7 +382,7 @@ class MetaContainer private constructor(val appContext: Context) {
                 rateLimitInterceptorRef.get()?.clearCooldownsForHostSwitch()
                 dpiBypassManager.closeActiveTunnels()
                 if (httpProviderLazy.isInitialized()) {
-                    httpProviderLazy.value.evictAllConnections()
+                    httpProviderLazy.value.evictApiConnectionsOnly()
                 }
                 MetaLog.i("Dual-stack 429 failover flipped preferred IP family (preferIpv6=${dpiBypassManager.dohDns.isPreferringIpv6})")
             }
@@ -425,11 +428,25 @@ class MetaContainer private constructor(val appContext: Context) {
         },
         onAutoSwitchedStrategy = { mode ->
             statusFeedback.show("Connection recovered · Switched bypass to ${mode.displayLabel}", 2800L)
+        },
+        networkFingerprintSupplier = { networkMonitor.networkFingerprint() },
+        onRuntimeAutoEnabled = { message ->
+            statusFeedback.show(message, 3200L)
         }
     )
     val httpProvider: HttpClientProvider by httpProviderLazy
 
+    fun maybeAutoEnableIspBypassOnError(error: Throwable) {
+        val ua = if (httpProviderLazy.isInitialized()) {
+            httpProviderLazy.value.userAgent
+        } else {
+            DEFAULT_PROBE_USER_AGENT
+        }
+        dpiBypassManager.maybeAutoEnableOnRuntimeBlock(error, ua)
+    }
+
     fun enableIspBypassAndRetry(onReady: () -> Unit) {
+        settingsStore.setIspBypassUserExplicitOptOut(false)
         settingsStore.setIspBypassEnabled(true)
         statusFeedback.show("ISP Bypass enabled (Auto)")
         dpiBypassManager.applyCurrentSettingsAsync(onApplied = onReady)
@@ -440,7 +457,13 @@ class MetaContainer private constructor(val appContext: Context) {
             client = httpProvider.apiClient,
             tagResolver = { ids -> database.getTagsByIds(ids) },
             authClient = httpProvider.authRefreshClient,
-            exactTagIdLookup = { type, name -> tagSearchIndex.resolveExactTagId(type, name) }
+            exactTagIdLookup = { type, name -> tagSearchIndex.resolveExactTagId(type, name) },
+            speculativeHeadroomCheck = { bucket ->
+                rateLimitInterceptor.hasSpeculativeHeadroom(
+                    bucket = bucket,
+                    isAuthenticated = authStore.getAuthorizationHeader() != null
+                )
+            }
         )
     }
     val localScanner: LocalLibraryScanner = LocalLibraryScanner(
@@ -728,6 +751,7 @@ class MetaContainer private constructor(val appContext: Context) {
             synchronized(previewLock) {
                 gallerySummaryPreviews.clear()
             }
+            _memoryTrimEpoch.update { it + 1 }
         }
     }
 
@@ -904,6 +928,9 @@ class MetaContainer private constructor(val appContext: Context) {
     }
 
     companion object {
+        private const val DEFAULT_PROBE_USER_AGENT: String =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
         @Volatile
         private var instance: MetaContainer? = null
 

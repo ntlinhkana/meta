@@ -5,7 +5,7 @@ import re
 import subprocess
 import sys
 
-from ota_changelog_sanitizer import build_concise_manifest_bullets
+from ota_changelog_sanitizer import SKIP_CI_RE, build_concise_manifest_bullets
 
 SEMVER_TAG_RE = re.compile(r"^[0-9]+\.[0-9]+(?:\.[0-9]+)?$")
 SEMVER_BASE_RE = re.compile(r"^(\d+)\.(\d+)")
@@ -117,7 +117,8 @@ def main() -> int:
 
     short_sha = subprocess.check_output(["git", "rev-parse", "--short=7", "HEAD"], text=True).strip()
     full_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    commit_title = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], text=True).strip()
+    raw_commit_title = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], text=True).strip()
+    commit_title = re.sub(r"\s+", " ", SKIP_CI_RE.sub(" ", raw_commit_title)).strip()
     commit_timestamp = subprocess.check_output(["git", "log", "-1", "--pretty=%cI"], text=True).strip()
 
     display_version = version_name if build_number == 0 else f"{version_name}({build_number})"
@@ -186,7 +187,8 @@ def main() -> int:
                 if len(parts) != 3:
                     continue
                 c_sha, c_subj, c_msg = parts[0].strip(), parts[1].strip(), parts[2].strip()
-                if not c_msg or "[skip ci]" in c_msg:
+                low_msg = c_msg.lower()
+                if not c_msg or "[skip ci]" in low_msg or "[skip-beta]" in low_msg:
                     continue
                 if c_subj:
                     subjects.append(c_subj)
@@ -194,8 +196,12 @@ def main() -> int:
             if entries:
                 release_notes = "\n\n".join(entries)
         if not release_notes:
-            full_msg = subprocess.check_output(["git", "log", "-1", "--pretty=format:%B"], text=True).strip()
-            release_notes = f"[{short_sha}] {full_msg}" if full_msg else f"{commit_title} ({short_sha})"
+            raw_full_msg = subprocess.check_output(["git", "log", "-1", "--pretty=format:%B"], text=True).strip()
+            cleaned_full_msg = "\n".join(
+                re.sub(r"[ \t]+", " ", SKIP_CI_RE.sub(" ", ln)).strip()
+                for ln in raw_full_msg.splitlines()
+            ).strip()
+            release_notes = f"[{short_sha}] {cleaned_full_msg}" if cleaned_full_msg else f"{commit_title} ({short_sha})"
         if not subjects:
             subjects = [commit_title]
         manifest_changelog = build_concise_manifest_bullets(subjects, f"{commit_title} ({short_sha})")

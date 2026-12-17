@@ -26,7 +26,10 @@ import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.model.UserProfileData
 import com.kana.meta.core.policy.ApiErrorParser
+import com.kana.meta.core.policy.ApiRequestPriority
+import com.kana.meta.core.policy.NhentaiRateLimitInterceptor
 import com.kana.meta.core.policy.OnlineQueryCompiler
+import com.kana.meta.core.policy.RateLimitBucket
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.UrlUtils
 import kotlinx.coroutines.CancellationException
@@ -78,8 +81,12 @@ class NhentaiApi(
     private val client: OkHttpClient,
     private val tagResolver: (suspend (Collection<Int>) -> Map<Int, Tag>)? = null,
     private val authClient: OkHttpClient = client,
-    private val exactTagIdLookup: (suspend (TagType, String) -> Int)? = null
+    private val exactTagIdLookup: (suspend (TagType, String) -> Int)? = null,
+    private val speculativeHeadroomCheck: ((RateLimitBucket) -> Boolean)? = null
 ) {
+    fun hasSpeculativeHeadroom(bucket: RateLimitBucket): Boolean {
+        return speculativeHeadroomCheck?.invoke(bucket) ?: true
+    }
     private class InFlightGet(
         val deferred: CompletableDeferred<String>,
         val waiters: AtomicInteger = AtomicInteger(1)
@@ -134,7 +141,8 @@ class NhentaiApi(
         page: Int,
         perPage: Int = 25,
         titleType: TitleType,
-        allowInteractiveChallenge: Boolean = true
+        allowInteractiveChallenge: Boolean = true,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
     ): FeedPage {
         val urlBuilder = "${UrlUtils.apiBaseUrl()}galleries/tagged".toHttpUrl().newBuilder()
             .addQueryParameter("tag_id", tagId.toString())
@@ -145,7 +153,8 @@ class NhentaiApi(
             url = urlBuilder.build().toString(),
             page = page,
             titleType = titleType,
-            allowInteractiveChallenge = allowInteractiveChallenge
+            allowInteractiveChallenge = allowInteractiveChallenge,
+            priority = priority
         )
     }
 
@@ -156,7 +165,8 @@ class NhentaiApi(
         titleType: TitleType,
         extraTags: List<Tag> = emptyList(),
         ranges: Ranges? = null,
-        allowInteractiveChallenge: Boolean = true
+        allowInteractiveChallenge: Boolean = true,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
     ): FeedPage {
         val trimmed = FormattingUtils.cleanLegacySearchHistoryEntry(rawQuery)
         val singleClause = OnlineQueryCompiler.extractSinglePositiveTagClause(
@@ -179,7 +189,8 @@ class NhentaiApi(
                     page = page,
                     perPage = 25,
                     titleType = titleType,
-                    allowInteractiveChallenge = allowInteractiveChallenge
+                    allowInteractiveChallenge = allowInteractiveChallenge,
+                    priority = priority
                 )
             }
         }
@@ -197,14 +208,16 @@ class NhentaiApi(
             url = urlBuilder.build().toString(),
             page = page,
             titleType = titleType,
-            allowInteractiveChallenge = allowInteractiveChallenge
+            allowInteractiveChallenge = allowInteractiveChallenge,
+            priority = priority
         )
     }
 
     suspend fun fetchGalleryDetail(
         id: Int,
         includeRelatedAndFav: Boolean = true,
-        allowInteractiveChallenge: Boolean = true
+        allowInteractiveChallenge: Boolean = true,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
     ): GalleryDetail =
         withContext(Dispatchers.IO) {
             val urlBuilder = "${UrlUtils.apiBaseUrl()}galleries/$id".toHttpUrl().newBuilder()
@@ -213,7 +226,8 @@ class NhentaiApi(
             }
             val body = executeStringGet(
                 url = urlBuilder.build().toString(),
-                allowInteractiveChallenge = allowInteractiveChallenge
+                allowInteractiveChallenge = allowInteractiveChallenge,
+                priority = priority
             )
             val obj = JSONObject(body)
             if (obj.has("error")) throw IOException(obj.optString("error", "Gallery not found"))
@@ -261,14 +275,23 @@ class NhentaiApi(
         }
     }
 
-    suspend fun fetchRandomGallery(allowInteractiveChallenge: Boolean = true): GalleryDetail = withContext(Dispatchers.IO) {
+    suspend fun fetchRandomGallery(
+        allowInteractiveChallenge: Boolean = true,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
+    ): GalleryDetail = withContext(Dispatchers.IO) {
         val randomBody = executeStringGet(
             url = "${UrlUtils.apiBaseUrl()}galleries/random",
-            allowInteractiveChallenge = allowInteractiveChallenge
+            allowInteractiveChallenge = allowInteractiveChallenge,
+            priority = priority
         )
         val id = JSONObject(randomBody).optInt("id", -1)
         if (id <= 0) throw IOException("Random endpoint returned invalid ID")
-        fetchGalleryDetail(id, includeRelatedAndFav = true, allowInteractiveChallenge = allowInteractiveChallenge)
+        fetchGalleryDetail(
+            id = id,
+            includeRelatedAndFav = true,
+            allowInteractiveChallenge = allowInteractiveChallenge,
+            priority = priority
+        )
     }
 
     suspend fun setOnlineFavoriteDetailed(
@@ -689,10 +712,15 @@ class NhentaiApi(
         url: String,
         page: Int,
         titleType: TitleType,
-        allowInteractiveChallenge: Boolean = true
+        allowInteractiveChallenge: Boolean = true,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
     ): FeedPage =
         withContext(Dispatchers.IO) {
-            val body = executeStringGet(url, allowInteractiveChallenge = allowInteractiveChallenge)
+            val body = executeStringGet(
+                url = url,
+                allowInteractiveChallenge = allowInteractiveChallenge,
+                priority = priority
+            )
             val root = JSONObject(body)
             val arr = root.optJSONArray("result") ?: JSONArray()
             val list = hydrateSummaryArray(arr, titleType)
@@ -1050,11 +1078,19 @@ class NhentaiApi(
 
     private suspend fun executeStringGetDirect(
         url: String,
-        allowInteractiveChallenge: Boolean
+        allowInteractiveChallenge: Boolean,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
     ): String {
+        if (priority == ApiRequestPriority.BACKGROUND_SPECULATIVE) {
+            val bucket = NhentaiRateLimitInterceptor.classify("GET", url.toHttpUrl().encodedPath)
+            if (bucket != null && !hasSpeculativeHeadroom(bucket)) {
+                throw NhentaiRateLimitInterceptor.buildRateLimitedException(isAuthenticated = false, waitSeconds = 1)
+            }
+        }
         val req = Request.Builder()
             .url(url)
             .tag(InteractiveChallengePolicy::class.java, InteractiveChallengePolicy.of(allowInteractiveChallenge))
+            .tag(ApiRequestPriority::class.java, priority)
             .get()
             .build()
         return executeCall(req).use { resp ->
@@ -1068,12 +1104,13 @@ class NhentaiApi(
 
     private suspend fun executeStringGet(
         url: String,
-        allowInteractiveChallenge: Boolean = true
+        allowInteractiveChallenge: Boolean = true,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
     ): String = withContext(Dispatchers.IO) {
         if (!isCoalescableGetUrl(url)) {
-            return@withContext executeStringGetDirect(url, allowInteractiveChallenge)
+            return@withContext executeStringGetDirect(url, allowInteractiveChallenge, priority)
         }
-        val key = "$url|cf=${if (allowInteractiveChallenge) 1 else 0}"
+        val key = "$url|cf=${if (allowInteractiveChallenge) 1 else 0}|p=${priority.ordinal}"
         var entry: InFlightGet
         var isOwner: Boolean
         while (true) {
@@ -1105,7 +1142,7 @@ class NhentaiApi(
         if (isOwner) {
             val launched = singleFlightScope.launch {
                 try {
-                    val body = executeStringGetDirect(url, allowInteractiveChallenge)
+                    val body = executeStringGetDirect(url, allowInteractiveChallenge, priority)
                     entry.deferred.complete(body)
                 } catch (ce: CancellationException) {
                     entry.deferred.cancel(ce)

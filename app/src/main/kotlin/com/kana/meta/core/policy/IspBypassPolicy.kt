@@ -96,6 +96,7 @@ enum class IspBypassMode(
     AUTO(0, "Auto", "Auto"),
     TLS_RECORD_SPLIT(1, "TLS Record Split", "TLS Record"),
     TCP_SNI_SPLIT(2, "TCP SNI Split", "TCP Split"),
+    TLS_MULTI_FRAGMENT(5, "TLS Multi-Fragment", "Multi-Frag"),
     OOB_DESYNC(3, "OOB Desync", "OOB"),
     DOH_ONLY(4, "DoH Only", "DoH Only");
 
@@ -118,18 +119,26 @@ enum class DohProvider(
         primaryUrl = "https://1.1.1.1/dns-query",
         fallbackUrls = listOf(
             "https://1.0.0.1/dns-query",
-            "https://8.8.8.8/dns-query",
-            "https://9.9.9.9/dns-query"
+            "https://94.140.14.140/dns-query",
+            "https://94.140.14.141/dns-query",
+            "https://9.9.9.9/dns-query",
+            "https://149.112.112.112/dns-query",
+            "https://223.5.5.5/dns-query",
+            "https://1.12.12.12/dns-query"
         )
     ),
-    GOOGLE(
-        storageKey = 1,
-        displayLabel = "Google 8.8.8.8",
-        primaryUrl = "https://8.8.8.8/dns-query",
+    ADGUARD(
+        storageKey = 3,
+        displayLabel = "AdGuard 94.140.14.140",
+        primaryUrl = "https://94.140.14.140/dns-query",
         fallbackUrls = listOf(
+            "https://94.140.14.141/dns-query",
             "https://1.1.1.1/dns-query",
             "https://1.0.0.1/dns-query",
-            "https://9.9.9.9/dns-query"
+            "https://9.9.9.9/dns-query",
+            "https://149.112.112.112/dns-query",
+            "https://223.5.5.5/dns-query",
+            "https://1.12.12.12/dns-query"
         )
     ),
     QUAD9(
@@ -137,9 +146,58 @@ enum class DohProvider(
         displayLabel = "Quad9 9.9.9.9",
         primaryUrl = "https://9.9.9.9/dns-query",
         fallbackUrls = listOf(
+            "https://149.112.112.112/dns-query",
             "https://1.1.1.1/dns-query",
             "https://1.0.0.1/dns-query",
-            "https://8.8.8.8/dns-query"
+            "https://94.140.14.140/dns-query",
+            "https://94.140.14.141/dns-query",
+            "https://223.5.5.5/dns-query",
+            "https://1.12.12.12/dns-query"
+        )
+    ),
+    GOOGLE(
+        storageKey = 1,
+        displayLabel = "Google 8.8.8.8",
+        primaryUrl = "https://8.8.8.8/dns-query",
+        fallbackUrls = listOf(
+            "https://8.8.4.4/dns-query",
+            "https://1.1.1.1/dns-query",
+            "https://1.0.0.1/dns-query",
+            "https://94.140.14.140/dns-query",
+            "https://9.9.9.9/dns-query",
+            "https://149.112.112.112/dns-query",
+            "https://223.5.5.5/dns-query",
+            "https://1.12.12.12/dns-query"
+        )
+    ),
+    ALIDNS(
+        storageKey = 4,
+        displayLabel = "AliDNS 223.5.5.5",
+        primaryUrl = "https://223.5.5.5/dns-query",
+        fallbackUrls = listOf(
+            "https://223.6.6.6/dns-query",
+            "https://1.1.1.1/dns-query",
+            "https://1.0.0.1/dns-query",
+            "https://94.140.14.140/dns-query",
+            "https://9.9.9.9/dns-query",
+            "https://149.112.112.112/dns-query",
+            "https://1.12.12.12/dns-query",
+            "https://120.53.53.53/dns-query"
+        )
+    ),
+    DNSPOD(
+        storageKey = 5,
+        displayLabel = "DNSPod 1.12.12.12",
+        primaryUrl = "https://1.12.12.12/dns-query",
+        fallbackUrls = listOf(
+            "https://120.53.53.53/dns-query",
+            "https://1.1.1.1/dns-query",
+            "https://1.0.0.1/dns-query",
+            "https://94.140.14.140/dns-query",
+            "https://9.9.9.9/dns-query",
+            "https://149.112.112.112/dns-query",
+            "https://223.5.5.5/dns-query",
+            "https://223.6.6.6/dns-query"
         )
     );
 
@@ -148,6 +206,20 @@ enum class DohProvider(
     companion object {
         fun fromStorageKey(key: Int): DohProvider {
             return entries.firstOrNull { it.storageKey == key } ?: CLOUDFLARE
+        }
+
+        fun fromEndpointUrl(url: String?): DohProvider? {
+            if (url.isNullOrBlank()) return null
+            val lower = url.trim().lowercase(Locale.ROOT)
+            return when {
+                lower.contains("1.1.1.1") || lower.contains("1.0.0.1") -> CLOUDFLARE
+                lower.contains("94.140.14.140") || lower.contains("94.140.14.141") -> ADGUARD
+                lower.contains("9.9.9.9") || lower.contains("149.112.112.112") -> QUAD9
+                lower.contains("8.8.8.8") || lower.contains("8.8.4.4") -> GOOGLE
+                lower.contains("223.5.5.5") || lower.contains("223.6.6.6") -> ALIDNS
+                lower.contains("1.12.12.12") || lower.contains("120.53.53.53") -> DNSPOD
+                else -> null
+            }
         }
     }
 }
@@ -158,25 +230,38 @@ object IspBypassPolicy {
     const val MAX_CLIENT_HELLO_BUFFER_BYTES: Int = 16_640
     const val OOB_DUMMY_BYTE: Int = 0x61
 
-    private val DOH_BOOTSTRAP_HOSTS: Set<String> = setOf(
+    val DOH_BOOTSTRAP_HOSTS: Set<String> = setOf(
         "1.1.1.1",
         "1.0.0.1",
         "8.8.8.8",
         "8.8.4.4",
         "9.9.9.9",
         "149.112.112.112",
+        "94.140.14.140",
+        "94.140.14.141",
+        "223.5.5.5",
+        "223.6.6.6",
+        "1.12.12.12",
+        "120.53.53.53",
         "cloudflare-dns.com",
         "one.one.one.one",
         "dns.google",
-        "dns.quad9.net"
+        "dns.quad9.net",
+        "dns.adguard-dns.com",
+        "dns.adguard.com",
+        "dns.alidns.com",
+        "doh.pub"
     )
 
-    val AUTO_DETECT_ORDER: List<IspBypassMode> = listOf(
+    val AUTO_STRATEGY_ORDER: List<IspBypassMode> = listOf(
         IspBypassMode.DOH_ONLY,
         IspBypassMode.TLS_RECORD_SPLIT,
         IspBypassMode.TCP_SNI_SPLIT,
+        IspBypassMode.TLS_MULTI_FRAGMENT,
         IspBypassMode.OOB_DESYNC
     )
+
+    val AUTO_DETECT_ORDER: List<IspBypassMode> = AUTO_STRATEGY_ORDER
 
     fun normalizeHost(raw: String?): String {
         if (raw.isNullOrBlank()) return ""
@@ -477,25 +562,60 @@ object TlsClientHelloDesync {
         return rec1 to rec2
     }
 
-    private fun findSecondLevelDomainRange(buf: ByteArray, start: Int, endExclusive: Int): IntRange? {
+    private val COMPOUND_TLDS: Set<String> = setOf(
+        "co.uk",
+        "or.id",
+        "com.tr",
+        "com.br",
+        "ne.jp",
+        "co.jp",
+        "com.cn"
+    )
+
+    internal fun findSecondLevelDomainRange(buf: ByteArray, start: Int, endExclusive: Int): IntRange? {
         if (endExclusive - start < 3) return null
-        var lastDot = -1
-        for (i in endExclusive - 1 downTo start) {
+        val labelStarts = IntArray(16)
+        val labelEnds = IntArray(16)
+        var labelCount = 0
+        var curStart = start
+        for (i in start until endExclusive) {
             if (buf[i] == '.'.code.toByte()) {
-                lastDot = i
-                break
+                if (i > curStart && labelCount < labelStarts.size) {
+                    labelStarts[labelCount] = curStart
+                    labelEnds[labelCount] = i
+                    labelCount++
+                }
+                curStart = i + 1
             }
         }
-        if (lastDot <= start) return null
-        var prevDot = start - 1
-        for (i in lastDot - 1 downTo start) {
-            if (buf[i] == '.'.code.toByte()) {
-                prevDot = i
-                break
+        if (endExclusive > curStart && labelCount < labelStarts.size) {
+            labelStarts[labelCount] = curStart
+            labelEnds[labelCount] = endExclusive
+            labelCount++
+        }
+        if (labelCount < 2) return null
+        var sldIndex = labelCount - 2
+        if (labelCount >= 3) {
+            val secondLast = asciiLowerSlice(buf, labelStarts[labelCount - 2], labelEnds[labelCount - 2])
+            val last = asciiLowerSlice(buf, labelStarts[labelCount - 1], labelEnds[labelCount - 1])
+            if ("$secondLast.$last" in COMPOUND_TLDS) {
+                sldIndex = labelCount - 3
             }
         }
-        val sldStart = prevDot + 1
-        return if (sldStart < lastDot) sldStart until lastDot else null
+        val sldStart = labelStarts[sldIndex]
+        val sldEnd = labelEnds[sldIndex]
+        return if (sldStart < sldEnd) sldStart until sldEnd else null
+    }
+
+    private fun asciiLowerSlice(buf: ByteArray, start: Int, endExclusive: Int): String {
+        val len = endExclusive - start
+        if (len <= 0) return ""
+        val chars = CharArray(len)
+        for (i in 0 until len) {
+            val raw = (buf[start + i].toInt() and 0xFF).toChar()
+            chars[i] = if (raw in 'A'..'Z') (raw.code + 32).toChar() else raw
+        }
+        return String(chars)
     }
 
     private fun readU16(buf: ByteArray, offset: Int): Int {

@@ -9,7 +9,9 @@ import com.kana.meta.core.model.MetaApiException
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.ApiCachePolicy
+import com.kana.meta.core.policy.ApiRequestPriority
 import com.kana.meta.core.policy.CacheFreshness
+import com.kana.meta.core.policy.RateLimitBucket
 import com.kana.meta.core.policy.RelatedQueryPlanner
 import com.kana.meta.core.policy.SeriesStemPolicy
 import com.kana.meta.core.policy.WorkClassification
@@ -478,7 +480,12 @@ class RelatedBlendedRepository(
         removeAvoided: Boolean
     ): BlendedRelatedSnapshot? {
         if (!shouldIdleExpandDetail(anchor, currentSnapshot)) return null
-        if (!networkMonitor.isOnline || isInRateLimitCooldown()) return null
+        if (!networkMonitor.isOnline ||
+            isInRateLimitCooldown() ||
+            !api.hasSpeculativeHeadroom(RateLimitBucket.GALLERIES_TAGGED)
+        ) {
+            return null
+        }
 
         runSuspendCatching { tagSearchIndex.ensureLoaded() }
         val avoidedTags = runSuspendCatching { database.getAvoidedTags(useAccountTags) }.getOrDefault(emptyList())
@@ -500,28 +507,34 @@ class RelatedBlendedRepository(
         )
         val (rawArtistCatalog, crossArtistPools) = coroutineScope {
             val artistDeferred = async {
-                try {
-                    artistCatalogRepository.fetchForAnchorWithMeta(
-                        anchor = anchor,
-                        titleType = titleType,
-                        forceForOtherVersions = false,
-                        allowInteractiveChallenge = false
-                    ).items
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (err: Throwable) {
-                    recordRateLimitIfApplicable(err)
+                if (!api.hasSpeculativeHeadroom(RateLimitBucket.GALLERIES_TAGGED)) {
                     emptyList()
+                } else {
+                    try {
+                        artistCatalogRepository.fetchForAnchorWithMeta(
+                            anchor = anchor,
+                            titleType = titleType,
+                            forceForOtherVersions = false,
+                            allowInteractiveChallenge = false,
+                            priority = ApiRequestPriority.BACKGROUND_SPECULATIVE
+                        ).items
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Throwable) {
+                        recordRateLimitIfApplicable(err)
+                        emptyList()
+                    }
                 }
             }
             val crossDeferred = async {
-                if (!isInRateLimitCooldown()) {
+                if (!isInRateLimitCooldown() && api.hasSpeculativeHeadroom(RateLimitBucket.GALLERIES_TAGGED)) {
                     try {
                         artistCatalogRepository.fetchCrossArtistPoolsForAnchor(
                             anchor = anchor,
                             plan = plan,
                             titleType = titleType,
-                            allowInteractiveChallenge = false
+                            allowInteractiveChallenge = false,
+                            priority = ApiRequestPriority.BACKGROUND_SPECULATIVE
                         )
                     } catch (ce: CancellationException) {
                         throw ce

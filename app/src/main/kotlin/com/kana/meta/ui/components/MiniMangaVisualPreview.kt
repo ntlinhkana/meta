@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -21,15 +22,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.kana.meta.R
@@ -47,7 +49,8 @@ fun MiniMangaVisualPreviewCard(
     modifier: Modifier = Modifier,
     backgroundMode: ReaderBackgroundMode = ReaderBackgroundMode.THEME,
     isAmoledTheme: Boolean = false,
-    livePageUrlOrPath: String? = null
+    livePageUrlOrPath: String? = null,
+    compactOverlayMode: Boolean = false
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -116,10 +119,28 @@ fun MiniMangaVisualPreviewCard(
                 )
             }
 
-            Row(
-                modifier = Modifier
+            val previewRowModifier = if (!compactOverlayMode && liveRequest == null) {
+                Modifier
                     .fillMaxWidth()
-                    .height(132.dp),
+                    .heightIn(max = 300.dp)
+                    .layout { measurable, constraints ->
+                        val maxHeightPx = 300.dp.roundToPx()
+                        val targetW = if (constraints.hasBoundedWidth) constraints.maxWidth else maxHeightPx
+                        val targetH = targetW.coerceAtMost(maxHeightPx)
+                            .coerceIn(constraints.minHeight, constraints.maxHeight)
+                        val placeable = measurable.measure(Constraints.fixed(targetW, targetH))
+                        layout(targetW, targetH) {
+                            placeable.placeRelative(0, 0)
+                        }
+                    }
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .height(172.dp)
+            }
+
+            Row(
+                modifier = previewRowModifier,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -168,7 +189,7 @@ fun MiniMangaVisualPreviewCard(
                         painter = painterResource(id = R.drawable.img_filter_preview),
                         contentDescription = "Manga page filter preview",
                         contentScale = ContentScale.Crop,
-                        alignment = BiasAlignment(0f, -0.12f),
+                        alignment = Alignment.TopCenter,
                         colorFilter = activeFilter,
                         modifier = Modifier.fillMaxSize()
                     )

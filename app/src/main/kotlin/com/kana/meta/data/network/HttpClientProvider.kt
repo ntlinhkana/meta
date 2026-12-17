@@ -198,6 +198,12 @@ class HttpClientProvider(
         }
     }
 
+    fun evictApiConnectionsOnly() {
+        if (sharedApiConnectionPoolLazy.isInitialized()) {
+            runCatching { sharedApiConnectionPool.evictAll() }
+        }
+    }
+
     private fun buildAuthRefreshClient(): OkHttpClient {
         return OkHttpClient.Builder()
             .connectionPool(sharedApiConnectionPool)
@@ -392,7 +398,8 @@ class HttpClientProvider(
                 e is SSLException ||
                 e is SocketTimeoutException ||
                 e is ConnectException ||
-                e is MetaApiException
+                e is MetaApiException ||
+                e.message?.startsWith("Off-site redirect detected") == true
             ) {
                 return false
             }
@@ -549,6 +556,13 @@ class HttpClientProvider(
             val host = req.url.host
             return try {
                 val response = chain.proceed(req)
+                val finalHost = response.request.url.host
+                if (HostSecurityPolicy.isSiteHost(host) && !HostSecurityPolicy.isSiteHost(finalHost)) {
+                    val hijackError = IOException("Off-site redirect detected from $host to $finalHost")
+                    response.close()
+                    onProtectedTransportFailure?.invoke(host, hijackError, userAgent, chain.call().isCanceled())
+                    throw hijackError
+                }
                 onProtectedTransportSuccess?.invoke(host)
                 response
             } catch (ioe: IOException) {

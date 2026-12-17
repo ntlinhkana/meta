@@ -47,6 +47,7 @@ const
   LZ4_LAST_LITERALS = 5;
   LZ4_MFLIMIT = 12;
   LZ4_MAX_DISTANCE = 65535;
+  LZ4_MAX_OFFSET = LZ4_MAX_DISTANCE;
   LZ4_PRIME32 = DWord(2654435761);
 
 type
@@ -118,12 +119,20 @@ end;
 function CountMatchBytes(A, B: PByte; MaxAdditional: LongInt): LongInt; inline;
 var
   Done: LongInt;
+  Diff: QWord;
 begin
   Done := 0;
   while Done + 8 <= MaxAdditional do
   begin
-    if Unaligned(PQWord(A + Done)^) <> Unaligned(PQWord(B + Done)^) then
+    Diff := Unaligned(PQWord(A + Done)^) xor Unaligned(PQWord(B + Done)^);
+    if Diff <> 0 then
+    begin
+{$ifdef ENDIAN_LITTLE}
+      Exit(Done + LongInt(BsfQWord(Diff) shr 3));
+{$else}
       Break;
+{$endif}
+    end;
     Inc(Done, 8);
   end;
   while (Done < MaxAdditional) and (A[Done] = B[Done]) do
@@ -186,15 +195,20 @@ function FindBestTwoWayMatchExt(
   Seq: DWord;
   BucketBase: LongInt;
   Table: PLz4HashTable;
+  MinBeatLen: LongInt;
   out BestRef: LongInt
 ): LongInt; inline;
 var
-  VPos, Cand0, Cand1, MaxAdd, MaxDictAdd, LocalRef, Len: LongInt;
+  VPos, Cand0, Cand1, MaxAdd, MaxPossible, MaxDictAdd, LocalRef, Len, CheckLen: LongInt;
 begin
   Result := 0;
   BestRef := -1;
   MaxAdd := MatchLimit - (Pos + LZ4_MIN_MATCH);
   if MaxAdd < 0 then
+    Exit(0);
+  MaxPossible := LZ4_MIN_MATCH + MaxAdd;
+  CheckLen := MinBeatLen;
+  if CheckLen >= MaxPossible then
     Exit(0);
   VPos := DictLen + Pos;
 
@@ -204,26 +218,40 @@ begin
     if Cand0 >= DictLen then
     begin
       LocalRef := Cand0 - DictLen;
-      if ReadLe32(Src + LocalRef) = Seq then
+      if ((CheckLen = 0) or (Src[LocalRef + CheckLen] = Src[Pos + CheckLen])) and
+         (ReadLe32(Src + LocalRef) = Seq) then
       begin
         Len := LZ4_MIN_MATCH + CountMatchBytes(Src + Pos + LZ4_MIN_MATCH, Src + LocalRef + LZ4_MIN_MATCH, MaxAdd);
-        Result := Len;
-        BestRef := Cand0;
+        if Len > CheckLen then
+        begin
+          Result := Len;
+          BestRef := Cand0;
+          CheckLen := Len;
+        end;
       end;
     end
     else if (Dict <> nil) and (Cand0 + LZ4_MIN_MATCH <= DictLen) then
     begin
-      if ReadLe32(Dict + Cand0) = Seq then
+      MaxDictAdd := DictLen - (Cand0 + LZ4_MIN_MATCH);
+      if MaxDictAdd > MaxAdd then
+        MaxDictAdd := MaxAdd;
+      if (CheckLen < LZ4_MIN_MATCH + MaxDictAdd) and
+         ((CheckLen = 0) or (Dict[Cand0 + CheckLen] = Src[Pos + CheckLen])) and
+         (ReadLe32(Dict + Cand0) = Seq) then
       begin
-        MaxDictAdd := DictLen - (Cand0 + LZ4_MIN_MATCH);
-        if MaxDictAdd > MaxAdd then
-          MaxDictAdd := MaxAdd;
         Len := LZ4_MIN_MATCH + CountMatchBytes(Src + Pos + LZ4_MIN_MATCH, Dict + Cand0 + LZ4_MIN_MATCH, MaxDictAdd);
-        Result := Len;
-        BestRef := Cand0;
+        if Len > CheckLen then
+        begin
+          Result := Len;
+          BestRef := Cand0;
+          CheckLen := Len;
+        end;
       end;
     end;
   end;
+
+  if CheckLen >= MaxPossible then
+    Exit;
 
   Cand1 := Table^[BucketBase + 1];
   if (Cand1 >= 0) and (Cand1 <> Cand0) and (VPos > Cand1) and ((VPos - Cand1) <= LZ4_MAX_DISTANCE) then
@@ -231,10 +259,11 @@ begin
     if Cand1 >= DictLen then
     begin
       LocalRef := Cand1 - DictLen;
-      if ReadLe32(Src + LocalRef) = Seq then
+      if ((CheckLen = 0) or (Src[LocalRef + CheckLen] = Src[Pos + CheckLen])) and
+         (ReadLe32(Src + LocalRef) = Seq) then
       begin
         Len := LZ4_MIN_MATCH + CountMatchBytes(Src + Pos + LZ4_MIN_MATCH, Src + LocalRef + LZ4_MIN_MATCH, MaxAdd);
-        if Len > Result then
+        if Len > CheckLen then
         begin
           Result := Len;
           BestRef := Cand1;
@@ -243,13 +272,15 @@ begin
     end
     else if (Dict <> nil) and (Cand1 + LZ4_MIN_MATCH <= DictLen) then
     begin
-      if ReadLe32(Dict + Cand1) = Seq then
+      MaxDictAdd := DictLen - (Cand1 + LZ4_MIN_MATCH);
+      if MaxDictAdd > MaxAdd then
+        MaxDictAdd := MaxAdd;
+      if (CheckLen < LZ4_MIN_MATCH + MaxDictAdd) and
+         ((CheckLen = 0) or (Dict[Cand1 + CheckLen] = Src[Pos + CheckLen])) and
+         (ReadLe32(Dict + Cand1) = Seq) then
       begin
-        MaxDictAdd := DictLen - (Cand1 + LZ4_MIN_MATCH);
-        if MaxDictAdd > MaxAdd then
-          MaxDictAdd := MaxAdd;
         Len := LZ4_MIN_MATCH + CountMatchBytes(Src + Pos + LZ4_MIN_MATCH, Dict + Cand1 + LZ4_MIN_MATCH, MaxDictAdd);
-        if Len > Result then
+        if Len > CheckLen then
         begin
           Result := Len;
           BestRef := Cand1;
@@ -366,7 +397,7 @@ begin
   begin
     Seq := ReadLe32(Src + Pos);
     Bucket := HashSeq4(Seq) * 2;
-    MatchLen := FindBestTwoWayMatchExt(Dict, DictLen, Src, Pos, MatchLimit, Seq, Bucket, Table, MatchRef);
+    MatchLen := FindBestTwoWayMatchExt(Dict, DictLen, Src, Pos, MatchLimit, Seq, Bucket, Table, 0, MatchRef);
     InsertTwoWayPos(Table, Bucket, DictLen + Pos);
 
     if MatchLen < LZ4_MIN_MATCH then
@@ -380,7 +411,7 @@ begin
     begin
       NextSeq := ReadLe32(Src + Pos + 1);
       NextBucket := HashSeq4(NextSeq) * 2;
-      LazyLen := FindBestTwoWayMatchExt(Dict, DictLen, Src, Pos + 1, MatchLimit, NextSeq, NextBucket, Table, LazyRef);
+      LazyLen := FindBestTwoWayMatchExt(Dict, DictLen, Src, Pos + 1, MatchLimit, NextSeq, NextBucket, Table, MatchLen + 1, LazyRef);
       if LazyLen >= MatchLen + 2 then
       begin
         InsertTwoWayPos(Table, NextBucket, DictLen + Pos + 1);
@@ -393,6 +424,17 @@ begin
     if MatchRef > DictLen then
     begin
       while (Pos > Anchor) and (MatchRef > DictLen) and (Src[Pos - 1] = Src[MatchRef - DictLen - 1]) do
+      begin
+        Dec(Pos);
+        Dec(MatchRef);
+        Inc(MatchLen);
+      end;
+    end
+    else if (Dict <> nil) and (MatchRef > 0) then
+    begin
+      while (Pos > Anchor) and (MatchRef > 0) and
+            ((DictLen - (MatchRef - 1) + (Pos - 1)) <= LZ4_MAX_OFFSET) and
+            (Src[Pos - 1] = Dict[MatchRef - 1]) do
       begin
         Dec(Pos);
         Dec(MatchRef);
@@ -488,6 +530,11 @@ begin
     end;
 
     Inc(Pos, MatchLen);
+    if (Anchor + 2 >= 0) and (Anchor + 2 < Pos - 2) and (Anchor + 2 <= SearchLimit) then
+    begin
+      NextSeq := ReadLe32(Src + Anchor + 2);
+      InsertTwoWayPos(Table, HashSeq4(NextSeq) * 2, DictLen + Anchor + 2);
+    end;
     Anchor := Pos;
 
     if (Pos - 2 >= 0) and (Pos - 2 <= SearchLimit) then

@@ -198,7 +198,7 @@ object ReaderVisualPolicy {
             effectiveWhite = maxOf(wp.toFloat(), 185f)
         } else {
             effectiveBlack = (bp * 0.85f).coerceIn(0f, 68f)
-            effectiveWhite = (wp.toFloat() + (255 - wp) * 0.12f).coerceIn(165f, 255f)
+            effectiveWhite = (wp.toFloat() - (255f - wp.toFloat()) * 0.08f).coerceIn(effectiveBlack + 28f, 255f)
         }
         val denom = (effectiveWhite - effectiveBlack).coerceAtLeast(80f)
         val scale = (255f / denom).coerceIn(1.0f, 1.85f)

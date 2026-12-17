@@ -6,7 +6,7 @@ import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.ThemeMode
 
 object OnboardingDefaults {
-    const val ONBOARDING_STEP_COUNT: Int = 8
+    const val ONBOARDING_STEP_COUNT: Int = 9
     const val THEME_STEP_INDEX: Int = 5
     const val SCROLL_MODE_PAGED: Int = 0
     const val SCROLL_MODE_VERTICAL: Int = 1

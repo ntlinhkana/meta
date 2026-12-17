@@ -7,7 +7,7 @@ CONVENTIONAL_PREFIX_RE = re.compile(
     r"^(feat|fix|perf|refactor|docs|chore|ci|build|style|test)(?:\([^)]*\))?!?:\s*",
     re.IGNORECASE,
 )
-SKIP_CI_RE = re.compile(r"\s*\[skip ci\]\s*", re.IGNORECASE)
+SKIP_CI_RE = re.compile(r"\s*\[skip[- ](?:ci|beta)\]\s*", re.IGNORECASE)
 MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:https?://[^)]+)\)")
 CODE_PATH_PAREN_RE = re.compile(
     r"\s*\((?:[^()]*?(?:app/src/|\.github/|native/pascal/|src/main/|root assets|[A-Za-z0-9_-]+\.(?:kt|kts|pas|lpr|py|yml|yaml|xml|md|json))[^()]*)\)",
@@ -40,7 +40,7 @@ def is_internal_or_maintenance_subject(raw: str) -> bool:
     if not text:
         return True
     low = text.lower()
-    if "[skip ci]" in low or low.startswith("chore(ota):"):
+    if "[skip ci]" in low or "[skip-beta]" in low or low.startswith("chore(ota):"):
         return True
     m = CONVENTIONAL_PREFIX_RE.match(text)
     if m and m.group(1).lower() in MAINTENANCE_TYPE_SET:
@@ -87,7 +87,7 @@ def build_concise_manifest_bullets(
         if not stripped or stripped == "---":
             continue
         low_raw = stripped.lower()
-        if low_raw.startswith("chore(ota):") or "[skip ci]" in low_raw:
+        if low_raw.startswith("chore(ota):") or "[skip ci]" in low_raw or "[skip-beta]" in low_raw:
             continue
         is_maint = filter_maintenance and is_internal_or_maintenance_subject(stripped)
         cleaned = clean_user_facing_line(stripped)

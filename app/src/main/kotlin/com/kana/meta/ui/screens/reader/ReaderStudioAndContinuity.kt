@@ -63,8 +63,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -81,9 +83,11 @@ import com.kana.meta.core.policy.ReaderTapAction
 import com.kana.meta.core.policy.ReaderTapInvertMode
 import com.kana.meta.core.policy.ReaderTapZoneLayout
 import com.kana.meta.core.policy.ReaderTapZonePolicy
+import com.kana.meta.core.policy.ReaderVisualPolicy
 import com.kana.meta.ui.components.MiniMangaVisualPreviewCard
 import com.kana.meta.ui.theme.LocalFluentColors
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -138,6 +142,7 @@ fun ReaderVisualStudioOverlay(
     onClearGalleryOverride: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val haptic = LocalHapticFeedback.current
     var activeTab by rememberSaveable { mutableIntStateOf(0) }
 
     AnimatedVisibility(
@@ -224,7 +229,8 @@ fun ReaderVisualStudioOverlay(
                                     brightnessLevel = brightnessLevel,
                                     backgroundMode = backgroundMode,
                                     isAmoledTheme = fluent.canvas == Color.Black,
-                                    livePageUrlOrPath = currentPagePreviewPathOrUrl
+                                    livePageUrlOrPath = currentPagePreviewPathOrUrl,
+                                    compactOverlayMode = true
                                 )
 
                                 Row(
@@ -251,7 +257,14 @@ fun ReaderVisualStudioOverlay(
                                 }
                                 Slider(
                                     value = brightnessLevel.toFloat(),
-                                    onValueChange = { onUpdateBrightnessLevel(it.roundToInt()) },
+                                    onValueChange = { raw ->
+                                        val rounded = raw.roundToInt().coerceIn(-75, 100)
+                                        val snapped = if (abs(rounded) <= 4) 0 else rounded
+                                        if (snapped == 0 && brightnessLevel != 0) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        onUpdateBrightnessLevel(snapped)
+                                    },
                                     valueRange = -75f..100f,
                                     colors = SliderDefaults.colors(
                                         thumbColor = fluent.accent,
@@ -278,6 +291,16 @@ fun ReaderVisualStudioOverlay(
                                     val curR = (customFilterArgb ushr 16) and 0xFF
                                     val curG = (customFilterArgb ushr 8) and 0xFF
                                     val curB = customFilterArgb and 0xFF
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        StudioSectionLabel("Custom RGB Tint")
+                                        StudioChoiceChip(label = "Reset", selected = false) {
+                                            onUpdateCustomFilterArgb(ReaderVisualPolicy.DEFAULT_CUSTOM_FILTER_ARGB)
+                                        }
+                                    }
                                     CustomChannelSlider("Strength", curA) { nextA ->
                                         onUpdateCustomFilterArgb((nextA shl 24) or (curR shl 16) or (curG shl 8) or curB)
                                     }

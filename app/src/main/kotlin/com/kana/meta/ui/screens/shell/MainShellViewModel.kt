@@ -10,6 +10,8 @@ import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.LocalSortConfig
+import com.kana.meta.core.model.MetaApiError
+import com.kana.meta.core.model.MetaApiException
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.ApiCachePolicy
@@ -45,6 +47,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 
 @Immutable
 data class HomeTabUiState(
@@ -674,6 +677,11 @@ class MainShellViewModel(
                     scrollToTop = shouldScrollTop
                 )
             }.onFailure { err ->
+                val isRateLimited = isRateLimitError(err)
+                val isAnonymous = isAnonymousAccount()
+                if (isTransportNetworkError(err)) {
+                    container.maybeAutoEnableIspBypassOnError(err)
+                }
                 val stale = cachedLookup.value
                 if (stale != null) {
                     applyLoadedHomeFeed(
@@ -685,9 +693,19 @@ class MainShellViewModel(
                         feedLanguage = snap.feedLanguage,
                         scrollToTop = shouldScrollTop
                     )
-                    showToast("Offline · showing cached feed")
+                    if (isRateLimited) {
+                        val pillMsg = if (isAnonymous) {
+                            "Rate limited · Sign in or add API key in Settings for 2× limits"
+                        } else {
+                            "Rate limited · Showing cached page"
+                        }
+                        container.statusFeedback.show(pillMsg, 2400L)
+                    } else {
+                        showToast("Offline · showing cached feed")
+                    }
                 } else if (append) {
-                    val friendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network connection or VPN.")
+                    val rawFriendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network connection or VPN.")
+                    val friendly = if (isRateLimited) formatRateLimitMessage(rawFriendly, isAnonymous) else rawFriendly
                     _homeState.update { prev ->
                         prev.copy(
                             loading = false,
@@ -698,7 +716,8 @@ class MainShellViewModel(
                         )
                     }
                 } else {
-                    val friendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network connection or VPN.")
+                    val rawFriendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network connection or VPN.")
+                    val friendly = if (isRateLimited) formatRateLimitMessage(rawFriendly, isAnonymous) else rawFriendly
                     val hadItems = _homeState.value.galleries.isNotEmpty()
                     _homeState.update { prev ->
                         val revertedPage = if (prev.loadedOnce && prev.loadedPage > 0) prev.loadedPage else 1
@@ -723,6 +742,40 @@ class MainShellViewModel(
                 }
             }
         }
+    }
+
+    private fun isRateLimitError(err: Throwable): Boolean {
+        return when (err) {
+            is MetaApiException -> err.statusCode == 429 || err.apiError is MetaApiError.RateLimited
+            is NhentaiApi.RateLimitException -> true
+            is NhentaiApi.HttpStatusException -> err.code == 429
+            else -> false
+        }
+    }
+
+    private fun isTransportNetworkError(err: Throwable): Boolean {
+        return when (err) {
+            is MetaApiException -> err.statusCode == null && err.apiError is MetaApiError.NetworkTransport
+            is NhentaiApi.HttpStatusException -> false
+            is IOException -> true
+            else -> false
+        }
+    }
+
+    private fun isAnonymousAccount(): Boolean {
+        return !container.loginManager.accountState.value.canSyncFavorites &&
+            container.authStore.getAuthorizationHeader() == null
+    }
+
+    private fun formatRateLimitMessage(baseFriendly: String, isAnonymous: Boolean): String {
+        if (!isAnonymous) return baseFriendly
+        if (baseFriendly.contains("2×") ||
+            baseFriendly.contains("2x", ignoreCase = true) ||
+            baseFriendly.contains("Sign in", ignoreCase = true)
+        ) {
+            return baseFriendly
+        }
+        return "$baseFriendly Sign in or add an API key in Settings for 2× higher rate limits."
     }
 
     private suspend fun applyLoadedHomeFeed(

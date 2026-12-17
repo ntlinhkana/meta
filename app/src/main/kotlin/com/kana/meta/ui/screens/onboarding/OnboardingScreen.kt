@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -74,14 +75,18 @@ import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.policy.OnboardingDefaults
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.network.OnboardingIspVerdict
 import com.kana.meta.ui.components.FluentCard
+import com.kana.meta.ui.components.FluentSwitch
 import com.kana.meta.ui.components.MonetLottieAnimation
 import com.kana.meta.ui.components.VectorLanguageFlag
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.resolveRawFluentTokens
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val StarterOnboardingTags = listOf(
     Tag(33172, "doujinshi", 0, TagType.CATEGORY),
@@ -114,6 +119,11 @@ fun OnboardingScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val lastStepIndex = OnboardingDefaults.ONBOARDING_STEP_COUNT - 1
+
+    LaunchedEffect(Unit) {
+        val ua = withContext(Dispatchers.IO) { container.httpProvider.userAgent }
+        container.dpiBypassManager.startOnboardingAutoProbeIfNeeded(ua)
+    }
 
     val folderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -207,7 +217,7 @@ fun OnboardingScreen(
                     onSelectMode = { container.settingsStore.setReadingMode(it) },
                     onSelectRtl = { container.settingsStore.setUseRtl(it) }
                 )
-                else -> StepSavedImageFolder(
+                7 -> StepSavedImageFolder(
                     destination = settings.savedImageMode,
                     customLabel = settings.savedImageTreeLabel,
                     onSelectDestination = { dest ->
@@ -222,6 +232,10 @@ fun OnboardingScreen(
                             container.settingsStore.setSavedImageDestination(dest)
                         }
                     }
+                )
+                else -> StepNetworkProtection(
+                    container = container,
+                    ispBypassEnabled = settings.ispBypassEnabled
                 )
             }
         }
@@ -821,6 +835,258 @@ private fun StepSavedImageFolder(
             selected = destination == SavedImageConfig.Destination.APP_PRIVATE,
             onClick = { onSelectDestination(SavedImageConfig.Destination.APP_PRIVATE) }
         )
+    }
+}
+
+private fun nonBlankLabel(value: String?): String? = value?.trim()?.takeIf { it.isNotEmpty() }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StepNetworkProtection(
+    container: MetaContainer,
+    ispBypassEnabled: Boolean
+) {
+    val fluent = LocalFluentColors.current
+    val probeState by container.dpiBypassManager.onboardingProbeState.collectAsState()
+    val isVpnActive by container.networkMonitor.isVpnActive.collectAsState()
+    val verdict = probeState.verdict
+    val providerLabel = nonBlankLabel(probeState.resolvedProviderLabel)
+    val strategyLabel = nonBlankLabel(probeState.resolvedStrategyLabel)
+    val headlineText = nonBlankLabel(probeState.headline) ?: when (verdict) {
+        OnboardingIspVerdict.IDLE -> "Ready to check network access"
+        OnboardingIspVerdict.PROBING -> "Checking connection to nhentai..."
+        OnboardingIspVerdict.DIRECT_OK -> "Direct connection works"
+        OnboardingIspVerdict.VPN_DETECTED -> "External VPN detected"
+        OnboardingIspVerdict.AUTO_ENABLED_FOR_BLOCK -> "ISP block detected · Auto-Bypass enabled"
+        OnboardingIspVerdict.OFFLINE_OR_UNREACHABLE -> "Unable to reach nhentai right now"
+        OnboardingIspVerdict.USER_DISABLED -> "Built-in ISP Bypass turned off"
+    }
+    val detailText = nonBlankLabel(probeState.detail) ?: when (verdict) {
+        OnboardingIspVerdict.IDLE -> "Tap Re-check to test whether your ISP blocks nhentai."
+        OnboardingIspVerdict.PROBING -> "Testing direct access first. If blocked, Meta will automatically find the fastest encrypted route."
+        OnboardingIspVerdict.DIRECT_OK -> "Your network reaches nhentai cleanly. Built-in ISP Bypass stays off so browsing stays fast."
+        OnboardingIspVerdict.VPN_DETECTED -> "Traffic routes through your active VPN. Built-in ISP Bypass is not needed while your VPN is connected."
+        OnboardingIspVerdict.AUTO_ENABLED_FOR_BLOCK -> "Built-in DoH + DPI bypass restored access automatically without a VPN."
+        OnboardingIspVerdict.OFFLINE_OR_UNREACHABLE -> "You may be offline or on a restricted network. Tap Re-check once connected, or toggle Built-in ISP Bypass below."
+        OnboardingIspVerdict.USER_DISABLED -> "Meta will connect directly or via your own VPN. You can re-enable ISP Bypass anytime in Settings."
+    }
+    val cardBorderColor = when (verdict) {
+        OnboardingIspVerdict.DIRECT_OK -> fluent.success.copy(alpha = 0.55f)
+        OnboardingIspVerdict.AUTO_ENABLED_FOR_BLOCK -> fluent.accent
+        OnboardingIspVerdict.VPN_DETECTED -> fluent.accent.copy(alpha = 0.55f)
+        OnboardingIspVerdict.PROBING -> fluent.accent.copy(alpha = 0.45f)
+        OnboardingIspVerdict.OFFLINE_OR_UNREACHABLE -> fluent.warning.copy(alpha = 0.65f)
+        OnboardingIspVerdict.IDLE,
+        OnboardingIspVerdict.USER_DISABLED -> fluent.border
+    }
+    val cardBgColor = when (verdict) {
+        OnboardingIspVerdict.AUTO_ENABLED_FOR_BLOCK -> fluent.accentContainer.copy(alpha = 0.45f)
+        else -> fluent.surface
+    }
+
+    StepContainer(
+        title = "Network & ISP Access",
+        subtitle = "Meta checks whether your network reaches nhentai directly. If your ISP blocks it, built-in DoH + DPI bypass activates automatically."
+    ) {
+        FluentCard(
+            backgroundColor = cardBgColor,
+            borderColor = cardBorderColor,
+            borderWidth = 1.2.dp
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    when (verdict) {
+                        OnboardingIspVerdict.PROBING -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.4.dp,
+                                color = fluent.accent
+                            )
+                        }
+                        OnboardingIspVerdict.DIRECT_OK -> {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_check_circle),
+                                contentDescription = null,
+                                tint = fluent.success,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        OnboardingIspVerdict.AUTO_ENABLED_FOR_BLOCK -> {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_check_circle),
+                                contentDescription = null,
+                                tint = fluent.accent,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        OnboardingIspVerdict.OFFLINE_OR_UNREACHABLE -> {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_help),
+                                contentDescription = null,
+                                tint = fluent.warning,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        OnboardingIspVerdict.VPN_DETECTED -> {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_world),
+                                contentDescription = null,
+                                tint = fluent.accent,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        OnboardingIspVerdict.IDLE,
+                        OnboardingIspVerdict.USER_DISABLED -> {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_world),
+                                contentDescription = null,
+                                tint = fluent.textSecondary,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = headlineText,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (verdict == OnboardingIspVerdict.VPN_DETECTED || isVpnActive) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = fluent.accentContainer,
+                                    border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.45f))
+                                ) {
+                                    Text(
+                                        text = "VPN",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.accent,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = detailText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = fluent.textSecondary
+                        )
+                    }
+                }
+
+                if (providerLabel != null || strategyLabel != null) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (strategyLabel != null) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = fluent.surfaceElevated,
+                                border = BorderStroke(1.dp, fluent.border)
+                            ) {
+                                Text(
+                                    text = "Strategy: $strategyLabel",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = fluent.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        if (providerLabel != null) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = fluent.surfaceElevated,
+                                border = BorderStroke(1.dp, fluent.border)
+                            ) {
+                                Text(
+                                    text = "DoH: $providerLabel",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = fluent.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (verdict == OnboardingIspVerdict.IDLE || verdict == OnboardingIspVerdict.OFFLINE_OR_UNREACHABLE) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = {
+                                container.dpiBypassManager.startOnboardingAutoProbeIfNeeded(
+                                    container.httpProvider.userAgent
+                                )
+                            }
+                        ) {
+                            Text("Re-check", color = fluent.accent)
+                        }
+                    }
+                }
+            }
+        }
+
+        FluentCard {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        container.dpiBypassManager.setOnboardingManualToggle(
+                            !ispBypassEnabled,
+                            container.httpProvider.userAgent
+                        )
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = "Built-in ISP Bypass (DoH + DPI)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = fluent.textPrimary
+                    )
+                    Text(
+                        text = when {
+                            isVpnActive && ispBypassEnabled -> "Paused while your VPN is active · Auto-resumes when VPN disconnects"
+                            isVpnActive -> "Using your own VPN? Leave this off to route exclusively through your VPN."
+                            ispBypassEnabled -> "Active for nhentai & challenge hosts only. Tap to disable."
+                            else -> "Off. Turn on if your ISP blocks nhentai, or leave off when using your own VPN."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = fluent.textSecondary
+                    )
+                }
+                FluentSwitch(
+                    checked = ispBypassEnabled,
+                    onCheckedChange = { enabled ->
+                        container.dpiBypassManager.setOnboardingManualToggle(
+                            enabled,
+                            container.httpProvider.userAgent
+                        )
+                    }
+                )
+            }
+        }
     }
 }
 

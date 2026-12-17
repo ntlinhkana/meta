@@ -5,6 +5,7 @@ import android.os.Build
 import com.kana.meta.core.policy.DohProvider
 import com.kana.meta.core.policy.IspBypassPolicy
 import com.kana.meta.core.util.MetaLog
+import com.kana.meta.core.util.UrlUtils
 import okhttp3.ConnectionPool
 import okhttp3.CookieJar
 import okhttp3.Dns
@@ -24,8 +25,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class MetaDohDns(
     private val isEnabledProvider: () -> Boolean,
@@ -43,12 +44,14 @@ class MetaDohDns(
 
     private data class NegativeEntry(
         val expiresAtMs: Long,
-        val isNxDomain: Boolean
+        val isNxDomain: Boolean,
+        val allEndpointsTransportFailed: Boolean = false
     )
 
     private data class SingleFlightResult(
         val addresses: List<InetAddress>,
-        val isNxDomain: Boolean
+        val isNxDomain: Boolean,
+        val allEndpointsTransportFailed: Boolean = false
     )
 
     private sealed class DohQueryOutcome {
@@ -59,17 +62,21 @@ class MetaDohDns(
     }
 
     private val cache = ConcurrentHashMap<String, CacheEntry>()
+    private val systemResolvedCache = ConcurrentHashMap<String, List<InetAddress>>()
     private val negativeCache = ConcurrentHashMap<String, NegativeEntry>()
     private val inFlight = ConcurrentHashMap<String, CompletableFuture<SingleFlightResult>>()
     private val swrRefreshing = ConcurrentHashMap.newKeySet<String>()
     private val endpointCooldownUntilMs = ConcurrentHashMap<String, Long>()
-    private val txIdCounter = AtomicInteger(1)
+    private val lastSuccessfulEndpointUrlRef = AtomicReference<String?>(null)
     private val preferIpv6Family = AtomicBoolean(false)
     private val lastFamilyFlipElapsedMs = AtomicLong(Long.MIN_VALUE / 4)
     private val familyFlipLock = Any()
 
     val isPreferringIpv6: Boolean
         get() = preferIpv6Family.get()
+
+    val lastSuccessfulEndpointUrl: String?
+        get() = lastSuccessfulEndpointUrlRef.get()
 
     private val swrExecutor = Executors.newFixedThreadPool(4) { runnable ->
         Thread(runnable, "meta-doh-swr").apply { isDaemon = true }
@@ -92,16 +99,36 @@ class MetaDohDns(
 
     fun clearCache() {
         cache.clear()
+        systemResolvedCache.clear()
         negativeCache.clear()
         endpointCooldownUntilMs.clear()
+    }
+
+    fun hasDualStackGlobalCandidates(hostname: String): Boolean {
+        val normalized = IspBypassPolicy.normalizeHost(hostname)
+        if (normalized.isEmpty()) return false
+        val candidates = cache[normalized]?.addresses?.takeIf { it.isNotEmpty() }
+            ?: systemResolvedCache[normalized]?.takeIf { it.isNotEmpty() }
+            ?: if (isOnlineSupplier()) {
+                runCatching { Dns.SYSTEM.lookup(normalized) }.getOrNull().orEmpty().also {
+                    if (it.isNotEmpty()) systemResolvedCache[normalized] = it
+                }
+            } else {
+                emptyList()
+            }
+        return hasGlobalDualStack(candidates)
     }
 
     fun flipPreferredIpFamilyOn429(
         hasCfClearance: Boolean,
         hasGlobalIpv6: Boolean = hasGlobalIpv6Supplier(),
-        customProxyActive: Boolean = false
+        customProxyActive: Boolean = false,
+        hostname: String = UrlUtils.baseHost()
     ): Boolean {
         if (hasCfClearance || !hasGlobalIpv6 || customProxyActive) {
+            return false
+        }
+        if (!hasDualStackGlobalCandidates(hostname)) {
             return false
         }
         return synchronized(familyFlipLock) {
@@ -146,10 +173,13 @@ class MetaDohDns(
         parseIpLiteral(normalized)?.let { return listOf(it) }
         if (!isEnabledProvider() ||
             IspBypassPolicy.isLoopbackOrForbiddenTarget(normalized) ||
-            IspBypassPolicy.isDohBootstrapHost(normalized) ||
-            IspBypassPolicy.isOtaOrExcludedHost(normalized)
+            IspBypassPolicy.isDohBootstrapHost(normalized)
         ) {
-            return orderByPreferredFamily(Dns.SYSTEM.lookup(normalized))
+            val resolved = Dns.SYSTEM.lookup(normalized)
+            if (resolved.isNotEmpty()) {
+                systemResolvedCache[normalized] = resolved
+            }
+            return orderByPreferredFamily(resolved)
         }
         return lookupViaDohWithFallback(normalized, allowSystemFallback = true)
     }
@@ -164,9 +194,29 @@ class MetaDohDns(
         }
         parseIpLiteral(normalized)?.let { return listOf(it) }
         if (!forceDoh && !isEnabledProvider()) {
-            return orderByPreferredFamily(Dns.SYSTEM.lookup(normalized))
+            val resolved = Dns.SYSTEM.lookup(normalized)
+            if (resolved.isNotEmpty()) {
+                systemResolvedCache[normalized] = resolved
+            }
+            return orderByPreferredFamily(resolved)
         }
         return lookupViaDohWithFallback(normalized, allowSystemFallback = !forceDoh)
+    }
+
+    private fun lookupSystemFiltered(normalizedHost: String): List<InetAddress> {
+        val raw = runCatching { Dns.SYSTEM.lookup(normalizedHost) }.getOrNull().orEmpty()
+        if (raw.isEmpty()) return emptyList()
+        val filtered = ArrayList<InetAddress>(raw.size)
+        for (addr in raw) {
+            val ip = addr.hostAddress ?: continue
+            if (!IspBypassPolicy.isLoopbackOrForbiddenTarget(ip)) {
+                filtered.add(addr)
+            }
+        }
+        if (filtered.isNotEmpty()) {
+            systemResolvedCache[normalizedHost] = filtered
+        }
+        return filtered
     }
 
     private fun lookupViaDohWithFallback(
@@ -192,8 +242,11 @@ class MetaDohDns(
                 if (neg.isNxDomain) {
                     throw UnknownHostException("NXDOMAIN (cached) for $normalizedHost")
                 }
-                if (allowSystemFallback && !IspBypassPolicy.shouldRouteOkHttpThroughProxy(normalizedHost)) {
-                    return orderByPreferredFamily(Dns.SYSTEM.lookup(normalizedHost))
+                if (allowSystemFallback || neg.allEndpointsTransportFailed) {
+                    val sysFiltered = lookupSystemFiltered(normalizedHost)
+                    if (sysFiltered.isNotEmpty()) {
+                        return orderByPreferredFamily(sysFiltered)
+                    }
                 }
                 throw UnknownHostException("DoH temporarily unavailable for $normalizedHost")
             }
@@ -216,13 +269,12 @@ class MetaDohDns(
             return orderByPreferredFamily(stale.addresses)
         }
 
-        if (allowSystemFallback && !IspBypassPolicy.shouldRouteOkHttpThroughProxy(normalizedHost)) {
-            MetaLog.w("DoH lookup returned empty for $normalizedHost; falling back to system DNS")
-            return orderByPreferredFamily(Dns.SYSTEM.lookup(normalizedHost))
-        }
-        if (allowSystemFallback) {
-            MetaLog.w("DoH lookup failed for protected host $normalizedHost; attempting system DNS fallback")
-            return orderByPreferredFamily(Dns.SYSTEM.lookup(normalizedHost))
+        if (allowSystemFallback || result.allEndpointsTransportFailed) {
+            val sysFiltered = lookupSystemFiltered(normalizedHost)
+            if (sysFiltered.isNotEmpty()) {
+                MetaLog.w("DoH lookup failed for $normalizedHost (blackout=${result.allEndpointsTransportFailed}); using bogon-filtered system DNS fallback")
+                return orderByPreferredFamily(sysFiltered)
+            }
         }
         throw UnknownHostException("DoH lookup failed for $normalizedHost")
     }
@@ -270,7 +322,8 @@ class MetaDohDns(
     private data class RecordBatch(
         val addresses: List<InetAddress>,
         val minTtlSeconds: Long,
-        val isNxDomain: Boolean
+        val isNxDomain: Boolean,
+        val allEndpointsTransportFailed: Boolean = false
     )
 
     private fun resolveRecordType(
@@ -282,10 +335,14 @@ class MetaDohDns(
         val resolved = ArrayList<InetAddress>(4)
         var minTtlSeconds = IspBypassPolicy.MAX_DNS_TTL_SECONDS
         var sawNxDomain = false
+        var attempted = 0
+        var transportErrors = 0
         for (endpoint in orderedEndpoints) {
+            attempted++
             when (val outcome = queryEndpoint(endpoint, normalizedHost, qtype)) {
                 is DohQueryOutcome.Success -> {
                     endpointCooldownUntilMs.remove(endpoint)
+                    lastSuccessfulEndpointUrlRef.set(endpoint)
                     resolved.addAll(outcome.addresses)
                     if (outcome.minTtlSeconds in 1L..minTtlSeconds) {
                         minTtlSeconds = outcome.minTtlSeconds
@@ -302,6 +359,7 @@ class MetaDohDns(
                     break
                 }
                 DohQueryOutcome.TransportError -> {
+                    transportErrors++
                     endpointCooldownUntilMs[endpoint] = clockElapsedMs() + ENDPOINT_COOLDOWN_MS
                 }
             }
@@ -309,7 +367,8 @@ class MetaDohDns(
         return RecordBatch(
             addresses = resolved,
             minTtlSeconds = minTtlSeconds,
-            isNxDomain = sawNxDomain
+            isNxDomain = sawNxDomain,
+            allEndpointsTransportFailed = attempted > 0 && transportErrors == attempted
         )
     }
 
@@ -324,7 +383,12 @@ class MetaDohDns(
             val waitMs = if (v4Batch.addresses.isNotEmpty()) AAAA_JOIN_WITH_V4_MS else AAAA_JOIN_WITHOUT_V4_MS
             aaaaFuture.get(waitMs, TimeUnit.MILLISECONDS)
         } catch (_: Exception) {
-            RecordBatch(emptyList(), IspBypassPolicy.MAX_DNS_TTL_SECONDS, isNxDomain = false)
+            RecordBatch(
+                addresses = emptyList(),
+                minTtlSeconds = IspBypassPolicy.MAX_DNS_TTL_SECONDS,
+                isNxDomain = false,
+                allEndpointsTransportFailed = true
+            )
         }
 
         val combined = ArrayList<InetAddress>(v4Batch.addresses.size + v6Batch.addresses.size)
@@ -335,9 +399,10 @@ class MetaDohDns(
         if (distinct.isEmpty() && (v4Batch.isNxDomain || v6Batch.isNxDomain)) {
             negativeCache[normalizedHost] = NegativeEntry(
                 expiresAtMs = clockElapsedMs() + NXDOMAIN_CACHE_MS,
-                isNxDomain = true
+                isNxDomain = true,
+                allEndpointsTransportFailed = false
             )
-            return SingleFlightResult(emptyList(), isNxDomain = true)
+            return SingleFlightResult(emptyList(), isNxDomain = true, allEndpointsTransportFailed = false)
         }
 
         if (distinct.isNotEmpty()) {
@@ -351,14 +416,16 @@ class MetaDohDns(
                 staleUntilMs = freshUntil + SWR_STALE_WINDOW_MS
             )
             negativeCache.remove(normalizedHost)
-            return SingleFlightResult(distinct, isNxDomain = false)
+            return SingleFlightResult(distinct, isNxDomain = false, allEndpointsTransportFailed = false)
         }
 
+        val blackout = v4Batch.allEndpointsTransportFailed && v6Batch.allEndpointsTransportFailed
         negativeCache[normalizedHost] = NegativeEntry(
             expiresAtMs = clockElapsedMs() + TRANSIENT_FAIL_BACKOFF_MS,
-            isNxDomain = false
+            isNxDomain = false,
+            allEndpointsTransportFailed = blackout
         )
-        return SingleFlightResult(emptyList(), isNxDomain = false)
+        return SingleFlightResult(emptyList(), isNxDomain = false, allEndpointsTransportFailed = blackout)
     }
 
     private fun prioritizeHealthyEndpoints(raw: List<String>, nowMs: Long): List<String> {
@@ -385,7 +452,7 @@ class MetaDohDns(
         val queryBytes = buildDnsQueryPacket(
             hostname = hostname,
             qtype = qtype,
-            txId = txIdCounter.getAndIncrement() and 0xFFFF
+            txId = 0
         ) ?: return DohQueryOutcome.NoData(IspBypassPolicy.MIN_DNS_TTL_SECONDS)
         val request = Request.Builder()
             .url(endpointUrl)
@@ -402,6 +469,7 @@ class MetaDohDns(
                 when {
                     parsed.rcode == RCODE_NXDOMAIN -> DohQueryOutcome.NxDomain
                     parsed.rcode != 0 -> DohQueryOutcome.TransportError
+                    parsed.addresses.isEmpty() && parsed.rejectedBogonCount > 0 -> DohQueryOutcome.TransportError
                     parsed.addresses.isEmpty() -> DohQueryOutcome.NoData(parsed.minTtlSeconds)
                     else -> DohQueryOutcome.Success(parsed.addresses, parsed.minTtlSeconds)
                 }
@@ -422,7 +490,8 @@ class MetaDohDns(
     data class ParsedDnsAnswer(
         val addresses: List<InetAddress>,
         val minTtlSeconds: Long,
-        val rcode: Int = 0
+        val rcode: Int = 0,
+        val rejectedBogonCount: Int = 0
     )
 
     companion object {
@@ -528,7 +597,49 @@ class MetaDohDns(
             return true
         }
 
-        fun buildDnsQueryPacket(hostname: String, qtype: Int, txId: Int = 0x1234): ByteArray? {
+        fun isRfc6052Nat64(addr: Inet6Address): Boolean {
+            val b = addr.address
+            if (b.size != 16) return false
+            val prefixMatch = (b[0].toInt() and 0xFF) == 0x00 &&
+                (b[1].toInt() and 0xFF) == 0x64 &&
+                (b[2].toInt() and 0xFF) == 0xFF &&
+                (b[3].toInt() and 0xFF) == 0x9B
+            if (!prefixMatch) return false
+            if ((b[4].toInt() and 0xFF) == 0x00 && (b[5].toInt() and 0xFF) == 0x01) {
+                return true
+            }
+            for (i in 4 until 12) {
+                if (b[i].toInt() != 0) return false
+            }
+            return true
+        }
+
+        fun isValidGlobalIpv4Candidate(addr: Inet4Address): Boolean {
+            val ip = addr.hostAddress ?: return false
+            return !IspBypassPolicy.isLoopbackOrForbiddenTarget(ip)
+        }
+
+        fun isValidGlobalIpv6Candidate(addr: Inet6Address): Boolean {
+            if (isRfc6052Nat64(addr)) return false
+            if (!NetworkMonitor.isGlobalUnicastIpv6(addr)) return false
+            val ip = addr.hostAddress ?: return false
+            return !IspBypassPolicy.isLoopbackOrForbiddenTarget(ip)
+        }
+
+        fun hasGlobalDualStack(addresses: List<InetAddress>): Boolean {
+            var hasV4 = false
+            var hasV6 = false
+            for (addr in addresses) {
+                when (addr) {
+                    is Inet4Address -> if (!hasV4 && isValidGlobalIpv4Candidate(addr)) hasV4 = true
+                    is Inet6Address -> if (!hasV6 && isValidGlobalIpv6Candidate(addr)) hasV6 = true
+                }
+                if (hasV4 && hasV6) return true
+            }
+            return false
+        }
+
+        fun buildDnsQueryPacket(hostname: String, qtype: Int, txId: Int = 0): ByteArray? {
             val clean = hostname.trim().trimEnd('.').lowercase(Locale.ROOT)
             if (clean.isEmpty() || clean.length > 253) return null
             val labels = clean.split('.')
@@ -581,6 +692,7 @@ class MetaDohDns(
 
             val addresses = ArrayList<InetAddress>(anCount.coerceAtMost(16))
             var minTtl = Long.MAX_VALUE
+            var rejectedBogons = 0
             repeat(anCount) {
                 val afterName = skipDnsName(packet, offset) ?: return null
                 if (afterName + 10 > packet.size) return null
@@ -596,14 +708,22 @@ class MetaDohDns(
                     if (expectedQtype == QTYPE_A && rdLen == 4) {
                         val rawIp = packet.copyOfRange(rdataStart, rdataEnd)
                         runCatching { InetAddress.getByAddress(rawIp) }.getOrNull()?.let { addr ->
-                            addresses.add(addr)
-                            if (ttl < minTtl) minTtl = ttl
+                            if (IspBypassPolicy.isLoopbackOrForbiddenTarget(addr.hostAddress)) {
+                                rejectedBogons++
+                            } else {
+                                addresses.add(addr)
+                                if (ttl < minTtl) minTtl = ttl
+                            }
                         }
                     } else if (expectedQtype == QTYPE_AAAA && rdLen == 16) {
                         val rawIp = packet.copyOfRange(rdataStart, rdataEnd)
                         runCatching { InetAddress.getByAddress(rawIp) }.getOrNull()?.let { addr ->
-                            addresses.add(addr)
-                            if (ttl < minTtl) minTtl = ttl
+                            if (IspBypassPolicy.isLoopbackOrForbiddenTarget(addr.hostAddress)) {
+                                rejectedBogons++
+                            } else {
+                                addresses.add(addr)
+                                if (ttl < minTtl) minTtl = ttl
+                            }
                         }
                     }
                 }
@@ -611,7 +731,7 @@ class MetaDohDns(
             }
 
             val resolvedTtl = if (minTtl == Long.MAX_VALUE) IspBypassPolicy.MIN_DNS_TTL_SECONDS else minTtl
-            return ParsedDnsAnswer(addresses, resolvedTtl, rcode = 0)
+            return ParsedDnsAnswer(addresses, resolvedTtl, rcode = 0, rejectedBogonCount = rejectedBogons)
         }
 
         private fun skipDnsName(packet: ByteArray, startOffset: Int): Int? {

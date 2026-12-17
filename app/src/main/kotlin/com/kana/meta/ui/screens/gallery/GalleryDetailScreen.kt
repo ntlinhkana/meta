@@ -498,16 +498,17 @@ fun GalleryDetailScreen(
                     }
                 }
                 errorMessage != null && currentDetail == null -> {
+                    val offerIspRescue = canOfferIspBypassRescue && !uiState.isRateLimitedError
                     FluentEmptyState(
-                        title = "Couldn't load gallery",
-                        subtitle = errorMessage ?: "Check your connection and retry.",
+                        title = if (uiState.isRateLimitedError) "Rate limited by nhentai" else "Couldn't load gallery",
+                        subtitle = errorMessage,
                         actionLabel = "Retry",
                         emptyKind = FluentEmptyKind.HOME_OFFLINE,
                         onAction = {
                             viewModel.loadGallery(uiState.activeId, uiState.activeLocalPath)
                         },
-                        secondaryActionLabel = if (canOfferIspBypassRescue) "Enable ISP Bypass" else null,
-                        onSecondaryAction = if (canOfferIspBypassRescue) {
+                        secondaryActionLabel = if (offerIspRescue) "Enable ISP Bypass" else null,
+                        onSecondaryAction = if (offerIspRescue) {
                             {
                                 container.enableIspBypassAndRetry {
                                     viewModel.loadGallery(uiState.activeId, uiState.activeLocalPath)
@@ -560,7 +561,7 @@ fun GalleryDetailScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (errorMessage != null) {
+                            if (errorMessage != null && !uiState.servingStaleOnRateLimit) {
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "detail_net_err", contentType = "banner") {
                                     FluentInlineNetworkBanner(
                                         visible = true,
@@ -572,7 +573,7 @@ fun GalleryDetailScreen(
                                     )
                                 }
                             }
-                            if (uiState.deadUpstream404) {
+                            if (uiState.deadUpstream404 && !uiState.servingStaleOnRateLimit) {
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "detail_dead_404_banner", contentType = "banner") {
                                     Surface(
                                         modifier = Modifier.fillMaxWidth(),

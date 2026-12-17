@@ -16,6 +16,8 @@ import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.ApiRequestPriority
+import com.kana.meta.core.policy.RateLimitBucket
 import com.kana.meta.core.policy.RelatedQueryPlanner
 import com.kana.meta.core.policy.WorkRelationClassifier
 import com.kana.meta.core.util.MetaLog
@@ -50,8 +52,13 @@ class RandomGalleryPool(
     @Volatile
     private var circuitOpen: Boolean = false
 
+    private fun hasSpeculativeRandomHeadroom(): Boolean {
+        return api.hasSpeculativeHeadroom(RateLimitBucket.GALLERY_RANDOM) &&
+            api.hasSpeculativeHeadroom(RateLimitBucket.GALLERY_DETAIL)
+    }
+
     fun warmUp() {
-        if (circuitOpen || refilling.get()) return
+        if (circuitOpen || refilling.get() || !hasSpeculativeRandomHeadroom()) return
         scope.launch { refillIfNeeded() }
     }
 
@@ -64,7 +71,10 @@ class RandomGalleryPool(
             warmUp()
             return buffered
         }
-        val fetched = fetchWithBoundedRetry(allowInteractiveChallenge = true)
+        val fetched = fetchWithBoundedRetry(
+            allowInteractiveChallenge = true,
+            priority = ApiRequestPriority.FOREGROUND
+        )
         warmUp()
         return fetched
     }
@@ -75,8 +85,12 @@ class RandomGalleryPool(
             while (!circuitOpen) {
                 val size = mutex.withLock { buffer.size }
                 if (size >= TARGET_BUFFER_SIZE) break
+                if (!hasSpeculativeRandomHeadroom()) break
                 val item = try {
-                    fetchWithBoundedRetry(allowInteractiveChallenge = false)
+                    fetchWithBoundedRetry(
+                        allowInteractiveChallenge = false,
+                        priority = ApiRequestPriority.BACKGROUND_SPECULATIVE
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
@@ -97,11 +111,18 @@ class RandomGalleryPool(
         }
     }
 
-    private suspend fun fetchWithBoundedRetry(allowInteractiveChallenge: Boolean): GalleryDetail {
+    private suspend fun fetchWithBoundedRetry(
+        allowInteractiveChallenge: Boolean,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
+    ): GalleryDetail {
+        val retryCap = if (priority == ApiRequestPriority.BACKGROUND_SPECULATIVE) 0 else MAX_RETRIES
         var lastErr: Throwable? = null
-        for (attempt in 0..MAX_RETRIES) {
+        for (attempt in 0..retryCap) {
             try {
-                return api.fetchRandomGallery(allowInteractiveChallenge = allowInteractiveChallenge)
+                return api.fetchRandomGallery(
+                    allowInteractiveChallenge = allowInteractiveChallenge,
+                    priority = priority
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -114,7 +135,7 @@ class RandomGalleryPool(
                     throw e
                 }
                 lastErr = e
-                if (attempt < MAX_RETRIES) {
+                if (attempt < retryCap) {
                     delay(400L * (1L shl attempt))
                 }
             }

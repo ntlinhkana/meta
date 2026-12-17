@@ -8,7 +8,9 @@ import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.ApiCachePolicy
+import com.kana.meta.core.policy.ApiRequestPriority
 import com.kana.meta.core.policy.CacheFreshness
+import com.kana.meta.core.policy.RateLimitBucket
 import com.kana.meta.core.policy.RelatedQueryPlanner
 import com.kana.meta.core.policy.SeriesStemPolicy
 import com.kana.meta.core.policy.WorkRelationClassifier
@@ -54,13 +56,15 @@ class ArtistCatalogRepository(
         anchor: GalleryDetail,
         titleType: TitleType,
         forceForOtherVersions: Boolean = false,
-        allowInteractiveChallenge: Boolean = false
+        allowInteractiveChallenge: Boolean = false,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
     ): List<GallerySummary> {
         return fetchForAnchorWithMeta(
             anchor = anchor,
             titleType = titleType,
             forceForOtherVersions = forceForOtherVersions,
-            allowInteractiveChallenge = allowInteractiveChallenge
+            allowInteractiveChallenge = allowInteractiveChallenge,
+            priority = priority
         ).items
     }
 
@@ -68,7 +72,8 @@ class ArtistCatalogRepository(
         anchor: GalleryDetail,
         titleType: TitleType,
         forceForOtherVersions: Boolean = false,
-        allowInteractiveChallenge: Boolean = false
+        allowInteractiveChallenge: Boolean = false,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
     ): CreatorCatalogFetchResult {
         val creator = pickPrimaryCreator(anchor) ?: return CreatorCatalogFetchResult()
         val resolvedTagId = if (creator.id > 0) {
@@ -89,7 +94,8 @@ class ArtistCatalogRepository(
             tagId = resolvedTagId,
             titleType = titleType,
             page = 1,
-            allowInteractiveChallenge = allowInteractiveChallenge
+            allowInteractiveChallenge = allowInteractiveChallenge,
+            priority = priority
         )
         if (page1.size < CATALOG_PER_PAGE) {
             return CreatorCatalogFetchResult(items = page1, isCompleteCatalog = true)
@@ -104,12 +110,18 @@ class ArtistCatalogRepository(
         if (!needsPage2ForSeries || !networkMonitor.isOnline) {
             return CreatorCatalogFetchResult(items = page1, isCompleteCatalog = false)
         }
+        if (priority == ApiRequestPriority.BACKGROUND_SPECULATIVE &&
+            !api.hasSpeculativeHeadroom(RateLimitBucket.GALLERIES_TAGGED)
+        ) {
+            return CreatorCatalogFetchResult(items = page1, isCompleteCatalog = false)
+        }
         val page2 = try {
             fetchByTagId(
                 tagId = resolvedTagId,
                 titleType = titleType,
                 page = 2,
-                allowInteractiveChallenge = allowInteractiveChallenge
+                allowInteractiveChallenge = allowInteractiveChallenge,
+                priority = priority
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -156,7 +168,8 @@ class ArtistCatalogRepository(
         tagId: Int,
         titleType: TitleType,
         page: Int = 1,
-        allowInteractiveChallenge: Boolean = false
+        allowInteractiveChallenge: Boolean = false,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
     ): List<GallerySummary> {
         if (tagId <= 0) return emptyList()
         val safePage = page.coerceAtLeast(1)
@@ -176,6 +189,11 @@ class ArtistCatalogRepository(
         if (!networkMonitor.isOnline) {
             return cachedPage?.galleries?.map { it.withPreferredTitle(titleType) }.orEmpty()
         }
+        if (priority == ApiRequestPriority.BACKGROUND_SPECULATIVE &&
+            !api.hasSpeculativeHeadroom(RateLimitBucket.GALLERIES_TAGGED)
+        ) {
+            return cachedPage?.galleries?.map { it.withPreferredTitle(titleType) }.orEmpty()
+        }
 
         val created = CompletableDeferred<List<GallerySummary>>()
         val existing = inFlight.putIfAbsent(memKey, created)
@@ -189,7 +207,8 @@ class ArtistCatalogRepository(
                 page = safePage,
                 perPage = CATALOG_PER_PAGE,
                 titleType = TitleType.PRETTY,
-                allowInteractiveChallenge = allowInteractiveChallenge
+                allowInteractiveChallenge = allowInteractiveChallenge,
+                priority = priority
             )
             memCache[memKey] = feed.galleries
             withContext(Dispatchers.IO) {
@@ -219,7 +238,8 @@ class ArtistCatalogRepository(
         sort: SortType = SortType.POPULAR_ALL_TIME,
         perPage: Int = TOPIC_POOL_PER_PAGE,
         titleType: TitleType,
-        allowInteractiveChallenge: Boolean = false
+        allowInteractiveChallenge: Boolean = false,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
     ): List<GallerySummary> {
         val resolvedTagId = if (tag.id > 0) {
             tag.id
@@ -244,6 +264,11 @@ class ArtistCatalogRepository(
         if (!networkMonitor.isOnline) {
             return cachedPage?.galleries?.map { it.withPreferredTitle(titleType) }.orEmpty()
         }
+        if (priority == ApiRequestPriority.BACKGROUND_SPECULATIVE &&
+            !api.hasSpeculativeHeadroom(RateLimitBucket.GALLERIES_TAGGED)
+        ) {
+            return cachedPage?.galleries?.map { it.withPreferredTitle(titleType) }.orEmpty()
+        }
 
         val created = CompletableDeferred<List<GallerySummary>>()
         val existing = topicInFlight.putIfAbsent(memKey, created)
@@ -257,7 +282,8 @@ class ArtistCatalogRepository(
                 page = 1,
                 perPage = safePerPage,
                 titleType = TitleType.PRETTY,
-                allowInteractiveChallenge = allowInteractiveChallenge
+                allowInteractiveChallenge = allowInteractiveChallenge,
+                priority = priority
             )
             topicMemCache[memKey] = feed.galleries
             withContext(Dispatchers.IO) {
@@ -286,7 +312,8 @@ class ArtistCatalogRepository(
         anchor: GalleryDetail,
         plan: RelatedQueryPlanner.Plan,
         titleType: TitleType,
-        allowInteractiveChallenge: Boolean = false
+        allowInteractiveChallenge: Boolean = false,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
     ): List<GallerySummary> {
         val targets = plan.crossArtistTaggedTargets.take(2)
         if (targets.isEmpty()) return emptyList()
@@ -294,13 +321,19 @@ class ArtistCatalogRepository(
         val seenIds = HashSet<Int>(targets.size * TOPIC_POOL_PER_PAGE)
         if (anchor.id > 0) seenIds.add(anchor.id)
         for (target in targets) {
+            if (priority == ApiRequestPriority.BACKGROUND_SPECULATIVE &&
+                !api.hasSpeculativeHeadroom(RateLimitBucket.GALLERIES_TAGGED)
+            ) {
+                break
+            }
             val batch = try {
                 fetchTopicTagPool(
                     tag = target,
                     sort = SortType.POPULAR_ALL_TIME,
                     perPage = TOPIC_POOL_PER_PAGE,
                     titleType = titleType,
-                    allowInteractiveChallenge = allowInteractiveChallenge
+                    allowInteractiveChallenge = allowInteractiveChallenge,
+                    priority = priority
                 )
             } catch (ce: CancellationException) {
                 throw ce

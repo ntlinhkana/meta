@@ -28,10 +28,14 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 @Immutable
 data class TileSlice(
@@ -65,6 +69,30 @@ object TallStripTilingPolicy {
             sample *= 2
         }
         return sample
+    }
+
+    fun computeDynamicSampleSize(
+        regionWidthPx: Int,
+        regionHeightPx: Int,
+        targetScreenWidthPx: Float,
+        targetScreenHeightPx: Float,
+        maxDecodedDimPx: Int = MAX_TILE_WIDTH_PX
+    ): Int {
+        if (regionWidthPx <= 0 || regionHeightPx <= 0) return 1
+        val desiredW = targetScreenWidthPx.coerceIn(64f, maxDecodedDimPx.toFloat())
+        val desiredH = targetScreenHeightPx.coerceIn(64f, maxDecodedDimPx.toFloat())
+        var sample = 1
+        while ((regionWidthPx / (sample * 2)) >= desiredW &&
+            (regionHeightPx / (sample * 2)) >= desiredH
+        ) {
+            sample *= 2
+        }
+        while ((regionWidthPx / sample) > maxDecodedDimPx ||
+            (regionHeightPx / sample) > maxDecodedDimPx
+        ) {
+            sample *= 2
+        }
+        return sample.coerceAtLeast(1)
     }
 
     fun computeTileSlices(
@@ -106,10 +134,34 @@ data class TallStripPlan(
         }
 }
 
+@Immutable
+data class PagedZoomSource(
+    val sourceWidth: Int,
+    val sourceHeight: Int,
+    val hasAlpha: Boolean,
+    val localFilePath: String?,
+    val diskCacheKey: String
+)
+
+@Immutable
+data class DecodedPagedTile(
+    val bitmap: ImageBitmap,
+    val srcLeft: Int,
+    val srcTop: Int,
+    val srcRight: Int,
+    val srcBottom: Int,
+    val srcWidth: Int,
+    val srcHeight: Int,
+    val sampleSize: Int
+)
+
 object WebtoonTileDecoder {
     private const val MAX_POOLED_DECODERS: Int = 3
     private val decodeSemaphore = Semaphore(2)
     private val poolLock = Any()
+    private val trimEpochSeq = AtomicInteger(0)
+    private val _trimEpoch = MutableStateFlow(0)
+    val trimEpoch: StateFlow<Int> = _trimEpoch.asStateFlow()
 
     private class PooledRegionDecoder(
         val key: String,
@@ -140,6 +192,63 @@ object WebtoonTileDecoder {
         for (entry in toRecycleNow) {
             runCatching { entry.decoder.recycle() }
         }
+        _trimEpoch.value = trimEpochSeq.incrementAndGet()
+    }
+
+    private fun resolveHeapSafeSampleSize(
+        regionWidth: Int,
+        regionHeight: Int,
+        baseSampleSize: Int,
+        bytesPerPixel: Int
+    ): Int {
+        val rt = Runtime.getRuntime()
+        val used = (rt.totalMemory() - rt.freeMemory()).coerceAtLeast(0L)
+        val avail = (rt.maxMemory() - used).coerceAtLeast(0L)
+        val budget = (avail / 5L).coerceAtLeast(4L * 1024L * 1024L)
+        var s = baseSampleSize.coerceAtLeast(1)
+        while (s < 16) {
+            val estW = (regionWidth / s).coerceAtLeast(1).toLong()
+            val estH = (regionHeight / s).coerceAtLeast(1).toLong()
+            val estBytes = estW * estH * bytesPerPixel.toLong()
+            if (estBytes <= budget) break
+            s *= 2
+        }
+        return s
+    }
+
+    private fun decodeRegionWithGuardAndRetry(
+        pooled: PooledRegionDecoder,
+        rect: Rect,
+        baseSampleSize: Int,
+        hasAlpha: Boolean
+    ): Pair<Bitmap, Int>? {
+        val preferredConfig = if (hasAlpha) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
+        val preferredBpp = if (preferredConfig == Bitmap.Config.ARGB_8888) 4 else 2
+        val safeSample = resolveHeapSafeSampleSize(rect.width(), rect.height(), baseSampleSize, preferredBpp)
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = safeSample
+            inPreferredConfig = preferredConfig
+        }
+        var bmp = synchronized(pooled.decodeLock) {
+            if (pooled.recycled) null else pooled.decoder.decodeRegion(rect, opts)
+        }
+        if (bmp != null) {
+            return bmp to safeSample
+        }
+        if (preferredConfig == Bitmap.Config.RGB_565) {
+            val retrySample = resolveHeapSafeSampleSize(rect.width(), rect.height(), safeSample, 4)
+            val retryOpts = BitmapFactory.Options().apply {
+                inSampleSize = retrySample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            bmp = synchronized(pooled.decodeLock) {
+                if (pooled.recycled) null else pooled.decoder.decodeRegion(rect, retryOpts)
+            }
+            if (bmp != null) {
+                return bmp to retrySample
+            }
+        }
+        return null
     }
 
     @Suppress("DEPRECATION")
@@ -376,6 +485,178 @@ object WebtoonTileDecoder {
         }
     }
 
+    suspend fun inspectPagedZoomSource(
+        localPath: String?,
+        diskCacheKey: String,
+        imageLoader: ImageLoader,
+        cacheDir: File? = null
+    ): PagedZoomSource? = withContext(Dispatchers.IO) {
+        val archiveCandidate = localPath?.takeIf { ArchivePageUri.isArchiveUri(it) }
+            ?: diskCacheKey.takeIf { ArchivePageUri.isArchiveUri(it) }
+        if (archiveCandidate != null) {
+            val parsed = ArchivePageUri.parse(archiveCandidate)
+            if (parsed is ParsedArchiveUri.PdfPageRef || cacheDir == null) {
+                return@withContext null
+            }
+            val tempFile = ArchiveDocumentEngine.materializeTempPageFile(cacheDir, archiveCandidate)
+                ?: return@withContext null
+            return@withContext inspectFileForPagedZoom(
+                file = tempFile,
+                localFilePath = tempFile.absolutePath,
+                diskCacheKey = diskCacheKey
+            )
+        }
+        val localFile = localPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+        if (localFile != null) {
+            return@withContext inspectFileForPagedZoom(
+                file = localFile,
+                localFilePath = localFile.absolutePath,
+                diskCacheKey = diskCacheKey
+            )
+        }
+        if (diskCacheKey.isBlank()) return@withContext null
+        val snapshot = runCatching { imageLoader.diskCache?.openSnapshot(diskCacheKey) }.getOrNull()
+            ?: return@withContext null
+        snapshot.use { snap ->
+            val cachedFile = snap.data.toFile()
+            if (cachedFile.isFile && cachedFile.length() > 0L) {
+                inspectFileForPagedZoom(
+                    file = cachedFile,
+                    localFilePath = null,
+                    diskCacheKey = diskCacheKey
+                )
+            } else {
+                null
+            }
+        }
+    }
+
+    private fun inspectFileForPagedZoom(
+        file: File,
+        localFilePath: String?,
+        diskCacheKey: String
+    ): PagedZoomSource? {
+        val probed = ImageHeaderProber.probeFile(file, verifyTail = false)
+        if (probed != null) {
+            if (probed.isAnimated || probed.format == ProbedImageFormat.GIF) {
+                return null
+            }
+            if (probed.hasValidDimensions && probed.width >= 64 && probed.height >= 64) {
+                return PagedZoomSource(
+                    sourceWidth = probed.width,
+                    sourceHeight = probed.height,
+                    hasAlpha = probed.hasAlpha,
+                    localFilePath = localFilePath,
+                    diskCacheKey = diskCacheKey
+                )
+            }
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w < 64 || h < 64) return null
+        val mime = bounds.outMimeType.orEmpty()
+        if (mime.equals("image/gif", ignoreCase = true)) return null
+        val likelyHasAlpha = mime.equals("image/png", ignoreCase = true) ||
+            mime.equals("image/webp", ignoreCase = true)
+        return PagedZoomSource(
+            sourceWidth = w,
+            sourceHeight = h,
+            hasAlpha = likelyHasAlpha,
+            localFilePath = localFilePath,
+            diskCacheKey = diskCacheKey
+        )
+    }
+
+    suspend fun decodePagedViewportRegion(
+        source: PagedZoomSource,
+        srcLeft: Int,
+        srcTop: Int,
+        srcRight: Int,
+        srcBottom: Int,
+        sampleSize: Int,
+        imageLoader: ImageLoader,
+        isTransformPaused: () -> Boolean,
+        isCancelled: () -> Boolean
+    ): DecodedPagedTile? {
+        if (isCancelled()) return null
+        var pauseSpins = 0
+        while (isTransformPaused() && !isCancelled() && pauseSpins < 45) {
+            delay(24L)
+            pauseSpins++
+        }
+        if (isCancelled()) return null
+
+        val l = srcLeft.coerceIn(0, (source.sourceWidth - 1).coerceAtLeast(0))
+        val t = srcTop.coerceIn(0, (source.sourceHeight - 1).coerceAtLeast(0))
+        val r = srcRight.coerceIn(l + 1, source.sourceWidth)
+        val b = srcBottom.coerceIn(t + 1, source.sourceHeight)
+        if (r <= l || b <= t) return null
+
+        return decodeSemaphore.withPermit {
+            if (isCancelled() || isTransformPaused()) return@withPermit null
+            withContext(Dispatchers.IO) {
+                val localFile = source.localFilePath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+                if (localFile != null) {
+                    decodeSingleRegionFromFile(localFile, source, l, t, r, b, sampleSize, isCancelled)
+                } else {
+                    val snapshot = runCatching {
+                        imageLoader.diskCache?.openSnapshot(source.diskCacheKey)
+                    }.getOrNull() ?: return@withContext null
+                    snapshot.use { snap ->
+                        val cachedFile = snap.data.toFile()
+                        if (cachedFile.isFile && cachedFile.length() > 0L) {
+                            decodeSingleRegionFromFile(cachedFile, source, l, t, r, b, sampleSize, isCancelled)
+                        } else {
+                            null
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun decodeSingleRegionFromFile(
+        file: File,
+        source: PagedZoomSource,
+        l: Int,
+        t: Int,
+        r: Int,
+        b: Int,
+        sampleSize: Int,
+        isCancelled: () -> Boolean
+    ): DecodedPagedTile? {
+        if (isCancelled()) return null
+        val pooled = acquireDecoder(file) ?: return null
+        var failed = false
+        try {
+            val rect = Rect(l, t, r, b)
+            val decoded = decodeRegionWithGuardAndRetry(pooled, rect, sampleSize, source.hasAlpha)
+                ?: return null
+            val (bmp, effectiveSample) = decoded
+            if (isCancelled()) {
+                if (!bmp.isRecycled) bmp.recycle()
+                return null
+            }
+            return DecodedPagedTile(
+                bitmap = bmp.asImageBitmap(),
+                srcLeft = l,
+                srcTop = t,
+                srcRight = r,
+                srcBottom = b,
+                srcWidth = source.sourceWidth,
+                srcHeight = source.sourceHeight,
+                sampleSize = effectiveSample
+            )
+        } catch (_: Throwable) {
+            failed = true
+            return null
+        } finally {
+            releaseDecoder(pooled, invalidateOnError = failed)
+        }
+    }
+
     private fun decodeFromResolvedFile(
         file: File,
         plan: TallStripPlan,
@@ -390,19 +671,14 @@ object WebtoonTileDecoder {
         val rawWorkerPairs = ArrayList<Pair<Int, Bitmap>>(requestedIndices.size)
         var failed = false
         try {
-            val preferredConfig = if (plan.hasAlpha) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = plan.sampleSize
-                inPreferredConfig = preferredConfig
-            }
             for (sliceIdx in requestedIndices) {
                 if (isCancelled() || isTransformPaused()) break
                 if (sliceIdx !in plan.slices.indices) continue
                 val slice = plan.slices[sliceIdx]
                 val rect = Rect(slice.left, slice.top, slice.right, slice.bottom)
-                val bmp = synchronized(pooled.decodeLock) {
-                    if (pooled.recycled) null else pooled.decoder.decodeRegion(rect, opts)
-                } ?: continue
+                val decoded = decodeRegionWithGuardAndRetry(pooled, rect, plan.sampleSize, plan.hasAlpha)
+                    ?: continue
+                val bmp = decoded.first
                 if (isCancelled()) {
                     if (!bmp.isRecycled) bmp.recycle()
                     break

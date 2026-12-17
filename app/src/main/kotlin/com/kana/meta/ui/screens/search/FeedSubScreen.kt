@@ -74,9 +74,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
+import com.kana.meta.core.model.MetaApiError
+import com.kana.meta.core.model.MetaApiException
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagStatus
+import java.io.IOException
 import java.util.Locale
 import com.kana.meta.core.policy.ApiCachePolicy
 import com.kana.meta.core.policy.CacheFreshness
@@ -160,6 +163,7 @@ data class FeedSubUiState(
     val appendingNextPage: Boolean = false,
     val appendErrorMessage: String? = null,
     val errorMessage: String? = null,
+    val isRateLimitedError: Boolean = false,
     val failedPage: Int? = null,
     val failedSort: SortType? = null,
     val bypassedAvoidedTagNames: ImmutableList<String> = persistentListOf(),
@@ -225,7 +229,7 @@ class FeedSubViewModel(
     }
 
     fun dismissError() {
-        _state.update { it.copy(errorMessage = null, failedPage = null, failedSort = null) }
+        _state.update { it.copy(errorMessage = null, isRateLimitedError = false, failedPage = null, failedSort = null) }
     }
 
     fun retryFailedRequest() {
@@ -239,7 +243,7 @@ class FeedSubViewModel(
 
     fun selectSort(newSort: SortType) {
         if (_state.value.sort == newSort && _state.value.loadedOnce && _state.value.errorMessage == null) return
-        _state.update { it.copy(sort = newSort, errorMessage = null, failedPage = null, failedSort = null) }
+        _state.update { it.copy(sort = newSort, errorMessage = null, isRateLimitedError = false, failedPage = null, failedSort = null) }
         fetchPage(targetPage = 1, targetSort = newSort, forceNetwork = false)
     }
 
@@ -270,7 +274,8 @@ class FeedSubViewModel(
                 localMatches = persistentListOf(),
                 page = 1,
                 requestedPage = 1,
-                errorMessage = null
+                errorMessage = null,
+                isRateLimitedError = false
             )
         }
         fetchPage(targetPage = 1, targetSort = targetSort, forceNetwork = false)
@@ -429,6 +434,7 @@ class FeedSubViewModel(
                         pageDirection = dir,
                         totalPages = cached.value.totalPages.coerceAtLeast(1),
                         errorMessage = null,
+                        isRateLimitedError = false,
                         failedPage = null,
                         failedSort = null,
                         loading = false,
@@ -461,6 +467,7 @@ class FeedSubViewModel(
                     appendingNextPage = append,
                     appendErrorMessage = null,
                     errorMessage = if (append) it.errorMessage else null,
+                    isRateLimitedError = if (append) it.isRateLimitedError else false,
                     failedPage = if (append) it.failedPage else null,
                     failedSort = if (append) it.failedSort else null
                 )
@@ -535,6 +542,7 @@ class FeedSubViewModel(
                         appendingNextPage = false,
                         appendErrorMessage = null,
                         errorMessage = null,
+                        isRateLimitedError = false,
                         failedPage = null,
                         failedSort = null,
                         bypassedAvoidedTagNames = bypassedImmutable,
@@ -545,11 +553,21 @@ class FeedSubViewModel(
                     requestScrollToTop(ScrollTopDispatchMode.SNAP)
                 }
             }.onFailure { err ->
+                val isRateLimited = isRateLimitError(err)
+                val isAnonymous = isAnonymousAccount()
+                if (isTransportNetworkError(err)) {
+                    container.maybeAutoEnableIspBypassOnError(err)
+                }
                 val stale = cached.value
                 if (stale != null) {
-                    val incoming = stale.galleries
+                    val rawIncoming = stale.galleries
                         .distinctBy { it.id }
                         .map { it.withPreferredTitle(titleType) }
+                    val incoming = if (snap.removeAvoidedGalleries && !snap.ignoreOtherTagsOnClick && activeAvoidedIds.isNotEmpty()) {
+                        rawIncoming.filterNot { g -> g.tags.hasAnyId(activeAvoidedIds) }
+                    } else {
+                        rawIncoming
+                    }
                     _state.update { prev ->
                         val merged = if (append && stale.page > prev.page) {
                             (prev.galleries + incoming).distinctBy { it.id }.toImmutableList()
@@ -575,13 +593,26 @@ class FeedSubViewModel(
                             appendingNextPage = false,
                             appendErrorMessage = null,
                             errorMessage = null,
+                            isRateLimitedError = false,
                             failedPage = null,
-                            failedSort = null
+                            failedSort = null,
+                            bypassedAvoidedTagNames = bypassedImmutable,
+                            effectiveAvoidedTagIds = activeAvoidedIds
                         )
                     }
-                    container.statusFeedback.show("Offline · showing cached results")
+                    if (isRateLimited) {
+                        val pillMsg = if (isAnonymous) {
+                            "Rate limited · Sign in or add API key in Settings for 2× limits"
+                        } else {
+                            "Rate limited · Showing cached page"
+                        }
+                        container.statusFeedback.show(pillMsg, 2400L)
+                    } else {
+                        container.statusFeedback.show("Offline · showing cached results")
+                    }
                 } else if (append) {
-                    val friendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network connection or VPN.")
+                    val rawFriendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network connection or VPN.")
+                    val friendly = if (isRateLimited) formatRateLimitMessage(rawFriendly, isAnonymous) else rawFriendly
                     _state.update { prev ->
                         prev.copy(
                             loading = false,
@@ -592,7 +623,8 @@ class FeedSubViewModel(
                         )
                     }
                 } else {
-                    val friendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network connection or VPN.")
+                    val rawFriendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network connection or VPN.")
+                    val friendly = if (isRateLimited) formatRateLimitMessage(rawFriendly, isAnonymous) else rawFriendly
                     val hadItems = _state.value.galleries.isNotEmpty()
                     val (recovery, localHits) = if (hadItems) {
                         OnlineRecoveryResult(null, emptyList()) to persistentListOf()
@@ -616,6 +648,7 @@ class FeedSubViewModel(
                             appendingNextPage = false,
                             appendErrorMessage = null,
                             errorMessage = friendly,
+                            isRateLimitedError = isRateLimited,
                             failedPage = targetPage,
                             failedSort = targetSort
                         )
@@ -626,6 +659,40 @@ class FeedSubViewModel(
                 }
             }
         }
+    }
+
+    private fun isRateLimitError(err: Throwable): Boolean {
+        return when (err) {
+            is MetaApiException -> err.statusCode == 429 || err.apiError is MetaApiError.RateLimited
+            is NhentaiApi.RateLimitException -> true
+            is NhentaiApi.HttpStatusException -> err.code == 429
+            else -> false
+        }
+    }
+
+    private fun isTransportNetworkError(err: Throwable): Boolean {
+        return when (err) {
+            is MetaApiException -> err.statusCode == null && err.apiError is MetaApiError.NetworkTransport
+            is NhentaiApi.HttpStatusException -> false
+            is IOException -> true
+            else -> false
+        }
+    }
+
+    private fun isAnonymousAccount(): Boolean {
+        return !container.loginManager.accountState.value.canSyncFavorites &&
+            container.authStore.getAuthorizationHeader() == null
+    }
+
+    private fun formatRateLimitMessage(baseFriendly: String, isAnonymous: Boolean): String {
+        if (!isAnonymous) return baseFriendly
+        if (baseFriendly.contains("2×") ||
+            baseFriendly.contains("2x", ignoreCase = true) ||
+            baseFriendly.contains("Sign in", ignoreCase = true)
+        ) {
+            return baseFriendly
+        }
+        return "$baseFriendly Sign in or add an API key in Settings for 2× higher rate limits."
     }
 
     class Factory(
@@ -965,13 +1032,14 @@ fun FeedSubScreen(
 
                     Spacer(Modifier.height(6.dp))
 
+                    val offerIspRescue = canOfferIspBypassRescue && !state.isRateLimitedError
                     FluentInlineNetworkBanner(
                         visible = errorMessage != null && galleries.isNotEmpty(),
                         message = errorMessage.orEmpty(),
                         onRetry = { viewModel.retryFailedRequest() },
                         retryLabel = state.failedPage?.takeIf { it != page }?.let { "Retry Page $it" } ?: "Retry",
-                        rescueLabel = if (canOfferIspBypassRescue) "Enable ISP Bypass" else null,
-                        onRescue = if (canOfferIspBypassRescue) {
+                        rescueLabel = if (offerIspRescue) "Enable ISP Bypass" else null,
+                        onRescue = if (offerIspRescue) {
                             {
                                 container.enableIspBypassAndRetry {
                                     viewModel.retryFailedRequest()
@@ -1133,7 +1201,7 @@ fun FeedSubScreen(
                                                 ) {
                                                     Text(if (errorMessage != null) "Retry Online" else "Refine Search")
                                                 }
-                                                if (errorMessage != null && canOfferIspBypassRescue) {
+                                                if (errorMessage != null && canOfferIspBypassRescue && !state.isRateLimitedError) {
                                                     androidx.compose.material3.OutlinedButton(
                                                         onClick = {
                                                             container.enableIspBypassAndRetry {
@@ -1319,14 +1387,15 @@ fun FeedSubScreen(
                             }
                         }
                         errorMessage != null && galleries.isEmpty() -> {
+                            val offerIspRescueEmpty = canOfferIspBypassRescue && !state.isRateLimitedError
                             FluentEmptyState(
-                                title = "Search failed",
+                                title = if (state.isRateLimitedError) "Rate limited by nhentai" else "Search failed",
                                 subtitle = errorMessage,
                                 actionLabel = "Retry",
                                 emptyKind = FluentEmptyKind.HOME_OFFLINE,
                                 onAction = { viewModel.retryFailedRequest() },
-                                secondaryActionLabel = if (canOfferIspBypassRescue) "Enable ISP Bypass" else null,
-                                onSecondaryAction = if (canOfferIspBypassRescue) {
+                                secondaryActionLabel = if (offerIspRescueEmpty) "Enable ISP Bypass" else null,
+                                onSecondaryAction = if (offerIspRescueEmpty) {
                                     {
                                         container.enableIspBypassAndRetry {
                                             viewModel.retryFailedRequest()

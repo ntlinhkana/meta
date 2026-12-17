@@ -9,17 +9,39 @@ import java.net.ConnectException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import javax.net.ssl.SSLException
+import kotlin.math.ceil
 
 object ApiErrorParser {
 
     private val LIVE_DETAIL_FIELD_REGEX = Regex("""^(?:body|query|path)\s*->\s*([^:]+):\s*(.+)$""")
 
     fun parseRetryAfterSeconds(header: String?): Int? {
+        return parseRetryAfterSeconds(header, System.currentTimeMillis())
+    }
+
+    fun parseRetryAfterSeconds(header: String?, nowEpochMs: Long): Int? {
         val trimmed = header?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
-        return trimmed.toIntOrNull()?.takeIf { it > 0 }
+        trimmed.toIntOrNull()?.let { secs ->
+            return secs.takeIf { it > 0 }
+        }
+        trimmed.toDoubleOrNull()?.let { secs ->
+            if (!secs.isFinite() || secs <= 0.0) return null
+            val rounded = ceil(secs)
+            if (rounded > Int.MAX_VALUE.toDouble()) return Int.MAX_VALUE
+            return rounded.toInt().coerceAtLeast(1)
+        }
+        val targetMillis = runCatching {
+            ZonedDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+        }.getOrNull() ?: return null
+        val deltaMs = targetMillis - nowEpochMs
+        if (deltaMs <= 0L) return null
+        val deltaSeconds = (deltaMs + 999L) / 1000L
+        return deltaSeconds.coerceAtMost(Int.MAX_VALUE.toLong()).toInt().coerceAtLeast(1)
     }
 
     fun parseCommentCount(rawBody: String): Int {

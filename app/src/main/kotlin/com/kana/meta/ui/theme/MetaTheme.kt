@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Build
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -42,6 +43,9 @@ fun MetaTheme(
             val activity = context.findActivity() ?: return@LaunchedEffect
             val window = activity.window
             window.decorView.setBackgroundColor(tokens.canvas.toArgb())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+            }
             val insetsController = WindowCompat.getInsetsController(window, view)
             val lightSystemBars = !themeMode.isDark
             insetsController.isAppearanceLightStatusBars = lightSystemBars

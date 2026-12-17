@@ -160,6 +160,7 @@ data class MetaSettingsSnapshot(
     val dismissedOtaVersionCode: Int = -1,
     val dismissedOtaCommitSha: String = "",
     val ispBypassEnabled: Boolean = false,
+    val ispBypassUserExplicitOptOut: Boolean = false,
     val ispBypassMode: IspBypassMode = IspBypassMode.AUTO,
     val ispBypassAutoResolvedMode: IspBypassMode = IspBypassMode.TLS_RECORD_SPLIT,
     val ispBypassWifiMode: IspBypassMode = IspBypassMode.AUTO,
@@ -897,6 +898,11 @@ class SettingsStore(private val appContext: Context) {
         _state.update { it.copy(ispBypassEnabled = enabled) }
     }
 
+    fun setIspBypassUserExplicitOptOut(optOut: Boolean) {
+        prefs.edit { putBoolean(KEY_ISP_BYPASS_USER_OPT_OUT, optOut) }
+        _state.update { it.copy(ispBypassUserExplicitOptOut = optOut) }
+    }
+
     fun setIspBypassMode(mode: IspBypassMode) {
         prefs.edit {
             putInt(KEY_ISP_BYPASS_MODE, mode.storageKey)
@@ -1171,6 +1177,7 @@ class SettingsStore(private val appContext: Context) {
             dismissedOtaVersionCode = readIntFrom(all, KEY_DISMISSED_OTA_VERSION_CODE, -1),
             dismissedOtaCommitSha = readStringFrom(all, KEY_DISMISSED_OTA_COMMIT_SHA, "")?.trim().orEmpty(),
             ispBypassEnabled = readBooleanFrom(all, KEY_ISP_BYPASS_ENABLED, false),
+            ispBypassUserExplicitOptOut = readBooleanFrom(all, KEY_ISP_BYPASS_USER_OPT_OUT, false),
             ispBypassMode = IspBypassMode.fromStorageKey(
                 readIntFrom(all, KEY_ISP_BYPASS_MODE, IspBypassMode.AUTO.storageKey)
             ),
@@ -1361,6 +1368,7 @@ class SettingsStore(private val appContext: Context) {
         const val KEY_DISMISSED_OTA_VERSION_CODE: String = "meta_dismissed_ota_version_code"
         const val KEY_DISMISSED_OTA_COMMIT_SHA: String = "meta_dismissed_ota_commit_sha"
         const val KEY_ISP_BYPASS_ENABLED: String = "meta_isp_bypass_enabled"
+        const val KEY_ISP_BYPASS_USER_OPT_OUT: String = "meta_isp_bypass_user_opt_out"
         const val KEY_ISP_BYPASS_MODE: String = "meta_isp_bypass_mode"
         const val KEY_ISP_BYPASS_AUTO_RESOLVED_MODE: String = "meta_isp_bypass_auto_resolved_mode"
         const val KEY_ISP_BYPASS_WIFI_MODE: String = "meta_isp_bypass_wifi_mode"

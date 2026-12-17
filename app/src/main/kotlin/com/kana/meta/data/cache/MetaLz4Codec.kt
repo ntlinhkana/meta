@@ -257,7 +257,8 @@ object MetaLz4Codec {
                 matchLimit = matchLimit,
                 seq = seq,
                 bucketBase = bucket,
-                table = table
+                table = table,
+                minBeatLen = 0
             ) { bestRef = it }
             insertTwoWay(table, bucket, dictLen + pos)
 
@@ -278,7 +279,8 @@ object MetaLz4Codec {
                     matchLimit = matchLimit,
                     seq = nextSeq,
                     bucketBase = nextBucket,
-                    table = table
+                    table = table,
+                    minBeatLen = matchLen + 1
                 ) { lazyRef = it }
                 if (lazyLen >= matchLen + 2) {
                     insertTwoWay(table, nextBucket, dictLen + pos + 1)
@@ -289,6 +291,7 @@ object MetaLz4Codec {
             }
 
             while (pos > anchor && bestRef > 0 &&
+                ((dictLen - (bestRef - 1) + (pos - 1)) <= MAX_DISTANCE) &&
                 readVirtualByte(effectiveDict, dictLen, src, bestRef - 1) == src[pos - 1]
             ) {
                 pos--
@@ -337,6 +340,10 @@ object MetaLz4Codec {
             }
 
             pos += matchLen
+            if (anchor + 2 >= 0 && anchor + 2 < pos - 2 && anchor + 2 <= searchLimit) {
+                val headSeq = readLe32(src, anchor + 2)
+                insertTwoWay(table, hashSeq4(headSeq) * 2, dictLen + anchor + 2)
+            }
             anchor = pos
 
             if (pos - 2 in 0..searchLimit) {
@@ -489,25 +496,36 @@ object MetaLz4Codec {
         seq: Int,
         bucketBase: Int,
         table: IntArray,
+        minBeatLen: Int,
         onRef: (Int) -> Unit
     ): Int {
         val maxAdd = matchLimit - (pos + MIN_MATCH)
         if (maxAdd < 0) return 0
+        val maxPossible = MIN_MATCH + maxAdd
+        var checkLen = minBeatLen
+        if (checkLen >= maxPossible) return 0
         val vPos = dictLen + pos
         var bestLen = 0
         val cand0 = table[bucketBase]
         if (cand0 >= 0 && vPos > cand0 && (vPos - cand0) <= MAX_DISTANCE &&
+            (checkLen == 0 || readVirtualByte(dict, dictLen, src, cand0 + checkLen) == src[pos + checkLen]) &&
             readVirtualLe32(dict, dictLen, src, cand0) == seq
         ) {
-            bestLen = MIN_MATCH + countMatchVirtualJvm(dict, dictLen, src, pos + MIN_MATCH, cand0 + MIN_MATCH, maxAdd)
-            onRef(cand0)
+            val len0 = MIN_MATCH + countMatchVirtualJvm(dict, dictLen, src, pos + MIN_MATCH, cand0 + MIN_MATCH, maxAdd)
+            if (len0 > checkLen) {
+                bestLen = len0
+                checkLen = len0
+                onRef(cand0)
+            }
         }
+        if (checkLen >= maxPossible) return bestLen
         val cand1 = table[bucketBase + 1]
         if (cand1 >= 0 && cand1 != cand0 && vPos > cand1 && (vPos - cand1) <= MAX_DISTANCE &&
+            (checkLen == 0 || readVirtualByte(dict, dictLen, src, cand1 + checkLen) == src[pos + checkLen]) &&
             readVirtualLe32(dict, dictLen, src, cand1) == seq
         ) {
             val len1 = MIN_MATCH + countMatchVirtualJvm(dict, dictLen, src, pos + MIN_MATCH, cand1 + MIN_MATCH, maxAdd)
-            if (len1 > bestLen) {
+            if (len1 > checkLen) {
                 bestLen = len1
                 onRef(cand1)
             }

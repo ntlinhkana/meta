@@ -109,6 +109,119 @@ internal object HybridFuzzyCore {
         val numericId: Int
     )
 
+    private class FzyScratch {
+        val bonus = DoubleArray(FZY_MAX_LEN)
+        val d = DoubleArray(FZY_MAX_LEN)
+        val m = DoubleArray(FZY_MAX_LEN)
+        val firstPos = IntArray(FZY_MAX_LEN)
+        val lastPos = IntArray(FZY_MAX_LEN)
+    }
+
+    private val fzyScratchLocal: ThreadLocal<FzyScratch> = object : ThreadLocal<FzyScratch>() {
+        override fun initialValue(): FzyScratch = FzyScratch()
+    }
+
+    fun normalizeSepByte(b: Byte): Byte {
+        val v = b.toInt() and 0xFF
+        return if (v == 45 || v == 95) 32.toByte() else b
+    }
+
+    fun bytesEqualSepNorm(a: ByteArray, aOff: Int, b: ByteArray, bOff: Int, len: Int): Boolean {
+        for (i in 0 until len) {
+            val ba = a[aOff + i]
+            val bb = b[bOff + i]
+            if (ba != bb && normalizeSepByte(ba) != normalizeSepByte(bb)) return false
+        }
+        return true
+    }
+
+    fun foldUtf8Lower(
+        src: ByteArray,
+        srcOff: Int,
+        srcLen: Int,
+        dst: ByteArray,
+        dstOff: Int,
+        dstCap: Int
+    ): Int {
+        if (srcLen <= 0 || dstCap <= 0) return 0
+        val end = srcOff + srcLen
+        var i = srcOff
+        var outLen = 0
+        while (i < end && outLen < dstCap) {
+            val b0 = src[i].toInt() and 0xFF
+            if (b0 < 0x80) {
+                dst[dstOff + outLen] = ASCII_LOWER_LUT[b0]
+                outLen++
+                i++
+            } else if (b0 == 0xC3 && i + 1 < end) {
+                val b1 = src[i + 1].toInt() and 0xFF
+                val folded = when (b1) {
+                    in 0x80..0x85, in 0xA0..0xA5 -> 'a'.code
+                    0x87, 0xA7 -> 'c'.code
+                    in 0x88..0x8B, in 0xA8..0xAB -> 'e'.code
+                    in 0x8C..0x8F, in 0xAC..0xAF -> 'i'.code
+                    0x91, 0xB1 -> 'n'.code
+                    in 0x92..0x96, 0x98, in 0xB2..0xB6, 0xB8 -> 'o'.code
+                    in 0x99..0x9C, in 0xB9..0xBC -> 'u'.code
+                    0x9D, 0xBD, 0xBF -> 'y'.code
+                    else -> 0
+                }
+                if (folded != 0) {
+                    dst[dstOff + outLen] = folded.toByte()
+                    outLen++
+                    i += 2
+                } else {
+                    dst[dstOff + outLen] = b0.toByte()
+                    outLen++
+                    i++
+                }
+            } else if (b0 == 0xEF && i + 2 < end) {
+                val b1 = src[i + 1].toInt() and 0xFF
+                val b2 = src[i + 2].toInt() and 0xFF
+                if (b1 == 0xBC && b2 in 0x81..0xBF) {
+                    dst[dstOff + outLen] = ASCII_LOWER_LUT[b2 - 0x60]
+                    outLen++
+                    i += 3
+                } else if (b1 == 0xBD && b2 in 0x80..0x9E) {
+                    dst[dstOff + outLen] = ASCII_LOWER_LUT[b2 - 0x20]
+                    outLen++
+                    i += 3
+                } else {
+                    dst[dstOff + outLen] = b0.toByte()
+                    outLen++
+                    i++
+                }
+            } else if (b0 == 0xE3 && i + 2 < end &&
+                (src[i + 1].toInt() and 0xFF) == 0x80 &&
+                (src[i + 2].toInt() and 0xFF) == 0x80
+            ) {
+                dst[dstOff + outLen] = 32.toByte()
+                outLen++
+                i += 3
+            } else if (b0 == 0xE2 && i + 2 < end && (src[i + 1].toInt() and 0xFF) == 0x80) {
+                val b2 = src[i + 2].toInt() and 0xFF
+                if (b2 == 0x98 || b2 == 0x99) {
+                    dst[dstOff + outLen] = 39.toByte()
+                    outLen++
+                    i += 3
+                } else if (b2 == 0x93 || b2 == 0x94) {
+                    dst[dstOff + outLen] = 45.toByte()
+                    outLen++
+                    i += 3
+                } else {
+                    dst[dstOff + outLen] = b0.toByte()
+                    outLen++
+                    i++
+                }
+            } else {
+                dst[dstOff + outLen] = b0.toByte()
+                outLen++
+                i++
+            }
+        }
+        return outLen
+    }
+
     fun computeMask(buf: ByteArray, off: Int, len: Int): Long {
         var mask = 0L
         val end = off + len
@@ -176,6 +289,55 @@ internal object HybridFuzzyCore {
             pmOld = pm
         }
         return currDist
+    }
+
+    fun osaPrefixMinDistancePrepared(
+        pat: OsaPattern,
+        cand: ByteArray,
+        candOff: Int,
+        candLen: Int,
+        maxEdit: Int
+    ): Int {
+        if (pat.len <= 0) return 0
+        if (candLen <= 0) return pat.len
+        val effMax = if (maxEdit < 0) 0 else maxEdit
+        val limitLen = minOf(candLen, pat.len + effMax)
+        val minJ = (pat.len - 1 - effMax).coerceAtLeast(0)
+
+        var vp = pat.initVP
+        var vn = 0L
+        var d0 = 0L
+        var pmOld = 0L
+        var currDist = pat.len
+        var bestDist = pat.len
+        val endMask = pat.endMask
+        val block = pat.block
+
+        for (j in 0 until limitLen) {
+            val pm = block[cand[candOff + j].toInt() and 0xFF]
+            val tr = ((d0.inv() and pm) shl 1) and pmOld
+            d0 = (((pm and vp) + vp) xor vp) or pm or vn or tr
+
+            var hp = vn or (d0 or vp).inv()
+            var hn = d0 and vp
+
+            if ((hp and endMask) != 0L) {
+                currDist++
+            } else if ((hn and endMask) != 0L) {
+                currDist--
+            }
+
+            if (j >= minJ && currDist < bestDist) {
+                bestDist = currDist
+            }
+
+            hp = (hp shl 1) or 1L
+            hn = hn shl 1
+            vp = hn or (d0 or hp).inv()
+            vn = hp and d0
+            pmOld = pm
+        }
+        return bestDist
     }
 
     fun osaDistance(
@@ -291,27 +453,61 @@ internal object HybridFuzzyCore {
             return FZY_SCORE_MAX
         }
 
-        val bonus = DoubleArray(hLen)
-        var lastCh = '/'.code
+        val scratch = fzyScratchLocal.get()!!
+        val firstPos = scratch.firstPos
+        val lastPos = scratch.lastPos
+        val bonus = scratch.bonus
+        val d = scratch.d
+        val m = scratch.m
+
+        var scanJ = 0
+        for (i in 0 until nLen) {
+            val target = lowerNeedle[nOff + i]
+            while (scanJ < hLen && lowerHaystack[hOff + scanJ] != target) scanJ++
+            if (scanJ >= hLen) return FZY_SCORE_MIN
+            firstPos[i] = scanJ
+            scanJ++
+        }
+
+        scanJ = hLen - 1
+        for (i in (nLen - 1) downTo 0) {
+            val target = lowerNeedle[nOff + i]
+            val fPos = firstPos[i]
+            while (scanJ >= fPos && lowerHaystack[hOff + scanJ] != target) scanJ--
+            if (scanJ < fPos) return FZY_SCORE_MIN
+            lastPos[i] = scanJ
+            scanJ--
+        }
+
+        val bStart = firstPos[0]
+        val bEnd = lastPos[nLen - 1]
         val src = rawHaystack ?: lowerHaystack
         val srcOff = if (rawHaystack != null) rawOff else hOff
-        for (j in 0 until hLen) {
+        var lastCh = if (bStart == 0) '/'.code else (src[srcOff + bStart - 1].toInt() and 0xFF)
+        for (j in bStart..bEnd) {
             val ch = src[srcOff + j].toInt() and 0xFF
             bonus[j] = FZY_BONUS_STATES[FZY_BONUS_INDEX[ch].toInt()][lastCh]
             lastCh = ch
         }
 
-        val d = DoubleArray(hLen) { FZY_SCORE_MIN }
-        val m = DoubleArray(hLen) { FZY_SCORE_MIN }
-
         for (i in 0 until nLen) {
+            val fPos = firstPos[i]
+            val lPos = lastPos[i]
             var prevScore = FZY_SCORE_MIN
-            val gapScore = if (i == nLen - 1) FZY_GAP_TRAILING else FZY_GAP_INNER
-            var prevD = FZY_SCORE_MIN
-            var prevM = FZY_SCORE_MIN
+            val gapScore: Double
+            val rowEnd: Int
+            if (i == nLen - 1) {
+                gapScore = FZY_GAP_TRAILING
+                rowEnd = hLen - 1
+            } else {
+                gapScore = FZY_GAP_INNER
+                rowEnd = lastPos[i + 1] - 1
+            }
+            var prevD = if (i > 0 && fPos > 0) d[fPos - 1] else FZY_SCORE_MIN
+            var prevM = if (i > 0 && fPos > 0) m[fPos - 1] else FZY_SCORE_MIN
             val nByte = lowerNeedle[nOff + i]
 
-            for (j in 0 until hLen) {
+            for (j in fPos..lPos) {
                 if (nByte == lowerHaystack[hOff + j]) {
                     var score = FZY_SCORE_MIN
                     if (i == 0) {
@@ -321,15 +517,32 @@ internal object HybridFuzzyCore {
                         val alt = prevD + FZY_MATCH_CONSECUTIVE
                         if (alt > score) score = alt
                     }
-                    prevD = d[j]
-                    prevM = m[j]
+                    if (i > 0 && j < lPos) {
+                        prevD = d[j]
+                        prevM = m[j]
+                    }
                     d[j] = score
                     val gapCand = prevScore + gapScore
                     prevScore = if (score > gapCand) score else gapCand
                     m[j] = prevScore
                 } else {
-                    prevD = d[j]
-                    prevM = m[j]
+                    if (i > 0 && j < lPos) {
+                        prevD = d[j]
+                        prevM = m[j]
+                    }
+                    d[j] = FZY_SCORE_MIN
+                    prevScore += gapScore
+                    m[j] = prevScore
+                }
+            }
+
+            if (i == nLen - 1) {
+                for (j in (lPos + 1)..rowEnd) {
+                    prevScore += gapScore
+                }
+                return prevScore
+            } else {
+                for (j in (lPos + 1)..rowEnd) {
                     d[j] = FZY_SCORE_MIN
                     prevScore += gapScore
                     m[j] = prevScore
@@ -437,19 +650,17 @@ internal object HybridFuzzyCore {
 
     fun prepareQuery(queryUtf8: ByteArray): PreparedQuery? {
         if (queryUtf8.isEmpty()) return null
-        var start = 0
-        while (start < queryUtf8.size && (queryUtf8[start].toInt() and 0xFF) <= 32) start++
-        var end = queryUtf8.size - 1
-        while (end >= start && (queryUtf8[end].toInt() and 0xFF) <= 32) end--
-        if (end < start) return null
+        val foldedTmp = ByteArray(queryUtf8.size)
+        val foldedLen = foldUtf8Lower(queryUtf8, 0, queryUtf8.size, foldedTmp, 0, foldedTmp.size)
+        if (foldedLen <= 0) return null
 
-        val buf = ByteArray((end - start + 1).coerceAtMost(MAX_QUERY_LEN))
+        val buf = ByteArray(foldedLen.coerceAtMost(MAX_QUERY_LEN))
         var outLen = 0
         var prev = 0
         var alphaNumOnly = true
-        for (i in start..end) {
+        for (i in 0 until foldedLen) {
             if (outLen >= MAX_QUERY_LEN) break
-            val b = ASCII_LOWER_LUT[queryUtf8[i].toInt() and 0xFF].toInt() and 0xFF
+            val b = foldedTmp[i].toInt() and 0xFF
             if (b <= 32) {
                 if (outLen > 0 && prev != 32) {
                     buf[outLen++] = 32
@@ -462,6 +673,9 @@ internal object HybridFuzzyCore {
                     alphaNumOnly = false
                 }
             }
+        }
+        if (outLen > 0 && buf[outLen - 1] == 32.toByte()) {
+            outLen--
         }
         if (outLen <= 0) return null
 
@@ -551,10 +765,10 @@ internal object HybridFuzzyCore {
         val qLen = pq.len
         if (qLen <= 0 || candLen <= 0) return 0
 
-        if (qLen == candLen && bytesEqual(pq.buf, 0, candLower, candOff, qLen)) {
+        if (qLen == candLen && bytesEqualSepNorm(pq.buf, 0, candLower, candOff, qLen)) {
             return TIER_EXACT
         }
-        if (qLen < candLen && bytesEqual(pq.buf, 0, candLower, candOff, qLen)) {
+        if (qLen < candLen && bytesEqualSepNorm(pq.buf, 0, candLower, candOff, qLen)) {
             val prefixRatio = qLen.toDouble() / candLen.toDouble()
             return (860_000 + (60_000.0 * prefixRatio).roundToInt()).coerceAtMost(TIER_PREFIX_MAX)
         }
@@ -568,14 +782,15 @@ internal object HybridFuzzyCore {
                     var scoreVal = 790_000 + (55_000.0 * (qLen.toDouble() / candLen.toDouble())).roundToInt()
                     if (pos < 40) scoreVal += (40 - pos) * 120
                     return scoreVal.coerceAtMost(TIER_WORD_BOUNDARY_MAX)
-                } else if (profile == PROFILE_SHORT_TAG || qLen >= 4) {
+                } else if (profile == PROFILE_SHORT_TAG || qLen >= 6) {
                     val scoreVal = 490_000 + (50_000.0 * (qLen.toDouble() / candLen.toDouble())).roundToInt()
                     if (scoreVal > bestScore) bestScore = scoreVal
                 }
             }
         }
 
-        if (bestScore < TIER_ACRONYM_MAX && minScoreExclusive < TIER_ACRONYM_MAX &&
+        if (profile != PROFILE_LONG_GALLERY &&
+            bestScore < TIER_ACRONYM_MAX && minScoreExclusive < TIER_ACRONYM_MAX &&
             pq.isAsciiAlphaNumOnly && qLen in 2..6
         ) {
             val acro = checkExactAcronym(pq.buf, qLen, candLower, candOff, candLen, profile)
@@ -602,7 +817,10 @@ internal object HybridFuzzyCore {
 
         if (bestScore < TIER_OSA_TYPO_MAX && minScoreExclusive < TIER_OSA_TYPO_MAX && qLen >= 4) {
             val maxEdit = if (qLen <= 5) 1 else 2
-            if (abs(candLen - qLen) <= maxEdit) {
+            val osaLeadOk = profile == PROFILE_SHORT_TAG || qLen > 5 ||
+                candLower[candOff] == pq.firstChar ||
+                (qLen >= 2 && candLen >= 2 && candLower[candOff] == pq.secondChar && candLower[candOff + 1] == pq.firstChar)
+            if (abs(candLen - qLen) <= maxEdit && osaLeadOk) {
                 val dist = if (pq.fullOsaPat != null) {
                     osaDistancePrepared(pq.fullOsaPat, candLower, candOff, candLen)
                 } else {
@@ -625,7 +843,7 @@ internal object HybridFuzzyCore {
                 }
             } else if (profile == PROFILE_SHORT_TAG && qLen >= 5 && candLen > qLen && candLen <= qLen + 14) {
                 val dist = if (pq.fullOsaPat != null) {
-                    osaDistancePrepared(pq.fullOsaPat, candLower, candOff, qLen)
+                    osaPrefixMinDistancePrepared(pq.fullOsaPat, candLower, candOff, candLen, 2)
                 } else {
                     osaDistance(pq.buf, 0, qLen, candLower, candOff, qLen, 2)
                 }
@@ -648,7 +866,7 @@ internal object HybridFuzzyCore {
             if (fzyHasMatch(pq.buf, 0, qLen, candLower, candOff, candLen)) {
                 val fzyRaw = fzyScore(pq.buf, 0, qLen, candLower, candOff, candLen, candRaw, rawOff)
                 if (fzyRaw > FZY_SCORE_MIN * 0.5) {
-                    val fzyNorm = ((fzyRaw + qLen * 0.25) / (qLen * 1.15)).coerceIn(0.0, 1.0)
+                    val fzyNorm = ((fzyRaw + qLen * 0.25) / (qLen * 1.25)).coerceIn(0.0, 1.0)
                     val scoreVal = (420_000 + (135_000.0 * fzyNorm).roundToInt()).coerceAtMost(TIER_FZY_MAX)
                     if (scoreVal > bestScore) bestScore = scoreVal
                 }
@@ -764,11 +982,20 @@ internal object HybridFuzzyCore {
     ): Int {
         if (nLen <= 0 || nLen > hLen) return -1
         val first = needle[nOff]
+        val firstNorm = normalizeSepByte(first)
+        val n0 = first.toInt() and 0xFF
+        val cjkNeedleBoundary = n0 >= 0xE3 && (nLen >= 6 || n0 >= 0xE4)
         val lastStart = hLen - nLen
         var firstAny = -1
         for (i in 0..lastStart) {
-            if (haystack[hOff + i] == first && bytesEqual(needle, nOff, haystack, hOff + i, nLen)) {
-                val boundary = i == 0 || WORD_SEP_LUT[haystack[hOff + i - 1].toInt() and 0xFF].toInt() != 0
+            val hb = haystack[hOff + i]
+            if ((hb == first || normalizeSepByte(hb) == firstNorm) &&
+                bytesEqualSepNorm(needle, nOff, haystack, hOff + i, nLen)
+            ) {
+                val boundary = i == 0 ||
+                    WORD_SEP_LUT[haystack[hOff + i - 1].toInt() and 0xFF].toInt() != 0 ||
+                    cjkNeedleBoundary ||
+                    (n0 < 0x80 && i >= 3 && (haystack[hOff + i - 3].toInt() and 0xFF) >= 0xE3)
                 if (boundary) {
                     return (i shl 1) or 1
                 }
@@ -786,6 +1013,9 @@ internal object HybridFuzzyCore {
         candLen: Int,
         profile: Int
     ): Int {
+        if (profile == PROFILE_LONG_GALLERY) return 0
+        if (qLen < 2 || qLen > 6) return 0
+        if (profile != PROFILE_SHORT_TAG && qLen != 2) return 0
         val initials = ByteArray(MAX_CAND_TOKENS)
         var initCount = 0
         var inWord = false
@@ -813,19 +1043,8 @@ internal object HybridFuzzyCore {
             }
             return 0
         }
-        if (qLen == 2 && initCount != 2) return 0
-        for (startIdx in 0..(initCount - qLen)) {
-            if (initials[startIdx] != queryBuf[0]) continue
-            var matched = true
-            for (qi in 1 until qLen) {
-                if (initials[startIdx + qi] != queryBuf[qi]) {
-                    matched = false
-                    break
-                }
-            }
-            if (matched) {
-                return if (initCount == qLen) 2 else 1
-            }
+        if (qLen == 2 && initCount == 2 && initials[0] == queryBuf[0] && initials[1] == queryBuf[1]) {
+            return 2
         }
         return 0
     }
@@ -893,7 +1112,11 @@ internal object HybridFuzzyCore {
                     curSim = 1.0
                 } else if (qLen < cLen && bytesEqual(pq.buf, qt.off, candLower, cOff, qLen)) {
                     curSim = 0.92 + 0.06 * (qLen.toDouble() / cLen.toDouble())
-                } else if (maxAllowedDist > 0) {
+                } else if (maxAllowedDist > 0 &&
+                    (profile == PROFILE_SHORT_TAG || qLen > 5 ||
+                        candLower[cOff] == qt.firstChar ||
+                        (qLen >= 2 && cLen >= 2 && candLower[cOff] == pq.buf[qt.off + 1] && candLower[cOff + 1] == qt.firstChar))
+                ) {
                     if (abs(qLen - cLen) <= maxAllowedDist) {
                         if (!cMaskReady[ci]) {
                             cMasks[ci] = computeMask(candLower, cOff, cLen)
@@ -920,11 +1143,11 @@ internal object HybridFuzzyCore {
                         val missing = java.lang.Long.bitCount(qt.mask and cMasks[ci].inv())
                         if (missing <= 1) {
                             val dist = if (qt.osaPat != null) {
-                                osaDistancePrepared(qt.osaPat, candLower, cOff, qLen)
+                                osaPrefixMinDistancePrepared(qt.osaPat, candLower, cOff, cLen, 1)
                             } else {
                                 osaDistance(pq.buf, qt.off, qLen, candLower, cOff, qLen, 1)
                             }
-                            if (dist <= 1) {
+                            if (dist in 1..1) {
                                 curSim = 0.84 - 0.04 * dist
                                 curWasTypo = true
                             }

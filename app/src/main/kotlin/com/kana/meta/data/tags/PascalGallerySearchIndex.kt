@@ -738,16 +738,16 @@ internal object GalleryFuzzyScorer {
     private const val CLAUSE_QUAL = 1
     private const val CLAUSE_FREE = 2
 
-    private val FIELD_WEIGHT_PCT = intArrayOf(108, 105, 104, 102, 103, 96, 94, 92)
+    private val FIELD_WEIGHT_PCT = intArrayOf(118, 104, 102, 98, 98, 86, 84, 82)
     private val FIELD_EVAL_ORDER = intArrayOf(
-        FIELD_CATEGORY,
-        FIELD_LANGUAGE,
+        FIELD_TITLE,
         FIELD_ARTIST,
         FIELD_GROUP,
-        FIELD_CHARACTER,
         FIELD_PARODY,
-        FIELD_TAG,
-        FIELD_TITLE
+        FIELD_CHARACTER,
+        FIELD_CATEGORY,
+        FIELD_LANGUAGE,
+        FIELD_TAG
     )
 
     private class QueryClause(
@@ -832,43 +832,49 @@ internal object GalleryFuzzyScorer {
                     while (tEnd > tStart && (rawSrc[tEnd - 1].toInt() and 0xFF) <= 32) tEnd--
                     val segLen = tEnd - tStart
                     if (segLen > 0) {
-                        val lowerChars = ByteArray(segLen)
-                        for (k in 0 until segLen) {
-                            lowerChars[k] = HybridFuzzyCore.ASCII_LOWER_LUT[rawSrc[tStart + k].toInt() and 0xFF]
-                        }
-                        val key = PoolKey(f, String(lowerChars, Charsets.ISO_8859_1))
-                        var poolId = internMap[key]
-                        val itemMask: Long
-                        if (poolId == null) {
-                            poolId = poolCount
-                            if (poolCount == poolCap) {
-                                poolCap = poolCap shl 1
-                                poolMasks = poolMasks.copyOf(poolCap)
-                                poolOffsets = poolOffsets.copyOf(poolCap)
-                                poolLengths = poolLengths.copyOf(poolCap)
+                        val foldTmp = ByteArray(segLen)
+                        val rawFoldLen = HybridFuzzyCore.foldUtf8Lower(rawSrc, tStart, segLen, foldTmp, 0, segLen)
+                        var fStart = 0
+                        var fEnd = rawFoldLen
+                        while (fStart < fEnd && (foldTmp[fStart].toInt() and 0xFF) <= 32) fStart++
+                        while (fEnd > fStart && (foldTmp[fEnd - 1].toInt() and 0xFF) <= 32) fEnd--
+                        val foldLen = fEnd - fStart
+                        if (foldLen > 0) {
+                            val key = PoolKey(f, String(foldTmp, fStart, foldLen, Charsets.ISO_8859_1))
+                            var poolId = internMap[key]
+                            val itemMask: Long
+                            if (poolId == null) {
+                                poolId = poolCount
+                                if (poolCount == poolCap) {
+                                    poolCap = poolCap shl 1
+                                    poolMasks = poolMasks.copyOf(poolCap)
+                                    poolOffsets = poolOffsets.copyOf(poolCap)
+                                    poolLengths = poolLengths.copyOf(poolCap)
+                                }
+                                for (k in 0 until foldLen) {
+                                    val fb = foldTmp[fStart + k]
+                                    rawBytes[outOff + k] = fb
+                                    lowerBytes[outOff + k] = fb
+                                }
+                                itemMask = HybridFuzzyCore.computeMask(lowerBytes, outOff, foldLen)
+                                poolMasks[poolId] = itemMask
+                                poolOffsets[poolId] = outOff
+                                poolLengths[poolId] = foldLen
+                                internMap[key] = poolId
+                                outOff += foldLen
+                                poolCount++
+                            } else {
+                                itemMask = poolMasks[poolId]
                             }
-                            for (k in 0 until segLen) {
-                                rawBytes[outOff + k] = rawSrc[tStart + k]
-                                lowerBytes[outOff + k] = lowerChars[k]
+                            if (refCount == refsCap) {
+                                refsCap = refsCap shl 1
+                                poolRefs = poolRefs.copyOf(refsCap)
                             }
-                            itemMask = HybridFuzzyCore.computeMask(lowerBytes, outOff, segLen)
-                            poolMasks[poolId] = itemMask
-                            poolOffsets[poolId] = outOff
-                            poolLengths[poolId] = segLen
-                            internMap[key] = poolId
-                            outOff += segLen
-                            poolCount++
-                        } else {
-                            itemMask = poolMasks[poolId]
+                            poolRefs[refCount++] = poolId
+                            fMask = fMask or itemMask
+                            if (foldLen > fMaxLen) fMaxLen = foldLen
+                            fCnt++
                         }
-                        if (refCount == refsCap) {
-                            refsCap = refsCap shl 1
-                            poolRefs = poolRefs.copyOf(refsCap)
-                        }
-                        poolRefs[refCount++] = poolId
-                        fMask = fMask or itemMask
-                        if (segLen > fMaxLen) fMaxLen = segLen
-                        fCnt++
                     }
                     pos = segEnd + 1
                 }
@@ -914,6 +920,18 @@ internal object GalleryFuzzyScorer {
         }
     }
 
+    private fun querySpaceStep(buf: ByteArray, pos: Int, len: Int): Int {
+        val b0 = buf[pos].toInt() and 0xFF
+        if (b0 <= 32) return 1
+        if (b0 == 0xE3 && pos + 2 < len &&
+            (buf[pos + 1].toInt() and 0xFF) == 0x80 &&
+            (buf[pos + 2].toInt() and 0xFF) == 0x80
+        ) {
+            return 3
+        }
+        return 0
+    }
+
     private fun parseQuery(queryUtf8: ByteArray): ParsedGalleryQuery? {
         if (queryUtf8.isEmpty()) return null
         val neg = ArrayList<QueryClause>(2)
@@ -925,11 +943,17 @@ internal object GalleryFuzzyScorer {
         val qLen = queryUtf8.size
 
         while (i < qLen) {
-            while (i < qLen && (queryUtf8[i].toInt() and 0xFF) <= 32) i++
+            while (i < qLen) {
+                val sp = querySpaceStep(queryUtf8, i, qLen)
+                if (sp == 0) break
+                i += sp
+            }
             if (i >= qLen) break
 
             var negated = false
-            if (queryUtf8[i] == '-'.code.toByte() && i + 1 < qLen && (queryUtf8[i + 1].toInt() and 0xFF) > 32) {
+            if (queryUtf8[i] == '-'.code.toByte() && i + 1 < qLen &&
+                querySpaceStep(queryUtf8, i + 1, qLen) == 0
+            ) {
                 negated = true
                 i++
             }
@@ -939,8 +963,9 @@ internal object GalleryFuzzyScorer {
             var colonPos = -1
             var k = i
             while (k < qLen) {
+                if (querySpaceStep(queryUtf8, k, qLen) != 0) break
                 val c = queryUtf8[k].toInt() and 0xFF
-                if (c <= 32 || c == '"'.code) break
+                if (c == '"'.code) break
                 if (c == ':'.code) {
                     colonPos = k
                     break
@@ -967,7 +992,7 @@ internal object GalleryFuzzyScorer {
                 if (i < qLen && queryUtf8[i] == '"'.code.toByte()) i++
             } else {
                 valStart = i
-                while (i < qLen && (queryUtf8[i].toInt() and 0xFF) > 32) i++
+                while (i < qLen && querySpaceStep(queryUtf8, i, qLen) == 0) i++
                 valEnd = i
             }
 
@@ -1096,7 +1121,7 @@ internal object GalleryFuzzyScorer {
                         candLower = corpus.lowerBytes,
                         candOff = off,
                         candLen = itemLen,
-                        candRaw = corpus.rawBytes,
+                        candRaw = null,
                         rawOff = off,
                         profile = profile,
                         minScoreExclusive = minRawExclusive
@@ -1151,6 +1176,7 @@ internal object GalleryFuzzyScorer {
         cacheSlot: Int,
         cacheScores: IntArray,
         cacheValid: BooleanArray,
+        applyTitlePhraseBonus: Boolean,
         outMatchedField: IntArray
     ): Int {
         var bestWeighted = 0
@@ -1159,19 +1185,26 @@ internal object GalleryFuzzyScorer {
         for (f in FIELD_EVAL_ORDER) {
             if ((fieldMaskBits and (1 shl f)) == 0) continue
             if (rec.refCounts[f] <= 0) continue
-            val maxFieldWeighted = ((HybridFuzzyCore.TIER_EXACT.toLong() * FIELD_WEIGHT_PCT[f]) / 100L).toInt()
+            val maxFieldWeighted = if (applyTitlePhraseBonus && f == FIELD_TITLE) {
+                1_200_000
+            } else {
+                ((HybridFuzzyCore.TIER_EXACT.toLong() * FIELD_WEIGHT_PCT[f]) / 100L).toInt()
+            }
             if (maxFieldWeighted <= bestWeighted) continue
             if (!HybridFuzzyCore.prefilterPass(pq, rec.fieldMasks[f], rec.maxItemLens[f], HybridFuzzyCore.PROFILE_LONG_GALLERY)) {
                 continue
             }
-            val minRaw = if (f == FIELD_TITLE && bestWeighted > 0) {
+            val minRaw = if (f == FIELD_TITLE && bestWeighted > 0 && !applyTitlePhraseBonus) {
                 ((bestWeighted.toLong() * 100L) / FIELD_WEIGHT_PCT[FIELD_TITLE]).toInt()
             } else {
                 0
             }
             val raw = scoreFieldMemoized(corpus, rec, pq, f, cacheBase, cacheScores, cacheValid, minRaw)
             if (raw <= 0) continue
-            val weighted = ((raw.toLong() * FIELD_WEIGHT_PCT[f]) / 100L).toInt()
+            var weighted = ((raw.toLong() * FIELD_WEIGHT_PCT[f]) / 100L).toInt()
+            if (applyTitlePhraseBonus && f == FIELD_TITLE && raw >= 790_000) {
+                weighted = (weighted + 60_000).coerceAtMost(1_200_000)
+            }
             if (weighted > bestWeighted) {
                 bestWeighted = weighted
                 matchedField = f
@@ -1197,10 +1230,11 @@ internal object GalleryFuzzyScorer {
     }
 
     private fun computeRelativeMinBase(topEffectiveBase: Int): Int {
-        if (topEffectiveBase >= 850_000) {
-            return maxOf(680_000, topEffectiveBase - 300_000)
+        val cappedTop = topEffectiveBase.coerceAtMost(1_025_000)
+        if (cappedTop >= 850_000) {
+            return maxOf(680_000, cappedTop - 300_000)
         }
-        if (topEffectiveBase >= 700_000) {
+        if (cappedTop >= 700_000) {
             return 580_000
         }
         return MIN_BASE_SCORE
@@ -1243,12 +1277,10 @@ internal object GalleryFuzzyScorer {
             if (excluded) continue
 
             val recencyBoost = corpus.scores[i].coerceIn(0, HybridFuzzyCore.MAX_TIE_BOOST)
-            var isDirectIdHit = false
             val baseScore: Int
 
             if (parsed.directNumericId > 0 && idVal == parsed.directNumericId) {
                 baseScore = DIRECT_ID_SCORE
-                isDirectIdHit = true
             } else if (parsed.allowDirectIdPrefix && parsed.directIdHasHash) {
                 val idDigits = matchNumericIdPrefixDigits(parsed.directNumericId, idVal)
                 baseScore = if (idDigits > 0) {
@@ -1270,7 +1302,7 @@ internal object GalleryFuzzyScorer {
                 var failedQual = false
                 for (c in parsed.qualClauses) {
                     val s = scoreAcrossFields(
-                        corpus, rec, c.pq, c.fieldMask, c.cacheSlot, cacheScores, cacheValid, hitFieldOut
+                        corpus, rec, c.pq, c.fieldMask, c.cacheSlot, cacheScores, cacheValid, false, hitFieldOut
                     )
                     if (s <= 0) {
                         failedQual = true
@@ -1292,7 +1324,7 @@ internal object GalleryFuzzyScorer {
                         ) {
                             singlePhraseScore = scoreAcrossFields(
                                 corpus, rec, phrasePq, ALL_FIELDS_MASK, parsed.freePhraseCacheSlot,
-                                cacheScores, cacheValid, hitFieldOut
+                                cacheScores, cacheValid, false, hitFieldOut
                             )
                         }
                     } else {
@@ -1310,7 +1342,7 @@ internal object GalleryFuzzyScorer {
                                 continue
                             }
                             val cs = scoreAcrossFields(
-                                corpus, rec, c.pq, ALL_FIELDS_MASK, c.cacheSlot, cacheScores, cacheValid, hitFieldOut
+                                corpus, rec, c.pq, ALL_FIELDS_MASK, c.cacheSlot, cacheScores, cacheValid, false, hitFieldOut
                             )
                             if (cs > 0) {
                                 matchedClauses++
@@ -1331,7 +1363,7 @@ internal object GalleryFuzzyScorer {
                                 crossScore = (minClauseScore + ((avg - minClauseScore) / 4)).coerceAtMost(675_000)
                             } else {
                                 val distinctCount = Integer.bitCount(distinctMask)
-                                val synergy = if (distinctCount >= 2) ((distinctCount - 1) * 15_000).coerceAtMost(45_000) else 0
+                                val synergy = if (distinctCount >= 2) ((distinctCount - 1) * 8_000).coerceAtMost(24_000) else 0
                                 crossScore = avg + synergy
                             }
                         } else if (freeCount >= 5 && matchedClauses >= freeCount - 1 && (clauseSum / matchedClauses) >= 680_000) {
@@ -1339,13 +1371,13 @@ internal object GalleryFuzzyScorer {
                             crossScore = if (minClauseScore < 685_000) rawPartial.coerceAtMost(675_000) else rawPartial
                         }
 
-                        if (phrasePq != null && crossScore < 900_000 &&
+                        if (phrasePq != null &&
                             (freeCount <= 4 || matchedClauses > 0) &&
                             HybridFuzzyCore.prefilterPass(phrasePq, rec.unionMask, 64, HybridFuzzyCore.PROFILE_LONG_GALLERY)
                         ) {
                             singlePhraseScore = scoreAcrossFields(
                                 corpus, rec, phrasePq, ALL_FIELDS_MASK, parsed.freePhraseCacheSlot,
-                                cacheScores, cacheValid, hitFieldOut
+                                cacheScores, cacheValid, true, hitFieldOut
                             )
                         }
                     }
@@ -1363,11 +1395,7 @@ internal object GalleryFuzzyScorer {
             }
 
             if (baseScore < MIN_BASE_SCORE) continue
-            val effectiveBase = if (isDirectIdHit && !parsed.directIdHasHash && baseScore > 1_026_000) {
-                1_026_000
-            } else {
-                baseScore
-            }
+            val effectiveBase = baseScore.coerceAtMost(1_025_000)
             if (effectiveBase > topEffectiveBase) topEffectiveBase = effectiveBase
             if (baseScore < computeRelativeMinBase(topEffectiveBase)) continue
 
