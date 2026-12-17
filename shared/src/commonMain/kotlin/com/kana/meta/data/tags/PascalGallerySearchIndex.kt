@@ -453,7 +453,8 @@ class PascalGallerySearchIndex(
             fieldIdx = fieldIdx,
             localItems = localItems,
             topK = topK,
-            mergeNameSwaps = mergeNameSwaps
+            mergeNameSwaps = mergeNameSwaps,
+            allowNative = isNativeAvailable()
         )
     }
 

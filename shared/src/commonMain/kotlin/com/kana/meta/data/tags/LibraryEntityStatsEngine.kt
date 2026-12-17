@@ -62,10 +62,11 @@ object LibraryEntityStatsEngine {
         fieldIdx: Int,
         localItems: List<LocalGalleryItem>,
         topK: Int = 50,
-        mergeNameSwaps: Boolean = true
+        mergeNameSwaps: Boolean = true,
+        allowNative: Boolean = PascalEngine.isAvailable
     ): List<EntityHistogramEntry> {
         if (localItems.isEmpty() || topK <= 0) return emptyList()
-        if (PascalEngine.isAvailable) {
+        if (allowNative && PascalEngine.isAvailable) {
             val raw = PascalEngine.computeEntityHistogram(corpusId, fieldIdx, topK, mergeNameSwaps)
             if (raw != null && raw.size >= 4) {
                 return decodeHistogramBuffer(raw)
