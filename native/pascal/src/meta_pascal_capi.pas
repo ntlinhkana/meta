@@ -178,22 +178,30 @@ uses
   meta_similarity,
   meta_library_stats;
 
+{$ifdef DARWIN}
+const
+  C_SYM_PREFIX = '_';
+{$else}
+const
+  C_SYM_PREFIX = '';
+{$endif}
+
 const
   ENGINE_INFO_STR: PAnsiChar = 'FPC 3.2.4 (aarch64-ios, static C-ABI v2)';
   ENGINE_INFO_LEN = 40;
 
-procedure meta_pascal_init; cdecl; public name 'meta_pascal_init';
+procedure meta_pascal_init; cdecl; public name C_SYM_PREFIX + 'meta_pascal_init';
 begin
   MetaFuzzyCoreEnsureLuts;
   MetaGalleryEnsureInitialized;
 end;
 
-function meta_pascal_engine_info: PAnsiChar; cdecl; public name 'meta_pascal_engine_info';
+function meta_pascal_engine_info: PAnsiChar; cdecl; public name C_SYM_PREFIX + 'meta_pascal_engine_info';
 begin
   Result := ENGINE_INFO_STR;
 end;
 
-function meta_pascal_version(out_utf8: PByte; out_cap: LongInt): LongInt; cdecl; public name 'meta_pascal_version';
+function meta_pascal_version(out_utf8: PByte; out_cap: LongInt): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_version';
 var
   CopyLen, I: LongInt;
 begin
@@ -207,7 +215,7 @@ begin
   Result := CopyLen;
 end;
 
-procedure meta_pascal_sha256(data: PByte; len: LongInt; out32: PByte); cdecl; public name 'meta_pascal_sha256';
+procedure meta_pascal_sha256(data: PByte; len: LongInt; out32: PByte); cdecl; public name C_SYM_PREFIX + 'meta_pascal_sha256';
 type
   PSha256Digest = ^TSha256Digest;
 var
@@ -230,7 +238,7 @@ function meta_pascal_solve_pow_chunk(
   difficulty: LongInt;
   start_nonce: Int64;
   max_iterations: LongInt
-): Int64; cdecl; public name 'meta_pascal_solve_pow_chunk';
+): Int64; cdecl; public name C_SYM_PREFIX + 'meta_pascal_solve_pow_chunk';
 begin
   Result := MetaSolvePowChunk(challenge, challenge_len, difficulty, start_nonce, max_iterations);
 end;
@@ -243,17 +251,17 @@ function meta_pascal_fuzzy_load(
   tag_count: LongInt;
   name_bytes: PByte;
   name_bytes_len: LongInt
-): LongInt; cdecl; public name 'meta_pascal_fuzzy_load';
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_fuzzy_load';
 begin
   Result := MetaFuzzyLoad(ids, types, counts, name_offsets, tag_count, name_bytes, name_bytes_len);
 end;
 
-procedure meta_pascal_fuzzy_clear; cdecl; public name 'meta_pascal_fuzzy_clear';
+procedure meta_pascal_fuzzy_clear; cdecl; public name C_SYM_PREFIX + 'meta_pascal_fuzzy_clear';
 begin
   MetaFuzzyClear;
 end;
 
-function meta_pascal_fuzzy_count: LongInt; cdecl; public name 'meta_pascal_fuzzy_count';
+function meta_pascal_fuzzy_count: LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_fuzzy_count';
 begin
   Result := MetaFuzzyCount;
 end;
@@ -265,7 +273,7 @@ function meta_pascal_fuzzy_search(
   min_count: LongInt;
   limit: LongInt;
   out_ids: PLongInt
-): LongInt; cdecl; public name 'meta_pascal_fuzzy_search';
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_fuzzy_search';
 begin
   Result := MetaFuzzySearch(query_utf8, query_len, type_filter, min_count, limit, out_ids);
 end;
@@ -278,7 +286,7 @@ function meta_pascal_fuzzy_search_with_scores(
   limit: LongInt;
   out_ids: PLongInt;
   out_scores: PLongInt
-): LongInt; cdecl; public name 'meta_pascal_fuzzy_search_with_scores';
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_fuzzy_search_with_scores';
 begin
   Result := MetaFuzzySearchScored(query_utf8, query_len, type_filter, min_count, limit, out_ids, out_scores);
 end;
@@ -291,7 +299,7 @@ function meta_pascal_gallery_load(
   item_count: LongInt;
   utf8_bytes: PByte;
   utf8_bytes_len: LongInt
-): LongInt; cdecl; public name 'meta_pascal_gallery_load';
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_gallery_load';
 begin
   Result := MetaGalleryLoadCorpus(corpus_id, ids, scores, offsets, item_count, utf8_bytes, utf8_bytes_len);
 end;
@@ -302,12 +310,12 @@ function meta_pascal_gallery_search(
   query_len: LongInt;
   limit: LongInt;
   out_ids: PLongInt
-): LongInt; cdecl; public name 'meta_pascal_gallery_search';
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_gallery_search';
 begin
   Result := MetaGallerySearchCorpus(corpus_id, query_utf8, query_len, limit, out_ids);
 end;
 
-procedure meta_pascal_gallery_clear(corpus_id: LongInt); cdecl; public name 'meta_pascal_gallery_clear';
+procedure meta_pascal_gallery_clear(corpus_id: LongInt); cdecl; public name C_SYM_PREFIX + 'meta_pascal_gallery_clear';
 begin
   MetaGalleryClearCorpus(corpus_id);
 end;
@@ -317,7 +325,7 @@ function meta_pascal_list_download_root_dirs(
   root_path_len: LongInt;
   out_buf: PPointer;
   out_len: PLongInt
-): LongInt; cdecl; public name 'meta_pascal_list_download_root_dirs';
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_list_download_root_dirs';
 var
   Buf: TMetaScanBuffer;
 begin
@@ -346,7 +354,7 @@ function meta_pascal_scan_gallery_dirs_batch(
   probe_headers: LongInt;
   out_buf: PPointer;
   out_len: PLongInt
-): LongInt; cdecl; public name 'meta_pascal_scan_gallery_dirs_batch';
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_scan_gallery_dirs_batch';
 var
   Buf: TMetaScanBuffer;
 begin
@@ -374,7 +382,7 @@ begin
   Result := 1;
 end;
 
-procedure meta_pascal_scan_free(buf: Pointer); cdecl; public name 'meta_pascal_scan_free';
+procedure meta_pascal_scan_free(buf: Pointer); cdecl; public name C_SYM_PREFIX + 'meta_pascal_scan_free';
 begin
   MetaScanFree(buf);
 end;
@@ -385,7 +393,7 @@ function meta_pascal_probe_image_file(
   verify_tail: LongInt;
   out4_i32: PLongInt;
   out_file_size: PInt64
-): LongInt; cdecl; public name 'meta_pascal_probe_image_file';
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_probe_image_file';
 var
   Info: TMetaImageProbeInfo;
 begin
@@ -406,7 +414,7 @@ function meta_pascal_probe_image_buffer(
   buf: PByte;
   buf_len: LongInt;
   out4_i32: PLongInt
-): LongInt; cdecl; public name 'meta_pascal_probe_image_buffer';
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_probe_image_buffer';
 var
   Info: TMetaImageProbeInfo;
 begin
@@ -429,7 +437,7 @@ function meta_pascal_crop_analyze_rgba8888(
   bitmap_format: LongInt;
   alpha_flags: LongInt;
   out10_i32: PLongInt
-): LongInt; cdecl; public name 'meta_pascal_crop_analyze_rgba8888';
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_crop_analyze_rgba8888';
 var
   Res: TMetaCropResult;
 begin
@@ -450,7 +458,7 @@ begin
   Result := 1;
 end;
 
-function meta_pascal_lz4_compress_bound(input_size: LongInt): LongInt; cdecl; public name 'meta_pascal_lz4_compress_bound';
+function meta_pascal_lz4_compress_bound(input_size: LongInt): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_lz4_compress_bound';
 begin
   Result := MetaLz4CompressBound(input_size);
 end;
@@ -458,7 +466,7 @@ end;
 function meta_pascal_lz4_set_preset_dict(
   dict: PByte;
   dict_len: LongInt
-): LongInt; cdecl; public name 'meta_pascal_lz4_set_preset_dict';
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_lz4_set_preset_dict';
 begin
   if (dict = nil) or (dict_len <= 0) then
   begin
@@ -477,7 +485,7 @@ function meta_pascal_lz4_compress(
   dst: PByte;
   dst_cap: LongInt;
   use_dict: LongInt
-): LongInt; cdecl; public name 'meta_pascal_lz4_compress';
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_lz4_compress';
 begin
   if use_dict <> 0 then
     Result := MetaLz4CompressWithDict(src, src_len, dst, dst_cap)
@@ -491,7 +499,7 @@ function meta_pascal_lz4_decompress(
   dst: PByte;
   dst_cap: LongInt;
   use_dict: LongInt
-): LongInt; cdecl; public name 'meta_pascal_lz4_decompress';
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_lz4_decompress';
 begin
   if use_dict <> 0 then
     Result := MetaLz4DecompressWithDict(src, src_len, dst, dst_cap)
@@ -511,7 +519,7 @@ function meta_pascal_similarity_query(
   max_similar: LongInt;
   out_similar_ids: PLongInt;
   out_similar_count: PLongInt
-): LongInt; cdecl; public name 'meta_pascal_similarity_query';
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_similarity_query';
 var
   SeriesCount, SimilarCount: LongInt;
 begin
@@ -551,7 +559,7 @@ function meta_pascal_library_stats_entity_top(
   merge_name_swaps: LongInt;
   out_buf: PPointer;
   out_len: PLongInt
-): LongInt; cdecl; public name 'meta_pascal_library_stats_entity_top';
+): LongInt; cdecl; public name C_SYM_PREFIX + 'meta_pascal_library_stats_entity_top';
 var
   Buf: TMetaStatsBuffer;
 begin
@@ -578,7 +586,7 @@ begin
   Result := 1;
 end;
 
-procedure meta_pascal_library_stats_free(buf: Pointer); cdecl; public name 'meta_pascal_library_stats_free';
+procedure meta_pascal_library_stats_free(buf: Pointer); cdecl; public name C_SYM_PREFIX + 'meta_pascal_library_stats_free';
 var
   TempBuf: TMetaStatsBuffer;
 begin
