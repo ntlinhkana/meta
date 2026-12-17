@@ -18,18 +18,18 @@
     "changelog": "• Resolve all 17 post-audit UX findings across bottom safe-insets, top-bar hygiene, and state sync"
   },
   "stable": {
-    "versionName": "1.2",
+    "versionName": "1.3",
     "buildNumber": 0,
-    "versionCode": 120000,
-    "displayVersion": "1.2",
+    "versionCode": 130000,
+    "displayVersion": "1.3",
     "channel": "stable",
-    "commitSha": "35f42b0",
-    "commitTitle": "Release Meta 1.2 stable",
-    "commitTimestamp": "2026-12-16T12:51:20+07:00",
-    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/1.2/Meta_1.2.apk",
-    "sha256": "54e7f213272949fb0dc91cda62740c9519fe31f01cd6f2a8522c2fbba75734c8",
-    "sizeBytes": 13984138,
-    "publishedAt": "2026-12-16T05:55:41Z",
-    "changelog": "• Instant Offline Library: Persistent binary snapshot and native Free Pascal POSIX scanner load 600+ offline galleries immediately on frame 0, protected against transient storage hiccups and VPN switches.\n• Reader Physics & Live Visual Studio: Stationary-focal zoom, 1-finger quick-scale, 0ms edge tap turns, virtualized Webtoon tiling, location undo/redo, live Scan Rescue & tint filters, sub-zero OLED dimming, auto-crop, smart spreads, 5 tap zones, fine scrubbing, and an end-of-chapter Continuity Card.\n• Multi-Format Archives & Hybrid Downloads: Native CBZ, ZIP, and PDF reading with ComicInfo.xml and live vector PDF zoom, hybrid Folder / CBZ / ZIP downloads, CBZ / ZIP / PDF export, and resumable HTTP 206 download queues with targeted missing-page repair.\n• Redesigned Search & Blurred Context Menus: Google-style live search with clipboard #ID and URL+page jump, Online / Offline / Favorites scope switching, literal-colon query forgiveness, and column-aware blurred long-press menus on gallery cards, tag chips, and the Search FAB.\n• Library Shelf Studio, Bookmarks & Insights: 1-tap card resume pills, collapsible Continue Reading rail, Smart Shelves with include/exclude filter chips, 8-field grouping, 4 display modes, personal notes & labeled page bookmarks, monthly reading history, and 100% local Reading Insights.\n• Global-IDF Related & Native LZ4 Cache: Zero-copy native offline recommendations with 86k global-IDF mega-tag damping and diversity re-ranking, single-pass entity histograms, native LZ4 cache compression, a clean Storage summary, and 1-tap Free Up Space.\n• Privacy, Disguise, Custom Fonts & Backups: 1-tap Session Incognito mode, leak-proof Calculator disguise notifications, configurable PIN lock grace periods, curated launcher icon presets + custom image shortcuts, custom TTF/OTF fonts, and transactional Merge/Replace backups with rolling auto-backups.\n• Crash Protection & Reliability Fixes: Fixed Android ICU4C regex crashes on gallery open, hardened native Free Pascal multithreading, fixed cold-start offline library drops, added built-in crash log capture and viewer, and improved large font-scale layouts."
+    "commitSha": "2b981b3",
+    "commitTitle": "docs: sync README and CHANGELOG for Meta 1.3 stable",
+    "commitTimestamp": "2026-12-17T11:31:11+07:00",
+    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/1.3/Meta_1.3.apk",
+    "sha256": "341bd2fce38b9fe831fe4e1d9d18d3ed98bd49a3c4b7a6a69f5c9c5c583a529d",
+    "sizeBytes": 14299404,
+    "publishedAt": "2026-12-17T04:34:14Z",
+    "changelog": "• Reader Ergonomics: Eliminated accidental backward page jumps with 24dp palm guard, narrow edge zones, and 35% swipe snap threshold.\n• Local Search Precision: Rebuilt Free Pascal 3.2.4 & Kotlin hybrid matcher with strict token coverage and weakest-clause typo pruning.\n• 1-RTT Streaming Related: Parallelized online discovery with infinite scroll, book-flip loader, and prologue-to-finale series recall.\n• Deterministic Scroll & Refresh: Rebuilt scroll-to-top and tab refresh state machine with fling preemption and History scroll memory.\n• Decluttered Thumb-First UI: Removed top-right action clutter across all 16 screens in favor of bottom-right controls and pull-to-refresh.\n• Universal Peek Context Menu: Added 1-word action capsules, built-in CBZ/ZIP/PDF export, status switching, and 1-tap destructive actions.\n• Bottom Comment Composer: Added sticky bottom comment bar with direct posting, parallel PoW pre-solve, and on-demand Turnstile modal.\n• Instant Reading History: Enabled automatic detail-view history recording by default and added real manga WebP filter previews."
   }
 }
