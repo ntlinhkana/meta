@@ -23,13 +23,13 @@
     "versionCode": 130000,
     "displayVersion": "1.3",
     "channel": "stable",
-    "commitSha": "2b981b3",
-    "commitTitle": "docs: sync README and CHANGELOG for Meta 1.3 stable",
-    "commitTimestamp": "2026-12-17T11:31:11+07:00",
+    "commitSha": "5632066",
+    "commitTitle": "Harden 1.3 search precision, 8x reader tiling, GCRA 429 pacing, and Onboarding ISP auto-setup",
+    "commitTimestamp": "2026-12-17T13:15:45+07:00",
     "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/1.3/Meta_1.3.apk",
-    "sha256": "341bd2fce38b9fe831fe4e1d9d18d3ed98bd49a3c4b7a6a69f5c9c5c583a529d",
-    "sizeBytes": 14299404,
-    "publishedAt": "2026-12-17T04:34:14Z",
-    "changelog": "• Reader Ergonomics: Eliminated accidental backward page jumps with 24dp palm guard, narrow edge zones, and 35% swipe snap threshold.\n• Local Search Precision: Rebuilt Free Pascal 3.2.4 & Kotlin hybrid matcher with strict token coverage and weakest-clause typo pruning.\n• 1-RTT Streaming Related: Parallelized online discovery with infinite scroll, book-flip loader, and prologue-to-finale series recall.\n• Deterministic Scroll & Refresh: Rebuilt scroll-to-top and tab refresh state machine with fling preemption and History scroll memory.\n• Decluttered Thumb-First UI: Removed top-right action clutter across all 16 screens in favor of bottom-right controls and pull-to-refresh.\n• Universal Peek Context Menu: Added 1-word action capsules, built-in CBZ/ZIP/PDF export, status switching, and 1-tap destructive actions.\n• Bottom Comment Composer: Added sticky bottom comment bar with direct posting, parallel PoW pre-solve, and on-demand Turnstile modal.\n• Instant Reading History: Enabled automatic detail-view history recording by default and added real manga WebP filter previews."
+    "sha256": "6214d6257ec0caffd501d62f04705e287fec293213ab3e8c010d219124e6ac7f",
+    "sizeBytes": 14408404,
+    "publishedAt": "2026-12-17T06:15:54Z",
+    "changelog": "• Reader Ergonomics & 8x Tiling: Fixed accidental backward page jumps and added 2D 8x deep-zoom tiles, radial fling, and cleaner crop.\n• Local Search Precision: Rebuilt Pascal 3.2.4 & Kotlin hybrid search with CJK boundaries, UTF-8 folding, and strict phrase ranking.\n• Zero-Config Rate-Limit Pacing: Added smooth GCRA pacing, 45% foreground reserve, 1-shot Retry-After replay, and stale-cache fallback.\n• Onboarding ISP Auto-Setup: Added final-step auto ISP Bypass probe, China-safe DoH checks, 3-way TLS split, and optional custom proxy.\n• 1-RTT Streaming Related: Parallelized online discovery with infinite scroll, book-flip loader, and prologue-to-finale series recall.\n• Deterministic Scroll & Refresh: Rebuilt scroll-to-top and tab refresh state machine with fling preemption and History scroll memory.\n• Decluttered Thumb-First UI: Removed top-right clutter across all 16 screens with peek menus, CBZ/ZIP/PDF export, and sticky comments.\n• Instant Reading History & Preview: Enabled automatic detail-view history by default and refreshed the live manga WebP preview card."
   }
 }
