@@ -21,6 +21,14 @@ import platform.Foundation.create
 import platform.Foundation.timeIntervalSince1970
 import platform.Foundation.writeToFile
 import platform.posix.arc4random
+import platform.posix.fclose
+import platform.posix.fflush
+import platform.posix.fileno
+import platform.posix.fopen
+import platform.posix.fsync
+import platform.posix.fwrite
+import platform.posix.rename
+import platform.posix.unlink
 
 actual object PlatformPaths : MetaPlatformPaths {
     private fun directoryUrl(searchPath: ULong): String {
@@ -83,6 +91,44 @@ actual object PlatformFs {
                 error = null
             )
         }
+        val tmpPath = "$pathStr.tmp"
+        val posixWritten = try {
+            val fp = fopen(tmpPath, "wb")
+            if (fp != null) {
+                var writeOk = true
+                try {
+                    if (bytes.isNotEmpty()) {
+                        val written = bytes.usePinned { pinned ->
+                            fwrite(pinned.addressOf(0), 1uL, bytes.size.toULong(), fp)
+                        }
+                        if (written != bytes.size.toULong()) {
+                            writeOk = false
+                        }
+                    }
+                    if (writeOk && fflush(fp) != 0) {
+                        writeOk = false
+                    }
+                    val fd = fileno(fp)
+                    if (writeOk && fd >= 0) {
+                        fsync(fd)
+                    }
+                } finally {
+                    fclose(fp)
+                }
+                if (writeOk && rename(tmpPath, pathStr) == 0) {
+                    true
+                } else {
+                    unlink(tmpPath)
+                    false
+                }
+            } else {
+                false
+            }
+        } catch (_: Throwable) {
+            unlink(tmpPath)
+            false
+        }
+        if (posixWritten) return
         val nsData: NSData = if (bytes.isEmpty()) {
             NSData()
         } else {

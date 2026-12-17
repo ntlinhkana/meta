@@ -59,7 +59,7 @@ class EntriesDatabaseHelper(
                 }
             }
             else -> {
-                ensureTagIndices(db)
+                ensureTagIndicesIfMissing(db)
             }
         }
         return db
@@ -105,7 +105,9 @@ class EntriesDatabaseHelper(
                 "DELETE FROM Gallery WHERE " +
                     "NOT EXISTS (SELECT 1 FROM Downloads WHERE Downloads.id_gallery = Gallery.idGallery) AND " +
                     "NOT EXISTS (SELECT 1 FROM Favorite WHERE Favorite.id_gallery = Gallery.idGallery) AND " +
-                    "NOT EXISTS (SELECT 1 FROM StatusManga WHERE StatusManga.gallery = Gallery.idGallery)"
+                    "NOT EXISTS (SELECT 1 FROM StatusManga WHERE StatusManga.gallery = Gallery.idGallery) AND " +
+                    "NOT EXISTS (SELECT 1 FROM History WHERE History.id = Gallery.idGallery) AND " +
+                    "NOT EXISTS (SELECT 1 FROM Resume WHERE Resume.id_gallery = Gallery.idGallery)"
             )
             tx.exec("DELETE FROM GalleryTags WHERE NOT EXISTS (SELECT 1 FROM Gallery WHERE Gallery.idGallery = GalleryTags.id_gallery)")
             tx.exec("DELETE FROM Favorite WHERE NOT EXISTS (SELECT 1 FROM Gallery WHERE Gallery.idGallery = Favorite.id_gallery)")
@@ -127,11 +129,25 @@ class EntriesDatabaseHelper(
         db.exec(CREATE_FAVORITE_SYNC_BASELINE)
     }
 
+    private fun ensureTagIndicesIfMissing(db: MetaSqliteDb) {
+        val existing = db.querySingleInt(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN (" +
+                "'idx_tags_type_count_name', 'idx_tags_type_name', 'idx_tags_status', 'idx_tags_online', " +
+                "'idx_favorite_time', 'idx_status_manga_name_time', 'idx_history_time')"
+        ) ?: 0
+        if (existing < 7) {
+            ensureTagIndices(db)
+        }
+    }
+
     private fun ensureTagIndices(db: MetaSqliteDb) {
         db.exec("CREATE INDEX IF NOT EXISTS idx_tags_type_count_name ON Tags(type, count DESC, name ASC)")
         db.exec("CREATE INDEX IF NOT EXISTS idx_tags_type_name ON Tags(type, name ASC)")
         db.exec("CREATE INDEX IF NOT EXISTS idx_tags_status ON Tags(status)")
         db.exec("CREATE INDEX IF NOT EXISTS idx_tags_online ON Tags(online)")
+        db.exec("CREATE INDEX IF NOT EXISTS idx_favorite_time ON Favorite(time DESC, id_gallery)")
+        db.exec("CREATE INDEX IF NOT EXISTS idx_status_manga_name_time ON StatusManga(name, time DESC, gallery)")
+        db.exec("CREATE INDEX IF NOT EXISTS idx_history_time ON History(time DESC, id)")
     }
 
     private fun seedDefaultTags(db: MetaSqliteDb) {
@@ -195,6 +211,14 @@ class EntriesDatabaseHelper(
             "idx_tags_status",
             "idx_tags_online"
         )
+
+        val CANONICAL_TIMELINE_INDICES: Set<String> = setOf(
+            "idx_favorite_time",
+            "idx_status_manga_name_time",
+            "idx_history_time"
+        )
+
+        val CANONICAL_ALL_INDICES: Set<String> = CANONICAL_TAG_INDICES + CANONICAL_TIMELINE_INDICES
 
         const val CREATE_GALLERY: String =
             "CREATE TABLE IF NOT EXISTS `Gallery` ( " +

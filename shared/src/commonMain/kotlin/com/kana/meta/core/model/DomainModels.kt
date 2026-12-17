@@ -425,6 +425,12 @@ data class UserProfileData(
 )
 
 @Immutable
+data class TimestampedGallerySummary(
+    val summary: GallerySummary,
+    val timestampMillis: Long
+)
+
+@Immutable
 data class ReadingStatus(
     val name: String,
     val colorArgb: Int

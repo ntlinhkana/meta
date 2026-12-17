@@ -10,16 +10,16 @@ import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.LocalSortComparators
 import com.kana.meta.core.util.MetaLog
+import com.kana.meta.data.cache.MetaLz4Codec
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.withLock
+import okio.Buffer
 import okio.BufferedSink
 import okio.BufferedSource
 import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
-import okio.buffer
-import okio.use
 
 data class LocalLibrarySnapshotEntry(
     val dirPath: String,
@@ -183,6 +183,10 @@ class LocalLibrarySnapshotStore(
 ) {
     private val ioLock = PlatformLock()
 
+    fun snapshotFileSizeBytes(): Long {
+        return runCatching { fs.metadataOrNull(snapshotPath)?.size ?: 0L }.getOrDefault(0L)
+    }
+
     fun loadEntries(): List<LocalLibrarySnapshotEntry> {
         ioLock.withLock {
             val meta = runCatching { fs.metadataOrNull(snapshotPath) }.getOrNull()
@@ -190,108 +194,127 @@ class LocalLibrarySnapshotStore(
                 return emptyList()
             }
             return try {
-                val parsed = fs.source(snapshotPath).buffer().use { input ->
-                    val magic = input.readInt()
-                    if (magic != SNAPSHOT_MAGIC) {
-                        return@use null
-                    }
-                    val version = input.readInt()
-                    if (version != FORMAT_VERSION) {
-                        return@use null
-                    }
-                    val entryCount = input.readInt()
-                    if (entryCount < 0 || entryCount > MAX_ENTRIES) {
-                        return@use null
-                    }
-                    val out = ArrayList<LocalLibrarySnapshotEntry>(entryCount)
-                    for (i in 0 until entryCount) {
-                        val dirPath = readStringUtf8(input, MAX_STRING_BYTES)
-                        val dirMtimeSec = input.readLong()
-                        val nomediaMtimeSec = input.readLong()
-                        val galleryId = input.readInt()
-                        val mediaId = input.readInt()
-                        val uploadDateMillis = input.readLong()
-                        val favoriteCount = input.readInt()
-                        val expectedTotalPages = input.readInt()
-                        val hasNomedia = input.readByte().toInt() != 0
-                        val titlePretty = readStringUtf8(input, MAX_STRING_BYTES)
-                        val titleEnglish = readStringUtf8(input, MAX_STRING_BYTES)
-                        val titleJapanese = readStringUtf8(input, MAX_STRING_BYTES)
-                        val coverRel = readStringUtf8(input, MAX_FILENAME_BYTES)
-
-                        val pageCount = input.readInt()
-                        if (pageCount < 0 || pageCount > MAX_PAGES_PER_ENTRY) {
-                            return@use null
-                        }
-                        val pageNums = IntArray(pageCount)
-                        val pageNames = ArrayList<String>(pageCount)
-                        for (p in 0 until pageCount) {
-                            pageNums[p] = input.readInt()
-                            pageNames.add(readStringUtf8(input, MAX_FILENAME_BYTES))
-                        }
-
-                        val tagCount = input.readInt()
-                        if (tagCount < 0 || tagCount > MAX_TAGS_PER_ENTRY) {
-                            return@use null
-                        }
-                        val tagsList = if (tagCount > 0) {
-                            val parsedTags = ArrayList<Tag>(tagCount)
-                            for (t in 0 until tagCount) {
-                                val tid = input.readInt()
-                                val typeId = input.readByte().toInt()
-                                val tcount = input.readInt()
-                                val tname = readStringUtf8(input, MAX_FILENAME_BYTES)
-                                if (tname.isNotEmpty()) {
-                                    parsedTags.add(
-                                        Tag(
-                                            id = tid,
-                                            name = tname,
-                                            count = tcount,
-                                            type = TagType.fromId(typeId),
-                                            status = TagStatus.DEFAULT
-                                        )
-                                    )
-                                }
-                            }
-                            TagList.fromFlatList(parsedTags)
-                        } else {
-                            TagList()
-                        }
-
-                        if (dirPath.isNotEmpty() && pageNames.isNotEmpty()) {
-                            out.add(
-                                LocalLibrarySnapshotEntry(
-                                    dirPath = dirPath,
-                                    dirMtimeSec = dirMtimeSec,
-                                    nomediaMtimeSec = nomediaMtimeSec,
-                                    galleryId = galleryId,
-                                    mediaId = mediaId,
-                                    uploadDateMillis = uploadDateMillis,
-                                    favoriteCount = favoriteCount,
-                                    expectedTotalPages = expectedTotalPages,
-                                    hasNomediaMetadata = hasNomedia,
-                                    titlePretty = titlePretty,
-                                    titleEnglish = titleEnglish,
-                                    titleJapanese = titleJapanese,
-                                    coverRelativeName = coverRel,
-                                    pageNumbers = pageNums,
-                                    pageRelativeNames = pageNames,
-                                    tags = tagsList
-                                )
-                            )
-                        }
-                    }
-                    val endMagic = input.readInt()
-                    if (endMagic != SNAPSHOT_END_MAGIC) {
-                        return@use null
-                    }
-                    out
+                val rawFileBytes = fs.read(snapshotPath) { readByteArray() }
+                val payloadBytes = MetaLz4Codec.decompressAuto(rawFileBytes) ?: run {
+                    discardCorruptLocked()
+                    return emptyList()
                 }
-                if (parsed == null) {
+                if (payloadBytes.size < 12) {
+                    discardCorruptLocked()
+                    return emptyList()
+                }
+                val input = Buffer().write(payloadBytes)
+                val magic = input.readInt()
+                if (magic != SNAPSHOT_MAGIC) {
+                    discardCorruptLocked()
+                    return emptyList()
+                }
+                val version = input.readInt()
+                if (version != 1 && version != FORMAT_VERSION) {
+                    discardCorruptLocked()
+                    return emptyList()
+                }
+                val entryCount = input.readInt()
+                if (entryCount < 0 || entryCount > MAX_ENTRIES) {
+                    discardCorruptLocked()
+                    return emptyList()
+                }
+                val out = ArrayList<LocalLibrarySnapshotEntry>(entryCount)
+                for (i in 0 until entryCount) {
+                    val dirPath = readStringUtf8(input, MAX_STRING_BYTES)
+                    val dirMtimeSec = input.readLong()
+                    val nomediaMtimeSec = input.readLong()
+                    val totalSizeBytes = if (version >= 2) input.readLong().coerceAtLeast(0L) else 0L
+                    val galleryId = input.readInt()
+                    val mediaId = input.readInt()
+                    val uploadDateMillis = input.readLong()
+                    val favoriteCount = input.readInt()
+                    val expectedTotalPages = input.readInt()
+                    val hasNomedia = input.readByte().toInt() != 0
+                    val titlePretty = readStringUtf8(input, MAX_STRING_BYTES)
+                    val titleEnglish = readStringUtf8(input, MAX_STRING_BYTES)
+                    val titleJapanese = readStringUtf8(input, MAX_STRING_BYTES)
+                    val coverRel = readStringUtf8(input, MAX_FILENAME_BYTES)
+
+                    val pageCount = input.readInt()
+                    if (pageCount < 0 || pageCount > MAX_PAGES_PER_ENTRY) {
+                        discardCorruptLocked()
+                        return emptyList()
+                    }
+                    val pageNums = IntArray(pageCount)
+                    val pageWidths = IntArray(pageCount)
+                    val pageHeights = IntArray(pageCount)
+                    val pageNames = ArrayList<String>(pageCount)
+                    for (p in 0 until pageCount) {
+                        pageNums[p] = input.readInt()
+                        if (version >= 2) {
+                            pageWidths[p] = input.readShort().toInt() and 0xFFFF
+                            pageHeights[p] = input.readShort().toInt() and 0xFFFF
+                        }
+                        pageNames.add(readStringUtf8(input, MAX_FILENAME_BYTES))
+                    }
+
+                    val tagCount = input.readInt()
+                    if (tagCount < 0 || tagCount > MAX_TAGS_PER_ENTRY) {
+                        discardCorruptLocked()
+                        return emptyList()
+                    }
+                    val tagsList = if (tagCount > 0) {
+                        val parsedTags = ArrayList<Tag>(tagCount)
+                        for (t in 0 until tagCount) {
+                            val tid = input.readInt()
+                            val typeId = input.readByte().toInt()
+                            val tcount = input.readInt()
+                            val tname = readStringUtf8(input, MAX_FILENAME_BYTES)
+                            if (tname.isNotEmpty()) {
+                                parsedTags.add(
+                                    Tag(
+                                        id = tid,
+                                        name = tname,
+                                        count = tcount,
+                                        type = TagType.fromId(typeId),
+                                        status = TagStatus.DEFAULT
+                                    )
+                                )
+                            }
+                        }
+                        TagList.fromFlatList(parsedTags)
+                    } else {
+                        TagList()
+                    }
+
+                    if (dirPath.isNotEmpty() && pageNames.isNotEmpty()) {
+                        out.add(
+                            LocalLibrarySnapshotEntry(
+                                dirPath = dirPath,
+                                dirMtimeSec = dirMtimeSec,
+                                nomediaMtimeSec = nomediaMtimeSec,
+                                galleryId = galleryId,
+                                mediaId = mediaId,
+                                uploadDateMillis = uploadDateMillis,
+                                favoriteCount = favoriteCount,
+                                expectedTotalPages = expectedTotalPages,
+                                hasNomediaMetadata = hasNomedia,
+                                titlePretty = titlePretty,
+                                titleEnglish = titleEnglish,
+                                titleJapanese = titleJapanese,
+                                coverRelativeName = coverRel,
+                                pageNumbers = pageNums,
+                                pageRelativeNames = pageNames,
+                                tags = tagsList,
+                                totalSizeBytes = totalSizeBytes,
+                                pageWidths = pageWidths,
+                                pageHeights = pageHeights
+                            )
+                        )
+                    }
+                }
+                val endMagic = input.readInt()
+                if (endMagic != SNAPSHOT_END_MAGIC) {
                     discardCorruptLocked()
                     emptyList()
                 } else {
-                    parsed
+                    out
                 }
             } catch (t: Throwable) {
                 MetaLog.w("Discarding corrupt local library snapshot", t)
@@ -307,60 +330,55 @@ class LocalLibrarySnapshotStore(
             if (parent != null && !fs.exists(parent)) {
                 runCatching { fs.createDirectories(parent) }
             }
-            val tmpPath = (parent?.let { it / "${snapshotPath.name}.tmp" }) ?: "${snapshotPath}.tmp".toPath()
             try {
-                fs.sink(tmpPath).buffer().use { out ->
-                    out.writeInt(SNAPSHOT_MAGIC)
-                    out.writeInt(FORMAT_VERSION)
-                    out.writeInt(entries.size)
-                    for (entry in entries) {
-                        writeStringUtf8(out, entry.dirPath)
-                        out.writeLong(entry.dirMtimeSec)
-                        out.writeLong(entry.nomediaMtimeSec)
-                        out.writeInt(entry.galleryId)
-                        out.writeInt(entry.mediaId)
-                        out.writeLong(entry.uploadDateMillis)
-                        out.writeInt(entry.favoriteCount)
-                        out.writeInt(entry.expectedTotalPages)
-                        out.writeByte(if (entry.hasNomediaMetadata) 1 else 0)
-                        writeStringUtf8(out, entry.titlePretty)
-                        writeStringUtf8(out, entry.titleEnglish)
-                        writeStringUtf8(out, entry.titleJapanese)
-                        writeStringUtf8(out, entry.coverRelativeName)
+                val out = Buffer()
+                out.writeInt(SNAPSHOT_MAGIC)
+                out.writeInt(FORMAT_VERSION)
+                out.writeInt(entries.size)
+                for (entry in entries) {
+                    writeStringUtf8(out, entry.dirPath, MAX_STRING_BYTES)
+                    out.writeLong(entry.dirMtimeSec)
+                    out.writeLong(entry.nomediaMtimeSec)
+                    out.writeLong(entry.totalSizeBytes.coerceAtLeast(0L))
+                    out.writeInt(entry.galleryId)
+                    out.writeInt(entry.mediaId)
+                    out.writeLong(entry.uploadDateMillis)
+                    out.writeInt(entry.favoriteCount)
+                    out.writeInt(entry.expectedTotalPages)
+                    out.writeByte(if (entry.hasNomediaMetadata) 1 else 0)
+                    writeStringUtf8(out, entry.titlePretty, MAX_STRING_BYTES)
+                    writeStringUtf8(out, entry.titleEnglish, MAX_STRING_BYTES)
+                    writeStringUtf8(out, entry.titleJapanese, MAX_STRING_BYTES)
+                    writeStringUtf8(out, entry.coverRelativeName, MAX_FILENAME_BYTES)
 
-                        val pCount = minOf(entry.pageRelativeNames.size, entry.pageNumbers.size)
-                        out.writeInt(pCount)
-                        for (p in 0 until pCount) {
-                            out.writeInt(entry.pageNumbers[p])
-                            writeStringUtf8(out, entry.pageRelativeNames[p])
-                        }
-
-                        val allTags = entry.tags.allTags
-                        out.writeInt(allTags.size)
-                        for (tag in allTags) {
-                            out.writeInt(tag.id)
-                            out.writeByte(tag.type.id)
-                            out.writeInt(tag.count)
-                            writeStringUtf8(out, tag.name)
-                        }
+                    val pCount = minOf(entry.pageRelativeNames.size, entry.pageNumbers.size, MAX_PAGES_PER_ENTRY)
+                    out.writeInt(pCount)
+                    for (p in 0 until pCount) {
+                        out.writeInt(entry.pageNumbers[p])
+                        val w = if (p < entry.pageWidths.size) entry.pageWidths[p].coerceIn(0, 65535) else 0
+                        val h = if (p < entry.pageHeights.size) entry.pageHeights[p].coerceIn(0, 65535) else 0
+                        out.writeShort(w)
+                        out.writeShort(h)
+                        writeStringUtf8(out, entry.pageRelativeNames[p], MAX_FILENAME_BYTES)
                     }
-                    out.writeInt(SNAPSHOT_END_MAGIC)
-                    out.flush()
-                }
-                val moved = runCatching {
-                    if (fs.exists(snapshotPath)) fs.delete(snapshotPath, mustExist = false)
-                    fs.atomicMove(tmpPath, snapshotPath)
-                    true
-                }.getOrDefault(false)
-                if (!moved) {
-                    runCatching {
-                        fs.copy(tmpPath, snapshotPath)
-                        fs.delete(tmpPath, mustExist = false)
+
+                    val allTags = entry.tags.allTags
+                    val tagWriteCount = minOf(allTags.size, MAX_TAGS_PER_ENTRY)
+                    out.writeInt(tagWriteCount)
+                    for (i in 0 until tagWriteCount) {
+                        val tag = allTags[i]
+                        out.writeInt(tag.id)
+                        out.writeByte(tag.type.id)
+                        out.writeInt(tag.count)
+                        writeStringUtf8(out, tag.name, MAX_FILENAME_BYTES)
                     }
                 }
+                out.writeInt(SNAPSHOT_END_MAGIC)
+                val rawBytes = out.readByteArray()
+                val compressedBytes = MetaLz4Codec.compressFrame(rawBytes)
+                PlatformFs.atomicWriteBytes(snapshotPath, compressedBytes)
             } catch (t: Throwable) {
                 MetaLog.w("Failed saving local library snapshot", t)
-                runCatching { fs.delete(tmpPath, mustExist = false) }
             }
         }
     }
@@ -375,14 +393,35 @@ class LocalLibrarySnapshotStore(
         runCatching { fs.delete(snapshotPath, mustExist = false) }
     }
 
-    private fun writeStringUtf8(out: BufferedSink, value: String) {
-        if (value.isEmpty()) {
+    private fun writeStringUtf8(out: BufferedSink, value: String, maxBytes: Int) {
+        if (value.isEmpty() || maxBytes <= 0) {
             out.writeInt(0)
             return
         }
         val bytes = value.encodeToByteArray()
-        out.writeInt(bytes.size)
-        out.write(bytes)
+        var writeLen = bytes.size
+        if (writeLen > maxBytes) {
+            writeLen = maxBytes
+            while (writeLen > 0 && (bytes[writeLen].toInt() and 0xC0) == 0x80) {
+                writeLen--
+            }
+            if (writeLen > 0 && (bytes[writeLen - 1].toInt() and 0x80) != 0) {
+                val lead = bytes[writeLen - 1].toInt() and 0xFF
+                val expectedSeqLen = when {
+                    lead and 0xE0 == 0xC0 -> 2
+                    lead and 0xF0 == 0xE0 -> 3
+                    lead and 0xF8 == 0xF0 -> 4
+                    else -> 1
+                }
+                if (expectedSeqLen > 1) {
+                    writeLen--
+                }
+            }
+        }
+        out.writeInt(writeLen)
+        if (writeLen > 0) {
+            out.write(bytes, 0, writeLen)
+        }
     }
 
     private fun readStringUtf8(input: BufferedSource, maxLen: Int): String {
@@ -399,11 +438,11 @@ class LocalLibrarySnapshotStore(
         const val SNAPSHOT_FILE_NAME: String = "meta_local_library_snapshot.bin"
         private const val SNAPSHOT_MAGIC: Int = 0x4D4C5353
         private const val SNAPSHOT_END_MAGIC: Int = 0x4D4C5345
-        private const val FORMAT_VERSION: Int = 1
+        private const val FORMAT_VERSION: Int = 2
         private const val MAX_ENTRIES: Int = 100_000
         private const val MAX_PAGES_PER_ENTRY: Int = 32_768
         private const val MAX_TAGS_PER_ENTRY: Int = 4_096
         private const val MAX_STRING_BYTES: Int = 65_536
-        private const val MAX_FILENAME_BYTES: Int = 1_024
+        private const val MAX_FILENAME_BYTES: Int = 2_048
     }
 }

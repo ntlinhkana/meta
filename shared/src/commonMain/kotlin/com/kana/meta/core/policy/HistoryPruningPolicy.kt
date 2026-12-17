@@ -26,4 +26,8 @@ object HistoryPruningPolicy {
     ): Boolean {
         return galleryId > 0 && !isRandomSession && galleryId != lastRecordedGalleryId
     }
+
+    fun normalizeEpochMillis(raw: Long): Long {
+        return if (raw in 1L..99_999_999_999L) raw * 1000L else raw
+    }
 }

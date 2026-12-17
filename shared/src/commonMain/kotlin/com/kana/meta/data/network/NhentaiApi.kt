@@ -116,7 +116,7 @@ class NhentaiApi(
     suspend fun fetchGalleryDetail(id: Int, includeRelatedAndFav: Boolean = true): GalleryDetail {
         val url = buildUrl("${UrlUtils.apiBaseUrl()}galleries/$id") {
             if (includeRelatedAndFav) {
-                parameters.append("include", "related,favorite")
+                parameters.append("include", "comments,related,favorite")
             }
         }
         val body = executeStringGet(url)
@@ -127,7 +127,7 @@ class NhentaiApi(
         if (relatedArr == null || relatedArr.isEmpty() || tagResolver == null) {
             return detail
         }
-        val hydratedRelated = hydrateSummaryArray(relatedArr, TitleType.PRETTY)
+        val hydratedRelated = hydrateSummaryArray(relatedArr, TitleType.PRETTY, seedTags = detail.tags.allTags)
         return detail.copy(related = hydratedRelated)
     }
 
@@ -530,8 +530,21 @@ class NhentaiApi(
         return FeedPage(list, page, totalPages)
     }
 
-    private suspend fun hydrateSummaryArray(arr: JsonArray, titleType: TitleType): List<GallerySummary> {
+    private suspend fun hydrateSummaryArray(
+        arr: JsonArray,
+        titleType: TitleType,
+        seedTags: Collection<Tag> = emptyList()
+    ): List<GallerySummary> {
         val rawItems = ArrayList<JsonObject>(arr.size)
+        val seededMap = if (seedTags.isNotEmpty()) {
+            HashMap<Int, Tag>(seedTags.size * 2).apply {
+                for (t in seedTags) {
+                    if (t.id > 0) put(t.id, t)
+                }
+            }
+        } else {
+            emptyMap()
+        }
         val neededTagIds = LinkedHashSet<Int>()
         for (i in arr.indices) {
             val item = arr.optObject(i) ?: continue
@@ -542,16 +555,24 @@ class NhentaiApi(
                 if (idsArr != null) {
                     for (j in idsArr.indices) {
                         val tid = idsArr.optInt(j, -1)
-                        if (tid > 0) neededTagIds.add(tid)
+                        if (tid > 0 && tid !in seededMap) neededTagIds.add(tid)
                     }
                 }
             }
         }
         val resolver = tagResolver
-        val resolvedTagMap = if (neededTagIds.isNotEmpty() && resolver != null) {
+        val dbResolved = if (neededTagIds.isNotEmpty() && resolver != null) {
             runCatching { resolver.invoke(neededTagIds) }.getOrDefault(emptyMap())
         } else {
             emptyMap()
+        }
+        val resolvedTagMap = when {
+            seededMap.isEmpty() -> dbResolved
+            dbResolved.isEmpty() -> seededMap
+            else -> HashMap<Int, Tag>(seededMap.size + dbResolved.size).apply {
+                putAll(dbResolved)
+                putAll(seededMap)
+            }
         }
         val list = ArrayList<GallerySummary>(rawItems.size)
         for (item in rawItems) {
@@ -597,6 +618,13 @@ class NhentaiApi(
             .takeIf { it != Language.UNKNOWN }
             ?: resolveLanguageFromTagIds(rawTagIds)
             ?: parseLanguageFallback(obj.optString("language"))
+        val summaryTagIds = if (rawTagIds.isNotEmpty()) {
+            rawTagIds.toSet()
+        } else if (tagList.allTags.isNotEmpty()) {
+            tagList.allTags.mapTo(HashSet(tagList.allTags.size * 2)) { it.id }
+        } else {
+            emptySet()
+        }
         return GallerySummary(
             id = id,
             mediaId = mediaId,
@@ -605,7 +633,11 @@ class NhentaiApi(
             pageCount = obj.optInt("num_pages", 0),
             language = lang,
             tags = tagList,
-            searchTitles = GallerySummary.combineSearchTitles(rawPretty, rawEng, rawJp)
+            searchTitles = GallerySummary.combineSearchTitles(rawPretty, rawEng, rawJp),
+            titlePretty = rawPretty,
+            titleEnglish = rawEng,
+            titleJapanese = rawJp,
+            rawTagIds = summaryTagIds
         )
     }
 
@@ -659,6 +691,26 @@ class NhentaiApi(
             relatedArr.optObject(i)?.let { related.add(parseSummaryItem(it, TitleType.PRETTY)) }
         }
         val numPages = obj.optInt("num_pages", pages.size).coerceAtLeast(pages.size)
+        val isOnlineFav = if (obj.hasKey("is_favorited") && obj["is_favorited"] !is kotlinx.serialization.json.JsonNull) {
+            obj.optBoolean("is_favorited", false)
+        } else {
+            obj.optBoolean("favorited", false)
+        }
+        val parsedCommentCount = when {
+            obj.hasKey("num_comments") && obj["num_comments"] !is kotlinx.serialization.json.JsonNull -> {
+                obj.optInt("num_comments", -1).coerceAtLeast(0)
+            }
+            obj.hasKey("comment_count") && obj["comment_count"] !is kotlinx.serialization.json.JsonNull -> {
+                obj.optInt("comment_count", -1).coerceAtLeast(0)
+            }
+            obj.optArray("comments") != null -> {
+                obj.optArray("comments")!!.size
+            }
+            obj.optObject("comments") != null -> {
+                obj.optObject("comments")!!.optInt("total", -1).coerceAtLeast(0)
+            }
+            else -> -1
+        }
         return GalleryDetail(
             id = id,
             mediaId = mediaId,
@@ -674,7 +726,8 @@ class NhentaiApi(
             tags = tagList,
             language = tagList.language(),
             related = related,
-            onlineFavorite = obj.optBoolean("favorited", false),
+            onlineFavorite = isOnlineFav,
+            commentCount = parsedCommentCount,
             maxSize = Size(maxW, maxH),
             minSize = Size(if (minW == Int.MAX_VALUE) 0 else minW, if (minH == Int.MAX_VALUE) 0 else minH)
         )

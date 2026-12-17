@@ -256,7 +256,7 @@ class FeedSubViewModel(
                 container.apiCache.getFeed(cacheKey)
             }
             if (!forceNetwork && cached.freshness == CacheFreshness.FRESH && cached.value != null) {
-                val list = cached.value.galleries.distinctBy { it.id }
+                val list = cached.value.galleries.map { it.withPreferredTitle(titleType) }.distinctBy { it.id }.toImmutableList()
                 val (recovery, localHits) = if (list.isEmpty()) {
                     computeRecoverySuggestions(currentQuery)
                 } else {

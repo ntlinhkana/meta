@@ -4,6 +4,7 @@ import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
@@ -40,7 +41,13 @@ actual object PlatformFs {
         val target = File(path.toString())
         target.parentFile?.mkdirs()
         val tmp = File(target.parentFile, "${target.name}.tmp")
-        tmp.writeBytes(bytes)
+        FileOutputStream(tmp).use { fos ->
+            if (bytes.isNotEmpty()) {
+                fos.write(bytes)
+            }
+            fos.flush()
+            runCatching { fos.fd.sync() }
+        }
         runCatching {
             Files.move(
                 tmp.toPath(),

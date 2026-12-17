@@ -24,100 +24,45 @@ object GalleryPagesCodec {
         val needsApiRefresh: Boolean = false
     )
 
-    data class DecodedHeader(
-        val format: Format,
-        val declaredCount: Int,
-        val coverUrl: String,
-        val thumbnailUrl: String,
-        val summaryJson: String? = null,
-        val needsApiRefresh: Boolean = false
-    )
-
     fun detectFormat(raw: String?): Format {
         if (raw.isNullOrBlank()) return Format.EMPTY
         if (raw.startsWith(FAVORITE_SUMMARY_PREFIX)) return Format.FAVORITE_SUMMARY_JSON
-        val parts = raw.split(';')
-        if (parts.size >= 2 && (parts[1].startsWith("http://") || parts[1].startsWith("https://"))) {
-            return Format.LEGACY_ABSOLUTE_URL
-        }
-        if (raw.contains(';') && raw.contains('/')) {
-            return Format.V2_RELATIVE
+        val firstSemi = raw.indexOf(';')
+        if (firstSemi >= 0) {
+            val afterFirst = firstSemi + 1
+            if (raw.startsWith("http://", afterFirst) || raw.startsWith("https://", afterFirst)) {
+                return Format.LEGACY_ABSOLUTE_URL
+            }
+            if (raw.indexOf('/') >= 0) {
+                return Format.V2_RELATIVE
+            }
         }
         return Format.PRE_V2_COMPACT
     }
 
     fun encodeV2Relative(coverUrl: String, thumbnailUrl: String, pages: List<Page>): String {
-        val sb = StringBuilder()
+        val sb = StringBuilder(48 + pages.size * 12)
         sb.append(pages.size).append(';')
-        sb.append(extractRelativeTail(coverUrl)).append(';')
-        sb.append(extractRelativeTail(thumbnailUrl)).append(';')
-        for (page in pages) {
-            sb.append(extractRelativeTail(page.imageUrl)).append(';')
+        appendRelativeTail(sb, coverUrl)
+        sb.append(';')
+        appendRelativeTail(sb, thumbnailUrl)
+        sb.append(';')
+        for (i in pages.indices) {
+            appendRelativeTail(sb, pages[i].imageUrl)
+            sb.append(';')
         }
         return sb.toString()
     }
 
-    fun decodeHeaderOnly(raw: String?, mediaId: Int): DecodedHeader {
-        if (raw.isNullOrBlank()) {
-            return DecodedHeader(Format.EMPTY, 0, "", "", needsApiRefresh = true)
-        }
-        if (raw.startsWith(FAVORITE_SUMMARY_PREFIX)) {
-            return DecodedHeader(
-                format = Format.FAVORITE_SUMMARY_JSON,
-                declaredCount = 0,
-                coverUrl = "",
-                thumbnailUrl = "",
-                summaryJson = raw.removePrefix(FAVORITE_SUMMARY_PREFIX),
-                needsApiRefresh = true
-            )
-        }
-        val firstSep = raw.indexOf(';')
-        if (firstSep < 0) {
-            return DecodedHeader(Format.PRE_V2_COMPACT, 0, "", "", needsApiRefresh = true)
-        }
-        val declared = raw.substring(0, firstSep).toIntOrNull() ?: 0
-        var start1 = firstSep + 1
-        while (start1 < raw.length && raw[start1] == ';') start1++
-        if (start1 >= raw.length) {
-            return DecodedHeader(Format.PRE_V2_COMPACT, declared, "", "", needsApiRefresh = true)
-        }
-        val end1 = raw.indexOf(';', start1).let { if (it < 0) raw.length else it }
-        val tok1 = raw.substring(start1, end1)
-        val isLegacyAbs = tok1.startsWith("http://") || tok1.startsWith("https://")
-        if (!isLegacyAbs && !raw.contains('/')) {
-            return DecodedHeader(Format.PRE_V2_COMPACT, 0, "", "", needsApiRefresh = true)
-        }
-        val format = if (isLegacyAbs) Format.LEGACY_ABSOLUTE_URL else Format.V2_RELATIVE
-
-        var start2 = if (end1 < raw.length) end1 + 1 else raw.length
-        while (start2 < raw.length && raw[start2] == ';') start2++
-        if (start2 >= raw.length) {
-            return DecodedHeader(format, declared, "", "", needsApiRefresh = true)
-        }
-        val end2 = raw.indexOf(';', start2).let { if (it < 0) raw.length else it }
-        val tok2 = raw.substring(start2, end2)
-
-        return if (isLegacyAbs) {
-            DecodedHeader(
-                format = Format.LEGACY_ABSOLUTE_URL,
-                declaredCount = declared,
-                coverUrl = UrlUtils.normalizeImageHost(tok1),
-                thumbnailUrl = UrlUtils.normalizeImageHost(tok2),
-                needsApiRefresh = false
-            )
-        } else {
-            val thumbBase = "https://${UrlUtils.thumbHost()}/galleries/$mediaId"
-            DecodedHeader(
-                format = Format.V2_RELATIVE,
-                declaredCount = declared,
-                coverUrl = "$thumbBase${ensureLeadingSlash(tok1)}",
-                thumbnailUrl = "$thumbBase${ensureLeadingSlash(tok2)}",
-                needsApiRefresh = false
-            )
-        }
+    fun decodeHeaderOnly(raw: String?, mediaId: Int): DecodedPages {
+        return decodeInternal(raw = raw, mediaId = mediaId, includePages = false)
     }
 
     fun decode(raw: String?, mediaId: Int): DecodedPages {
+        return decodeInternal(raw = raw, mediaId = mediaId, includePages = true)
+    }
+
+    private fun decodeInternal(raw: String?, mediaId: Int, includePages: Boolean): DecodedPages {
         val format = detectFormat(raw)
         if (raw.isNullOrBlank() || format == Format.EMPTY) {
             return DecodedPages(Format.EMPTY, 0, "", "", emptyList(), needsApiRefresh = true)
@@ -129,7 +74,7 @@ object GalleryPagesCodec {
                 coverUrl = "",
                 thumbnailUrl = "",
                 pages = emptyList(),
-                summaryJson = raw.removePrefix(FAVORITE_SUMMARY_PREFIX),
+                summaryJson = raw.substring(FAVORITE_SUMMARY_PREFIX.length),
                 needsApiRefresh = true
             )
         }
@@ -144,20 +89,66 @@ object GalleryPagesCodec {
             )
         }
 
-        val parts = raw.split(';').filter { it.isNotEmpty() }
-        val declared = parts.firstOrNull()?.toIntOrNull() ?: 0
-        if (parts.size < 3) {
+        val len = raw.length
+        var pos = 0
+        var tokenIndex = 0
+        var declared = 0
+        var rawCover: String? = null
+        var rawThumb: String? = null
+        var pagesStartPos = len
+
+        while (pos < len && tokenIndex < 3) {
+            val nextSemi = raw.indexOf(';', pos)
+            val end = if (nextSemi >= 0) nextSemi else len
+            if (end > pos) {
+                when (tokenIndex) {
+                    0 -> declared = parseNonNegativeInt(raw, pos, end)
+                    1 -> rawCover = raw.substring(pos, end)
+                    2 -> rawThumb = raw.substring(pos, end)
+                }
+                tokenIndex++
+                if (tokenIndex == 3) {
+                    pagesStartPos = if (nextSemi >= 0) nextSemi + 1 else len
+                    break
+                }
+            }
+            if (nextSemi < 0) break
+            pos = nextSemi + 1
+        }
+
+        if (tokenIndex < 3 || rawCover == null || rawThumb == null) {
             return DecodedPages(format, declared, "", "", emptyList(), needsApiRefresh = true)
         }
 
-        return if (format == Format.LEGACY_ABSOLUTE_URL) {
-            val cover = UrlUtils.normalizeImageHost(parts[1])
-            val thumb = UrlUtils.normalizeImageHost(parts[2])
-            val pages = parts.drop(3).mapIndexed { idx, token ->
-                val url = UrlUtils.normalizeImageHost(token)
-                Page(index = idx, imageUrl = url, thumbUrl = url)
+        if (format == Format.LEGACY_ABSOLUTE_URL) {
+            val cover = UrlUtils.normalizeImageHost(rawCover)
+            val thumb = UrlUtils.normalizeImageHost(rawThumb)
+            if (!includePages) {
+                val count = if (declared > 0) declared else countRemainingTokens(raw, pagesStartPos)
+                return DecodedPages(
+                    format = Format.LEGACY_ABSOLUTE_URL,
+                    declaredCount = count,
+                    coverUrl = cover,
+                    thumbnailUrl = thumb,
+                    pages = emptyList(),
+                    needsApiRefresh = false
+                )
             }
-            DecodedPages(
+            val pages = ArrayList<Page>(declared.coerceAtLeast(8))
+            var pPos = pagesStartPos
+            var idx = 0
+            while (pPos < len) {
+                val nextSemi = raw.indexOf(';', pPos)
+                val end = if (nextSemi >= 0) nextSemi else len
+                if (end > pPos) {
+                    val url = UrlUtils.normalizeImageHost(raw.substring(pPos, end))
+                    pages.add(Page(index = idx, imageUrl = url, thumbUrl = url))
+                    idx++
+                }
+                if (nextSemi < 0) break
+                pPos = nextSemi + 1
+            }
+            return DecodedPages(
                 format = Format.LEGACY_ABSOLUTE_URL,
                 declaredCount = declared.coerceAtLeast(pages.size),
                 coverUrl = cover,
@@ -167,18 +158,53 @@ object GalleryPagesCodec {
             )
         } else {
             val thumbBase = "https://${UrlUtils.thumbHost()}/galleries/$mediaId"
-            val imgBase = "https://${UrlUtils.imageHost()}/galleries/$mediaId"
-            val coverTail = ensureLeadingSlash(parts[1])
-            val thumbTail = ensureLeadingSlash(parts[2])
-            val cover = "$thumbBase$coverTail"
-            val thumb = "$thumbBase$thumbTail"
-            val pages = parts.drop(3).mapIndexed { idx, token ->
-                val pageTail = ensureLeadingSlash(token)
-                val fullUrl = "$imgBase$pageTail"
-                val pageThumb = buildPageThumbUrl(thumbBase, pageTail, idx + 1)
-                Page(index = idx, imageUrl = fullUrl, thumbUrl = pageThumb)
+            val cover = appendBaseAndTail(thumbBase, rawCover)
+            val thumb = appendBaseAndTail(thumbBase, rawThumb)
+            if (!includePages) {
+                val count = if (declared > 0) declared else countRemainingTokens(raw, pagesStartPos)
+                return DecodedPages(
+                    format = Format.V2_RELATIVE,
+                    declaredCount = count,
+                    coverUrl = cover,
+                    thumbnailUrl = thumb,
+                    pages = emptyList(),
+                    needsApiRefresh = false
+                )
             }
-            DecodedPages(
+            val imgBase = "https://${UrlUtils.imageHost()}/galleries/$mediaId"
+            val pages = ArrayList<Page>(declared.coerceAtLeast(8))
+            var pPos = pagesStartPos
+            var idx = 0
+            while (pPos < len) {
+                val nextSemi = raw.indexOf(';', pPos)
+                val end = if (nextSemi >= 0) nextSemi else len
+                if (end > pPos) {
+                    var tStart = pPos
+                    var tEnd = end
+                    while (tStart < tEnd && raw[tStart] <= ' ') tStart++
+                    while (tEnd > tStart && raw[tEnd - 1] <= ' ') tEnd--
+                    if (tEnd > tStart) {
+                        val normalizedTail = normalizeRelativePageTail(raw, tStart, tEnd)
+                        val fullUrl = StringBuilder(imgBase.length + normalizedTail.length).apply {
+                            append(imgBase)
+                            append(normalizedTail)
+                        }.toString()
+                        val pageThumb = buildPageThumbUrl(
+                            thumbBase = thumbBase,
+                            raw = normalizedTail,
+                            tStart = 0,
+                            tEnd = normalizedTail.length,
+                            hasLeadingSlash = true,
+                            oneBasedPage = idx + 1
+                        )
+                        pages.add(Page(index = idx, imageUrl = fullUrl, thumbUrl = pageThumb))
+                        idx++
+                    }
+                }
+                if (nextSemi < 0) break
+                pPos = nextSemi + 1
+            }
+            return DecodedPages(
                 format = Format.V2_RELATIVE,
                 declaredCount = declared.coerceAtLeast(pages.size),
                 coverUrl = cover,
@@ -189,23 +215,134 @@ object GalleryPagesCodec {
         }
     }
 
-    private fun extractRelativeTail(urlOrPath: String): String {
-        val trimmed = urlOrPath.trim()
-        if (trimmed.isEmpty()) return "/cover.jpg"
-        val slash = trimmed.lastIndexOf('/')
-        return if (slash >= 0) trimmed.substring(slash) else "/$trimmed"
+    private fun countRemainingTokens(raw: String, startPos: Int): Int {
+        val len = raw.length
+        var pos = startPos
+        var count = 0
+        while (pos < len) {
+            val nextSemi = raw.indexOf(';', pos)
+            val end = if (nextSemi >= 0) nextSemi else len
+            if (end > pos) count++
+            if (nextSemi < 0) break
+            pos = nextSemi + 1
+        }
+        return count
     }
 
-    private fun ensureLeadingSlash(token: String): String {
-        val trimmed = token.trim()
-        return if (trimmed.startsWith('/')) trimmed else "/$trimmed"
+    private fun parseNonNegativeInt(raw: String, start: Int, end: Int): Int {
+        var s = start
+        var e = end
+        while (s < e && raw[s] <= ' ') s++
+        while (e > s && raw[e - 1] <= ' ') e--
+        if (s >= e) return 0
+        var acc = 0L
+        for (i in s until e) {
+            val d = raw[i] - '0'
+            if (d !in 0..9) return 0
+            acc = acc * 10L + d
+            if (acc > Int.MAX_VALUE) return 0
+        }
+        return acc.toInt()
     }
 
-    private fun buildPageThumbUrl(thumbBase: String, pageTail: String, oneBasedPage: Int): String {
-        val dot = pageTail.indexOf('.')
-        if (dot <= 1) return "$thumbBase/${oneBasedPage}t.jpg"
-        val extSuffix = pageTail.substring(dot)
-        val stem = pageTail.substring(1, dot)
-        return "$thumbBase/${stem}t$extSuffix"
+    private fun appendRelativeTail(sb: StringBuilder, urlOrPath: String) {
+        var s = 0
+        var e = urlOrPath.length
+        while (s < e && urlOrPath[s] <= ' ') s++
+        while (e > s && urlOrPath[e - 1] <= ' ') e--
+        if (s >= e) {
+            sb.append("/cover.jpg")
+            return
+        }
+        var slash = -1
+        for (i in e - 1 downTo s) {
+            if (urlOrPath[i] == '/' || urlOrPath[i] == '\\') {
+                slash = i
+                break
+            }
+        }
+        val nameStart = if (slash >= s) slash + 1 else s
+        sb.append(normalizeRelativePageTail(urlOrPath, nameStart, e))
+    }
+
+    private fun normalizeRelativePageTail(src: String, start: Int, end: Int): String {
+        var s = start
+        if (s < end && (src[s] == '/' || src[s] == '\\')) {
+            s++
+        }
+        if (s >= end) return "/cover.jpg"
+        var dot = -1
+        for (i in end - 1 downTo s) {
+            if (src[i] == '.') {
+                dot = i
+                break
+            }
+        }
+        if (dot > s) {
+            var allDigits = true
+            for (i in s until dot) {
+                if (src[i] !in '0'..'9') {
+                    allDigits = false
+                    break
+                }
+            }
+            if (allDigits) {
+                var trimmedStart = s
+                while (trimmedStart < dot - 1 && src[trimmedStart] == '0') {
+                    trimmedStart++
+                }
+                return buildString((end - trimmedStart) + 1) {
+                    append('/')
+                    append(src, trimmedStart, end)
+                }
+            }
+        }
+        return buildString((end - s) + 1) {
+            append('/')
+            append(src, s, end)
+        }
+    }
+
+    private fun appendBaseAndTail(base: String, token: String): String {
+        var s = 0
+        var e = token.length
+        while (s < e && token[s] <= ' ') s++
+        while (e > s && token[e - 1] <= ' ') e--
+        val hasSlash = s < e && token[s] == '/'
+        return StringBuilder(base.length + (e - s) + if (hasSlash) 0 else 1).apply {
+            append(base)
+            if (!hasSlash) append('/')
+            append(token, s, e)
+        }.toString()
+    }
+
+    private fun buildPageThumbUrl(
+        thumbBase: String,
+        raw: String,
+        tStart: Int,
+        tEnd: Int,
+        hasLeadingSlash: Boolean,
+        oneBasedPage: Int
+    ): String {
+        val stemStart = if (hasLeadingSlash) tStart + 1 else tStart
+        var dot = -1
+        for (i in stemStart until tEnd) {
+            if (raw[i] == '.') {
+                dot = i
+                break
+            }
+        }
+        if (dot <= stemStart) {
+            return StringBuilder(thumbBase.length + 14).apply {
+                append(thumbBase).append('/').append(oneBasedPage).append("t.jpg")
+            }.toString()
+        }
+        return StringBuilder(thumbBase.length + (tEnd - stemStart) + 2).apply {
+            append(thumbBase)
+            append('/')
+            append(raw, stemStart, dot)
+            append('t')
+            append(raw, dot, tEnd)
+        }.toString()
     }
 }

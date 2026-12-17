@@ -24,6 +24,8 @@ private class JvmSqliteDb(private val conn: Connection) : MetaSqliteDb {
         exec("PRAGMA journal_mode = DELETE")
         exec("PRAGMA busy_timeout = 5000")
         exec("PRAGMA foreign_keys = OFF")
+        exec("PRAGMA temp_store = MEMORY")
+        exec("PRAGMA cache_size = -8192")
     }
 
     override fun exec(sql: String, args: List<Any?>) {

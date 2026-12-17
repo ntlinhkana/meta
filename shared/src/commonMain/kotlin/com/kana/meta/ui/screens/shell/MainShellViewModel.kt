@@ -31,6 +31,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -153,24 +155,56 @@ class MainShellViewModel(
     private var lastAppliedFavoritesRevision: Long = container.favoritesRevision.value
     private var lastAppliedStatusRevision: Long = container.statusRevision.value
     private var userManuallySelectedSort: Boolean = false
+    private var lastAppliedIndexItems: List<LocalGalleryItem>? = null
 
     init {
         refreshAvoidedTagCache()
+        val initialIndexedItems = container.localLibraryIndex.items.value
+        if (initialIndexedItems.isNotEmpty()) {
+            allScannedItems = initialIndexedItems
+            lastAppliedIndexItems = initialIndexedItems
+            val initialSorted = initialIndexedItems.sortedWith(
+                LocalSortComparators.comparatorFor(container.settingsStore.current.localSortConfig)
+            )
+            _downloadedState.update { prev ->
+                prev.copy(
+                    items = initialSorted.toImmutableList(),
+                    loading = false,
+                    loadedOnce = true
+                )
+            }
+        }
         if (container.settingsStore.current.onboardingCompleted) {
             ensureHomeInitialized()
         }
         viewModelScope.launch {
-            container.localLibraryIndex.items.collect { indexedItems ->
-                if (_downloadedState.value.selectedFolder != null) return@collect
-                val hydrated = container.localLibraryIndex.hasHydratedOrScanned.value
-                if (!hydrated && indexedItems.isEmpty()) return@collect
+            combine(
+                container.localLibraryIndex.items,
+                container.localLibraryIndex.hasHydratedOrScanned,
+                container.localLibraryIndex.isScanning
+            ) { indexedItems, hydrated, scanning ->
+                Triple(indexedItems, hydrated, scanning)
+            }.collectLatest { (indexedItems, hydrated, scanning) ->
+                if (_downloadedState.value.selectedFolder != null) return@collectLatest
+                if (!hydrated && indexedItems.isEmpty()) return@collectLatest
+                val currentState = _downloadedState.value
+                val unmaterializedNonEmpty = currentState.items.isEmpty() &&
+                    indexedItems.isNotEmpty() &&
+                    currentState.query.isBlank()
+                if (indexedItems === lastAppliedIndexItems && currentState.loadedOnce && !unmaterializedNonEmpty) {
+                    if (currentState.loading && !scanning) {
+                        _downloadedState.update { it.copy(loading = false) }
+                    }
+                    return@collectLatest
+                }
                 val roots = container.storageTree.getUsableStorageRoots().map { it.toString() }
                 allScannedItems = indexedItems
-                val query = _downloadedState.value.query
-                val sort = _downloadedState.value.sortConfig
+                val query = currentState.query
+                val sort = currentState.sortConfig
                 val sorted = withContext(Dispatchers.Default) {
                     resolveLocalItems(indexedItems, query, sort)
                 }
+                lastAppliedIndexItems = indexedItems
                 _downloadedState.update { prev ->
                     prev.copy(
                         items = sorted.toImmutableList(),
@@ -532,6 +566,16 @@ class MainShellViewModel(
             }
             result.onSuccess { feedPage ->
                 withContext(Dispatchers.IO) {
+                    if (forceNetwork && snap.infiniteScrollHome && page == 1) {
+                        container.apiCache.invalidateFeedPagesFrom(
+                            scope = "home",
+                            query = "",
+                            sort = activeSort,
+                            feedLanguage = snap.feedLanguage,
+                            tagSignature = tagSig,
+                            fromPage = 2
+                        )
+                    }
                     container.apiCache.putFeed(cacheKey, feedPage)
                 }
                 applyLoadedHomeFeed(
@@ -577,12 +621,14 @@ class MainShellViewModel(
         removeAvoided: Boolean,
         feedLanguage: Language
     ) {
+        val snapTitleType = container.settingsStore.current.titleType
+        val projected = feedPage.galleries.map { it.withPreferredTitle(snapTitleType) }
         val filtered = if (removeAvoided && _avoidedTagIds.value.isNotEmpty()) {
-            feedPage.galleries.filterNot { g ->
+            projected.filterNot { g ->
                 g.tags.allTags.any { it.id in _avoidedTagIds.value }
             }
         } else {
-            feedPage.galleries
+            projected
         }
         val enriched = enrichStatusColors(filtered).distinctBy { it.id }
         container.feedThumbnailPrefetcher.prefetchCovers("home", enriched)
@@ -793,7 +839,7 @@ class MainShellViewModel(
                 if (forceRescan || !container.localLibraryIndex.hasHydratedOrScanned.value) {
                     container.storageTree.invalidateDirectoryCache()
                     container.localScanner.invalidateCache()
-                    container.localLibraryIndex.rescanNow(forceFullVerify = userInitiated)
+                    container.localLibraryIndex.rescanNow(forceFullVerify = userInitiated, userInitiated = userInitiated)
                 }
                 val indexedItems = container.localLibraryIndex.items.value
                 val roots = container.storageTree.getUsableStorageRoots().map { it.toString() }
@@ -954,13 +1000,15 @@ class MainShellViewModel(
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 val fs = PlatformFs.fileSystem
+                val deletedTargets = ArrayList<Pair<Int, String?>>(targets.size)
                 targets.forEach { item ->
                     runCatching { fs.deleteRecursively(item.folderPath.toPath()) }
                     if (item.id > 0) {
                         container.database.removePendingDownload(item.id)
                     }
-                    container.localLibraryIndex.onGalleryDeleted(item.id, item.folderPath)
+                    deletedTargets.add(item.id to item.folderPath)
                 }
+                container.localLibraryIndex.onGalleriesDeletedBatch(deletedTargets)
                 container.storageTree.invalidateDirectoryCache()
             }
             clearDownloadedSelection()

@@ -84,9 +84,13 @@ private class IosSqliteDb(private val db: CPointer<sqlite3>) : MetaSqliteDb {
         (-1L).toCPointer()
 
     init {
+        val physBytes = platform.Foundation.NSProcessInfo.processInfo.physicalMemory
+        val cacheSizeKib = if (physBytes in 1uL..(4uL * 1024uL * 1024uL * 1024uL)) -4096 else -8192
         exec("PRAGMA journal_mode = DELETE")
         exec("PRAGMA busy_timeout = 5000")
         exec("PRAGMA foreign_keys = OFF")
+        exec("PRAGMA temp_store = MEMORY")
+        exec("PRAGMA cache_size = $cacheSizeKib")
     }
 
     override fun exec(sql: String, args: List<Any?>) {

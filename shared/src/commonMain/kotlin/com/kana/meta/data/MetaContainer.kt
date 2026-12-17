@@ -2,6 +2,7 @@ package com.kana.meta.data
 
 import coil3.ImageLoader
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.policy.HistoryPruningPolicy
 import com.kana.meta.core.policy.OnboardingDefaults
@@ -95,6 +96,52 @@ class MetaContainer internal constructor(
 
     fun notifyStatusChanged() {
         _statusRevision.update { it + 1L }
+    }
+
+    fun setGalleryStatusFromOverlay(
+        galleryId: Int,
+        targetStatus: ReadingStatus?,
+        fallbackTitle: String = "",
+        onCompleted: ((ReadingStatus?) -> Unit)? = null
+    ) {
+        if (galleryId <= 0) return
+        val effective = targetStatus?.takeUnless { it.name == ReadingStatus.DEFAULT_NONE }
+        appScope.launch {
+            try {
+                if (effective != null) {
+                    val detail = database.getGalleryById(galleryId)
+                        ?: localLibraryIndex.getRecord(galleryId)?.localGalleryItem?.detail
+                        ?: runCatching {
+                            api.fetchGalleryDetail(galleryId, includeRelatedAndFav = false)
+                        }.getOrNull()
+                    if (detail != null) {
+                        database.setGalleryStatus(detail, effective)
+                    } else {
+                        database.setGalleryStatusById(galleryId, effective, fallbackTitle)
+                    }
+                } else {
+                    database.setGalleryStatusById(galleryId, null)
+                }
+                galleryDetailCache.updateBadges(
+                    galleryId = galleryId,
+                    readingStatus = effective,
+                    updateStatus = true
+                )
+                notifyStatusChanged()
+                statusFeedback.show(
+                    if (effective == null) "Removed from status" else "Status set to ${effective.name}"
+                )
+                if (onCompleted != null) {
+                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        onCompleted(effective)
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                statusFeedback.show("Could not update reading status")
+            }
+        }
     }
 
     fun submitDeepLink(url: String) {
@@ -326,8 +373,10 @@ class MetaContainer internal constructor(
     }
 
     private fun runStartupChecks() {
+        localLibraryIndex.hydrateSnapshotAsync()
         appScope.launch {
             runCatching { storageTree.ensureDirectories() }
+            localLibraryIndex.markStorageReconciled()
             runCatching { notifications.ensureChannels() }
             val favCount = runCatching { database.getFavoriteCount() }.getOrDefault(0)
             val histCount = runCatching { database.getHistoryCount() }.getOrDefault(0)
