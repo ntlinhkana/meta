@@ -13,6 +13,7 @@ coil3 = "3.3.0"
 okio = "3.18.2"
 compottie = "2.0.2"
 sqlite-jdbc = "3.55.0.0"
+pdfbox = "3.0.3"
 
 [libraries]
 compose-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "compose-multiplatform" }
@@ -43,6 +44,7 @@ coil-network-ktor3 = { module = "io.coil-kt.coil3:coil-network-ktor3", version.r
 okio = { module = "com.squareup.okio:okio", version.ref = "okio" }
 compottie = { module = "io.github.alexzhirkevich:compottie", version.ref = "compottie" }
 sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqlite-jdbc" }
+pdfbox = { module = "org.apache.pdfbox:pdfbox", version.ref = "pdfbox" }
 
 [plugins]
 kotlinMultiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }

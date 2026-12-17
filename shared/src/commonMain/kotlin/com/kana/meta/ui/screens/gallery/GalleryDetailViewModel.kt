@@ -9,6 +9,7 @@ import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.HistoryPruningPolicy
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.cache.CachedGallerySnapshot
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.storage.LocalGalleryRecord
@@ -293,8 +294,18 @@ class GalleryDetailViewModel(
             }
             val resolved: Result<GalleryDetail> = runCatching {
                 if (!onlineOverride && !localPath.isNullOrBlank()) {
+                    val isArchive = ArchiveDocumentEngine.isSupportedArchiveFileName(localPath)
                     val parsed = withContext(Dispatchers.IO) {
-                        container.localScanner.parseLocalFolder(localPath.toPath(), titleType)
+                        if (isArchive) {
+                            container.localLibraryIndex.getItemByPath(localPath)
+                                ?: ArchiveDocumentEngine.scanArchiveFile(
+                                    archivePath = localPath.toPath(),
+                                    coverRootDir = container.archiveCoverRootDir,
+                                    preferredTitle = titleType
+                                )?.first
+                        } else {
+                            container.localScanner.parseLocalFolder(localPath.toPath(), titleType)
+                        }
                     }
                     val parsedDetail = parsed?.detail
                     if (parsed != null && parsedDetail != null) {
@@ -308,9 +319,13 @@ class GalleryDetailViewModel(
                             return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(remoteBase, effectiveRecord)
                         }
                         if (effectiveRecord != null) {
-                            val richerBase = persistentCached?.value?.takeIf { it.pages.isNotEmpty() }
-                                ?: runCatching { container.database.getGalleryById(parsed.id) }.getOrNull()?.takeIf { it.pages.isNotEmpty() }
-                                ?: parsedDetail
+                            val richerBase = if (parsed.id > 0) {
+                                persistentCached?.value?.takeIf { it.pages.isNotEmpty() }
+                                    ?: runCatching { container.database.getGalleryById(parsed.id) }.getOrNull()?.takeIf { it.pages.isNotEmpty() }
+                                    ?: parsedDetail
+                            } else {
+                                parsedDetail
+                            }
                             return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(richerBase, effectiveRecord)
                         }
                         return@runCatching parsedDetail
@@ -363,7 +378,24 @@ class GalleryDetailViewModel(
             }
 
             resolved.onSuccess { loaded ->
-                val badges = container.database.loadGalleryBadges(loaded.id)
+                val archPath = loaded.localFolderPath ?: localPath
+                val isUnlinkedArchive = loaded.id <= 0 && !archPath.isNullOrBlank() &&
+                    ArchiveDocumentEngine.isSupportedArchiveFileName(archPath)
+                val badges = if (loaded.id > 0) {
+                    container.database.loadGalleryBadges(loaded.id)
+                } else {
+                    com.kana.meta.data.db.GalleryBadgesSnapshot(
+                        isFavorite = false,
+                        resumePage = if (isUnlinkedArchive) {
+                            container.archiveResumeStore.getResumePage(archPath)
+                        } else {
+                            0
+                        },
+                        currentStatus = null,
+                        allStatuses = emptyList(),
+                        isPendingDownload = false
+                    )
+                }
                 val dbFav = badges.isFavorite
                 val isFav = if (favoriteExplicitlyToggled) dbFav else (dbFav || loaded.onlineFavorite)
                 val resume = badges.resumePage
@@ -440,7 +472,24 @@ class GalleryDetailViewModel(
         val statusVer = statusMutationVersion
         val dlVer = downloadMutationVersion
         badgeRefreshJob = viewModelScope.launch {
-            val badges = container.database.loadGalleryBadges(loaded.id)
+            val archPath = loaded.localFolderPath
+            val isUnlinkedArchive = loaded.id <= 0 && !archPath.isNullOrBlank() &&
+                ArchiveDocumentEngine.isSupportedArchiveFileName(archPath)
+            val badges = if (loaded.id > 0) {
+                container.database.loadGalleryBadges(loaded.id)
+            } else {
+                com.kana.meta.data.db.GalleryBadgesSnapshot(
+                    isFavorite = false,
+                    resumePage = if (isUnlinkedArchive) {
+                        container.archiveResumeStore.getResumePage(archPath)
+                    } else {
+                        0
+                    },
+                    currentStatus = null,
+                    allStatuses = emptyList(),
+                    isPendingDownload = false
+                )
+            }
             val isFav = badges.isFavorite
             val resume = badges.resumePage
             val status = badges.currentStatus
@@ -707,9 +756,14 @@ class GalleryDetailViewModel(
     }
 
     private suspend fun resolveDiskPageCount(loaded: GalleryDetail): Int = withContext(Dispatchers.IO) {
-        val indexed = container.localLibraryIndex.getRecord(loaded.id)
+        val indexed = if (loaded.id > 0) container.localLibraryIndex.getRecord(loaded.id) else null
         if (indexed != null) return@withContext indexed.downloadedPageCount
-        val diskFolder = loaded.localFolderPath?.toPath()
+        val folderPath = loaded.localFolderPath
+        if (!folderPath.isNullOrBlank() && ArchiveDocumentEngine.isSupportedArchiveFileName(folderPath)) {
+            val archItem = container.localLibraryIndex.getItemByPath(folderPath)
+            return@withContext archItem?.pageFiles?.size ?: loaded.pages.size.coerceAtLeast(loaded.pageCount)
+        }
+        val diskFolder = folderPath?.toPath()
             ?: container.storageTree.findGalleryFolder(loaded.id, loaded.titlePretty)
         container.localScanner.countOnDiskPages(diskFolder)
     }

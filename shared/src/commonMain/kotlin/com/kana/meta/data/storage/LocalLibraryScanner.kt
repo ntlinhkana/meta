@@ -14,10 +14,12 @@ import com.kana.meta.core.util.optInt
 import com.kana.meta.core.util.optLong
 import com.kana.meta.core.util.optObject
 import com.kana.meta.core.util.optString
+import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.nativebridge.PascalEngine
 import com.kana.meta.data.reader.ImageHeaderProber
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformLock
+import com.kana.meta.platform.PlatformPaths
 import com.kana.meta.platform.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -94,8 +96,11 @@ data class IncrementalScanResult(
 
 class LocalLibraryScanner(
     private val storageTree: StorageTree? = null,
-    private val fs: FileSystem = PlatformFs.fileSystem
+    private val fs: FileSystem = PlatformFs.fileSystem,
+    private val archiveCoverRootDirProvider: () -> Path = { PlatformPaths.appSupportDir }
 ) {
+    private val noXmlSentinelsLock = PlatformLock()
+    private val noXmlSentinels = LinkedHashMap<String, Long>(256)
     private data class FolderCacheKey(
         val folderPath: String,
         val preferredTitle: TitleType
@@ -188,6 +193,76 @@ class LocalLibraryScanner(
         return probeRootSubdirs(rootDir).subdirs
     }
 
+    private fun listArchiveFilesInDirs(
+        dirs: List<Path>,
+        probedRootPaths: MutableSet<String>,
+        rootProbesOut: MutableList<RootDirProbeResult>,
+        deniedRootPrefixesOut: MutableList<String>
+    ): Pair<List<RootSubdirFingerprint>, Boolean> {
+        if (dirs.isEmpty()) return emptyList<RootSubdirFingerprint>() to false
+        val seenPaths = LinkedHashSet<String>()
+        val out = ArrayList<RootSubdirFingerprint>()
+        var sawDenied = false
+        for (dir in dirs) {
+            val cleanRoot = dir.toString().trimEnd('/', '\\')
+            val alreadyProbed = cleanRoot in probedRootPaths
+            val rootMeta = runCatching { fs.metadataOrNull(dir) }.getOrNull()
+            if (rootMeta == null) {
+                if (!alreadyProbed && probedRootPaths.add(cleanRoot)) {
+                    rootProbesOut.add(RootDirProbeResult(cleanRoot, DownloadRootStatus.MISSING, 2, emptyList()))
+                }
+                continue
+            }
+            if (!rootMeta.isDirectory) {
+                if (!alreadyProbed && probedRootPaths.add(cleanRoot)) {
+                    rootProbesOut.add(RootDirProbeResult(cleanRoot, DownloadRootStatus.MISSING, 20, emptyList()))
+                }
+                continue
+            }
+            val children = runCatching { fs.list(dir) }.getOrNull()
+            if (children == null) {
+                sawDenied = true
+                if (cleanRoot.isNotEmpty()) deniedRootPrefixesOut.add(cleanRoot)
+                if (!alreadyProbed && probedRootPaths.add(cleanRoot)) {
+                    rootProbesOut.add(RootDirProbeResult(cleanRoot, DownloadRootStatus.ACCESS_DENIED, 13, emptyList()))
+                }
+                continue
+            }
+            val dirArchives = ArrayList<RootSubdirFingerprint>()
+            for (child in children) {
+                val childMeta = runCatching { fs.metadataOrNull(child) }.getOrNull() ?: continue
+                if (!childMeta.isRegularFile) continue
+                val name = child.name
+                if (name.startsWith(".") || name.endsWith(".part") || name.endsWith(".tmp")) continue
+                if (!ArchiveDocumentEngine.isSupportedArchiveFileName(name)) continue
+                val absPath = child.toString()
+                if (seenPaths.add(absPath)) {
+                    val mtimeMs = PlatformFs.lastModifiedMillis(child)
+                    val mtimeSec = if (mtimeMs > 0L) mtimeMs / 1000L else 0L
+                    val fp = RootSubdirFingerprint(
+                        dirPath = absPath,
+                        dirName = name,
+                        mtimeSec = mtimeSec,
+                        fileSizeBytes = (childMeta.size ?: 0L).coerceAtLeast(0L)
+                    )
+                    out.add(fp)
+                    dirArchives.add(fp)
+                }
+            }
+            if (!alreadyProbed && probedRootPaths.add(cleanRoot)) {
+                rootProbesOut.add(
+                    RootDirProbeResult(
+                        rootPath = cleanRoot,
+                        status = if (dirArchives.isNotEmpty()) DownloadRootStatus.OK_WITH_ENTRIES else DownloadRootStatus.OK_EMPTY,
+                        errno = 0,
+                        subdirs = dirArchives
+                    )
+                )
+            }
+        }
+        return out to sawDenied
+    }
+
     suspend fun scanIncremental(
         downloadDirs: List<Path>,
         existingByPath: Map<String, LocalLibrarySnapshotEntry>,
@@ -195,18 +270,21 @@ class LocalLibraryScanner(
         forceFullVerify: Boolean = false,
         skipUnchangedMaterialization: Boolean = false,
         batchSize: Int = PROGRESSIVE_BATCH_SIZE,
+        extraArchiveDirs: List<Path> = storageTree?.resolveArchiveScanDirs().orEmpty(),
         onBatchProgress: ((List<LocalGalleryItem>, List<LocalLibrarySnapshotEntry>) -> Unit)? = null
     ): IncrementalScanResult = withContext(Dispatchers.IO) {
         val liveFingerprints = ArrayList<RootSubdirFingerprint>(maxOf(existingByPath.size, 64))
         val seenDirPaths = LinkedHashSet<String>()
-        val rootProbes = ArrayList<RootDirProbeResult>(downloadDirs.size)
+        val rootProbes = ArrayList<RootDirProbeResult>(downloadDirs.size + extraArchiveDirs.size)
         val deniedRootPrefixes = ArrayList<String>()
         var hadAccessDenied = false
+        val probedRootPaths = HashSet<String>(downloadDirs.size + extraArchiveDirs.size + 4)
 
         for (rootDir in downloadDirs) {
             val probe = probeRootSubdirs(rootDir)
             rootProbes.add(probe)
             val cleanRoot = probe.rootPath.trimEnd('/', '\\')
+            probedRootPaths.add(cleanRoot)
             if (probe.status == DownloadRootStatus.ACCESS_DENIED) {
                 hadAccessDenied = true
                 if (cleanRoot.isNotEmpty()) {
@@ -220,13 +298,33 @@ class LocalLibraryScanner(
             }
         }
 
-        val livePathSet = HashSet<String>(liveFingerprints.size * 2)
+        val archiveCandidateDirs = ArrayList<Path>(downloadDirs.size + extraArchiveDirs.size).apply {
+            addAll(downloadDirs)
+            addAll(extraArchiveDirs)
+        }
+        val (liveArchiveFingerprints, archiveDenied) = listArchiveFilesInDirs(
+            dirs = archiveCandidateDirs,
+            probedRootPaths = probedRootPaths,
+            rootProbesOut = rootProbes,
+            deniedRootPrefixesOut = deniedRootPrefixes
+        )
+        if (archiveDenied) {
+            hadAccessDenied = true
+        }
+
+        val livePathSet = HashSet<String>((liveFingerprints.size + liveArchiveFingerprints.size) * 2)
         for (fp in liveFingerprints) {
             livePathSet.add(fp.dirPath)
         }
+        for (afp in liveArchiveFingerprints) {
+            livePathSet.add(afp.dirPath)
+        }
 
-        val unchangedEntries = ArrayList<LocalLibrarySnapshotEntry>(maxOf(liveFingerprints.size, existingByPath.size))
+        val unchangedEntries = ArrayList<LocalLibrarySnapshotEntry>(
+            maxOf(liveFingerprints.size + liveArchiveFingerprints.size, existingByPath.size)
+        )
         val toScanPaths = ArrayList<String>()
+        val toScanArchivePaths = ArrayList<String>()
         var preservedUnreadable = 0
 
         if (deniedRootPrefixes.isNotEmpty() && existingByPath.isNotEmpty()) {
@@ -243,7 +341,7 @@ class LocalLibraryScanner(
             }
         }
 
-        var mutated = existingByPath.size != (liveFingerprints.size + preservedUnreadable)
+        var mutated = existingByPath.size != (liveFingerprints.size + liveArchiveFingerprints.size + preservedUnreadable)
         if (!mutated) {
             for (prevPath in existingByPath.keys) {
                 if (prevPath !in livePathSet) {
@@ -269,7 +367,30 @@ class LocalLibraryScanner(
             }
         }
 
-        if (toScanPaths.isEmpty()) {
+        for (afp in liveArchiveFingerprints) {
+            val prev = existingByPath[afp.dirPath]
+            val coverOk = prev != null && prev.coverRelativeName.isNotEmpty() && run {
+                val cMeta = runCatching { fs.metadataOrNull(prev.coverRelativeName.toPath()) }.getOrNull()
+                cMeta?.isRegularFile == true && (cMeta.size ?: 0L) > 0L
+            }
+            val sizeOk = prev != null && (afp.fileSizeBytes <= 0L || prev.totalSizeBytes == afp.fileSizeBytes)
+            if (prev != null &&
+                !forceFullVerify &&
+                coverOk &&
+                sizeOk &&
+                prev.dirMtimeSec > 0L &&
+                afp.mtimeSec > 0L &&
+                prev.dirMtimeSec == afp.mtimeSec &&
+                prev.pageRelativeNames.isNotEmpty()
+            ) {
+                unchangedEntries.add(prev)
+            } else {
+                toScanArchivePaths.add(afp.dirPath)
+                mutated = true
+            }
+        }
+
+        if (toScanPaths.isEmpty() && toScanArchivePaths.isEmpty()) {
             if (skipUnchangedMaterialization && !mutated && !forceFullVerify) {
                 return@withContext IncrementalScanResult(
                     entries = unchangedEntries,
@@ -299,8 +420,8 @@ class LocalLibraryScanner(
 
         val effectiveBatch = batchSize.coerceIn(16, 128)
         val probeHeaders = toScanPaths.size <= HEADER_PROBE_FOLDER_THRESHOLD
-        val allEntries = ArrayList<LocalLibrarySnapshotEntry>(unchangedEntries.size + toScanPaths.size)
-        val allItems = ArrayList<LocalGalleryItem>(unchangedEntries.size + toScanPaths.size)
+        val allEntries = ArrayList<LocalLibrarySnapshotEntry>(unchangedEntries.size + toScanPaths.size + toScanArchivePaths.size)
+        val allItems = ArrayList<LocalGalleryItem>(unchangedEntries.size + toScanPaths.size + toScanArchivePaths.size)
         for (entry in unchangedEntries) {
             allEntries.add(entry)
             allItems.add(entry.toLocalGalleryItem(preferredTitle))
@@ -316,9 +437,42 @@ class LocalLibraryScanner(
                 allItems.add(rec.item)
             }
             offset = end
-            if (onBatchProgress != null && offset < toScanPaths.size) {
+            if (onBatchProgress != null && (offset < toScanPaths.size || toScanArchivePaths.isNotEmpty())) {
                 val partial = deduplicateScanned(allEntries, allItems)
                 onBatchProgress(partial.second, partial.first)
+            }
+        }
+
+        if (toScanArchivePaths.isNotEmpty()) {
+            val coverRoot = archiveCoverRootDirProvider()
+            val localSentinels = HashMap<String, Long>(toScanArchivePaths.size * 2)
+            noXmlSentinelsLock.withLock { localSentinels.putAll(noXmlSentinels) }
+            for (idx in toScanArchivePaths.indices) {
+                val archPathStr = toScanArchivePaths[idx]
+                val scannedArchive = ArchiveDocumentEngine.scanArchiveFile(
+                    archivePath = archPathStr.toPath(),
+                    coverRootDir = coverRoot,
+                    preferredTitle = preferredTitle,
+                    noXmlSentinels = localSentinels,
+                    fs = fs
+                )
+                if (scannedArchive != null) {
+                    allItems.add(scannedArchive.first)
+                    allEntries.add(scannedArchive.second)
+                }
+                if (onBatchProgress != null && ((idx + 1) % 16 == 0) && idx + 1 < toScanArchivePaths.size) {
+                    val partial = deduplicateScanned(allEntries, allItems)
+                    onBatchProgress(partial.second, partial.first)
+                }
+            }
+            noXmlSentinelsLock.withLock {
+                if (localSentinels.isNotEmpty()) {
+                    noXmlSentinels.putAll(localSentinels)
+                    while (noXmlSentinels.size > MAX_NO_XML_SENTINELS) {
+                        val eldest = noXmlSentinels.keys.firstOrNull() ?: break
+                        noXmlSentinels.remove(eldest)
+                    }
+                }
             }
         }
 
@@ -327,7 +481,7 @@ class LocalLibraryScanner(
             entries = finalDedup.first,
             items = finalDedup.second,
             mutated = true,
-            scannedFolderCount = toScanPaths.size,
+            scannedFolderCount = toScanPaths.size + toScanArchivePaths.size,
             rootProbes = rootProbes,
             hadAccessDeniedError = hadAccessDenied,
             preservedUnreadableCount = preservedUnreadable
@@ -974,6 +1128,7 @@ class LocalLibraryScanner(
         private const val MAX_CACHED_FOLDERS = 4096
         private const val PROGRESSIVE_BATCH_SIZE = 48
         private const val HEADER_PROBE_FOLDER_THRESHOLD = 64
+        private const val MAX_NO_XML_SENTINELS = 4096
         private const val FLAG_VALID_DIR = 1
 
         private fun extractFileName(path: String): String {

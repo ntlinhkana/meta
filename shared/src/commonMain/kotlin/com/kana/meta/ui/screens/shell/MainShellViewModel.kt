@@ -15,6 +15,7 @@ import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.LocalSortComparators
 import com.kana.meta.core.policy.OneShotScrollNonceTracker
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.platform.PlatformFs
@@ -1002,6 +1003,9 @@ class MainShellViewModel(
                 val fs = PlatformFs.fileSystem
                 val deletedTargets = ArrayList<Pair<Int, String?>>(targets.size)
                 targets.forEach { item ->
+                    if (item.containerFormat.isArchiveFile) {
+                        ArchiveDocumentEngine.closeSessionsSync(item.folderPath)
+                    }
                     runCatching { fs.deleteRecursively(item.folderPath.toPath()) }
                     if (item.id > 0) {
                         container.database.removePendingDownload(item.id)

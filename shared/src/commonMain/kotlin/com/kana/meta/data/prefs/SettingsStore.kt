@@ -79,7 +79,9 @@ data class MetaSettingsSnapshot(
     val lastTagsVersion: Int,
     val maxKnownId: Int,
     val checkUpdateOnStartup: Boolean,
-    val receiveBetaUpdates: Boolean
+    val receiveBetaUpdates: Boolean,
+    val externalArchivesPath: String = "",
+    val externalArchivesBookmarkBase64: String = ""
 ) {
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
@@ -402,6 +404,33 @@ class SettingsStore(
         _state.value = _state.value.copy(receiveBetaUpdates = enabled)
     }
 
+    fun setExternalArchivesPath(path: String) {
+        val cleaned = path.trim()
+        prefs.edit {
+            putString(KEY_EXTERNAL_ARCHIVES_PATH, cleaned)
+            if (cleaned.isEmpty()) {
+                putString(KEY_EXTERNAL_ARCHIVES_BOOKMARK, "")
+            }
+        }
+        _state.value = _state.value.copy(
+            externalArchivesPath = cleaned,
+            externalArchivesBookmarkBase64 = if (cleaned.isEmpty()) "" else _state.value.externalArchivesBookmarkBase64
+        )
+    }
+
+    fun setExternalArchivesFolder(path: String, bookmarkBase64: String) {
+        val cleanedPath = path.trim()
+        val cleanedBookmark = if (cleanedPath.isEmpty()) "" else bookmarkBase64.trim()
+        prefs.edit {
+            putString(KEY_EXTERNAL_ARCHIVES_PATH, cleanedPath)
+            putString(KEY_EXTERNAL_ARCHIVES_BOOKMARK, cleanedBookmark)
+        }
+        _state.value = _state.value.copy(
+            externalArchivesPath = cleanedPath,
+            externalArchivesBookmarkBase64 = cleanedBookmark
+        )
+    }
+
     fun defaultStorageRoot(): String = paths.documentsDir.toString()
 
     private fun readSnapshot(): MetaSettingsSnapshot {
@@ -515,7 +544,9 @@ class SettingsStore(
             lastTagsVersion = getIntSafe(KEY_LAST_TAGS_VERSION, -1),
             maxKnownId = getIntSafe(KEY_MAX_ID, 300000),
             checkUpdateOnStartup = getBooleanSafe(KEY_CHECK_UPDATE, true),
-            receiveBetaUpdates = getBooleanSafe(KEY_BETA_UPDATES, DEFAULT_RECEIVE_BETA_UPDATES)
+            receiveBetaUpdates = getBooleanSafe(KEY_BETA_UPDATES, DEFAULT_RECEIVE_BETA_UPDATES),
+            externalArchivesPath = getStringSafe(KEY_EXTERNAL_ARCHIVES_PATH, "") ?: "",
+            externalArchivesBookmarkBase64 = getStringSafe(KEY_EXTERNAL_ARCHIVES_BOOKMARK, "") ?: ""
         )
     }
 
@@ -584,5 +615,7 @@ class SettingsStore(
         const val KEY_CHECK_UPDATE: String = "check_update"
         const val KEY_BETA_UPDATES: String = "meta_beta_updates"
         const val DEFAULT_RECEIVE_BETA_UPDATES: Boolean = false
+        const val KEY_EXTERNAL_ARCHIVES_PATH: String = "meta_external_archives_path"
+        const val KEY_EXTERNAL_ARCHIVES_BOOKMARK: String = "meta_external_archives_bookmark"
     }
 }

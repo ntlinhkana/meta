@@ -12,10 +12,14 @@ import coil3.size.Precision
 import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.Page
 import com.kana.meta.core.policy.ChapterPreloadPlanner
+import com.kana.meta.data.archive.ArchiveDocumentEngine
+import com.kana.meta.data.archive.ArchivePageUri
+import com.kana.meta.data.archive.ParsedArchiveUri
 import com.kana.meta.data.cache.DISK_ONLY_PRELOAD_EXTRA
 import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.platform.PlatformCoilSupport
 import com.kana.meta.platform.PlatformFs
+import com.kana.meta.platform.PlatformPaths
 import com.kana.meta.platform.PlatformTallStripDecoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -86,6 +90,15 @@ object WebtoonTileDecoder {
     ): DecodedTallStrip? = withContext(Dispatchers.IO) {
         val fs = PlatformFs.fileSystem
         if (!localPath.isNullOrBlank()) {
+            if (ArchivePageUri.isArchiveUri(localPath)) {
+                val parsed = ArchivePageUri.parse(localPath) ?: return@withContext null
+                if (parsed is ParsedArchiveUri.PdfPageRef) return@withContext null
+                val tempPath = ArchiveDocumentEngine.materializeTempPageFile(PlatformPaths.cacheDir, localPath, fs)
+                    ?: return@withContext null
+                return@withContext PlatformTallStripDecoder.decodeTallStrip(tempPath)?.let {
+                    DecodedTallStrip(it.sourceWidth, it.sourceHeight, it.tiles)
+                }
+            }
             val p = localPath.toPath()
             if (fs.exists(p)) {
                 return@withContext PlatformTallStripDecoder.decodeTallStrip(p)?.let {
@@ -93,7 +106,7 @@ object WebtoonTileDecoder {
                 }
             }
         }
-        if (diskCacheKey.isBlank()) return@withContext null
+        if (diskCacheKey.isBlank() || ArchivePageUri.isArchiveUri(diskCacheKey)) return@withContext null
         val snapshot = runCatching { imageLoader.diskCache?.openSnapshot(diskCacheKey) }.getOrNull()
             ?: return@withContext null
         snapshot.use { snap ->
@@ -135,8 +148,23 @@ object ReaderPageSourceResolver {
                 diskCacheKey = indexedPath.toString()
             )
         }
+        val indexedArchiveUri = localLibraryIndex?.getArchivePageUri(galleryId, page.index + 1)
+        if (!indexedArchiveUri.isNullOrBlank()) {
+            return ResolvedReaderPageSource(
+                localPath = null,
+                remoteUrl = indexedArchiveUri,
+                diskCacheKey = indexedArchiveUri
+            )
+        }
         val embeddedStr = page.localPath?.takeIf { it.isNotBlank() }
         if (embeddedStr != null) {
+            if (ArchivePageUri.isArchiveUri(embeddedStr)) {
+                return ResolvedReaderPageSource(
+                    localPath = null,
+                    remoteUrl = embeddedStr,
+                    diskCacheKey = embeddedStr
+                )
+            }
             val embeddedPath = embeddedStr.toPath()
             if (LocalLibraryIndex.isNonEmptyRegularFile(fs, embeddedPath)) {
                 return ResolvedReaderPageSource(
@@ -191,15 +219,24 @@ object ReaderImageRequestFactory {
         resolvedLocalPath: Path? = null,
         fs: FileSystem = PlatformFs.fileSystem
     ): ImageRequest {
+        val embeddedLocal = page.localPath?.takeIf { it.isNotBlank() }
+        val embeddedArchiveUri = embeddedLocal?.takeIf { ArchivePageUri.isArchiveUri(it) }
         val effectiveLocal = resolvedLocalPath
             ?.takeIf { LocalLibraryIndex.isNonEmptyRegularFile(fs, it) }
-            ?: page.localPath?.takeIf { it.isNotBlank() }?.toPath()
+            ?: embeddedLocal?.takeIf { !ArchivePageUri.isArchiveUri(it) }?.toPath()
                 ?.takeIf { LocalLibraryIndex.isNonEmptyRegularFile(fs, it) }
-        val isLocal = effectiveLocal != null
-        val canonicalUrl = overrideUrl?.takeIf { it.isNotBlank() } ?: page.imageUrl
+        val canonicalUrl = embeddedArchiveUri
+            ?: overrideUrl?.takeIf { it.isNotBlank() }
+            ?: page.imageUrl
+        val isArchive = ArchivePageUri.isArchiveUri(canonicalUrl)
+        val isLocal = effectiveLocal != null || isArchive
         val model: Any = effectiveLocal ?: canonicalUrl
-        val diskKey = resolveDiskCacheKey(page, overrideUrl, effectiveLocal)
-        val memKey = resolveMemoryCacheKey(galleryId, page, overrideUrl, effectiveLocal)
+        val diskKey = if (isArchive) canonicalUrl else resolveDiskCacheKey(page, overrideUrl, effectiveLocal)
+        val memKey = if (isArchive) {
+            "reader_${galleryId}_${page.index}_$canonicalUrl"
+        } else {
+            resolveMemoryCacheKey(galleryId, page, overrideUrl, effectiveLocal)
+        }
         val resolvedMemPolicy = when {
             diskOnlyPreload && !isLocal -> CachePolicy.DISABLED
             else -> memoryCachePolicy

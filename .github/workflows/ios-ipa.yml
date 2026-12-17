@@ -104,7 +104,7 @@ jobs:
         run: chmod +x gradlew native/pascal/build_ios_native.sh
 
       - name: Cache Free Pascal 3.2.4 Darwin toolchain
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: native/pascal/toolchain/fpc-3.2.4-darwin/install
           key: fpc-3.2.4-darwin-arm64-v2
@@ -113,7 +113,7 @@ jobs:
         run: bash native/pascal/build_ios_native.sh
 
       - name: Cache Kotlin/Native toolchain and LLVM dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.konan
           key: konan-macos-arm64-${{ hashFiles('gradle/libs.versions.toml') }}-v1

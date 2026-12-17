@@ -157,6 +157,15 @@ fun FluentGalleryCard(
                                 modifier = Modifier.size(12.dp)
                             )
                         }
+                        val fmt = gallery.formatBadge
+                        if (!fmt.isNullOrBlank()) {
+                            Text(
+                                text = fmt,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = fluent.accent
+                            )
+                        }
                         if (gallery.pageCount > 0) {
                             Text(
                                 text = "${gallery.pageCount}P",

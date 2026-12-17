@@ -11,9 +11,12 @@ import com.kana.meta.core.util.MetaLog
 import com.kana.meta.core.util.optArray
 import com.kana.meta.core.util.optInt
 import com.kana.meta.core.util.optObject
+import com.kana.meta.data.archive.ArchiveDocumentEngine
+import com.kana.meta.data.archive.ArchivePageUri
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformLock
+import com.kana.meta.platform.PlatformPaths
 import com.kana.meta.platform.PlatformTime
 import com.kana.meta.platform.withLock
 import kotlinx.coroutines.CancellationException
@@ -99,18 +102,21 @@ class LocalLibraryIndex(
     private val invalidateStorageCaches: () -> Unit = {},
     private val onItemsChanged: (List<LocalGalleryItem>) -> Unit = {},
     private val fs: FileSystem = PlatformFs.fileSystem,
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val archiveDirsProvider: () -> List<Path> = { emptyList() },
+    private val archiveCoverRootDirProvider: () -> Path = { PlatformPaths.appSupportDir }
 ) {
     constructor(
         storageTree: StorageTree,
         scanner: LocalLibraryScanner,
         settingsStore: SettingsStore,
         snapshotStore: LocalLibrarySnapshotStore? = null,
-        onItemsChanged: (List<LocalGalleryItem>) -> Unit = {}
+        onItemsChanged: (List<LocalGalleryItem>) -> Unit = {},
+        archiveCoverRootDir: Path = PlatformPaths.appSupportDir
     ) : this(
         downloadDirsProvider = { storageTree.resolveDownloadDirs() },
         primaryWriteDirProvider = { storageTree.downloadFolder },
-        findFolderById = { id -> storageTree.findGalleryFolder(id) },
+        findFolderById = { id -> storageTree.findGalleryContainer(id) },
         scanner = scanner,
         titleTypeProvider = { settingsStore.current.titleType },
         snapshotStore = snapshotStore,
@@ -118,7 +124,9 @@ class LocalLibraryIndex(
             storageTree.invalidateDirectoryCache()
             scanner.invalidateCache()
         },
-        onItemsChanged = onItemsChanged
+        onItemsChanged = onItemsChanged,
+        archiveDirsProvider = { storageTree.resolveArchiveScanDirs() },
+        archiveCoverRootDirProvider = { archiveCoverRootDir }
     )
 
     private val stateLock = PlatformLock()
@@ -322,6 +330,7 @@ class LocalLibraryIndex(
                     preferredTitle = titleType,
                     forceFullVerify = forceFullVerify,
                     skipUnchangedMaterialization = baseSnapshot.isNotEmpty() && !forceFullVerify,
+                    extraArchiveDirs = runCatching { archiveDirsProvider() }.getOrDefault(emptyList()),
                     onBatchProgress = if (allowProgressiveEmit) {
                         { partialItems, partialEntries ->
                             applyScannedState(
@@ -615,6 +624,17 @@ class LocalLibraryIndex(
         return _records.value[galleryId]
     }
 
+    fun getItemByPath(folderPath: String): LocalGalleryItem? {
+        if (folderPath.isBlank()) return null
+        return _items.value.firstOrNull { it.folderPath == folderPath }
+    }
+
+    fun getArchivePageUri(galleryId: Int, pageNumberOneBased: Int): String? {
+        if (galleryId <= 0 || pageNumberOneBased <= 0) return null
+        val rec = _records.value[galleryId] ?: return null
+        return rec.archivePageUrisByNumber[pageNumberOneBased]
+    }
+
     fun getPagePath(galleryId: Int, pageNumberOneBased: Int): Path? {
         if (galleryId <= 0 || pageNumberOneBased <= 0) return null
         val rec = _records.value[galleryId] ?: return null
@@ -639,21 +659,46 @@ class LocalLibraryIndex(
         if (hasCompletedInitialScan) {
             return@withContext null
         }
-        val probedDir = runCatching { findFolderById(galleryId) }.getOrNull()
-        if (probedDir != null && isExistingDirectory(fs, probedDir)) {
-            val parsed = runCatching {
-                scanner.parseLocalFolderDetailed(probedDir, titleTypeProvider())
-            }.getOrNull()
-            if (parsed != null) {
-                val rec = buildRecordFromItem(
-                    item = parsed.item,
-                    expectedTotalPagesOverride = parsed.snapshot.expectedTotalPages,
-                    trustPreScanned = true,
-                    fs = fs
-                )
-                if (rec != null) {
-                    upsertRecord(rec, parsed.snapshot)
-                    return@withContext rec
+        val probedContainer = runCatching { findFolderById(galleryId) }.getOrNull()
+        if (probedContainer != null) {
+            if (isExistingDirectory(fs, probedContainer)) {
+                val parsed = runCatching {
+                    scanner.parseLocalFolderDetailed(probedContainer, titleTypeProvider())
+                }.getOrNull()
+                if (parsed != null) {
+                    val rec = buildRecordFromItem(
+                        item = parsed.item,
+                        expectedTotalPagesOverride = parsed.snapshot.expectedTotalPages,
+                        trustPreScanned = true,
+                        fs = fs
+                    )
+                    if (rec != null) {
+                        upsertRecord(rec, parsed.snapshot)
+                        return@withContext rec
+                    }
+                }
+            } else if (isNonEmptyRegularFile(fs, probedContainer) &&
+                ArchiveDocumentEngine.isSupportedArchiveFileName(probedContainer.name)
+            ) {
+                val scanned = runCatching {
+                    ArchiveDocumentEngine.scanArchiveFile(
+                        archivePath = probedContainer,
+                        coverRootDir = archiveCoverRootDirProvider(),
+                        preferredTitle = titleTypeProvider(),
+                        fs = fs
+                    )
+                }.getOrNull()
+                if (scanned != null) {
+                    val rec = buildRecordFromItem(
+                        item = scanned.first,
+                        expectedTotalPagesOverride = scanned.second.expectedTotalPages,
+                        trustPreScanned = true,
+                        fs = fs
+                    )
+                    if (rec != null) {
+                        upsertRecord(rec, scanned.second)
+                        return@withContext rec
+                    }
                 }
             }
         }
@@ -882,11 +927,46 @@ class LocalLibraryIndex(
             _items.value = updatedItems
             _itemCount.value = updatedItems.size
             mutationVersion++
-            updatedItems to snapshotByPath.values.toList()
+            Triple(updatedItems, snapshotByPath.values.toList(), pathsToRemove.toList())
         }
-        val (nextItems, nextEntries) = outcome
+        val (nextItems, nextEntries, removedPaths) = outcome
+        for (removedPath in removedPaths) {
+            if (ArchiveDocumentEngine.isSupportedArchiveFileName(removedPath)) {
+                ArchiveDocumentEngine.closeSessionsSync(removedPath)
+            }
+        }
         runCatching { onItemsChanged(nextItems) }
         persistSnapshotAsync(nextEntries, debounceMs = SNAPSHOT_DELETE_DEBOUNCE_MS)
+    }
+
+    fun enrichArchiveWithDetail(archivePath: String, detail: GalleryDetail) {
+        if (archivePath.isBlank() || detail.id <= 0) return
+        val existingSnap = stateLock.withLock { snapshotByPath[archivePath] } ?: return
+        val (enrichedItem, enrichedSnap) = ArchiveDocumentEngine.enrichSnapshotWithDetail(
+            snapshot = existingSnap,
+            detail = detail,
+            preferredTitle = titleTypeProvider()
+        )
+        val rec = buildRecordFromItem(
+            item = enrichedItem,
+            expectedTotalPagesOverride = enrichedSnap.expectedTotalPages,
+            trustPreScanned = true,
+            fs = fs
+        )
+        if (rec != null) {
+            upsertRecord(rec, enrichedSnap)
+        } else {
+            val nextEntries = stateLock.withLock {
+                snapshotByPath[archivePath] = enrichedSnap
+                val updatedItems = _items.value.map {
+                    if (it.folderPath == archivePath) enrichedItem else it
+                }
+                _items.value = updatedItems
+                mutationVersion++
+                snapshotByPath.values.toList()
+            }
+            persistSnapshotAsync(nextEntries)
+        }
     }
 
     fun onSavePathChanged() {
@@ -1071,11 +1151,36 @@ class LocalLibraryIndex(
         ): LocalGalleryRecord? {
             if (item.id <= 0) return null
             val dir = item.folderPath.toPath()
+            if (item.containerFormat.isArchiveFile) {
+                if (!trustPreScanned && !isNonEmptyRegularFile(fs, dir)) return null
+                val archiveUris = LinkedHashMap<Int, String>(item.pageFiles.size)
+                for (p in item.pageFiles) {
+                    val uri = p.localPath?.takeIf { it.isNotBlank() } ?: p.imageUrl.takeIf { it.isNotBlank() } ?: continue
+                    archiveUris[p.index + 1] = uri
+                }
+                if (archiveUris.isEmpty()) return null
+                val expectedTotal = maxOf(expectedTotalPagesOverride, item.detail?.pageCount ?: 0, archiveUris.size)
+                val coverFile = item.coverFilePath
+                    .takeIf { it.isNotBlank() && !ArchivePageUri.isArchiveUri(it) }
+                    ?.toPath()
+                    ?.takeIf { trustPreScanned || isNonEmptyRegularFile(fs, it) }
+                return LocalGalleryRecord(
+                    galleryId = item.id,
+                    directory = dir,
+                    nomediaFile = null,
+                    coverFile = coverFile,
+                    pageFilesByNumber = emptyMap(),
+                    expectedTotalPages = expectedTotal,
+                    localGalleryItem = item,
+                    archivePageUrisByNumber = archiveUris
+                )
+            }
             if (!trustPreScanned && !isExistingDirectory(fs, dir)) return null
             val pageMap = LinkedHashMap<Int, Path>(item.pageFiles.size)
             var maxPageNum = 0
             for (p in item.pageFiles) {
                 val pathStr = p.localPath?.takeIf { it.isNotBlank() } ?: continue
+                if (ArchivePageUri.isArchiveUri(pathStr)) continue
                 val pagePath = pathStr.toPath()
                 if (!trustPreScanned && !isNonEmptyRegularFile(fs, pagePath)) continue
                 val parsedNum = LocalLibraryScanner.parsePageFileNameFast(pagePath.name)
@@ -1097,7 +1202,7 @@ class LocalLibraryIndex(
             }
             val expectedTotal = maxOf(nomediaNumPages, item.detail?.pageCount ?: 0, maxPageNum, pageMap.size)
             val coverCandidate = pageMap[1]
-                ?: item.coverFilePath.takeIf { it.isNotBlank() }?.toPath()?.let { candidate ->
+                ?: item.coverFilePath.takeIf { it.isNotBlank() && !ArchivePageUri.isArchiveUri(it) }?.toPath()?.let { candidate ->
                     if (trustPreScanned || isNonEmptyRegularFile(fs, candidate)) candidate else null
                 }
                 ?: pageMap.values.firstOrNull()

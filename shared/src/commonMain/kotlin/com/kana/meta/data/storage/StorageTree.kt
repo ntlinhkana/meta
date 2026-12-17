@@ -1,5 +1,6 @@
 package com.kana.meta.data.storage
 
+import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.platform.MetaPlatformPaths
 import com.kana.meta.platform.PlatformFs
@@ -108,6 +109,72 @@ class StorageTree(
         return resolveDownloadDirs().filter { dir ->
             runCatching { fs.metadataOrNull(dir)?.isDirectory == true }.getOrDefault(false)
         }
+    }
+
+    fun resolveArchiveScanDirs(selectedRootPath: String? = null): List<Path> {
+        val seen = LinkedHashSet<String>()
+        val out = ArrayList<Path>()
+        fun addUniqueIfReadable(dir: Path?) {
+            if (dir == null) return
+            val readable = runCatching { fs.metadataOrNull(dir)?.isDirectory == true }.getOrDefault(false)
+            if (!readable) return
+            val key = dir.toString().trimEnd('/', '\\')
+            if (key.isNotEmpty() && seen.add(key)) {
+                out.add(dir)
+            }
+        }
+        for (dlDir in resolveDownloadDirs(selectedRootPath)) {
+            addUniqueIfReadable(dlDir)
+        }
+        if (!selectedRootPath.isNullOrBlank()) {
+            val selectedRoot = selectedRootPath.toPath()
+            val main = mainFolderForRoot(selectedRoot)
+            addUniqueIfReadable(main / "ZIP")
+            addUniqueIfReadable(main / "PDF")
+            return out
+        }
+        addUniqueIfReadable(zipFolder)
+        addUniqueIfReadable(pdfFolder)
+        for (root in getUsableStorageRoots()) {
+            val main = mainFolderForRoot(root)
+            addUniqueIfReadable(main / "ZIP")
+            addUniqueIfReadable(main / "PDF")
+        }
+        val extPath = settingsStore.current.externalArchivesPath.trim()
+        if (extPath.isNotEmpty()) {
+            val extDir = extPath.toPath()
+            addUniqueIfReadable(extDir)
+            val children = runCatching { fs.list(extDir) }.getOrDefault(emptyList())
+            for (child in children) {
+                if (!child.name.startsWith(".") && runCatching { fs.metadataOrNull(child)?.isDirectory == true }.getOrDefault(false)) {
+                    addUniqueIfReadable(child)
+                }
+            }
+        }
+        return out
+    }
+
+    fun findGalleryContainer(galleryId: Int, fallbackTitle: String? = null): Path? {
+        findGalleryFolder(galleryId, fallbackTitle)?.let { return it }
+        if (galleryId <= 0) return null
+        val bracketToken = "[$galleryId]"
+        val parenToken = "($galleryId)"
+        for (dir in resolveArchiveScanDirs()) {
+            val children = runCatching { fs.list(dir) }.getOrDefault(emptyList())
+            for (child in children) {
+                val meta = runCatching { fs.metadataOrNull(child) }.getOrNull() ?: continue
+                if (!meta.isRegularFile) continue
+                val name = child.name
+                if (!ArchiveDocumentEngine.isSupportedArchiveFileName(name)) continue
+                val stem = name.substringBeforeLast('.', name)
+                if (stem.contains(bracketToken) || stem.contains(parenToken) ||
+                    ArchiveDocumentEngine.extractBracketGalleryId(stem) == galleryId
+                ) {
+                    return child
+                }
+            }
+        }
+        return null
     }
 
     fun isExternalStorageManager(): Boolean = true

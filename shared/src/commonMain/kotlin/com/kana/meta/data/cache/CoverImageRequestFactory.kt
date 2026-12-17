@@ -9,6 +9,7 @@ import coil3.request.crossfade
 import coil3.size.Precision
 import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.data.archive.ArchivePageUri
 import com.kana.meta.data.network.NetworkMonitor
 import com.kana.meta.platform.PlatformCoilSupport
 import com.kana.meta.platform.PlatformLock
@@ -28,6 +29,7 @@ object CoverImageRequestFactory {
     fun resolveDataModel(rawUrl: String): Any? {
         if (rawUrl.isBlank()) return null
         return when {
+            ArchivePageUri.isArchiveUri(rawUrl) -> rawUrl
             rawUrl.startsWith("http://") || rawUrl.startsWith("https://") -> rawUrl
             rawUrl.startsWith("file://") || rawUrl.startsWith("content://") -> rawUrl
             else -> rawUrl.toPath()

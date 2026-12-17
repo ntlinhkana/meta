@@ -83,6 +83,8 @@ import com.kana.meta.core.policy.ResumeSessionState
 import com.kana.meta.core.policy.ResumeUpdateDecision
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.archive.ArchiveDocumentEngine
+import com.kana.meta.data.archive.ArchivePageUri
 import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.storage.SaveImageResult
 import com.kana.meta.platform.PlatformBackHandler
@@ -185,7 +187,16 @@ fun ReaderScreen(
             }
             if (!localPath.isNullOrBlank()) {
                 val local = withContext(Dispatchers.IO) {
-                    container.localScanner.parseLocalFolder(localPath.toPath(), settings.titleType)
+                    if (ArchiveDocumentEngine.isSupportedArchiveFileName(localPath)) {
+                        container.localLibraryIndex.getItemByPath(localPath)
+                            ?: ArchiveDocumentEngine.scanArchiveFile(
+                                archivePath = localPath.toPath(),
+                                coverRootDir = container.archiveCoverRootDir,
+                                preferredTitle = settings.titleType
+                            )?.first
+                    } else {
+                        container.localScanner.parseLocalFolder(localPath.toPath(), settings.titleType)
+                    }
                 }
                 val parsedDetail = local?.detail
                 if (local != null && parsedDetail != null) {
@@ -199,7 +210,7 @@ fun ReaderScreen(
                             ?: parsedDetail
                         LocalLibraryIndex.mergeLocalPagesIntoDetail(remoteBase, rec)
                     } else if (rec != null) {
-                        val dbEntry = runCatching { container.database.getGalleryById(local.id) }.getOrNull()
+                        val dbEntry = if (local.id > 0) runCatching { container.database.getGalleryById(local.id) }.getOrNull() else null
                         val richerBase = dbEntry?.takeIf { it.pages.isNotEmpty() } ?: parsedDetail
                         LocalLibraryIndex.mergeLocalPagesIntoDetail(richerBase, rec)
                     } else {
@@ -233,7 +244,11 @@ fun ReaderScreen(
         loaded.onSuccess { d ->
             detail = d
             loading = false
-            val dbResume = container.database.getResumePage(d.id)
+            val dbResume = if (d.id > 0) {
+                container.database.getResumePage(d.id)
+            } else {
+                container.archiveResumeStore.getResumePage(d.localFolderPath ?: localPath)
+            }
             bookmarkedPage = dbResume
             val clamped = (startPageOneBased - 1).coerceIn(0, (d.pages.size - 1).coerceAtLeast(0))
             currentPageZero = clamped
@@ -280,13 +295,20 @@ fun ReaderScreen(
             container.clearActiveReaderPage()
             val d = detail
             val session = resumeSession
-            if (d != null && d.id > 0) {
-                container.chapterPreloadManager.onLeaveReader(d.id)
-                if (session != null) {
+            if (d != null && session != null) {
+                if (d.id > 0) {
+                    container.chapterPreloadManager.onLeaveReader(d.id)
                     val savePage = ResumeProgressPolicy.resolveFinalResumeOnExit(session)
                         .coerceIn(1, d.pages.size.coerceAtLeast(1))
                     container.galleryDetailCache.updateBadges(galleryId = d.id, resumePage = savePage)
                     container.persistResumePageAsync(d.id, savePage)
+                } else {
+                    val archPath = d.localFolderPath ?: localPath
+                    if (!archPath.isNullOrBlank()) {
+                        val savePage = ResumeProgressPolicy.resolveFinalResumeOnExit(session)
+                            .coerceIn(1, d.pages.size.coerceAtLeast(1))
+                        container.archiveResumeStore.setResumePage(archPath, savePage)
+                    }
                 }
             }
         }
@@ -320,7 +342,7 @@ fun ReaderScreen(
             container.chapterPreloadManager.onPageChanged(d.id, newPageOneBased)
         }
         val session = resumeSession ?: return@LaunchedEffect
-        if (d.id > 0 && !isScrubbing) {
+        if (session != null && !isScrubbing) {
             val decision = ResumeProgressPolicy.evaluateInReaderPageChange(
                 state = session,
                 newPage = newPageOneBased,
@@ -329,12 +351,22 @@ fun ReaderScreen(
             )
             resumeSession = decision.nextState
             val resolvedForBg = ResumeProgressPolicy.resolveFinalResumeOnExit(decision.nextState)
-            container.registerActiveReaderPage(d.id, resolvedForBg)
+            if (d.id > 0) {
+                container.registerActiveReaderPage(d.id, resolvedForBg)
+            }
             if (decision is ResumeUpdateDecision.CommitNewResume) {
                 bookmarkedPage = decision.newResumePage
-                container.galleryDetailCache.updateBadges(galleryId = d.id, resumePage = decision.newResumePage)
-                delay(240L)
-                container.database.setResumePage(d.id, decision.newResumePage)
+                if (d.id > 0) {
+                    container.galleryDetailCache.updateBadges(galleryId = d.id, resumePage = decision.newResumePage)
+                    delay(240L)
+                    container.database.setResumePage(d.id, decision.newResumePage)
+                } else {
+                    val archPath = d.localFolderPath ?: localPath
+                    if (!archPath.isNullOrBlank()) {
+                        delay(240L)
+                        container.archiveResumeStore.setResumePage(archPath, decision.newResumePage)
+                    }
+                }
             }
         }
     }
@@ -632,9 +664,17 @@ fun ReaderScreen(
                                 )
                                 resumeSession = dec.nextState
                             }
-                            container.registerActiveReaderPage(detail?.id ?: galleryId, p)
-                            scope.launch {
-                                container.database.setResumePage(detail?.id ?: galleryId, p)
+                            val activeId = detail?.id ?: galleryId
+                            if (activeId > 0) {
+                                container.registerActiveReaderPage(activeId, p)
+                                scope.launch {
+                                    container.database.setResumePage(activeId, p)
+                                }
+                            } else {
+                                val archPath = detail?.localFolderPath ?: localPath
+                                if (!archPath.isNullOrBlank()) {
+                                    container.archiveResumeStore.setResumePage(archPath, p)
+                                }
                             }
                             container.statusFeedback.show("Bookmarked page $p")
                         }
@@ -736,7 +776,9 @@ fun ReaderScreen(
         val resolvedLocalPath = container.localLibraryIndex.getPagePath(
             activeGalleryId,
             activeTarget.page.index + 1
-        ) ?: activeTarget.page.localPath?.takeIf { it.isNotBlank() }?.toPath()
+        ) ?: activeTarget.page.localPath
+            ?.takeIf { it.isNotBlank() && !ArchivePageUri.isArchiveUri(it) }
+            ?.toPath()
         val saveDestinationLabel = when (settings.savedImageMode) {
             SavedImageConfig.Destination.PUBLIC_GALLERY,
             SavedImageConfig.Destination.CUSTOM_SAF -> if (PlatformPaths.isIos) {

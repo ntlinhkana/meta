@@ -6,6 +6,7 @@ import coil3.PlatformContext
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.ktor3.KtorNetworkFetcherFactory
+import com.kana.meta.data.archive.ArchiveCoilFetcherFactory
 import com.kana.meta.data.cache.NoOpDiskOnlyDecoder
 import io.ktor.client.HttpClient
 import okio.FileSystem
@@ -27,6 +28,7 @@ object MetaImageLoaderFactory {
         return ImageLoader.Builder(ctx)
             .components {
                 add(NoOpDiskOnlyDecoder.Factory())
+                add(ArchiveCoilFetcherFactory(cacheDir = cacheRoot))
                 add(KtorNetworkFetcherFactory(httpClient = { imageHttpClient }))
             }
             .memoryCache {

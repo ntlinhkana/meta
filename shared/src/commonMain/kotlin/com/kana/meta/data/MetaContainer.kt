@@ -6,6 +6,8 @@ import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.policy.HistoryPruningPolicy
 import com.kana.meta.core.policy.OnboardingDefaults
+import com.kana.meta.data.archive.ArchiveDocumentEngine
+import com.kana.meta.data.archive.ArchiveResumeStore
 import com.kana.meta.data.auth.DefaultPoWSolver
 import com.kana.meta.data.auth.PascalPoWSolver
 import com.kana.meta.data.auth.PoWSolver
@@ -26,6 +28,7 @@ import com.kana.meta.data.prefs.RandomHistoryStore
 import com.kana.meta.data.prefs.SearchHistoryStore
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.storage.BackupManager
+import com.kana.meta.data.storage.CacheHygieneManager
 import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.storage.LocalLibraryScanner
 import com.kana.meta.data.storage.LocalLibrarySnapshotStore
@@ -40,6 +43,7 @@ import com.kana.meta.data.tags.PascalTagSearchIndex
 import com.kana.meta.data.update.AppBuildInfo
 import com.kana.meta.data.update.AppUpdateManager
 import com.kana.meta.platform.MetaImageLoaderFactory
+import com.kana.meta.platform.PlatformExternalFolderAccess
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.PlatformPaths
@@ -60,9 +64,9 @@ import kotlin.concurrent.Volatile
 
 class MetaContainer internal constructor(
     runStartupTasks: Boolean = true,
-    databasePath: Path = PlatformPaths.databasePath,
-    cacheDir: Path = PlatformPaths.cacheDir,
-    appSupportDir: Path = PlatformPaths.appSupportDir,
+    private val databasePath: Path = PlatformPaths.databasePath,
+    private val cacheDir: Path = PlatformPaths.cacheDir,
+    private val appSupportDir: Path = PlatformPaths.appSupportDir,
     val settingsStore: SettingsStore = SettingsStore(),
     val authStore: MetaAuthStore = MetaAuthStore(),
     httpProviderOverride: HttpClientProvider? = null
@@ -191,7 +195,12 @@ class MetaContainer internal constructor(
             tagResolver = { ids -> database.getTagsByIds(ids) }
         )
     }
-    val localScanner: LocalLibraryScanner = LocalLibraryScanner(storageTree)
+    val archiveCoverRootDir: Path = appSupportDir
+    val archiveResumeStore: ArchiveResumeStore = ArchiveResumeStore(appSupportDir / ArchiveResumeStore.FILE_NAME)
+    val localScanner: LocalLibraryScanner = LocalLibraryScanner(
+        storageTree = storageTree,
+        archiveCoverRootDirProvider = { archiveCoverRootDir }
+    )
     val localLibrarySnapshotStore: LocalLibrarySnapshotStore = LocalLibrarySnapshotStore(
         snapshotPath = appSupportDir / LocalLibrarySnapshotStore.SNAPSHOT_FILE_NAME
     )
@@ -204,8 +213,32 @@ class MetaContainer internal constructor(
             appScope.launch {
                 gallerySearchIndex.indexLocalGalleries(items)
             }
-        }
+        },
+        archiveCoverRootDir = archiveCoverRootDir
     )
+    val cacheHygieneManager: CacheHygieneManager by lazy {
+        CacheHygieneManager(
+            storageTree = storageTree,
+            databasePath = databasePath,
+            appSupportDir = appSupportDir,
+            cacheDir = cacheDir,
+            offlineLibraryBytesProvider = {
+                localLibraryIndex.items.value.sumOf { it.totalSizeBytes.coerceAtLeast(0L) }
+            },
+            protectedDownloadIdsProvider = {
+                runCatching { database.getAllPendingDownloads().mapTo(HashSet()) { it.first.id } }.getOrDefault(emptySet())
+            },
+            liveArchiveCoverPathsProvider = {
+                val live = HashSet<String>(64)
+                for (item in localLibraryIndex.items.value) {
+                    if (item.containerFormat.isArchiveFile && item.coverFilePath.isNotBlank()) {
+                        live.add(item.coverFilePath)
+                    }
+                }
+                live
+            }
+        )
+    }
     val pageImageSaver: PageImageSaver by lazy {
         PageImageSaver(
             settingsStore = settingsStore,
@@ -321,6 +354,7 @@ class MetaContainer internal constructor(
         runCatching { imageLoader.memoryCache?.clear() }
         apiCache.clearMemoryOnly()
         galleryDetailCache.clear()
+        ArchiveDocumentEngine.closeAllSessions()
         previewLock.withLock { gallerySummaryPreviews.clear() }
     }
 
@@ -376,6 +410,20 @@ class MetaContainer internal constructor(
         localLibraryIndex.hydrateSnapshotAsync()
         appScope.launch {
             runCatching { storageTree.ensureDirectories() }
+            val extBookmark = settingsStore.current.externalArchivesBookmarkBase64
+            if (extBookmark.isNotBlank()) {
+                runCatching {
+                    val restored = PlatformExternalFolderAccess.restorePersistedBookmark(extBookmark)
+                    if (restored != null) {
+                        val updatedBookmark = restored.refreshedBookmarkBase64 ?: extBookmark
+                        if (restored.path != settingsStore.current.externalArchivesPath ||
+                            restored.refreshedBookmarkBase64 != null
+                        ) {
+                            settingsStore.setExternalArchivesFolder(restored.path, updatedBookmark)
+                        }
+                    }
+                }
+            }
             localLibraryIndex.markStorageReconciled()
             runCatching { notifications.ensureChannels() }
             val favCount = runCatching { database.getFavoriteCount() }.getOrDefault(0)
@@ -409,6 +457,7 @@ class MetaContainer internal constructor(
             localLibraryIndex.warmUpAsync()
             downloadRepository.restorePendingFromDatabase()
             appUpdateManager.cleanupStalePackages()
+            cacheHygieneManager.scheduleStartupHygiene()
             tagsRefreshScheduler.schedule(force = false)
             loginManager.ensureIdentityLoaded(force = false)
         }

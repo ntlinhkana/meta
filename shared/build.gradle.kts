@@ -149,6 +149,7 @@ kotlin {
         jvmMain.dependencies {
             implementation(libs.ktor.client.okhttp)
             implementation(libs.sqlite.jdbc)
+            implementation(libs.pdfbox)
         }
 
         iosMain.dependencies {

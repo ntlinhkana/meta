@@ -9,6 +9,8 @@ import com.kana.meta.core.policy.PageSourceResolution
 import com.kana.meta.core.policy.ReaderLongPressPolicy
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.util.MetaLog
+import com.kana.meta.data.archive.ArchiveDocumentEngine
+import com.kana.meta.data.archive.ArchivePageUri
 import com.kana.meta.data.cache.DISK_ONLY_PRELOAD_EXTRA
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.platform.PlatformCoilSupport
@@ -48,6 +50,16 @@ class PageImageSaver(
         resolvedLocalPath: Path? = null
     ): PageSourceResolution = withContext(Dispatchers.IO) {
         val localCandidate = resolveExistingLocalPath(page, resolvedLocalPath)
+        val archiveUri = page.localPath?.takeIf { ArchivePageUri.isArchiveUri(it) }
+            ?: page.imageUrl.takeIf { ArchivePageUri.isArchiveUri(it) }
+        if (localCandidate == null && archiveUri != null) {
+            return@withContext ReaderLongPressPolicy.resolveSourcePriority(
+                localFileExists = true,
+                localPath = archiveUri,
+                inDiskCache = false,
+                remoteUrl = archiveUri
+            )
+        }
         val remoteUrl = page.imageUrl.takeIf { it.isNotBlank() }
         val inDiskCache = if (localCandidate == null && remoteUrl != null) {
             runCatching {
@@ -136,6 +148,7 @@ class PageImageSaver(
             }
         }
         val embedded = page.localPath?.takeIf { it.isNotBlank() } ?: return null
+        if (ArchivePageUri.isArchiveUri(embedded)) return null
         val candidate = embedded.toPath()
         val meta = runCatching { fs.metadataOrNull(candidate) }.getOrNull()
         return if (meta?.isRegularFile == true && (meta.size ?: 0L) > 0L) candidate else null
@@ -145,6 +158,11 @@ class PageImageSaver(
     private suspend fun resolveRawBytes(page: Page, resolvedLocal: Path?): ByteArray? {
         if (resolvedLocal != null) {
             return runCatching { fs.read(resolvedLocal) { readByteArray() } }.getOrNull()
+        }
+        val archiveUri = page.localPath?.takeIf { ArchivePageUri.isArchiveUri(it) }
+            ?: page.imageUrl.takeIf { ArchivePageUri.isArchiveUri(it) }
+        if (archiveUri != null) {
+            return ArchiveDocumentEngine.readArchivePageBytes(archiveUri, fs = fs)
         }
         val url = page.imageUrl
         if (url.isBlank()) return null

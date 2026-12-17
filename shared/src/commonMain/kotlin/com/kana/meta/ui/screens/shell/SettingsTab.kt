@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,6 +29,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,11 +63,13 @@ import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.nativebridge.PascalEngine
 import com.kana.meta.data.prefs.SettingsStore
+import com.kana.meta.data.storage.StorageBreakdownSnapshot
 import com.kana.meta.data.update.AppBuildInfo
 import com.kana.meta.data.update.OtaPhase
 import com.kana.meta.platform.PlatformAppIconController
 import com.kana.meta.platform.PlatformAppLocale
 import com.kana.meta.platform.PlatformCoilSupport
+import com.kana.meta.platform.PlatformExternalFolderAccess
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformPaths
 import com.kana.meta.platform.PlatformPhotosAndShare
@@ -92,6 +96,7 @@ import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentSwitch
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.launch
@@ -156,9 +161,14 @@ fun SettingsTab(
     var showClearCookiesConfirm by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var cacheSizeBytes by remember { mutableLongStateOf(0L) }
+    var storageBreakdown by remember { mutableStateOf(StorageBreakdownSnapshot()) }
+    var externalArchivesInput by remember(settings.externalArchivesPath) {
+        mutableStateOf(settings.externalArchivesPath)
+    }
 
     LaunchedEffect(Unit) {
         cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
+        storageBreakdown = container.cacheHygieneManager.computeBreakdown()
     }
 
     LaunchedEffect(searchOpen) {
@@ -676,6 +686,98 @@ fun SettingsTab(
                             )
                         }
                         SettingsDivider()
+                        SettingsSubheading("Managed Storage Footprint")
+                        StorageBreakdownCard(
+                            breakdown = storageBreakdown,
+                            onSweepTempAndOrphans = {
+                                scope.launch {
+                                    val report = container.cacheHygieneManager.sweepAllTempAndOrphansNow()
+                                    cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
+                                    storageBreakdown = container.cacheHygieneManager.computeBreakdown()
+                                    viewModel.showToast(
+                                        if (report.deletedFileCount > 0) {
+                                            "Swept ${report.deletedFileCount} temp files (${FormattingUtils.formatByteSize(report.reclaimedBytes)})"
+                                        } else {
+                                            "No stale temporary files found"
+                                        }
+                                    )
+                                }
+                            },
+                            onClearApiCacheOnly = {
+                                scope.launch {
+                                    container.apiCache.clearAll()
+                                    cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
+                                    storageBreakdown = container.cacheHygieneManager.computeBreakdown()
+                                    viewModel.showToast("API metadata cache cleared")
+                                }
+                            }
+                        )
+                        SettingsDivider()
+                        SettingsSubheading("External Local Archives Folder (.cbz / .zip / .pdf)")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = externalArchivesInput,
+                                onValueChange = { externalArchivesInput = it },
+                                singleLine = true,
+                                label = { Text("Optional .cbz / .zip / .pdf directory") },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .registerFocusedTextFieldBounds(),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            Button(
+                                onClick = {
+                                    val trimmed = externalArchivesInput.trim()
+                                    if (trimmed.isEmpty()) {
+                                        PlatformExternalFolderAccess.releaseActiveFolderAccess()
+                                        container.settingsStore.setExternalArchivesPath("")
+                                        container.localLibraryIndex.onSavePathChanged()
+                                        viewModel.loadDownloaded(forceRescan = true)
+                                        viewModel.showToast("External archives folder cleared")
+                                    } else if (PlatformFs.isReadableDirectory(trimmed)) {
+                                        container.settingsStore.setExternalArchivesPath(trimmed)
+                                        container.localLibraryIndex.onSavePathChanged()
+                                        viewModel.loadDownloaded(forceRescan = true)
+                                        viewModel.showToast("External archives folder linked")
+                                    } else {
+                                        viewModel.showToast("Folder not readable. Pick via Files or check path.")
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = fluent.accent,
+                                    contentColor = fluent.onAccent
+                                )
+                            ) {
+                                Text(if (externalArchivesInput.trim().isEmpty()) "Clear" else "Apply")
+                            }
+                        }
+                        if (PlatformPaths.isIos) {
+                            OutlinedButton(
+                                onClick = {
+                                    PlatformExternalFolderAccess.presentFolderPicker { pickedPath, bookmarkB64 ->
+                                        if (!pickedPath.isNullOrBlank()) {
+                                            container.settingsStore.setExternalArchivesFolder(
+                                                pickedPath,
+                                                bookmarkB64.orEmpty()
+                                            )
+                                            container.localLibraryIndex.onSavePathChanged()
+                                            viewModel.loadDownloaded(forceRescan = true)
+                                            viewModel.showToast("External archives folder linked")
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Choose Folder in Files App (.cbz / .zip / .pdf)")
+                            }
+                        }
+                        SettingsDivider()
                         SettingsSubheading("Offline Library Diagnostics")
                         val scannedDownloadDirs = remember(settings.savePath) {
                             container.storageTree.resolveDownloadDirs().map { it.toString() }
@@ -1015,6 +1117,7 @@ fun SettingsTab(
                     container.storageTree.clearImageCache()
                     runCatching { container.imageLoader.memoryCache?.clear() }
                     cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
+                    storageBreakdown = container.cacheHygieneManager.computeBreakdown()
                     viewModel.showToast("Image cache cleared")
                 }
             }
@@ -1190,6 +1293,171 @@ private fun ColumnSliderRow(
             valueRange = 1f..6f,
             steps = 4,
             valueLabel = "$currentValue"
+        )
+    }
+}
+
+@Composable
+private fun StorageBreakdownCard(
+    breakdown: StorageBreakdownSnapshot,
+    onSweepTempAndOrphans: () -> Unit,
+    onClearApiCacheOnly: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val total = breakdown.grandTotalBytes.coerceAtLeast(1L).toFloat()
+    val offlineFrac = (breakdown.offlineLibraryBytes / total).coerceIn(0f, 1f)
+    val imageFrac = (breakdown.coilImageCacheBytes / total).coerceIn(0f, 1f)
+    val apiFrac = (breakdown.apiMetadataCacheBytes / total).coerceIn(0f, 1f)
+    val archiveFrac = (breakdown.archiveCacheBytes / total).coerceIn(0f, 1f)
+    val dbFrac = (breakdown.databaseAndStateBytes / total).coerceIn(0f, 1f)
+    val tempFrac = (breakdown.tempAndOrphanBytes / total).coerceIn(0f, 1f)
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = fluent.sunken,
+        border = BorderStroke(1.dp, fluent.border)
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Managed Footprint",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary
+                )
+                Text(
+                    text = FormattingUtils.formatByteSize(breakdown.grandTotalBytes),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = fluent.accent
+                )
+            }
+
+            if (breakdown.grandTotalBytes > 0L) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(fluent.border)
+                ) {
+                    if (offlineFrac > 0.005f) {
+                        Box(
+                            modifier = Modifier
+                                .weight(offlineFrac)
+                                .height(8.dp)
+                                .background(fluent.accent)
+                        )
+                    }
+                    if (imageFrac > 0.005f) {
+                        Box(
+                            modifier = Modifier
+                                .weight(imageFrac)
+                                .height(8.dp)
+                                .background(fluent.success)
+                        )
+                    }
+                    if (apiFrac + archiveFrac > 0.005f) {
+                        Box(
+                            modifier = Modifier
+                                .weight((apiFrac + archiveFrac).coerceAtLeast(0.005f))
+                                .height(8.dp)
+                                .background(fluent.warning)
+                        )
+                    }
+                    if (dbFrac + tempFrac > 0.005f) {
+                        Box(
+                            modifier = Modifier
+                                .weight((dbFrac + tempFrac).coerceAtLeast(0.005f))
+                                .height(8.dp)
+                                .background(fluent.textTertiary)
+                        )
+                    }
+                }
+            }
+
+            StorageBreakdownRow("Offline Library", breakdown.offlineLibraryBytes, fluent.accent)
+            StorageBreakdownRow("Reader & Cover Image Cache", breakdown.coilImageCacheBytes, fluent.success)
+            StorageBreakdownRow("Compressed API Metadata (LZ4)", breakdown.apiMetadataCacheBytes, fluent.warning)
+            StorageBreakdownRow("Archive Covers & Pages", breakdown.archiveCacheBytes, fluent.warning)
+            StorageBreakdownRow("Database & Library Snapshot (LZ4)", breakdown.databaseAndStateBytes, fluent.textSecondary)
+            StorageBreakdownRow("Temp Shares, Orphan Parts & OTA", breakdown.tempAndOrphanBytes, fluent.textTertiary)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onSweepTempAndOrphans,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = "Sweep Temp",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
+                }
+                OutlinedButton(
+                    onClick = onClearApiCacheOnly,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = "Clear API Cache",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageBreakdownRow(
+    label: String,
+    bytes: Long,
+    dotColor: androidx.compose.ui.graphics.Color
+) {
+    val fluent = LocalFluentColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(RoundedCornerShape(3.5.dp))
+                    .background(dotColor)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = fluent.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Text(
+            text = FormattingUtils.formatByteSize(bytes),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = fluent.textPrimary
         )
     }
 }
