@@ -1,9 +1,9 @@
 package com.kana.meta.ui.screens.profile
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -25,11 +24,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -46,22 +49,30 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.UserProfileData
 import com.kana.meta.core.util.FormattingUtils
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentTopBar
-import com.kana.meta.ui.components.SpinningRefreshIconButton
+import com.kana.meta.ui.components.GalleryContextMenuOverlay
+import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun UserProfileScreen(
     container: MetaContainer,
@@ -70,16 +81,44 @@ fun UserProfileScreen(
     initialUsername: String,
     onBack: () -> Unit,
     onOpenGalleryById: (Int) -> Unit,
-    onOpenTagSearch: (String, String) -> Unit
+    onOpenTagSearch: (String, String) -> Unit,
+    onOpenGallery: ((GallerySummary) -> Unit)? = null,
+    onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null,
+    onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
+    onSearchOnlineQuery: ((String) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val settings by container.settingsStore.state.collectAsState()
+    val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
+    val offlineItems by container.localLibraryIndex.items.collectAsState()
+    val resumeById by container.resumePagesById.collectAsState()
+    val offlineItemById = remember(offlineItems) {
+        val map = HashMap<Int, LocalGalleryItem>(offlineItems.size)
+        for (item in offlineItems) {
+            if (item.id > 0 && !map.containsKey(item.id)) {
+                map[item.id] = item
+            }
+        }
+        map
+    }
 
     var profile by remember(userId, slug) { mutableStateOf<UserProfileData?>(null) }
     var loading by remember(userId, slug) { mutableStateOf(true) }
     var errorMessage by remember(userId, slug) { mutableStateOf<String?>(null) }
+    var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    val backdropState = rememberContentBackdropState()
+
+    BackHandler(enabled = contextMenuTarget != null) {
+        contextMenuTarget = null
+    }
+
+    LaunchedEffect(Unit) {
+        favIdsSnapshot = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+    }
 
     fun load() {
         scope.launch {
@@ -116,17 +155,19 @@ fun UserProfileScreen(
             .background(fluent.canvas)
             .navigationBarsPadding()
     ) {
-        FluentTopBar(
-            title = profile?.username ?: initialUsername.ifBlank { "User Profile" },
-            onBack = onBack,
-            actions = {
-                SpinningRefreshIconButton(
-                    refreshing = loading,
-                    contentDescription = "Refresh profile",
-                    onClick = { load() }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .chromeTapToDismissIfActive(
+                    active = contextMenuTarget != null,
+                    onDismiss = { contextMenuTarget = null }
                 )
-            }
-        )
+        ) {
+            FluentTopBar(
+                title = profile?.username ?: initialUsername.ifBlank { "User Profile" },
+                onBack = onBack
+            )
+        }
 
         FluentInlineNetworkBanner(
             visible = errorMessage != null && profile != null,
@@ -135,6 +176,21 @@ fun UserProfileScreen(
             onDismiss = { errorMessage = null }
         )
 
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .recordAndSoftenContentBackdrop(
+                    backdropState = backdropState,
+                    active = contextMenuTarget != null,
+                    blurRadius = 6.dp,
+                    canvasColor = fluent.canvas
+                )
+        ) {
         when {
             loading && profile == null -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -158,8 +214,13 @@ fun UserProfileScreen(
                 val distinctRecentComments = remember(p.recentComments) {
                     p.recentComments.distinctBy { it.commentId }
                 }
+                PullToRefreshBox(
+                    isRefreshing = loading && profile != null,
+                    onRefresh = { load() },
+                    modifier = Modifier.fillMaxSize()
+                ) {
                 LazyColumn(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -311,57 +372,55 @@ fun UserProfileScreen(
                                 )
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     items(distinctRecentFavorites, key = { it.id }, contentType = { "recent_fav" }) { fav ->
-                                        val favReq = remember(context, fav.thumbnailUrl) {
-                                            ImageRequest.Builder(context)
-                                                .data(fav.thumbnailUrl)
-                                                .size(320, 448)
-                                                .build()
+                                        val summary = remember(fav) {
+                                            GallerySummary(
+                                                id = fav.id,
+                                                mediaId = 0,
+                                                title = fav.title,
+                                                thumbnailUrl = fav.thumbnailUrl,
+                                                pageCount = fav.pageCount
+                                            )
                                         }
-                                        Surface(
-                                            modifier = Modifier
-                                                .width(136.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .combinedClickable(
-                                                    onClick = { onOpenGalleryById(fav.id) },
-                                                    onLongClick = {
-                                                        ClipboardFeedbackHelper.copyWithFeedback(
-                                                            context = context,
-                                                            haptic = haptic,
-                                                            statusFeedback = container.statusFeedback,
-                                                            label = "Gallery",
-                                                            rawValue = "#${fav.id} ${fav.title}".trim(),
-                                                            stripCountSuffix = false
-                                                        )
-                                                    }
-                                                ),
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = fluent.surface,
-                                            border = BorderStroke(1.dp, fluent.border)
-                                        ) {
-                                            Column {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .aspectRatio(100f / 140f)
-                                                        .background(fluent.sunken)
-                                                ) {
-                                                    AsyncImage(
-                                                        model = favReq,
-                                                        contentDescription = fav.title,
-                                                        contentScale = ContentScale.Fit,
-                                                        modifier = Modifier.fillMaxSize()
-                                                    )
+                                        val localCover = localCovers[fav.id]
+                                        val savedResume = resumeById[fav.id] ?: 0
+                                        FluentGalleryCard(
+                                            gallery = summary,
+                                            modifier = Modifier.width(138.dp),
+                                            showTitles = settings.showTitles,
+                                            enableSharedCover = false,
+                                            isDownloaded = localCover != null,
+                                            localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                            resumePage = savedResume,
+                                            isHiddenForPeek = contextMenuTarget?.matchesCard(fav.id) == true,
+                                            onResumeClick = if (onOpenReaderDirect != null) {
+                                                {
+                                                    val lp = container.localLibraryIndex.getRecord(fav.id)?.directory?.absolutePath
+                                                    onOpenReaderDirect(fav.id, savedResume.coerceAtLeast(1), lp)
                                                 }
-                                                Text(
-                                                    text = fav.title,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = fluent.textPrimary,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(7.dp)
+                                            } else null,
+                                            onLongClickWithBounds = { bounds ->
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                val lp = container.localLibraryIndex.getRecord(fav.id)?.directory?.absolutePath
+                                                contextMenuTarget = GalleryContextMenuTarget(
+                                                    gallery = summary,
+                                                    anchorBoundsInRoot = bounds,
+                                                    localPath = lp,
+                                                    isDownloaded = localCover != null,
+                                                    localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                                    isFavorite = fav.id in favIdsSnapshot,
+                                                    resumePage = savedResume,
+                                                    showTitles = settings.showTitles,
+                                                    localItemForExport = offlineItemById[fav.id]
                                                 )
+                                            },
+                                            onClick = {
+                                                if (onOpenGallery != null) {
+                                                    onOpenGallery(summary)
+                                                } else {
+                                                    onOpenGalleryById(fav.id)
+                                                }
                                             }
-                                        }
+                                        )
                                     }
                                 }
                             }
@@ -414,7 +473,31 @@ fun UserProfileScreen(
                         }
                     }
                 }
+                }
             }
+        }
+        }
+        GalleryContextMenuOverlay(
+            target = contextMenuTarget,
+            backdropState = backdropState,
+            container = container,
+            onDismiss = { contextMenuTarget = null },
+            onReadNow = { gId, page, lp -> onOpenReaderDirect?.invoke(gId, page, lp) },
+            onOpenDetail = { g ->
+                if (onOpenGallery != null) {
+                    onOpenGallery(g)
+                } else {
+                    onOpenGalleryById(g.id)
+                }
+            },
+            onFindSimilar = onOpenRelated,
+            onSearchArtist = if (onSearchOnlineQuery != null) {
+                { q, _ -> onSearchOnlineQuery(q) }
+            } else null,
+            onFavoriteChanged = { gId, nowFav ->
+                favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
+            }
+        )
         }
     }
 }

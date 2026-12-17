@@ -36,7 +36,6 @@ import java.io.File
 data class GalleryDetailUiState(
     val activeId: Int,
     val activeLocalPath: String?,
-    val forceOnline: Boolean = false,
     val detail: GalleryDetail? = null,
     val related: ImmutableList<GallerySummary> = persistentListOf(),
     val loading: Boolean = true,
@@ -153,7 +152,7 @@ class GalleryDetailViewModel(
             container.chapterPreloadManager.startFromDetail(immediateLocalDetail, 1)
             enrichImmediateLocalAsync(immediateLocalDetail, knownLocal)
         } else {
-            loadGallery(initialGalleryId, cleanLocal, onlineOverride = false)
+            loadGallery(initialGalleryId, cleanLocal)
         }
     }
 
@@ -208,13 +207,13 @@ class GalleryDetailViewModel(
         }
     }
 
-    fun loadGallery(targetId: Int, localPath: String?, onlineOverride: Boolean) {
-        val knownLocal = if (!onlineOverride && targetId > 0) {
+    fun loadGallery(targetId: Int, localPath: String?) {
+        val knownLocal = if (targetId > 0) {
             container.localLibraryIndex.getRecord(targetId)
         } else {
             null
         }
-        val rawCached = if (!onlineOverride && targetId > 0) {
+        val rawCached = if (targetId > 0) {
             container.galleryDetailCache.get(targetId)?.takeIf {
                 localPath.isNullOrBlank() || it.detail.localFolderPath == localPath
             }
@@ -240,7 +239,6 @@ class GalleryDetailViewModel(
                 it.copy(
                     activeId = cached.detail.id,
                     activeLocalPath = cached.detail.localFolderPath ?: localPath,
-                    forceOnline = onlineOverride,
                     detail = cached.detail,
                     related = cached.detail.related.toImmutableList(),
                     loading = false,
@@ -272,19 +270,18 @@ class GalleryDetailViewModel(
                 prev.copy(
                     activeId = targetId,
                     activeLocalPath = localPath,
-                    forceOnline = onlineOverride,
                     loading = prev.detail == null || prev.activeId != targetId,
                     errorMessage = null,
                     deadUpstream404 = false
                 )
             }
             val titleType = container.settingsStore.current.titleType
-            val probedLocal = if (!onlineOverride && targetId > 0) {
+            val probedLocal = if (targetId > 0) {
                 container.localLibraryIndex.findOrProbe(targetId)
             } else {
                 null
             }
-            val persistentCached = if (!onlineOverride && targetId > 0) {
+            val persistentCached = if (targetId > 0) {
                 withContext(Dispatchers.IO) { container.apiCache.getDetail(targetId) }
             } else {
                 null
@@ -292,7 +289,7 @@ class GalleryDetailViewModel(
             var recoveredFromDead404 = false
             val resolved: Result<GalleryDetail> = try {
                 val built: GalleryDetail = run {
-                    if (!onlineOverride && !localPath.isNullOrBlank()) {
+                    if (!localPath.isNullOrBlank()) {
                         val parsed = withContext(Dispatchers.IO) {
                             container.localScanner.parseLocalFolder(File(localPath), titleType)
                         }
@@ -313,7 +310,7 @@ class GalleryDetailViewModel(
                             return@run parsedDetail
                         }
                     }
-                    if (!onlineOverride && probedLocal != null && probedLocal.isComplete) {
+                    if (probedLocal != null && probedLocal.isComplete) {
                         val dbDetail = runSuspendCatching { container.database.getGalleryById(targetId) }.getOrNull()
                         val base = persistentCached?.value?.takeIf { it.pages.isNotEmpty() }
                             ?: dbDetail?.takeIf { it.pages.isNotEmpty() }
@@ -322,15 +319,14 @@ class GalleryDetailViewModel(
                             return@run LocalLibraryIndex.mergeLocalPagesIntoDetail(base, probedLocal)
                         }
                     }
-                    if (!onlineOverride && probedLocal != null && probedLocal.isPartial) {
+                    if (probedLocal != null && probedLocal.isPartial) {
                         val base = resolveFullMetadataForPartial(targetId, persistentCached?.value, persistentCached?.freshness)
                             ?: probedLocal.localGalleryItem?.detail
                         if (base != null) {
                             return@run LocalLibraryIndex.mergeLocalPagesIntoDetail(base, probedLocal)
                         }
                     }
-                    if (!onlineOverride &&
-                        persistentCached != null &&
+                    if (persistentCached != null &&
                         persistentCached.freshness == CacheFreshness.FRESH &&
                         persistentCached.value != null
                     ) {
@@ -341,7 +337,7 @@ class GalleryDetailViewModel(
                     } else {
                         container.api.fetchGalleryDetail(targetId, includeRelatedAndFav = true)
                     }
-                    if (!onlineOverride && fetched.id > 0) {
+                    if (fetched.id > 0) {
                         val randomLocal = container.localLibraryIndex.findOrProbe(fetched.id)
                         if (randomLocal != null) {
                             withContext(Dispatchers.IO) {
@@ -408,10 +404,8 @@ class GalleryDetailViewModel(
                 val pendingDl = badges?.isPendingDownload ?: false
                 val activeLocalRecord = if (loaded.id <= 0) {
                     null
-                } else if (!onlineOverride) {
-                    probedLocal ?: container.localLibraryIndex.getRecord(loaded.id)
                 } else {
-                    container.localLibraryIndex.getRecord(loaded.id)
+                    probedLocal ?: container.localLibraryIndex.getRecord(loaded.id)
                 }
                 val diskCount = activeLocalRecord?.downloadedPageCount ?: resolveDiskPageCount(loaded)
                 val seededCommentCount = loaded.commentCount
@@ -529,7 +523,7 @@ class GalleryDetailViewModel(
             val pendingDl = badges.isPendingDownload
             val localRec = container.localLibraryIndex.getRecord(loaded.id)
             val diskCount = localRec?.downloadedPageCount ?: resolveDiskPageCount(loaded)
-            val effectiveDetail = if (!_uiState.value.forceOnline && localRec != null) {
+            val effectiveDetail = if (localRec != null) {
                 LocalLibraryIndex.mergeLocalPagesIntoDetail(loaded, localRec)
             } else {
                 loaded
@@ -695,7 +689,7 @@ class GalleryDetailViewModel(
                     val ids = container.database.getAllFavoriteIds().filter { it != curId }
                     val pick = ids.randomOrNull()
                     if (pick != null) {
-                        loadGallery(pick, localPath = null, onlineOverride = false)
+                        loadGallery(pick, localPath = null)
                         onScrolledTop()
                     } else {
                         onToast("No other favorites available")
@@ -731,7 +725,6 @@ class GalleryDetailViewModel(
                         it.copy(
                             activeId = next.id,
                             activeLocalPath = next.localFolderPath,
-                            forceOnline = false,
                             detail = next,
                             related = next.related.toImmutableList(),
                             loading = false,

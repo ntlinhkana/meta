@@ -104,12 +104,9 @@ import com.kana.meta.ui.components.FluentInfiniteScrollFooter
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
-import com.kana.meta.ui.components.InlineThemeModeBadge
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.SmoothOutEasing
-import com.kana.meta.ui.components.SpinningRefreshIconButton
-import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateBottomChromeSlide
 import com.kana.meta.ui.components.animateEndFabSlide
 import com.kana.meta.ui.components.animateTopChromeFade
@@ -696,8 +693,6 @@ fun FeedSubScreen(
 
     var showJumpSheet by remember { mutableStateOf(false) }
     var fabVisible by remember { mutableStateOf(true) }
-    var showThemeBadge by remember { mutableStateOf(false) }
-    var themeBadgeNonce by remember { mutableIntStateOf(0) }
 
     val gridState = rememberDeterministicGridState(
         tracker = viewModel.scrollTracker,
@@ -712,14 +707,6 @@ fun FeedSubScreen(
     DisposableEffect(Unit) {
         onDispose {
             container.feedThumbnailPrefetcher.cancelScope("feed_sub")
-        }
-    }
-
-    LaunchedEffect(themeBadgeNonce) {
-        if (themeBadgeNonce > 0) {
-            showThemeBadge = true
-            delay(900L)
-            showThemeBadge = false
         }
     }
 
@@ -881,27 +868,8 @@ fun FeedSubScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
-                                InlineThemeModeBadge(
-                                    visible = showThemeBadge,
-                                    themeMode = settings.themeMode
-                                )
                             }
                         }
-                        ThemeCycleIconButton(
-                            themeMode = settings.themeMode,
-                            onCycle = {
-                                container.settingsStore.toggleDarkLightMode()
-                                themeBadgeNonce += 1
-                            }
-                        )
-                        SpinningRefreshIconButton(
-                            refreshing = loading || refreshing,
-                            contentDescription = "Refresh results",
-                            onClick = {
-                                val targetPage = if (settings.infiniteScrollHome) 1 else page
-                                viewModel.fetchPage(targetPage, sort, forceNetwork = true, isPull = true)
-                            }
-                        )
                     }
 
                     LazyRow(
@@ -1298,12 +1266,37 @@ fun FeedSubScreen(
                                         contentType = { "gallery_card" }
                                     ) { localSummary ->
                                         val localCover = localCovers[localSummary.id]
+                                        val savedResume = resumeById[localSummary.id] ?: 0
                                         FluentGalleryCard(
                                             gallery = localSummary,
                                             showTitles = settings.showTitles,
                                             enableSharedCover = false,
                                             isDownloaded = true,
                                             localCoverPath = localCover?.takeIf { it.isNotEmpty() } ?: localSummary.thumbnailUrl,
+                                            resumePage = savedResume,
+                                            isHiddenForPeek = contextMenuTarget?.matchesCard(localSummary.id, localSummary.localFolderPath) == true,
+                                            onResumeClick = if (onOpenReaderDirect != null) {
+                                                {
+                                                    val lp = localSummary.localFolderPath
+                                                        ?: (if (localSummary.id > 0) container.localLibraryIndex.getRecord(localSummary.id)?.directory?.absolutePath else null)
+                                                    onOpenReaderDirect(localSummary.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), lp)
+                                                }
+                                            } else null,
+                                            onLongClickWithBounds = { bounds ->
+                                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                                val lp = localSummary.localFolderPath
+                                                    ?: (if (localSummary.id > 0) container.localLibraryIndex.getRecord(localSummary.id)?.directory?.absolutePath else null)
+                                                contextMenuTarget = GalleryContextMenuTarget(
+                                                    gallery = localSummary,
+                                                    anchorBoundsInRoot = bounds,
+                                                    localPath = lp,
+                                                    isDownloaded = true,
+                                                    localCoverPath = localCover?.takeIf { it.isNotEmpty() } ?: localSummary.thumbnailUrl,
+                                                    isFavorite = localSummary.id > 0 && localSummary.id in favIdsSnapshot,
+                                                    resumePage = savedResume,
+                                                    showTitles = settings.showTitles
+                                                )
+                                            },
                                             onClick = { onOpenGallery(localSummary) }
                                         )
                                     }

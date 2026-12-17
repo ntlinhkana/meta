@@ -40,11 +40,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -104,11 +108,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.LibraryDisplayMode
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.archive.GalleryExportFormat
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.delay
@@ -331,7 +337,12 @@ data class GalleryContextMenuTarget(
     val subtitleMeta: String? = null,
     val relationBadge: String? = null,
     val isAvoided: Boolean = false,
-    val avoidedRevealed: Boolean = false
+    val avoidedRevealed: Boolean = false,
+    val localItemForExport: LocalGalleryItem? = null,
+    val onChangeStatus: (() -> Unit)? = null,
+    val destructiveLabel: String? = null,
+    @param:DrawableRes val destructiveIconRes: Int = R.drawable.ic_delete,
+    val onDestructiveAction: (() -> Unit)? = null
 ) {
     fun matchesCard(galleryId: Int, cardLocalPath: String? = null): Boolean {
         if (!cardLocalPath.isNullOrBlank() && !localPath.isNullOrBlank()) {
@@ -372,6 +383,7 @@ fun readSafeClipboardGalleryCode(context: Context): Int? {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GalleryContextMenuOverlay(
     target: GalleryContextMenuTarget?,
@@ -385,8 +397,48 @@ fun GalleryContextMenuOverlay(
     onFavoriteChanged: ((galleryId: Int, isFavorite: Boolean) -> Unit)? = null,
     bottomSafeInset: Dp = 0.dp
 ) {
-    if (target == null) return
     val fluent = LocalFluentColors.current
+    var exportPickerItem by remember { mutableStateOf<LocalGalleryItem?>(null) }
+
+    if (exportPickerItem != null) {
+        val activeExport = exportPickerItem!!
+        ModalBottomSheet(
+            onDismissRequest = { exportPickerItem = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = fluent.surfaceElevated,
+            contentColor = fluent.textPrimary,
+            dragHandle = { FluentSheetDragHandle() },
+            shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "Export Gallery",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+                GalleryExportFormat.entries.forEach { fmt ->
+                    ContextMenuActionRow(
+                        iconRes = R.drawable.ic_archive,
+                        label = fmt.displayLabel,
+                        onClick = {
+                            exportPickerItem = null
+                            container.downloadRepository.enqueueExport(activeExport, fmt)
+                            container.statusFeedback.show("Exporting as ${fmt.code.uppercase()}...")
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    if (target == null) return
     val reduceMotion = LocalReduceMotion.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -425,16 +477,27 @@ fun GalleryContextMenuOverlay(
             ?: (if (target.gallery.id > 0) container.localLibraryIndex.getRecord(target.gallery.id)?.directory?.absolutePath else null)
             ?: target.gallery.localFolderPath
     }
+    val resolvedExportItem = remember(target, container, resolvedLocalPath) {
+        target.localItemForExport
+            ?: (if (target.gallery.id > 0) container.localLibraryIndex.getRecord(target.gallery.id)?.localGalleryItem else null)
+            ?: resolvedLocalPath?.let { path ->
+                container.localLibraryIndex.items.value.firstOrNull { it.folderPath == path }
+            }
+    }
     val primaryCreatorTag = remember(target.gallery.tags) {
         val cand = target.gallery.tags.forType(TagType.ARTIST).firstOrNull()
             ?: target.gallery.tags.forType(TagType.GROUP).firstOrNull()
         cand?.takeIf { it.name.isNotBlank() && !it.name.equals("Jane Doe", ignoreCase = true) }
     }
-    val estimatedActionRows = remember(target, onFindSimilar, primaryCreatorTag, onSearchArtist) {
+    val hasDestructiveRow = !target.destructiveLabel.isNullOrBlank() && target.onDestructiveAction != null
+    val estimatedActionRows = remember(target, onFindSimilar, primaryCreatorTag, onSearchArtist, resolvedExportItem, hasDestructiveRow) {
         var count = 1
         if (target.gallery.id > 0 && onFindSimilar != null) count++
         if (primaryCreatorTag != null && onSearchArtist != null) count++
+        if (resolvedExportItem != null) count++
+        if (target.onChangeStatus != null) count++
         if (target.canSelectMultiple && target.onSelectMultiple != null) count++
+        if (hasDestructiveRow) count++
         count
     }
 
@@ -653,7 +716,8 @@ fun GalleryContextMenuOverlay(
             animatedCardLeftPx = startCardLeftPx
             animatedCardTopPx = startCardTopPx + (targetCardTopPx - startCardTopPx) * clampedProgress
             menuTopPx = animatedCardTopPx + visualCardH + verticalGapPx
-            maxGroupHeightPx = (safeHeightPx * 0.48f).coerceAtLeast(with(density) { 104.dp.toPx() })
+            maxGroupHeightPx = (safeHeightPx - visualCardH - verticalGapPx - effectiveCapsuleHeightPx - gapCapsuleToGroupPx)
+                .coerceAtLeast(with(density) { 104.dp.toPx() })
         }
 
         val menuWidthDp = with(density) { menuWidthPx.toDp() }
@@ -741,23 +805,10 @@ fun GalleryContextMenuOverlay(
                     )
             ) {
                 val hasResume = target.resumePage > 1
-                val readWeight = when {
-                    isCompactMenu -> if (hasResume) 1.08f else 1f
-                    hasResume -> 1.24f
-                    else -> 1f
-                }
-                val sideWeight = when {
-                    isCompactMenu -> if (hasResume) 0.96f else 1f
-                    hasResume -> 0.88f
-                    else -> 1f
-                }
-                val readLabel = when {
-                    !hasResume -> "Read"
-                    isCompactMenu -> "P.${target.resumePage}"
-                    target.resumePage >= 100 && menuWidthDp < 208.dp -> "P.${target.resumePage}"
-                    else -> "Continue P.${target.resumePage}"
-                }
-                val favLabel = if (target.isFavorite && !isCompactMenu) "Favorited" else "Fav"
+                val readWeight = if (hasResume) 1.12f else 1f
+                val sideWeight = if (hasResume) 0.94f else 1f
+                val readLabel = if (hasResume) "Continue" else "Read"
+                val favLabel = "Fav"
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -862,6 +913,7 @@ fun GalleryContextMenuOverlay(
                         ContextMenuActionRow(
                             iconRes = R.drawable.ic_search,
                             label = "Find Similar",
+                            compact = isCompactMenu,
                             onClick = {
                                 if (!interactionsArmed) return@ContextMenuActionRow
                                 onDismiss()
@@ -874,6 +926,7 @@ fun GalleryContextMenuOverlay(
                         ContextMenuActionRow(
                             iconRes = R.drawable.ic_person,
                             label = "More by ${primaryCreatorTag.name}",
+                            compact = isCompactMenu,
                             onClick = {
                                 if (!interactionsArmed) return@ContextMenuActionRow
                                 onDismiss()
@@ -882,10 +935,37 @@ fun GalleryContextMenuOverlay(
                         )
                     }
 
+                    if (resolvedExportItem != null) {
+                        ContextMenuActionRow(
+                            iconRes = R.drawable.ic_archive,
+                            label = "Export...",
+                            compact = isCompactMenu,
+                            onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
+                                onDismiss()
+                                exportPickerItem = resolvedExportItem
+                            }
+                        )
+                    }
+
+                    if (target.onChangeStatus != null) {
+                        ContextMenuActionRow(
+                            iconRes = R.drawable.ic_bookmark,
+                            label = "Change Status",
+                            compact = isCompactMenu,
+                            onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
+                                onDismiss()
+                                target.onChangeStatus.invoke()
+                            }
+                        )
+                    }
+
                     if (target.gallery.id > 0) {
                         ContextMenuActionRow(
                             iconRes = R.drawable.ic_hashtag,
                             label = "Copy #${target.gallery.id}",
+                            compact = isCompactMenu,
                             onClick = {
                                 if (!interactionsArmed) return@ContextMenuActionRow
                                 onDismiss()
@@ -903,6 +983,7 @@ fun GalleryContextMenuOverlay(
                         ContextMenuActionRow(
                             iconRes = R.drawable.ic_content_copy,
                             label = "Copy Title",
+                            compact = isCompactMenu,
                             onClick = {
                                 if (!interactionsArmed) return@ContextMenuActionRow
                                 onDismiss()
@@ -922,10 +1003,29 @@ fun GalleryContextMenuOverlay(
                         ContextMenuActionRow(
                             iconRes = R.drawable.ic_select_all,
                             label = "Select Multiple",
+                            compact = isCompactMenu,
                             onClick = {
                                 if (!interactionsArmed) return@ContextMenuActionRow
                                 onDismiss()
                                 target.onSelectMultiple.invoke()
+                            }
+                        )
+                    }
+
+                    if (hasDestructiveRow) {
+                        HorizontalDivider(
+                            color = fluent.border.copy(alpha = 0.55f),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+                        )
+                        ContextMenuActionRow(
+                            iconRes = target.destructiveIconRes,
+                            label = target.destructiveLabel.orEmpty(),
+                            tint = fluent.danger,
+                            compact = isCompactMenu,
+                            onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
+                                onDismiss()
+                                target.onDestructiveAction?.invoke()
                             }
                         )
                     }
@@ -978,26 +1078,27 @@ private fun ContextMenuActionRow(
     @DrawableRes iconRes: Int,
     label: String,
     onClick: () -> Unit,
-    tint: Color = LocalFluentColors.current.textPrimary
+    tint: Color = LocalFluentColors.current.textPrimary,
+    compact: Boolean = false
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 42.dp)
+            .heightIn(min = if (compact) 38.dp else 42.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp),
+            .padding(horizontal = if (compact) 11.dp else 14.dp, vertical = if (compact) 6.dp else 7.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)
     ) {
         Icon(
             painter = painterResource(iconRes),
             contentDescription = null,
             tint = tint,
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(if (compact) 16.dp else 18.dp)
         )
         Text(
             text = label,
-            style = MaterialTheme.typography.bodyMedium,
+            style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
             color = tint,
             maxLines = 1,

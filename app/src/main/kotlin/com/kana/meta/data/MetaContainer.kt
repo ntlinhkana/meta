@@ -211,6 +211,37 @@ class MetaContainer private constructor(val appContext: Context) {
         }
     }
 
+    fun setGalleryStatusFromOverlay(
+        galleryId: Int,
+        status: com.kana.meta.core.model.ReadingStatus?,
+        onCompleted: ((com.kana.meta.core.model.ReadingStatus?) -> Unit)? = null
+    ) {
+        if (galleryId <= 0) return
+        val effective = status?.takeUnless { it.name == com.kana.meta.core.model.ReadingStatus.DEFAULT_NONE }
+        appScope.launch {
+            try {
+                database.setGalleryStatusById(galleryId, effective)
+                galleryDetailCache.updateBadges(
+                    galleryId = galleryId,
+                    readingStatus = effective,
+                    updateStatus = true
+                )
+                statusFeedback.show(
+                    if (effective == null) "Removed from status" else "Status set to ${effective.name}"
+                )
+                if (onCompleted != null) {
+                    withContext(Dispatchers.Main) {
+                        onCompleted(effective)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                statusFeedback.show("Could not update reading status")
+            }
+        }
+    }
+
     fun refreshResumeMapAsync() {
         appScope.launch {
             val loaded = runSuspendCatching { database.getAllResumePages() }.getOrDefault(emptyMap())

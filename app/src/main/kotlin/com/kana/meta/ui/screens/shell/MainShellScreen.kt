@@ -10,10 +10,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -24,6 +26,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -79,6 +83,7 @@ import com.kana.meta.ui.components.RandomHistorySheet
 import com.kana.meta.ui.components.RandomWaveOverlay
 import com.kana.meta.ui.components.ShellOverlayBridge
 import com.kana.meta.ui.components.SmoothOutEasing
+import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.animateBottomChromeSlide
 import com.kana.meta.ui.components.animateEndFabSlide
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
@@ -546,8 +551,10 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
 ) {
     val homeState by viewModel.homeState.collectAsState()
     val favoriteState by viewModel.favoriteState.collectAsState()
+    val downloadedState by viewModel.downloadedState.collectAsState()
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val searchFabVisible by viewModel.searchFabVisible.collectAsState()
+    val fluent = LocalFluentColors.current
     var showHostJumpSheet by remember { mutableStateOf(false) }
 
     val showHomePager = activeTab == MainShellTab.HOME &&
@@ -576,6 +583,9 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
     val showSearchFab = (activeTab == MainShellTab.HOME || searchFabVisible || activeInlineSearchOpen) &&
         !anySelectionMode &&
         !hideAllForCardPeek
+    val showDownloadedRefreshFab = activeTab == MainShellTab.DOWNLOADED &&
+        showSearchFab &&
+        !hideSearchFabForOverlay
 
     val stableNavBarInset = rememberMainShellNavBarInset()
 
@@ -590,7 +600,7 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
                 end = FloatingOverlayHorizontalMargin,
                 bottom = FloatingHostOverlayBottomOffset + stableNavBarInset
             ),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(FloatingOverlayClusterGap)
     ) {
         Box(
@@ -636,15 +646,41 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
             }
         }
 
-        FloatingMonetActionButton(
-            visible = showSearchFab,
-            iconRes = if (activeInlineSearchOpen) R.drawable.ic_close else R.drawable.ic_search,
-            contentDescription = if (activeInlineSearchOpen) "Close search" else "Search",
-            modifier = Modifier.animateEndFabSlide(),
-            onClick = onSearchFabClick,
-            onLongClickWithBounds = onSearchFabLongClick,
-            hiddenForOverlay = hideSearchFabForOverlay
-        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.animateEndFabSlide()
+        ) {
+            AnimatedVisibility(
+                visible = showDownloadedRefreshFab,
+                enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
+                exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 }
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = fluent.surfaceElevated,
+                    border = BorderStroke(1.dp, fluent.borderStrong),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.size(46.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        SpinningRefreshIconButton(
+                            refreshing = downloadedState.loading || downloadedState.backgroundSyncing,
+                            contentDescription = "Rescan library",
+                            onClick = { viewModel.loadDownloaded(forceRescan = true, userInitiated = true) }
+                        )
+                    }
+                }
+            }
+            FloatingMonetActionButton(
+                visible = showSearchFab,
+                iconRes = if (activeInlineSearchOpen) R.drawable.ic_close else R.drawable.ic_search,
+                contentDescription = if (activeInlineSearchOpen) "Close search" else "Search",
+                onClick = onSearchFabClick,
+                onLongClickWithBounds = onSearchFabLongClick,
+                hiddenForOverlay = hideSearchFabForOverlay
+            )
+        }
     }
 
     if (showHostJumpSheet && (showHostPager || showCompactInfinitePill)) {

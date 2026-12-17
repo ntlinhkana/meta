@@ -76,6 +76,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -128,6 +129,8 @@ import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.GalleryContextMenuOverlay
+import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.OtherVersionsSheet
 import com.kana.meta.ui.components.RandomHistorySheet
 import com.kana.meta.ui.components.RangeDownloadSheet
@@ -136,7 +139,10 @@ import com.kana.meta.ui.components.ResumeOrJumpSheet
 import com.kana.meta.ui.components.SharedGalleryCoverShape
 import com.kana.meta.ui.components.VectorLanguageFlag
 import com.kana.meta.ui.components.animateTopChromeFade
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.metaSharedGalleryCover
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.components.EditorialScreentoneSurface
 import com.kana.meta.ui.components.tactilePressScale
@@ -206,7 +212,14 @@ fun GalleryDetailScreen(
     var showNotesSheet by remember { mutableStateOf(false) }
     var showOtherVersionsSheet by remember { mutableStateOf(false) }
     var showRandomHistorySheet by remember { mutableStateOf(false) }
+    var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var pendingJumpPage by remember { mutableStateOf<Int?>(null) }
+    val detailBackdropState = rememberContentBackdropState()
+
+    LaunchedEffect(Unit) {
+        favIdsSnapshot = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+    }
     var shuffleFabVisible by remember { mutableStateOf(true) }
     val tagFilterRevision by container.tagFilterRevision.collectAsState()
     var blendedRelated by remember { mutableStateOf(BlendedRelatedSnapshot(anchorId = 0)) }
@@ -414,6 +427,10 @@ fun GalleryDetailScreen(
                     .fillMaxWidth()
                     .renderTopChromeAboveSharedCover(zIndex = 2f)
                     .background(fluent.canvas)
+                    .chromeTapToDismissIfActive(
+                        active = contextMenuTarget != null,
+                        onDismiss = { contextMenuTarget = null }
+                    )
             ) {
                 FluentTopBar(
                     title = if (currentDetail != null) {
@@ -440,6 +457,21 @@ fun GalleryDetailScreen(
                 )
             }
 
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .recordAndSoftenContentBackdrop(
+                        backdropState = detailBackdropState,
+                        active = contextMenuTarget != null,
+                        blurRadius = 6.dp,
+                        canvasColor = fluent.canvas
+                    )
+            ) {
             when {
                 loading && currentDetail == null -> {
                     val previewSummary = remember(initialGalleryId) {
@@ -467,13 +499,13 @@ fun GalleryDetailScreen(
                         actionLabel = "Retry",
                         emptyKind = FluentEmptyKind.HOME_OFFLINE,
                         onAction = {
-                            viewModel.loadGallery(uiState.activeId, uiState.activeLocalPath, uiState.forceOnline)
+                            viewModel.loadGallery(uiState.activeId, uiState.activeLocalPath)
                         },
                         secondaryActionLabel = if (canOfferIspBypassRescue) "Enable ISP Bypass" else null,
                         onSecondaryAction = if (canOfferIspBypassRescue) {
                             {
                                 container.enableIspBypassAndRetry {
-                                    viewModel.loadGallery(uiState.activeId, uiState.activeLocalPath, uiState.forceOnline)
+                                    viewModel.loadGallery(uiState.activeId, uiState.activeLocalPath)
                                 }
                             }
                         } else null,
@@ -529,7 +561,7 @@ fun GalleryDetailScreen(
                                         visible = true,
                                         message = errorMessage,
                                         onRetry = {
-                                            viewModel.loadGallery(uiState.activeId, uiState.activeLocalPath, uiState.forceOnline)
+                                            viewModel.loadGallery(uiState.activeId, uiState.activeLocalPath)
                                         },
                                         onDismiss = { viewModel.dismissError() }
                                     )
@@ -644,11 +676,6 @@ fun GalleryDetailScreen(
                                     onOpenNotesSheet = { showNotesSheet = true },
                                     onFindOtherVersions = if (canFindOtherVersions) {
                                         { showOtherVersionsSheet = true }
-                                    } else null,
-                                    onGoOnline = if (!uiState.forceOnline && shownDetail.isLocal && shownDetail.id > 0) {
-                                        {
-                                            viewModel.loadGallery(shownDetail.id, localPath = null, onlineOverride = true)
-                                        }
                                     } else null
                                 )
                             }
@@ -941,6 +968,7 @@ fun GalleryDetailScreen(
                                                     localCoverPath = relCover?.takeIf { it.isNotEmpty() },
                                                     resumePage = savedResume,
                                                     relationBadge = entry.relationBadge ?: "Series",
+                                                    isHiddenForPeek = contextMenuTarget?.matchesCard(item.id, item.localFolderPath) == true,
                                                     onResumeClick = {
                                                         val lp = item.localFolderPath
                                                             ?: (if (item.id > 0) container.localLibraryIndex.getRecord(item.id)?.directory?.absolutePath else null)
@@ -949,6 +977,23 @@ fun GalleryDetailScreen(
                                                             savedResume.coerceAtLeast(1),
                                                             lp,
                                                             protectedJump = false
+                                                        )
+                                                    },
+                                                    onLongClickWithBounds = { bounds ->
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        val lp = item.localFolderPath
+                                                            ?: (if (item.id > 0) container.localLibraryIndex.getRecord(item.id)?.directory?.absolutePath else null)
+                                                        contextMenuTarget = GalleryContextMenuTarget(
+                                                            gallery = item,
+                                                            anchorBoundsInRoot = bounds,
+                                                            localPath = lp,
+                                                            isDownloaded = isSavedLocal,
+                                                            localCoverPath = relCover?.takeIf { it.isNotEmpty() },
+                                                            isFavorite = item.id > 0 && item.id in favIdsSnapshot,
+                                                            resumePage = savedResume,
+                                                            showTitles = true,
+                                                            relationBadge = entry.relationBadge ?: "Series",
+                                                            isAvoided = entry.isAvoided && !settings.removeAvoidedGalleries
                                                         )
                                                     },
                                                     onClick = { onOpenGallery(item) },
@@ -1014,6 +1059,7 @@ fun GalleryDetailScreen(
                                                     localCoverPath = relCover?.takeIf { it.isNotEmpty() },
                                                     resumePage = savedResume,
                                                     relationBadge = entry.relationBadge,
+                                                    isHiddenForPeek = contextMenuTarget?.matchesCard(rel.id, rel.localFolderPath) == true,
                                                     onResumeClick = {
                                                         val lp = rel.localFolderPath
                                                             ?: (if (rel.id > 0) container.localLibraryIndex.getRecord(rel.id)?.directory?.absolutePath else null)
@@ -1022,6 +1068,23 @@ fun GalleryDetailScreen(
                                                             savedResume.coerceAtLeast(1),
                                                             lp,
                                                             protectedJump = false
+                                                        )
+                                                    },
+                                                    onLongClickWithBounds = { bounds ->
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        val lp = rel.localFolderPath
+                                                            ?: (if (rel.id > 0) container.localLibraryIndex.getRecord(rel.id)?.directory?.absolutePath else null)
+                                                        contextMenuTarget = GalleryContextMenuTarget(
+                                                            gallery = rel,
+                                                            anchorBoundsInRoot = bounds,
+                                                            localPath = lp,
+                                                            isDownloaded = isSavedLocal,
+                                                            localCoverPath = relCover?.takeIf { it.isNotEmpty() },
+                                                            isFavorite = rel.id > 0 && rel.id in favIdsSnapshot,
+                                                            resumePage = savedResume,
+                                                            showTitles = true,
+                                                            relationBadge = entry.relationBadge,
+                                                            isAvoided = entry.isAvoided && !settings.removeAvoidedGalleries
                                                         )
                                                     },
                                                     onClick = { onOpenGallery(rel) },
@@ -1057,11 +1120,28 @@ fun GalleryDetailScreen(
                     }
                 }
             }
+            }
+            GalleryContextMenuOverlay(
+                target = contextMenuTarget,
+                backdropState = detailBackdropState,
+                container = container,
+                onDismiss = { contextMenuTarget = null },
+                onReadNow = { gId, page, lp ->
+                    openReaderSafely(gId, page, lp, protectedJump = false)
+                },
+                onOpenDetail = { g -> onOpenGallery(g) },
+                onFindSimilar = onOpenRelated,
+                onSearchArtist = { q, name -> onOpenTagSearch(q, name) },
+                onFavoriteChanged = { gId, nowFav ->
+                    favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
+                }
+            )
+            }
         }
 
         if (isRandomSession) {
             FloatingMonetActionButton(
-                visible = shuffleFabVisible && !shuffling,
+                visible = shuffleFabVisible && !shuffling && contextMenuTarget == null,
                 iconRes = R.drawable.ic_shuffle,
                 contentDescription = "Next random gallery",
                 onClick = { shuffleNextGallery() },
@@ -1166,7 +1246,7 @@ fun GalleryDetailScreen(
             activeGalleryId = activeId,
             onDismiss = { showRandomHistorySheet = false },
             onSelectItem = { item ->
-                viewModel.loadGallery(item.id, localPath = null, onlineOverride = false)
+                viewModel.loadGallery(item.id, localPath = null)
             },
             onRemoveItem = { item ->
                 container.randomHistoryStore.remove(item.id)
@@ -1529,8 +1609,7 @@ private fun HeroDetailCard(
     onCopyId: () -> Unit,
     hasAnnotation: Boolean = false,
     onOpenNotesSheet: () -> Unit = {},
-    onFindOtherVersions: (() -> Unit)? = null,
-    onGoOnline: (() -> Unit)?
+    onFindOtherVersions: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -1665,24 +1744,6 @@ private fun HeroDetailCard(
                         ) {
                             Text(
                                 text = "Other versions",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = fluent.textPrimary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-
-                    if (onGoOnline != null) {
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(onClick = onGoOnline),
-                            shape = RoundedCornerShape(8.dp),
-                            color = fluent.accentContainer,
-                            border = BorderStroke(1.dp, fluent.accent)
-                        ) {
-                            Text(
-                                text = "Go Online",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = fluent.textPrimary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)

@@ -35,26 +35,23 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
@@ -84,8 +81,8 @@ import com.kana.meta.ui.theme.collectAsStateWhenActive
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FavoriteTab(
     viewModel: MainShellViewModel,
@@ -132,7 +129,6 @@ fun FavoriteTab(
     val syncState by viewModel.container.favoriteSyncEngine.state.collectAsState()
     val account by viewModel.container.loginManager.accountState.collectAsState()
     val scrollCommand by viewModel.favoriteScrollCommand.collectAsState()
-    val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val columns = (if (isLandscape) settings.colLandFavorite.coerceIn(1, 8) else settings.colPortFavorite.coerceIn(1, 6))
@@ -317,29 +313,6 @@ fun FavoriteTab(
                         title = "Favorites",
                         subtitle = if (state.totalCount > 0) "${state.totalCount} saved" else null,
                         actions = {
-                            if (state.galleries.isNotEmpty()) {
-                                FluentIconButton(
-                                    iconRes = R.drawable.ic_select_all,
-                                    contentDescription = "Select favorites",
-                                    onClick = {
-                                        state.galleries.firstOrNull()?.let { viewModel.toggleFavoriteSelection(it.id) }
-                                    }
-                                )
-                            }
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_shuffle,
-                                contentDescription = "Random favorite",
-                                onClick = {
-                                    scope.launch {
-                                        val id = viewModel.pickRandomFavoriteId()
-                                        if (id != null) {
-                                            onOpenRandomFavorite(id)
-                                        } else {
-                                            viewModel.showToast("No favorites yet")
-                                        }
-                                    }
-                                }
-                            )
                             FluentIconButton(
                                 iconRes = R.drawable.ic_meta_download,
                                 contentDescription = "Download all favorites",
@@ -524,6 +497,14 @@ fun FavoriteTab(
                     loadingLabel = "Loading...",
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    PullToRefreshBox(
+                        isRefreshing = state.loading && state.loadedOnce,
+                        onRefresh = {
+                            val targetPage = if (settings.infiniteScrollFavorite) 1 else state.page
+                            viewModel.loadFavorites(page = targetPage, query = state.query, scrollToTop = false)
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(columns),
@@ -573,7 +554,22 @@ fun FavoriteTab(
                                                 resumePage = savedResume,
                                                 canSelectMultiple = true,
                                                 onSelectMultiple = { viewModel.toggleFavoriteSelection(gallery.id) },
-                                                showTitles = settings.showTitles
+                                                showTitles = settings.showTitles,
+                                                destructiveLabel = "Remove from Favorites",
+                                                onDestructiveAction = {
+                                                    viewModel.container.toggleFavoriteFromOverlay(
+                                                        galleryId = gallery.id,
+                                                        nextFavorite = false,
+                                                        onCompleted = {
+                                                            viewModel.refreshFavoriteIdsSet()
+                                                            viewModel.loadFavorites(
+                                                                page = state.page,
+                                                                query = state.query,
+                                                                scrollToTop = false
+                                                            )
+                                                        }
+                                                    )
+                                                }
                                             )
                                         }
                                     } else null,
@@ -624,6 +620,7 @@ fun FavoriteTab(
                             },
                             modifier = Modifier.align(Alignment.CenterEnd)
                         )
+                    }
                     }
                 }
             }

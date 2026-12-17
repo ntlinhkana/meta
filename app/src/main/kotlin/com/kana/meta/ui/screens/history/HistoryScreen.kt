@@ -30,10 +30,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -74,6 +72,7 @@ import com.kana.meta.data.db.TimestampedGallerySummary
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.DirectGalleryCodeBanner
+import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
@@ -509,6 +508,24 @@ fun HistoryScreen(
                             )
                         }
                     }
+                    if (activeSourceItems.isNotEmpty()) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { showClearConfirm = true },
+                            shape = RoundedCornerShape(10.dp),
+                            color = fluent.surface,
+                            border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.55f))
+                        ) {
+                            Text(
+                                text = "Clear…",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.danger,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
                     FluentIconButton(
                         iconRes = R.drawable.ic_select_all,
                         contentDescription = "Select all",
@@ -535,37 +552,6 @@ fun HistoryScreen(
                 },
                 onBack = onBack,
                 actions = {
-                    if (activeDisplayedItems.isNotEmpty()) {
-                        FluentIconButton(
-                            iconRes = R.drawable.ic_select_all,
-                            contentDescription = "Select history entries",
-                            onClick = {
-                                activeDisplayedItems.firstOrNull()?.let { toggleSelection(it.id) }
-                            }
-                        )
-                    }
-                    if (onOpenReadingInsights != null) {
-                        IconButton(onClick = onOpenReadingInsights) {
-                            Icon(
-                                imageVector = Icons.Rounded.BarChart,
-                                contentDescription = "Reading Insights",
-                                tint = fluent.accent
-                            )
-                        }
-                    }
-                    FluentIconButton(
-                        iconRes = if (searchOpen) R.drawable.ic_close else R.drawable.ic_search,
-                        contentDescription = if (searchOpen) "Close history search" else "Search history",
-                        onClick = {
-                            if (searchOpen) {
-                                searchOpen = false
-                                searchQuery = ""
-                            } else {
-                                searchOpen = true
-                                searchFocusNonce++
-                            }
-                        }
-                    )
                     val randomSelected = viewMode == HistoryViewMode.RANDOM
                     Surface(
                         modifier = Modifier
@@ -592,27 +578,21 @@ fun HistoryScreen(
                                 tint = if (randomSelected) fluent.accent else fluent.textPrimary,
                                 modifier = Modifier.size(18.dp)
                             )
+                            Text(
+                                text = if (randomSelected) "Random" else "Reading",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (randomSelected) fluent.accent else fluent.textPrimary
+                            )
                             if (randomItems.isNotEmpty()) {
                                 Text(
-                                    text = randomItems.size.toString(),
+                                    text = "(${randomItems.size})",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (randomSelected) fluent.accent else fluent.textSecondary
                                 )
                             }
                         }
-                    }
-                    if (activeSourceItems.isNotEmpty()) {
-                        FluentIconButton(
-                            iconRes = R.drawable.ic_delete,
-                            contentDescription = if (viewMode == HistoryViewMode.READING) {
-                                "Clear reading history"
-                            } else {
-                                "Clear random roll history"
-                            },
-                            tint = fluent.danger,
-                            onClick = { showClearConfirm = true }
-                        )
                     }
                 }
             )
@@ -638,7 +618,7 @@ fun HistoryScreen(
             onOpenGalleryById = onOpenGalleryById
         )
 
-        if (activeSourceItems.isNotEmpty() && !selectionMode) {
+        if ((activeSourceItems.isNotEmpty() || onOpenReadingInsights != null) && !selectionMode) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -647,11 +627,20 @@ fun HistoryScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                HistoryDateFilter.entries.forEach { pill ->
+                if (activeSourceItems.isNotEmpty()) {
+                    HistoryDateFilter.entries.forEach { pill ->
+                        FluentChip(
+                            label = pill.label,
+                            selected = dateFilter == pill,
+                            onClick = { dateFilterName = pill.name }
+                        )
+                    }
+                }
+                if (onOpenReadingInsights != null) {
                     FluentChip(
-                        label = pill.label,
-                        selected = dateFilter == pill,
-                        onClick = { dateFilterName = pill.name }
+                        label = "Insights",
+                        selected = false,
+                        onClick = onOpenReadingInsights
                     )
                 }
             }
@@ -734,7 +723,7 @@ fun HistoryScreen(
                             columns = GridCells.Fixed(columns),
                             state = gridState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(12.dp),
+                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 88.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -829,7 +818,20 @@ fun HistoryScreen(
                                                     canSelectMultiple = true,
                                                     onSelectMultiple = { toggleSelection(gallery.id) },
                                                     showTitles = settings.showTitles,
-                                                    subtitleMeta = relBadge
+                                                    subtitleMeta = relBadge,
+                                                    destructiveLabel = "Remove from History",
+                                                    onDestructiveAction = {
+                                                        if (mode == HistoryViewMode.READING) {
+                                                            readingTimestamped = readingTimestamped.filterNot { it.summary.id == gallery.id }
+                                                            scope.launch {
+                                                                container.database.removeHistoryBatch(setOf(gallery.id))
+                                                            }
+                                                            container.statusFeedback.show("Removed from reading history")
+                                                        } else {
+                                                            container.randomHistoryStore.remove(gallery.id)
+                                                            container.statusFeedback.show("Removed from random history")
+                                                        }
+                                                    }
                                                 )
                                             }
                                         } else null,
@@ -847,7 +849,7 @@ fun HistoryScreen(
                         FluentGridFastScroller(
                             gridState = gridState,
                             itemCount = displayed.size + dateSections.size,
-                            bottomPadding = 16.dp,
+                            bottomPadding = 84.dp,
                             bubbleLabelForIndex = { idx -> "#${idx + 1}" },
                             modifier = Modifier.align(Alignment.CenterEnd)
                         )
@@ -855,6 +857,23 @@ fun HistoryScreen(
                 }
             }
         }
+        FloatingMonetActionButton(
+            visible = !selectionMode && contextMenuTarget == null,
+            iconRes = if (searchOpen) R.drawable.ic_close else R.drawable.ic_search,
+            contentDescription = if (searchOpen) "Close history search" else "Search history",
+            onClick = {
+                if (searchOpen) {
+                    searchOpen = false
+                    searchQuery = ""
+                } else {
+                    searchOpen = true
+                    searchFocusNonce++
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = 16.dp)
+        )
         GalleryContextMenuOverlay(
             target = contextMenuTarget,
             backdropState = backdropState,

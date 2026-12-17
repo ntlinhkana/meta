@@ -61,6 +61,17 @@ import com.kana.meta.ui.screens.tags.ManageTagsScreen
 import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.flow.SharedFlow
 
+private val SingleQualifierDisplayRegex = Regex(
+    "^(?:artist|group|parody|character|tag|language|category):\"([^\"]+)\"$",
+    RegexOption.IGNORE_CASE
+)
+
+private fun cleanFeedDisplayTitle(rawQuery: String): String {
+    val trimmed = rawQuery.trim()
+    val match = SingleQualifierDisplayRegex.matchEntire(trimmed)
+    return match?.groupValues?.getOrNull(1)?.trim()?.ifBlank { trimmed } ?: trimmed
+}
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun MetaNavHost(
@@ -218,7 +229,9 @@ fun MetaNavHost(
                     onSearchOnlineQuery = { rawQuery ->
                         val cleaned = rawQuery.trim()
                         if (cleaned.isNotEmpty()) {
-                            navController.navigate(MetaRoutes.feedSub(cleaned, SortType.RECENT_ALL_TIME, cleaned))
+                            navController.navigate(
+                                MetaRoutes.feedSub(cleaned, SortType.RECENT_ALL_TIME, cleanFeedDisplayTitle(cleaned))
+                            )
                         }
                     },
                     onOpenRandomGallery = {
@@ -273,7 +286,9 @@ fun MetaNavHost(
                 initialScopeName = sc,
                 onBack = { safePopBack(entry) },
                 onSubmitSearch = { submittedQuery, submittedSort ->
-                    navController.navigate(MetaRoutes.feedSub(submittedQuery, submittedSort, submittedQuery)) {
+                    navController.navigate(
+                        MetaRoutes.feedSub(submittedQuery, submittedSort, cleanFeedDisplayTitle(submittedQuery))
+                    ) {
                         popUpTo(MetaRoutes.MAIN_SHELL) { inclusive = false }
                         launchSingleTop = true
                     }
@@ -293,6 +308,9 @@ fun MetaNavHost(
                     pendingSharedCoverRef[0] = -1
                     activeSharedCoverId = -1
                     navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
+                },
+                onOpenRelated = { gId, title ->
+                    navController.navigate(MetaRoutes.relatedGalleries(gId, title))
                 }
             )
         }
@@ -469,7 +487,7 @@ fun MetaNavHost(
                         navController.navigate(MetaRoutes.relatedGalleries(gId, relTitle))
                     },
                     onSearchOnlineQuery = { q ->
-                        navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, q))
+                        navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, cleanFeedDisplayTitle(q)))
                     }
                 )
             }
@@ -585,7 +603,8 @@ fun MetaNavHost(
                             protectedJump = false
                         )
                     )
-                }
+                },
+                onOpenLogin = { navController.navigate(MetaRoutes.LOGIN) }
             )
         }
 
@@ -611,6 +630,21 @@ fun MetaNavHost(
                 },
                 onOpenTagSearch = { tagQuery, label ->
                     navController.navigate(MetaRoutes.feedSub(tagQuery, SortType.RECENT_ALL_TIME, label))
+                },
+                onOpenGallery = { g ->
+                    container.rememberGalleryPreview(g)
+                    navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = false)
+                },
+                onOpenReaderDirect = { gId, page, lp ->
+                    pendingSharedCoverRef[0] = -1
+                    activeSharedCoverId = -1
+                    navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
+                },
+                onOpenRelated = { gId, relTitle ->
+                    navController.navigate(MetaRoutes.relatedGalleries(gId, relTitle))
+                },
+                onSearchOnlineQuery = { q ->
+                    navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, cleanFeedDisplayTitle(q)))
                 }
             )
         }
@@ -646,7 +680,9 @@ fun MetaNavHost(
                         navController.navigate(MetaRoutes.relatedGalleries(id, title))
                     },
                     onSearchOnlineQuery = { q ->
-                        navController.navigate(MetaRoutes.feedSub(q, container.settingsStore.current.defaultSortType, q))
+                        navController.navigate(
+                            MetaRoutes.feedSub(q, container.settingsStore.current.defaultSortType, cleanFeedDisplayTitle(q))
+                        )
                     }
                 )
             }
@@ -686,7 +722,7 @@ fun MetaNavHost(
                         navController.navigate(MetaRoutes.relatedGalleries(gId, relTitle))
                     },
                     onSearchOnlineQuery = { q ->
-                        navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, q))
+                        navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, cleanFeedDisplayTitle(q)))
                     }
                 )
             }

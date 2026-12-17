@@ -151,7 +151,7 @@ data class MetaSettingsSnapshot(
     val lastAutoBackupMillis: Long = 0L,
     val launcherIconPreset: LauncherIconPreset = LauncherIconPreset.DEFAULT,
     val preloadFullChapterOnCellular: Boolean = false,
-    val recordDetailViewsInHistory: Boolean = false,
+    val recordDetailViewsInHistory: Boolean = true,
     val readerConfirmExitOnBack: Boolean = true,
     val volumeYieldToPlayingMedia: Boolean = true,
     val readerLeftHandedControls: Boolean = false,
@@ -1160,7 +1160,7 @@ class SettingsStore(private val appContext: Context) {
                 legacyFakeCalculator = readBooleanFrom(all, KEY_FAKE_ICON, false)
             ),
             preloadFullChapterOnCellular = readBooleanFrom(all, KEY_PRELOAD_FULL_CELLULAR, false),
-            recordDetailViewsInHistory = readBooleanFrom(all, KEY_RECORD_DETAIL_IN_HISTORY, false),
+            recordDetailViewsInHistory = readBooleanFrom(all, KEY_RECORD_DETAIL_IN_HISTORY, true),
             readerConfirmExitOnBack = readBooleanFrom(all, KEY_READER_CONFIRM_EXIT_BACK, true),
             volumeYieldToPlayingMedia = readBooleanFrom(all, KEY_VOLUME_YIELD_MEDIA, true),
             readerLeftHandedControls = readBooleanFrom(all, KEY_READER_LEFT_HANDED, false),

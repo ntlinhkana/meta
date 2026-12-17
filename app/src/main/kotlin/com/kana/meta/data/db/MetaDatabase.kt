@@ -1150,6 +1150,43 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
     }
 
+    suspend fun setGalleryStatusById(galleryId: Int, status: ReadingStatus?) = runWrite { d ->
+        if (galleryId <= 0) return@runWrite
+        if (status == null || status.name == ReadingStatus.DEFAULT_NONE) {
+            d.delete("StatusManga", "gallery = ?", arrayOf(galleryId.toString()))
+            return@runWrite
+        }
+        d.beginTransaction()
+        try {
+            upsertStatusInsideTx(d, status)
+            val cv = ContentValues(3).apply {
+                put("gallery", galleryId)
+                put("name", status.name)
+                put("time", System.currentTimeMillis())
+            }
+            d.insertWithOnConflict("StatusManga", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            d.setTransactionSuccessful()
+        } finally {
+            d.endTransaction()
+        }
+    }
+
+    suspend fun removeGalleryStatusByIds(galleryIds: List<Int>) = runWrite { d ->
+        val valid = galleryIds.filter { it > 0 }.distinct()
+        if (valid.isEmpty()) return@runWrite
+        d.beginTransaction()
+        try {
+            for (chunk in chunkIdsForInClause(valid)) {
+                val placeholders = chunk.joinToString(",") { "?" }
+                val args = chunk.map { it.toString() }.toTypedArray()
+                d.delete("StatusManga", "gallery IN ($placeholders)", args)
+            }
+            d.setTransactionSuccessful()
+        } finally {
+            d.endTransaction()
+        }
+    }
+
     suspend fun getGalleriesForStatus(statusName: String, titleType: TitleType): List<GallerySummary> =
         withContext(Dispatchers.IO) {
             val sql = "SELECT Gallery.idGallery, Gallery.mediaId, Gallery.title_eng, Gallery.title_jp, " +

@@ -467,10 +467,11 @@ fun ReadingStatusSheet(
     onSelectStatus: (ReadingStatus?) -> Unit,
     onCreateStatus: (String, Int) -> Unit,
     editingStatus: ReadingStatus? = null,
-    onUpdateStatus: ((oldName: String, newName: String, colorArgb: Int) -> Unit)? = null
+    onUpdateStatus: ((oldName: String, newName: String, colorArgb: Int) -> Unit)? = null,
+    initialCreateMode: Boolean = false
 ) {
     val fluent = LocalFluentColors.current
-    var showCreate by remember(editingStatus) { mutableStateOf(editingStatus != null) }
+    var showCreate by remember(editingStatus, initialCreateMode) { mutableStateOf(editingStatus != null || initialCreateMode) }
     var newName by remember(editingStatus) { mutableStateOf(editingStatus?.name.orEmpty()) }
     var hue by remember(editingStatus) {
         val hsv = FloatArray(3)

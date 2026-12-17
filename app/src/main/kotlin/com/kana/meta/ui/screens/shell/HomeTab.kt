@@ -67,7 +67,6 @@ import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.InlineThemeModeBadge
 import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.MainShellTab
-import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
@@ -259,14 +258,6 @@ fun HomeTab(
                         onCycle = {
                             viewModel.container.settingsStore.toggleDarkLightMode()
                             themeBadgeNonce += 1
-                        }
-                    )
-                    SpinningRefreshIconButton(
-                        refreshing = state.loading || state.refreshing,
-                        contentDescription = "Refresh feed",
-                        onClick = {
-                            val targetPage = if (settings.infiniteScrollHome) 1 else state.page
-                            viewModel.loadHome(page = targetPage, forceNetwork = true, isPullRefresh = true)
                         }
                     )
                 }

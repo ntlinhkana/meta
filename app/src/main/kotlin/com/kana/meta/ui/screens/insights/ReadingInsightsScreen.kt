@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,7 +22,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,7 +47,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.kana.meta.R
 import com.kana.meta.core.model.TagType
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.prefs.DailyReadingBucket
@@ -57,7 +57,6 @@ import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
-import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
@@ -120,18 +119,7 @@ fun ReadingInsightsScreen(
     ) {
         FluentTopBar(
             title = "Reading Insights",
-            subtitle = "${offlineItems.size} offline · ${analytics.totalSessions} sessions",
-            onBack = onBack,
-            actions = {
-                if (analytics.totalActiveSeconds > 0L || analytics.totalPagesTurned > 0) {
-                    FluentIconButton(
-                        iconRes = R.drawable.ic_delete,
-                        contentDescription = "Reset reading stats",
-                        tint = fluent.danger,
-                        onClick = { showResetConfirm = true }
-                    )
-                }
-            }
+            onBack = onBack
         )
 
         LazyColumn(
@@ -345,6 +333,25 @@ fun ReadingInsightsScreen(
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            if (analytics.totalActiveSeconds > 0L || analytics.totalPagesTurned > 0) {
+                item(key = "reset_stats_footer") {
+                    OutlinedButton(
+                        onClick = { showResetConfirm = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp, bottom = 12.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.55f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = fluent.danger)
+                    ) {
+                        Text(
+                            text = "Reset Reading Stats",
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }

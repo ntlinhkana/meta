@@ -14,19 +14,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -45,6 +41,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -56,7 +53,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,7 +70,6 @@ import com.kana.meta.core.policy.LibraryShelfPolicy
 import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.archive.GalleryExportFormat
-import com.kana.meta.data.cache.CoverImageRequestFactory
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.DirectGalleryCodeBanner
@@ -91,7 +86,6 @@ import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.LibraryFilterGroupDisplaySheet
 import com.kana.meta.ui.components.LocalShellOverlayBridge
-import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
@@ -106,6 +100,7 @@ import com.kana.meta.ui.theme.collectAsStateWhenActive
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 
 @Composable
 fun DownloadedTab(
@@ -125,6 +120,7 @@ fun DownloadedTab(
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val tabOverlayActive = LocalTabActive.current && isActiveTab
     val shellBridge = LocalShellOverlayBridge.current
     val cardBackdropState = rememberContentBackdropState()
@@ -156,7 +152,6 @@ fun DownloadedTab(
     }
     val resumeById = viewModel.container.resumePagesById.collectAsStateWhenActive(isActiveTab)
     val archiveResumeByPath = viewModel.container.archiveResumeStore.pagesByPath.collectAsStateWhenActive(isActiveTab)
-    val allIndexedItems = viewModel.container.localLibraryIndex.items.collectAsStateWhenActive(isActiveTab)
 
     fun launchAllFilesAccessSettings() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -189,14 +184,6 @@ fun DownloadedTab(
             )
     }
 
-    val continueReadingRail = remember(allIndexedItems, resumeById, archiveResumeByPath) {
-        LibraryShelfPolicy.buildContinueReadingRail(
-            allItems = allIndexedItems,
-            resumeById = resumeById,
-            archiveByPath = archiveResumeByPath
-        )
-    }
-
     val groupedSections = remember(state.items, settings.libraryGroupBy, settings.collapsedLibraryGroupKeys) {
         LibraryShelfPolicy.buildGroupedSections(
             items = state.items,
@@ -214,6 +201,7 @@ fun DownloadedTab(
     }
     var showExportMenu by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var pendingSingleDeleteItem by remember { mutableStateOf<LocalGalleryItem?>(null) }
     var showColdShimmer by remember { mutableStateOf(false) }
     val scrollCommand by viewModel.downloadedScrollCommand.collectAsState()
     val gridState = rememberDeterministicGridState(
@@ -380,15 +368,6 @@ fun DownloadedTab(
                         title = "Downloaded",
                         subtitle = subtitleText,
                         actions = {
-                            if (state.items.isNotEmpty()) {
-                                FluentIconButton(
-                                    iconRes = R.drawable.ic_select_all,
-                                    contentDescription = "Select multiple",
-                                    onClick = {
-                                        state.items.firstOrNull()?.let { viewModel.toggleDownloadedSelection(it.folderPath) }
-                                    }
-                                )
-                            }
                             Box {
                                 FluentIconButton(
                                     iconRes = R.drawable.ic_sort,
@@ -414,11 +393,6 @@ fun DownloadedTab(
                                     }
                                 }
                             }
-                            SpinningRefreshIconButton(
-                                refreshing = state.loading || state.backgroundSyncing,
-                                contentDescription = "Rescan library",
-                                onClick = { viewModel.loadDownloaded(forceRescan = true, userInitiated = true) }
-                            )
                         }
                     )
                 }
@@ -617,11 +591,6 @@ fun DownloadedTab(
                 }
                 else -> {
                     val bottomPadding = rememberMainShellBottomPadding(extra = 8.dp)
-                    val showContinueRail = continueReadingRail.isNotEmpty() &&
-                        !searchOpen &&
-                        state.query.isBlank() &&
-                        !state.selectionMode &&
-                        !state.filterState.isActive
                     Box(modifier = Modifier.fillMaxSize()) {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(effectiveColumns),
@@ -663,26 +632,6 @@ fun DownloadedTab(
                                         onRetry = { viewModel.container.downloadRepository.retryDownload(active.galleryId) },
                                         onTogglePause = { viewModel.container.downloadRepository.togglePause(active.galleryId) },
                                         onCancel = { viewModel.container.downloadRepository.cancel(active.galleryId) }
-                                    )
-                                }
-                            }
-
-                            if (showContinueRail) {
-                                item(
-                                    key = "continue_reading_rail",
-                                    span = { GridItemSpan(maxLineSpan) },
-                                    contentType = "continue_rail"
-                                ) {
-                                    ContinueReadingRailSection(
-                                        entries = continueReadingRail,
-                                        collapsed = settings.continueRailCollapsed,
-                                        onToggleCollapsed = {
-                                            viewModel.container.settingsStore.setContinueRailCollapsed(!settings.continueRailCollapsed)
-                                        },
-                                        onResumeEntry = { localItem, page ->
-                                            onOpenReaderDirect(localItem.id.coerceAtLeast(0), page.coerceAtLeast(1), localItem.folderPath)
-                                        },
-                                        onOpenDetail = { localItem -> onOpenLocalGallery(localItem) }
                                     )
                                 }
                             }
@@ -756,7 +705,10 @@ fun DownloadedTab(
                                                             onSelectMultiple = { viewModel.toggleDownloadedSelection(localItem.folderPath) },
                                                             displayMode = settings.libraryDisplayMode,
                                                             showTitles = settings.showTitles,
-                                                            subtitleMeta = subtitleMeta
+                                                            subtitleMeta = subtitleMeta,
+                                                            localItemForExport = localItem,
+                                                            destructiveLabel = "Delete",
+                                                            onDestructiveAction = { pendingSingleDeleteItem = localItem }
                                                         )
                                                     }
                                                 } else null,
@@ -825,7 +777,10 @@ fun DownloadedTab(
                                                     onSelectMultiple = { viewModel.toggleDownloadedSelection(localItem.folderPath) },
                                                     displayMode = settings.libraryDisplayMode,
                                                     showTitles = settings.showTitles,
-                                                    subtitleMeta = subtitleMeta
+                                                    subtitleMeta = subtitleMeta,
+                                                    localItemForExport = localItem,
+                                                    destructiveLabel = "Delete",
+                                                    onDestructiveAction = { pendingSingleDeleteItem = localItem }
                                                 )
                                             }
                                         } else null,
@@ -844,10 +799,10 @@ fun DownloadedTab(
                             val queueHeaderSlots = if (activeDownloads.isNotEmpty()) 1 else 0
                             FluentGridFastScroller(
                                 gridState = gridState,
-                                itemCount = state.items.size + activeDownloads.size + queueHeaderSlots + (if (showContinueRail) 1 else 0),
+                                itemCount = state.items.size + activeDownloads.size + queueHeaderSlots,
                                 bottomPadding = bottomPadding,
                                 bubbleLabelForIndex = { idx ->
-                                    val headerOffset = activeDownloads.size + queueHeaderSlots + (if (showContinueRail) 1 else 0)
+                                    val headerOffset = activeDownloads.size + queueHeaderSlots
                                     val localIdx = (idx - headerOffset).coerceAtLeast(0)
                                     state.items.getOrNull(localIdx)?.title?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
                                 },
@@ -923,6 +878,29 @@ fun DownloadedTab(
             onConfirm = { viewModel.deleteSelectedDownloaded() }
         )
     }
+
+    if (pendingSingleDeleteItem != null) {
+        val targetItem = pendingSingleDeleteItem!!
+        ConfirmActionSheet(
+            title = "Delete Downloaded Gallery",
+            message = "Permanently remove \"${targetItem.title}\" from storage?",
+            confirmLabel = "Delete",
+            destructive = true,
+            onDismiss = { pendingSingleDeleteItem = null },
+            onConfirm = {
+                pendingSingleDeleteItem = null
+                scope.launch {
+                    val (removed, bytes) = viewModel.deleteLocalDownloadedItems(listOf(targetItem))
+                    if (removed > 0) {
+                        val freed = FormattingUtils.formatByteSize(bytes)
+                        viewModel.showToast("Deleted gallery · freed $freed")
+                    } else {
+                        viewModel.showToast("Could not delete gallery from storage")
+                    }
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -979,185 +957,6 @@ private fun ActiveShelfSummaryBar(
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ContinueReadingRailSection(
-    entries: List<Pair<LocalGalleryItem, Int>>,
-    collapsed: Boolean,
-    onToggleCollapsed: () -> Unit,
-    onResumeEntry: (LocalGalleryItem, Int) -> Unit,
-    onOpenDetail: (LocalGalleryItem) -> Unit
-) {
-    val fluent = LocalFluentColors.current
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = fluent.surfaceElevated,
-        border = BorderStroke(1.dp, fluent.border)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleCollapsed)
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Continue Reading",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = fluent.textPrimary
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = fluent.accentContainer
-                    ) {
-                        Text(
-                            text = "${entries.size}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.SemiBold,
-                            color = fluent.accent,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-                Icon(
-                    imageVector = if (collapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
-                    contentDescription = if (collapsed) "Expand Continue Reading" else "Collapse Continue Reading",
-                    tint = fluent.textSecondary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            if (!collapsed) {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(
-                        items = entries,
-                        key = { "cont_${it.first.folderPath}" },
-                        contentType = { "continue_card" }
-                    ) { (item, resumePage) ->
-                        ContinueReadingRailCard(
-                            item = item,
-                            resumePage = resumePage,
-                            onResume = { onResumeEntry(item, resumePage) },
-                            onOpenDetail = { onOpenDetail(item) }
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ContinueReadingRailCard(
-    item: LocalGalleryItem,
-    resumePage: Int,
-    onResume: () -> Unit,
-    onOpenDetail: () -> Unit
-) {
-    val fluent = LocalFluentColors.current
-    val context = LocalContext.current
-    val totalPages = item.pageFiles.size.coerceAtLeast(item.sortPageCount)
-    val progress = if (totalPages > 1) {
-        (resumePage.toFloat() / totalPages.toFloat()).coerceIn(0.05f, 1f)
-    } else {
-        0f
-    }
-    val req = remember(context, item.coverFilePath) {
-        CoverImageRequestFactory.build(context, item.coverFilePath)
-    }
-
-    Surface(
-        modifier = Modifier
-            .width(210.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onResume),
-        shape = RoundedCornerShape(12.dp),
-        color = fluent.surface,
-        border = BorderStroke(1.dp, fluent.borderStrong)
-    ) {
-        Row(
-            modifier = Modifier.padding(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(width = 48.dp, height = 68.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(fluent.sunken)
-                    .clickable(onClick = onOpenDetail)
-            ) {
-                if (req != null) {
-                    AsyncImage(
-                        model = req,
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                if (progress > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .align(Alignment.BottomCenter)
-                            .background(Color.Black.copy(alpha = 0.45f))
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(progress)
-                                .background(fluent.accent)
-                        )
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = fluent.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Surface(
-                    shape = RoundedCornerShape(7.dp),
-                    color = fluent.accentContainer,
-                    border = BorderStroke(0.8.dp, fluent.accent.copy(alpha = 0.55f))
-                ) {
-                    Text(
-                        text = if (totalPages > 0) "P.$resumePage/$totalPages ▶" else "P.$resumePage ▶",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.SemiBold,
-                        color = fluent.accent,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                    )
-                }
             }
         }
     }

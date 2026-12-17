@@ -33,7 +33,7 @@ object HistoryPruningPolicy {
         galleryId: Int,
         isRandomSession: Boolean,
         lastRecordedGalleryId: Int,
-        recordDetailViewsEnabled: Boolean = false
+        recordDetailViewsEnabled: Boolean = true
     ): Boolean {
         return recordDetailViewsEnabled &&
             galleryId > 0 &&

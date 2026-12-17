@@ -82,10 +82,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -105,7 +111,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import coil3.compose.AsyncImage
-import androidx.compose.ui.layout.ContentScale
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.LocalGalleryItem
@@ -116,6 +121,7 @@ import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.GalleryCodeJumpTarget
+import com.kana.meta.core.policy.LibraryDisplayMode
 import com.kana.meta.core.policy.LibraryShelfPolicy
 import com.kana.meta.core.policy.OnlineQueryCompiler
 import com.kana.meta.core.policy.SearchHistoryDateFilter
@@ -134,8 +140,13 @@ import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryDetailedRow
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.GalleryContextMenuOverlay
+import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.dismissKeyboardOnInteraction
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -277,6 +288,7 @@ fun SearchScreen(
     onOpenGallery: ((GallerySummary) -> Unit)? = null,
     onOpenLocalGallery: ((LocalGalleryItem) -> Unit)? = null,
     onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null,
+    onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
     initialScopeName: String = "ONLINE"
 ) {
     val fluent = LocalFluentColors.current
@@ -302,6 +314,18 @@ fun SearchScreen(
     }
     var favoritePool by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
     var favoriteTotalCount by remember { mutableIntStateOf(0) }
+    var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    val backdropState = rememberContentBackdropState()
+    val offlineItemById = remember(offlineItems) {
+        val map = HashMap<Int, LocalGalleryItem>(offlineItems.size)
+        for (item in offlineItems) {
+            if (item.id > 0 && !map.containsKey(item.id)) {
+                map[item.id] = item
+            }
+        }
+        map
+    }
     var scopedOfflineResults by remember { mutableStateOf<List<LocalGalleryItem>>(emptyList()) }
     var scopedFavoriteResults by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
     var liveOfflinePreviewMatches by remember { mutableStateOf<List<LocalGalleryItem>>(emptyList()) }
@@ -334,7 +358,9 @@ fun SearchScreen(
     }
 
     LaunchedEffect(Unit) {
-        favoriteTotalCount = runSuspendCatching { container.database.getFavoriteCount("") }.getOrDefault(0)
+        val favIds = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+        favIdsSnapshot = favIds
+        favoriteTotalCount = favIds.size
     }
 
     LaunchedEffect(searchScope, settings.titleType) {
@@ -395,8 +421,12 @@ fun SearchScreen(
         lastDraggedIndex = -1
     }
 
-    BackHandler(enabled = selectionMode) {
-        exitSelectionMode()
+    BackHandler(enabled = contextMenuTarget != null || selectionMode) {
+        if (contextMenuTarget != null) {
+            contextMenuTarget = null
+        } else {
+            exitSelectionMode()
+        }
     }
 
     LaunchedEffect(flatFilteredItems, selectionMode) {
@@ -759,6 +789,43 @@ fun SearchScreen(
             .navigationBarsPadding()
             .imePadding()
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .chromeTapToDismissIfActive(
+                    active = contextMenuTarget != null,
+                    onDismiss = { contextMenuTarget = null }
+                )
+        ) {
+        if (selectionMode) {
+            val selectedCount = selectedHistoryKeys.size
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FluentIconButton(
+                    iconRes = R.drawable.ic_close,
+                    contentDescription = "Exit selection",
+                    onClick = { exitSelectionMode() }
+                )
+                Text(
+                    text = "$selectedCount selected",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = { pendingClearAll = true },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text("Clear all", color = fluent.danger)
+                }
+            }
+        } else {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -768,15 +835,11 @@ fun SearchScreen(
         ) {
             FluentIconButton(
                 iconRes = R.drawable.ic_arrow_back,
-                contentDescription = if (selectionMode) "Exit selection" else "Back",
+                contentDescription = "Back",
                 onClick = {
-                    if (selectionMode) {
-                        exitSelectionMode()
-                    } else {
-                        focusManager.clearFocus(force = true)
-                        keyboardController?.hide()
-                        onBack()
-                    }
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    onBack()
                 }
             )
             OutlinedTextField(
@@ -840,6 +903,7 @@ fun SearchScreen(
                     }
                 }
             }
+        }
         }
 
         if (incognitoActive) {
@@ -997,7 +1061,23 @@ fun SearchScreen(
                 }
             }
         }
+        }
 
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .recordAndSoftenContentBackdrop(
+                    backdropState = backdropState,
+                    active = contextMenuTarget != null,
+                    blurRadius = 6.dp,
+                    canvasColor = fluent.canvas
+                )
+        ) {
         if (searchScope != SearchScope.ONLINE) {
             val trimmed = queryText.trim()
             LazyColumn(
@@ -1092,6 +1172,7 @@ fun SearchScreen(
                                 localCoverPath = localItem.coverFilePath,
                                 resumePage = resolvedResume,
                                 subtitleMeta = subtitleMeta,
+                                isHiddenForPeek = contextMenuTarget?.matchesCard(summary.id, localItem.folderPath) == true,
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     {
                                         focusManager.clearFocus(force = true)
@@ -1103,6 +1184,24 @@ fun SearchScreen(
                                         )
                                     }
                                 } else null,
+                                onLongClickWithBounds = { bounds ->
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    contextMenuTarget = GalleryContextMenuTarget(
+                                        gallery = summary,
+                                        anchorBoundsInRoot = bounds,
+                                        localPath = localItem.folderPath,
+                                        isDownloaded = true,
+                                        localCoverPath = localItem.coverFilePath,
+                                        isFavorite = localItem.id > 0 && localItem.id in favIdsSnapshot,
+                                        resumePage = resolvedResume,
+                                        displayMode = LibraryDisplayMode.DETAILED_LIST,
+                                        showTitles = settings.showTitles,
+                                        subtitleMeta = subtitleMeta,
+                                        localItemForExport = localItem
+                                    )
+                                },
                                 onClick = {
                                     focusManager.clearFocus(force = true)
                                     keyboardController?.hide()
@@ -1146,6 +1245,7 @@ fun SearchScreen(
                                 isDownloaded = localCover != null,
                                 localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                 resumePage = savedResume,
+                                isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     {
                                         focusManager.clearFocus(force = true)
@@ -1155,6 +1255,25 @@ fun SearchScreen(
                                         onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
                                     }
                                 } else null,
+                                onLongClickWithBounds = { bounds ->
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                        ?: gallery.localFolderPath
+                                    contextMenuTarget = GalleryContextMenuTarget(
+                                        gallery = gallery,
+                                        anchorBoundsInRoot = bounds,
+                                        localPath = lp,
+                                        isDownloaded = localCover != null,
+                                        localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                        isFavorite = gallery.id in favIdsSnapshot,
+                                        resumePage = savedResume,
+                                        displayMode = LibraryDisplayMode.DETAILED_LIST,
+                                        showTitles = settings.showTitles,
+                                        localItemForExport = offlineItemById[gallery.id]
+                                    )
+                                },
                                 onClick = {
                                     focusManager.clearFocus(force = true)
                                     keyboardController?.hide()
@@ -1197,9 +1316,7 @@ fun SearchScreen(
                     }
                 }
             }
-            return@Column
-        }
-
+        } else {
         if (queryText.isBlank()) {
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -1863,19 +1980,56 @@ fun SearchScreen(
                         val metaLine = remember(localItem) {
                             LibraryShelfPolicy.formatLocalItemSubtitle(localItem)
                         }
+                        val summary = remember(localItem) { localItem.toSummary() }
+                        val rowCoordsRef = remember(localItem.folderPath) { arrayOfNulls<LayoutCoordinates>(1) }
+                        val isHiddenForPeek = contextMenuTarget?.matchesCard(summary.id, localItem.folderPath) == true
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .onPlaced { rowCoordsRef[0] = it }
+                                .graphicsLayer { alpha = if (isHiddenForPeek) 0f else 1f }
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    focusManager.clearFocus(force = true)
-                                    keyboardController?.hide()
-                                    if (onOpenLocalGallery != null) {
-                                        onOpenLocalGallery(localItem)
-                                    } else if (localItem.id > 0) {
-                                        onOpenGalleryById(localItem.id)
+                                .combinedClickable(
+                                    onClick = {
+                                        focusManager.clearFocus(force = true)
+                                        keyboardController?.hide()
+                                        if (onOpenLocalGallery != null) {
+                                            onOpenLocalGallery(localItem)
+                                        } else if (localItem.id > 0) {
+                                            onOpenGalleryById(localItem.id)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        focusManager.clearFocus(force = true)
+                                        keyboardController?.hide()
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        val coords = rowCoordsRef[0]
+                                        val bounds = if (coords != null && coords.isAttached) {
+                                            val pos = coords.positionInRoot()
+                                            Rect(
+                                                left = pos.x,
+                                                top = pos.y,
+                                                right = pos.x + coords.size.width.toFloat(),
+                                                bottom = pos.y + coords.size.height.toFloat()
+                                            )
+                                        } else {
+                                            Rect.Zero
+                                        }
+                                        contextMenuTarget = GalleryContextMenuTarget(
+                                            gallery = summary,
+                                            anchorBoundsInRoot = bounds,
+                                            localPath = localItem.folderPath,
+                                            isDownloaded = true,
+                                            localCoverPath = localItem.coverFilePath,
+                                            isFavorite = localItem.id > 0 && localItem.id in favIdsSnapshot,
+                                            resumePage = resolvedResume,
+                                            displayMode = LibraryDisplayMode.DETAILED_LIST,
+                                            showTitles = settings.showTitles,
+                                            subtitleMeta = metaLine,
+                                            localItemForExport = localItem
+                                        )
                                     }
-                                },
+                                ),
                             shape = RoundedCornerShape(12.dp),
                             color = fluent.surface,
                             border = BorderStroke(1.dp, fluent.border)
@@ -1952,69 +2106,14 @@ fun SearchScreen(
                     }
                 }
             } else if (recentSearches.isNotEmpty()) {
-                item(key = "recent_header") {
-                    AnimatedContent(
-                        targetState = selectionMode,
-                        transitionSpec = { fadeIn() togetherWith fadeOut() },
-                        label = "recent_header_mode"
-                    ) { inSelection ->
-                        if (inSelection) {
-                            val selectedCount = selectedHistoryKeys.size
-                            val allVisibleSelected = flatFilteredItems.isNotEmpty() && selectedCount >= flatFilteredItems.size
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "$selectedCount selected",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fluent.accent
-                                )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    TextButton(
-                                        onClick = {
-                                            if (allVisibleSelected) {
-                                                selectedHistoryKeys.clear()
-                                            } else {
-                                                for (it in flatFilteredItems) {
-                                                    selectedHistoryKeys[it.normalizedKey] = true
-                                                }
-                                            }
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                    ) {
-                                        Text(if (allVisibleSelected) "Deselect all" else "Select all")
-                                    }
-                                    TextButton(
-                                        onClick = { exitSelectionMode() },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                    ) {
-                                        Text("Cancel")
-                                    }
-                                }
-                            }
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Recent Searches (${flatFilteredItems.size})",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fluent.textSecondary
-                                )
-                                TextButton(onClick = { pendingClearAll = true }) {
-                                    Text("Clear all")
-                                }
-                            }
-                        }
+                if (!selectionMode) {
+                    item(key = "recent_header") {
+                        Text(
+                            text = "Recent Searches (${flatFilteredItems.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.textSecondary
+                        )
                     }
                 }
 
@@ -2304,6 +2403,29 @@ fun SearchScreen(
                     }
                 }
             }
+        }
+        }
+        }
+        GalleryContextMenuOverlay(
+            target = contextMenuTarget,
+            backdropState = backdropState,
+            container = container,
+            onDismiss = { contextMenuTarget = null },
+            onReadNow = { gId, page, lp -> onOpenReaderDirect?.invoke(gId, page, lp) },
+            onOpenDetail = { g ->
+                if (onOpenGallery != null) {
+                    onOpenGallery(g)
+                } else {
+                    onOpenGalleryById(g.id)
+                }
+            },
+            onFindSimilar = onOpenRelated,
+            onSearchArtist = { artistQuery, _ -> submitCompiledQuery(artistQuery) },
+            onFavoriteChanged = { gId, nowFav ->
+                favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
+                favoriteTotalCount = favIdsSnapshot.size
+            }
+        )
         }
     }
 
