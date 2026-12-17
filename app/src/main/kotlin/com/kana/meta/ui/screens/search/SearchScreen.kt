@@ -17,6 +17,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
@@ -27,7 +28,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,7 +43,7 @@ import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -878,31 +878,6 @@ fun SearchScreen(
                     .focusRequester(searchFocusRequester)
                     .registerFocusedTextFieldBounds()
             )
-            Box {
-                FluentIconButton(
-                    iconRes = if (advancedOpen) R.drawable.ic_remove else R.drawable.ic_add,
-                    contentDescription = "Advanced filters",
-                    containerColor = if (advancedOpen || activeFilterCount > 0) fluent.accentContainer else fluent.surface,
-                    tint = if (advancedOpen || activeFilterCount > 0) fluent.accent else fluent.textPrimary,
-                    onClick = { advancedOpen = !advancedOpen }
-                )
-                if (activeFilterCount > 0) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .size(18.dp)
-                            .clip(CircleShape)
-                            .background(fluent.accent),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = activeFilterCount.toString(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = fluent.onAccent
-                        )
-                    }
-                }
-            }
         }
         }
 
@@ -946,6 +921,7 @@ fun SearchScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -971,8 +947,14 @@ fun SearchScreen(
                     searchScope = SearchScope.FAVORITES
                 }
             )
+            if (searchScope == SearchScope.ONLINE) {
+                FluentChip(
+                    label = if (activeFilterCount > 0) "Filters ($activeFilterCount)" else "Filters",
+                    selected = advancedOpen || activeFilterCount > 0,
+                    onClick = { advancedOpen = !advancedOpen }
+                )
+            }
             if (searchScope == SearchScope.ONLINE && queryText.isNotBlank()) {
-                Spacer(Modifier.weight(1f))
                 Box {
                     Surface(
                         modifier = Modifier
@@ -2424,6 +2406,11 @@ fun SearchScreen(
             onFavoriteChanged = { gId, nowFav ->
                 favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
                 favoriteTotalCount = favIdsSnapshot.size
+                if (!nowFav) {
+                    favoritePool = favoritePool.filterNot { it.id == gId }
+                } else if (favoritePool.none { it.id == gId }) {
+                    favoritePool = emptyList()
+                }
             }
         )
         }

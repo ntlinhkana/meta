@@ -398,7 +398,14 @@ fun GalleryContextMenuOverlay(
     bottomSafeInset: Dp = 0.dp
 ) {
     val fluent = LocalFluentColors.current
+    val isSessionLocked by container.isSessionLocked.collectAsState()
     var exportPickerItem by remember { mutableStateOf<LocalGalleryItem?>(null) }
+
+    LaunchedEffect(isSessionLocked) {
+        if (isSessionLocked) {
+            exportPickerItem = null
+        }
+    }
 
     if (exportPickerItem != null) {
         val activeExport = exportPickerItem!!
@@ -445,7 +452,6 @@ fun GalleryContextMenuOverlay(
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val containerSize = LocalWindowInfo.current.containerSize
-    val isSessionLocked by container.isSessionLocked.collectAsState()
 
     BackHandler {
         onDismiss()

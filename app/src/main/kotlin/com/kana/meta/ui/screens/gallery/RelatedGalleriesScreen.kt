@@ -18,11 +18,12 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -41,12 +42,17 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.RelatedQueryPlanner
+import com.kana.meta.core.policy.ScrollTopCommand
+import com.kana.meta.core.policy.ScrollTopDispatchMode
+import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.core.policy.SeriesStemPolicy
 import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
@@ -67,6 +73,7 @@ import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -75,7 +82,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun RelatedGalleriesScreen(
     container: MetaContainer,
@@ -100,10 +107,15 @@ fun RelatedGalleriesScreen(
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
 
+    val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) {
         favIdsSnapshot = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
     }
-    val scope = rememberCoroutineScope()
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        scope.launch {
+            favIdsSnapshot = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(favIdsSnapshot)
+        }
+    }
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val columns = (if (isLandscape) settings.colLandMain.coerceIn(1, 8) else settings.colPortMain.coerceIn(1, 6))
@@ -121,7 +133,23 @@ fun RelatedGalleriesScreen(
     var hasMore by remember(seedGalleryId) { mutableStateOf(true) }
     var errorMessage by remember(seedGalleryId) { mutableStateOf<String?>(null) }
     var retryNonce by remember(seedGalleryId) { mutableIntStateOf(0) }
-    val gridState = rememberLazyGridState()
+    val scrollTracker = remember(seedGalleryId) { ScrollViewportTracker() }
+    var scrollCommand by remember(seedGalleryId) { mutableStateOf(ScrollTopCommand()) }
+    var lastFilterMode by remember(seedGalleryId) { mutableIntStateOf(filterMode) }
+    LaunchedEffect(filterMode) {
+        if (filterMode != lastFilterMode) {
+            lastFilterMode = filterMode
+            scrollCommand = ScrollTopCommand(
+                nonce = scrollCommand.nonce + 1L,
+                mode = ScrollTopDispatchMode.SNAP
+            )
+        }
+    }
+    val gridState = rememberDeterministicGridState(
+        tracker = scrollTracker,
+        command = scrollCommand,
+        datasetVersion = filterMode
+    )
 
     val offlineSeriesEntries = remember(blendedSnapshot.offlineOnlyItems) {
         blendedSnapshot.offlineOnlyItems.filter { it.isSeries }
@@ -466,7 +494,9 @@ fun RelatedGalleriesScreen(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-        Column(
+        PullToRefreshBox(
+            isRefreshing = loading && activeGridEntries.isNotEmpty(),
+            onRefresh = { retryNonce += 1 },
             modifier = Modifier
                 .fillMaxSize()
                 .recordAndSoftenContentBackdrop(
@@ -476,6 +506,7 @@ fun RelatedGalleriesScreen(
                     canvasColor = fluent.canvas
                 )
         ) {
+        Column(modifier = Modifier.fillMaxSize()) {
         if (filterMode == 1) {
             if (totalOfflineMatches == 0) {
                 FluentEmptyState(
@@ -488,6 +519,7 @@ fun RelatedGalleriesScreen(
             } else {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
+                    state = gridState,
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -924,6 +956,7 @@ fun RelatedGalleriesScreen(
                     }
                 }
             }
+        }
         }
         }
         GalleryContextMenuOverlay(

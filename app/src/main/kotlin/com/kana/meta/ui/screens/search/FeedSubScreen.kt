@@ -52,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -64,8 +65,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kana.meta.R
@@ -673,6 +676,7 @@ fun FeedSubScreen(
     var quickFabBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     var showJumpCodeDialog by remember { mutableStateOf(false) }
 
+    val favRefreshScope = rememberCoroutineScope()
     LaunchedEffect(Unit) {
         favIdsSnapshot = try {
             container.database.getAllFavoriteIds().toSet()
@@ -680,6 +684,17 @@ fun FeedSubScreen(
             throw ce
         } catch (_: Throwable) {
             emptySet()
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        favRefreshScope.launch {
+            favIdsSnapshot = try {
+                container.database.getAllFavoriteIds().toSet()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                favIdsSnapshot
+            }
         }
     }
     val viewModel: FeedSubViewModel = viewModel(
@@ -1032,7 +1047,7 @@ fun FeedSubScreen(
                                     start = 12.dp,
                                     end = 12.dp,
                                     top = 8.dp,
-                                    bottom = 96.dp
+                                    bottom = 96.dp + navBarInset
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1348,7 +1363,7 @@ fun FeedSubScreen(
                                     start = 12.dp,
                                     end = 12.dp,
                                     top = 4.dp,
-                                    bottom = if (!settings.infiniteScrollHome && totalPages > 1) 112.dp else 96.dp
+                                    bottom = (if (!settings.infiniteScrollHome && totalPages > 1) 112.dp else 96.dp) + navBarInset
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)

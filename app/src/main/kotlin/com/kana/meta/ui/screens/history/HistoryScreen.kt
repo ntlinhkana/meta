@@ -22,16 +22,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -550,51 +546,7 @@ fun HistoryScreen(
                     activeSourceItems.isNotEmpty() -> "${activeSourceItems.size} entries"
                     else -> null
                 },
-                onBack = onBack,
-                actions = {
-                    val randomSelected = viewMode == HistoryViewMode.RANDOM
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                viewModeName = if (randomSelected) {
-                                    HistoryViewMode.READING.name
-                                } else {
-                                    HistoryViewMode.RANDOM.name
-                                }
-                            },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (randomSelected) fluent.accentContainer else fluent.surface,
-                        border = BorderStroke(1.dp, if (randomSelected) fluent.accent else fluent.border)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Shuffle,
-                                contentDescription = "Toggle random roll history",
-                                tint = if (randomSelected) fluent.accent else fluent.textPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = if (randomSelected) "Random" else "Reading",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (randomSelected) fluent.accent else fluent.textPrimary
-                            )
-                            if (randomItems.isNotEmpty()) {
-                                Text(
-                                    text = "(${randomItems.size})",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (randomSelected) fluent.accent else fluent.textSecondary
-                                )
-                            }
-                        }
-                    }
-                }
+                onBack = onBack
             )
         }
 
@@ -618,7 +570,7 @@ fun HistoryScreen(
             onOpenGalleryById = onOpenGalleryById
         )
 
-        if ((activeSourceItems.isNotEmpty() || onOpenReadingInsights != null) && !selectionMode) {
+        if (!selectionMode) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -627,6 +579,16 @@ fun HistoryScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                FluentChip(
+                    label = if (readingItems.isNotEmpty()) "Reading (${readingItems.size})" else "Reading",
+                    selected = viewMode == HistoryViewMode.READING,
+                    onClick = { viewModeName = HistoryViewMode.READING.name }
+                )
+                FluentChip(
+                    label = if (randomItems.isNotEmpty()) "Random (${randomItems.size})" else "Random",
+                    selected = viewMode == HistoryViewMode.RANDOM,
+                    onClick = { viewModeName = HistoryViewMode.RANDOM.name }
+                )
                 if (activeSourceItems.isNotEmpty()) {
                     HistoryDateFilter.entries.forEach { pill ->
                         FluentChip(

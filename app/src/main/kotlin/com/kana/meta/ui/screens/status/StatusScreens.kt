@@ -727,6 +727,7 @@ fun StatusManagerScreen(
                 if (picked != null) onOpenStatusViewer(picked.name)
             },
             onCreateStatus = { name, colorArgb ->
+                showCreateSheet = false
                 scope.launch {
                     container.database.upsertStatus(ReadingStatus(name, colorArgb))
                     reload()

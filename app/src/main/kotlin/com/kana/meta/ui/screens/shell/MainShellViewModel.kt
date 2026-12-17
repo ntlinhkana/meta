@@ -472,6 +472,23 @@ class MainShellViewModel(
         }
     }
 
+    fun removeFavoriteInMemory(galleryId: Int) {
+        _favoriteIdsSet.update { it - galleryId }
+        _favoriteState.update { st ->
+            val filtered = st.galleries.filterNot { it.id == galleryId }
+            if (filtered.size == st.galleries.size) {
+                st
+            } else {
+                val nextCount = (st.totalCount - 1).coerceAtLeast(filtered.size)
+                st.copy(
+                    galleries = filtered.toImmutableList(),
+                    totalCount = nextCount,
+                    selectedIds = (st.selectedIds - galleryId).toImmutableSet()
+                )
+            }
+        }
+    }
+
     fun setSearchFabVisible(visible: Boolean) {
         if (_searchFabVisible.value != visible) {
             _searchFabVisible.value = visible

@@ -143,6 +143,7 @@ import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.metaSharedGalleryCover
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.components.EditorialScreentoneSurface
 import com.kana.meta.ui.components.tactilePressScale
@@ -216,6 +217,7 @@ fun GalleryDetailScreen(
     var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var pendingJumpPage by remember { mutableStateOf<Int?>(null) }
     val detailBackdropState = rememberContentBackdropState()
+    val navBarInset = rememberMainShellNavBarInset()
 
     LaunchedEffect(Unit) {
         favIdsSnapshot = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
@@ -254,6 +256,9 @@ fun GalleryDetailScreen(
             container.chapterPreloadManager.onDetailMounted(currentActiveId)
         }
         viewModel.refreshBadgesOnResume()
+        scope.launch {
+            favIdsSnapshot = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(favIdsSnapshot)
+        }
     }
 
     DisposableEffect(Unit) {
@@ -550,7 +555,7 @@ fun GalleryDetailScreen(
                                 start = 12.dp,
                                 end = 12.dp,
                                 top = 4.dp,
-                                bottom = 96.dp
+                                bottom = navBarInset + if (isRandomSession) 92.dp else 24.dp
                             ),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1134,7 +1139,8 @@ fun GalleryDetailScreen(
                 onSearchArtist = { q, name -> onOpenTagSearch(q, name) },
                 onFavoriteChanged = { gId, nowFav ->
                     favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
-                }
+                },
+                bottomSafeInset = navBarInset
             )
             }
         }

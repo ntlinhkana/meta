@@ -139,7 +139,9 @@ fun MetaNavHost(
                 navController.navigate(MetaRoutes.reader(action.galleryId, action.pageOneBased))
             }
             is DeepLinkTarget.Search -> {
-                navController.navigate(MetaRoutes.feedSub(action.query, action.sort, action.query))
+                navController.navigate(
+                    MetaRoutes.feedSub(action.query, action.sort, cleanFeedDisplayTitle(action.query))
+                )
             }
             is DeepLinkTarget.TagFeed -> {
                 val q = "${action.tagType.single}:\"${action.tagSlug}\""
@@ -667,6 +669,8 @@ fun MetaNavHost(
                     },
                     onOpenStatusManager = { navController.navigate(MetaRoutes.STATUS_MANAGER) },
                     onOpenReaderDirect = { galleryId, pageOneBased, localPath ->
+                        pendingSharedCoverRef[0] = -1
+                        activeSharedCoverId = -1
                         navController.navigate(
                             MetaRoutes.reader(
                                 id = galleryId,

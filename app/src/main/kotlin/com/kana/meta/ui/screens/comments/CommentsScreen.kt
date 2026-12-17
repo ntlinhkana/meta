@@ -472,7 +472,12 @@ fun CommentsScreen(
             .fillMaxSize()
             .background(fluent.canvas)
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
             FluentTopBar(
                 title = "Comments",
                 subtitle = if (totalCount > 0) "$totalCount · $galleryTitle" else galleryTitle,
@@ -562,7 +567,7 @@ fun CommentsScreen(
                                                 start = 14.dp,
                                                 end = 14.dp,
                                                 top = 8.dp,
-                                                bottom = if (totalPages > 1) 82.dp else 12.dp
+                                                bottom = if (totalPages > 1) 96.dp else 16.dp
                                             ),
                                             verticalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
@@ -620,10 +625,7 @@ fun CommentsScreen(
                     HorizontalDivider(color = fluent.border.copy(alpha = 0.65f))
                     Surface(
                         color = fluent.surfaceElevated,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .imePadding()
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         if (account.isSignedIn) {
                             val trimmedLen = commentText.trim().length

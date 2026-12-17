@@ -590,7 +590,7 @@ fun DownloadedTab(
                     }
                 }
                 else -> {
-                    val bottomPadding = rememberMainShellBottomPadding(extra = 8.dp)
+                    val bottomPadding = rememberMainShellBottomPadding(extra = 128.dp)
                     Box(modifier = Modifier.fillMaxSize()) {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(effectiveColumns),

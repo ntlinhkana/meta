@@ -481,9 +481,8 @@ fun FavoriteTab(
                 }
             }
             else -> {
-                val showFloatingPager = !settings.infiniteScrollFavorite && state.totalPages > 1
                 val bottomPadding = rememberMainShellBottomPadding(
-                    extra = if (showFloatingPager) FloatingPagerListClearance else 8.dp
+                    extra = FloatingPagerListClearance
                 )
                 val favoritePageKey = if (settings.infiniteScrollFavorite) {
                     "${state.query}_infinite"
@@ -561,12 +560,14 @@ fun FavoriteTab(
                                                         galleryId = gallery.id,
                                                         nextFavorite = false,
                                                         onCompleted = {
-                                                            viewModel.refreshFavoriteIdsSet()
-                                                            viewModel.loadFavorites(
-                                                                page = state.page,
-                                                                query = state.query,
-                                                                scrollToTop = false
-                                                            )
+                                                            viewModel.removeFavoriteInMemory(gallery.id)
+                                                            if (!settings.infiniteScrollFavorite) {
+                                                                viewModel.loadFavorites(
+                                                                    page = state.page,
+                                                                    query = state.query,
+                                                                    scrollToTop = false
+                                                                )
+                                                            }
                                                         }
                                                     )
                                                 }
@@ -635,9 +636,17 @@ fun FavoriteTab(
             onOpenDetail = { g -> onOpenGallery(g) },
             onFindSimilar = onOpenRelated,
             onSearchArtist = { q, _ -> onSearchOnlineQuery(q) },
-            onFavoriteChanged = { _, _ ->
-                viewModel.refreshFavoriteIdsSet()
-                viewModel.loadFavorites(page = state.page, query = state.query, scrollToTop = false)
+            onFavoriteChanged = { gId, nowFav ->
+                if (!nowFav) {
+                    viewModel.removeFavoriteInMemory(gId)
+                    if (!settings.infiniteScrollFavorite) {
+                        viewModel.loadFavorites(page = state.page, query = state.query, scrollToTop = false)
+                    }
+                } else {
+                    viewModel.refreshFavoriteIdsSet()
+                    val targetPage = if (settings.infiniteScrollFavorite) 1 else state.page
+                    viewModel.loadFavorites(page = targetPage, query = state.query, scrollToTop = false)
+                }
             },
             bottomSafeInset = FluentBottomBarContentClearance + navBarInset
         )

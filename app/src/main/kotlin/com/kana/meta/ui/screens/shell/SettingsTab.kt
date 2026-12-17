@@ -142,6 +142,7 @@ import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberDeterministicListState
+import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
@@ -401,7 +402,7 @@ fun SettingsTab(
             )
         }
 
-        val bottomPadding = rememberMainShellBottomPadding(extra = 12.dp)
+        val bottomPadding = rememberMainShellBottomPadding(extra = FloatingPagerListClearance)
         val settingsScrollCommand by viewModel.settingsScrollCommand.collectAsState()
         val settingsListState = rememberDeterministicListState(
             tracker = viewModel.settingsScrollTracker,

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -68,6 +69,7 @@ import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.ui.components.ChangePageSheet
 import com.kana.meta.ui.components.CompactInfinitePageIndicatorPill
 import com.kana.meta.ui.components.ErgonomicPageSwitcher
+import com.kana.meta.ui.components.FloatingControlHeight
 import com.kana.meta.ui.components.FloatingHostOverlayBottomOffset
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FloatingOverlayClusterGap
@@ -216,6 +218,8 @@ fun MainShellScreen(
 
     BackHandler(enabled = activeInlineSearchOpen || downloadedSelectionMode || favoriteSelectionMode || activeTab != MainShellTab.HOME) {
         when {
+            activeTab == MainShellTab.DOWNLOADED && downloadedSelectionMode -> viewModel.clearDownloadedSelection()
+            activeTab == MainShellTab.FAVORITE && favoriteSelectionMode -> viewModel.clearFavoriteSelection()
             activeTab == MainShellTab.FAVORITE && favSearchOpen -> favSearchOpen = false
             activeTab == MainShellTab.DOWNLOADED && downSearchOpen -> downSearchOpen = false
             activeTab == MainShellTab.SETTINGS && settingsSearchOpen -> settingsSearchOpen = false
@@ -606,6 +610,7 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
         Box(
             modifier = Modifier
                 .weight(1f)
+                .heightIn(min = FloatingControlHeight)
                 .animateBottomChromeSlide(),
             contentAlignment = if (showCompactInfinitePill) Alignment.CenterEnd else Alignment.CenterStart
         ) {

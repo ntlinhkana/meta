@@ -33,7 +33,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,10 +63,8 @@ import com.kana.meta.ui.components.FluentInfiniteScrollFooter
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
-import com.kana.meta.ui.components.InlineThemeModeBadge
 import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.MainShellTab
-import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
@@ -79,7 +76,6 @@ import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.collectAsStateWhenActive
 import com.kana.meta.ui.theme.LocalTabActive
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -137,16 +133,6 @@ fun HomeTab(
         command = scrollCommand,
         datasetVersion = Triple(state.loadedPage, state.loadedSort, state.galleries.firstOrNull()?.id)
     )
-    var showThemeBadge by remember { mutableStateOf(false) }
-    var themeBadgeNonce by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(themeBadgeNonce) {
-        if (themeBadgeNonce > 0) {
-            showThemeBadge = true
-            delay(900L)
-            showThemeBadge = false
-        }
-    }
 
     LaunchedEffect(Unit) {
         viewModel.ensureHomeInitialized()
@@ -236,10 +222,6 @@ fun HomeTab(
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.height(30.dp)
                         )
-                        InlineThemeModeBadge(
-                            visible = showThemeBadge,
-                            themeMode = settings.themeMode
-                        )
                     }
                     FluentIconButton(
                         iconRes = R.drawable.ic_meta_eye_off,
@@ -251,13 +233,6 @@ fun HomeTab(
                             viewModel.showToast(
                                 if (nowActive) "Incognito active · zero history recorded" else "Incognito off"
                             )
-                        }
-                    )
-                    ThemeCycleIconButton(
-                        themeMode = settings.themeMode,
-                        onCycle = {
-                            viewModel.container.settingsStore.toggleDarkLightMode()
-                            themeBadgeNonce += 1
                         }
                     )
                 }
@@ -351,10 +326,6 @@ fun HomeTab(
             }
         }
 
-        val showFloatingPager = !settings.infiniteScrollHome &&
-            state.totalPages > 1 &&
-            (state.galleries.isNotEmpty() || state.turningPage)
-
         val isFetchingPage = (state.loading && state.galleries.isEmpty()) || state.turningPage
         val settledPageKey = if (settings.infiniteScrollHome) {
             "${state.sort.prefValue}_infinite"
@@ -442,7 +413,7 @@ fun HomeTab(
                         }
                         else -> {
                             val bottomPadding = rememberMainShellBottomPadding(
-                                extra = if (showFloatingPager) FloatingPagerListClearance else 8.dp
+                                extra = FloatingPagerListClearance
                             )
                             LazyVerticalGrid(
                                 columns = GridCells.Fixed(columns),
