@@ -128,6 +128,8 @@ fun RelatedGalleriesScreen(
     var activeTagSig by remember(seedGalleryId) { mutableStateOf("") }
     var loading by remember(seedGalleryId) { mutableStateOf(true) }
     var loadingMore by remember(seedGalleryId) { mutableStateOf(false) }
+    var computingBlended by remember(seedGalleryId) { mutableStateOf(false) }
+    var lastComputedSignature by remember(seedGalleryId) { mutableStateOf<Any?>(null) }
     var loadMoreJob by remember(seedGalleryId) { mutableStateOf<Job?>(null) }
     var didAutoFallbackOffline by remember(seedGalleryId) { mutableStateOf(false) }
     var hasMore by remember(seedGalleryId) { mutableStateOf(true) }
@@ -182,19 +184,43 @@ fun RelatedGalleriesScreen(
         settings.removeAvoidedGalleries,
         tagFilterRevision
     ) {
-        val anchor = resolvedSeedDetail ?: return@LaunchedEffect
-        blendedSnapshot = container.relatedBlendedRepository.computeBlended(
-            anchor = anchor,
-            rawSeeds = anchor.related,
-            offlineLibrary = offlineItems,
-            feedLanguage = settings.feedLanguage,
-            titleType = settings.titleType,
-            useAccountTags = settings.useAccountTags,
-            removeAvoided = settings.removeAvoidedGalleries,
-            maxSeries = 16,
-            maxSimilar = 32,
-            explicitOnlinePool = onlinePool.takeIf { it.isNotEmpty() }
+        val anchor = resolvedSeedDetail ?: run {
+            computingBlended = false
+            return@LaunchedEffect
+        }
+        val effectivePool = onlinePool.takeIf { it.isNotEmpty() }
+        val sig = listOf(
+            anchor,
+            effectivePool,
+            offlineItems,
+            settings.titleType,
+            settings.feedLanguage,
+            settings.useAccountTags,
+            settings.removeAvoidedGalleries,
+            tagFilterRevision
         )
+        if (sig == lastComputedSignature) {
+            computingBlended = false
+            return@LaunchedEffect
+        }
+        computingBlended = true
+        try {
+            blendedSnapshot = container.relatedBlendedRepository.computeBlended(
+                anchor = anchor,
+                rawSeeds = anchor.related,
+                offlineLibrary = offlineItems,
+                feedLanguage = settings.feedLanguage,
+                titleType = settings.titleType,
+                useAccountTags = settings.useAccountTags,
+                removeAvoided = settings.removeAvoidedGalleries,
+                maxSeries = 16,
+                maxSimilar = 32,
+                explicitOnlinePool = effectivePool
+            )
+            lastComputedSignature = sig
+        } finally {
+            computingBlended = false
+        }
     }
 
     LaunchedEffect(errorMessage, totalOfflineMatches, activeGridEntries.size, loading, didAutoFallbackOffline) {
@@ -233,20 +259,9 @@ fun RelatedGalleriesScreen(
                     hasMore = activePager.hasMore
                     if (batch.isNotEmpty()) {
                         val merged = (onlinePool + batch).distinctBy { it.id }
-                        onlinePool = merged
-                        resolvedSeedDetail?.let { anchor ->
-                            blendedSnapshot = container.relatedBlendedRepository.computeBlended(
-                                anchor = anchor,
-                                rawSeeds = anchor.related,
-                                offlineLibrary = offlineItems,
-                                feedLanguage = capturedFeedLang,
-                                titleType = settings.titleType,
-                                useAccountTags = settings.useAccountTags,
-                                removeAvoided = settings.removeAvoidedGalleries,
-                                maxSeries = 16,
-                                maxSimilar = 32,
-                                explicitOnlinePool = merged
-                            )
+                        if (merged != onlinePool) {
+                            computingBlended = true
+                            onlinePool = merged
                         }
                         container.relatedBlendedRepository.persistExpandedPool(
                             galleryId = seedGalleryId,
@@ -307,9 +322,8 @@ fun RelatedGalleriesScreen(
                 }
             }.getOrNull() ?: cachedDetail.value ?: container.database.getGalleryById(seedGalleryId) ?: localDetail
         }
-        resolvedSeedDetail = seedDetail
-
         if (seedDetail == null) {
+            resolvedSeedDetail = null
             loading = false
             errorMessage = "Could not resolve seed gallery #$seedGalleryId"
             return@LaunchedEffect
@@ -328,6 +342,17 @@ fun RelatedGalleriesScreen(
         )
         blendedSnapshot = immediate
         onlinePool = immediate.rawOnlinePool
+        lastComputedSignature = listOf(
+            seedDetail,
+            immediate.rawOnlinePool.takeIf { it.isNotEmpty() },
+            offlineItems,
+            settings.titleType,
+            settings.feedLanguage,
+            settings.useAccountTags,
+            settings.removeAvoidedGalleries,
+            tagFilterRevision
+        )
+        resolvedSeedDetail = seedDetail
         if (immediate.rawOnlinePool.isNotEmpty()) {
             container.feedThumbnailPrefetcher.prefetchCovers(
                 scopeKey = "related",
@@ -379,19 +404,10 @@ fun RelatedGalleriesScreen(
                 retainExisting = true
             )
             val merged = (onlinePool + firstBatch).distinctBy { it.id }
-            onlinePool = merged
-            blendedSnapshot = container.relatedBlendedRepository.computeBlended(
-                anchor = seedDetail,
-                rawSeeds = seedDetail.related,
-                offlineLibrary = offlineItems,
-                feedLanguage = settings.feedLanguage,
-                titleType = settings.titleType,
-                useAccountTags = settings.useAccountTags,
-                removeAvoided = settings.removeAvoidedGalleries,
-                maxSeries = 16,
-                maxSimilar = 32,
-                explicitOnlinePool = merged
-            )
+            if (merged != onlinePool) {
+                computingBlended = true
+                onlinePool = merged
+            }
             container.relatedBlendedRepository.persistExpandedPool(
                 galleryId = seedGalleryId,
                 feedLanguage = settings.feedLanguage,
@@ -654,7 +670,7 @@ fun RelatedGalleriesScreen(
             }
         } else {
             when {
-                (loading || loadingMore) && activeGridEntries.isEmpty() -> {
+                (loading || loadingMore || computingBlended) && activeGridEntries.isEmpty() -> {
                     FluentGalleryGridShimmer(columns = columns, modifier = Modifier.weight(1f))
                 }
                 errorMessage != null && activeGridEntries.isEmpty() -> {

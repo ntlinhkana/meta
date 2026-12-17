@@ -188,28 +188,67 @@ class RelatedBlendedRepository(
             if (loc.id > 0) offlineById[loc.id] = loc
         }
 
+        val globalCountLookup = tagSearchIndex::lookupGlobalCount
+        val anchorProfile = WorkRelationClassifier.buildProfile(anchor, globalCountLookup)
+
         val allPoolForCluster = ArrayList<GallerySummary>(
             combinedOnlineRaw.size + offlineRecs.seriesInLibrary.size + offlineRecs.similarInLibrary.size
         )
         allPoolForCluster.addAll(combinedOnlineRaw)
         allPoolForCluster.addAll(offlineRecs.seriesInLibrary)
         allPoolForCluster.addAll(offlineRecs.similarInLibrary)
-        val unifiedCluster = WorkRelationClassifier.classifyPool(
-            anchor = anchor,
-            candidates = allPoolForCluster,
-            summaryOf = { it },
-            globalCountLookup = tagSearchIndex::lookupGlobalCount
-        )
-        val clusterThreePart = unifiedCluster.clusterHasThreePartSignal
-        val editionExcludedKeys = HashSet<String>(unifiedCluster.sameWorkEditions.size * 2)
-        for (ed in unifiedCluster.sameWorkEditions) {
-            if (ed.summary.id > 0) editionExcludedKeys.add("id:${ed.summary.id}")
-            ed.summary.localFolderPath?.takeIf { it.isNotBlank() }?.let { editionExcludedKeys.add("p:$it") }
+
+        val profileByKey = HashMap<String, WorkRelationClassifier.WorkProfile>(allPoolForCluster.size * 2)
+        val poolProfiles = ArrayList<WorkRelationClassifier.WorkProfile>(allPoolForCluster.size)
+        for (item in allPoolForCluster) {
+            val k = summaryCacheKey(item)
+            val prof = if (k != null) {
+                profileByKey.getOrPut(k) { WorkRelationClassifier.buildProfile(item, globalCountLookup) }
+            } else {
+                WorkRelationClassifier.buildProfile(item, globalCountLookup)
+            }
+            poolProfiles.add(prof)
         }
-        val onlineSeriesMatches = HashMap<Int, WorkClassification>(unifiedCluster.seriesSiblings.size)
-        for (sib in unifiedCluster.seriesSiblings) {
-            if (sib.summary.id > 0) {
-                onlineSeriesMatches[sib.summary.id] = sib.classification
+
+        var clusterThreePart = anchorProfile.contributesThreePartSignal()
+        if (!clusterThreePart) {
+            for (cand in poolProfiles) {
+                if (WorkRelationClassifier.isSameIdentity(anchorProfile, cand)) continue
+                if (cand.contributesThreePartSignal() && belongsToAnchorSeriesCluster(anchorProfile, cand)) {
+                    clusterThreePart = true
+                    break
+                }
+            }
+        }
+
+        val classificationByKey = HashMap<String, WorkClassification>(allPoolForCluster.size * 2)
+        val editionExcludedKeys = HashSet<String>(16)
+        val onlineSeriesMatches = HashMap<Int, WorkClassification>(16)
+        val unifiedSeriesSiblings = ArrayList<GallerySummary>(16)
+        for (i in allPoolForCluster.indices) {
+            val item = allPoolForCluster[i]
+            val cand = poolProfiles[i]
+            if (WorkRelationClassifier.isSameIdentity(anchorProfile, cand)) continue
+            val k = summaryCacheKey(item)
+            val cls = if (k != null) {
+                classificationByKey.getOrPut(k) {
+                    WorkRelationClassifier.classifyPair(anchorProfile, cand, clusterThreePart)
+                }
+            } else {
+                WorkRelationClassifier.classifyPair(anchorProfile, cand, clusterThreePart)
+            }
+            when (cls.kind) {
+                WorkRelationKind.SAME_WORK_EDITION -> {
+                    if (item.id > 0) editionExcludedKeys.add("id:${item.id}")
+                    item.localFolderPath?.takeIf { it.isNotBlank() }?.let { editionExcludedKeys.add("p:$it") }
+                }
+                WorkRelationKind.SERIES_SIBLING -> {
+                    unifiedSeriesSiblings.add(item)
+                    if (item.id > 0) {
+                        onlineSeriesMatches[item.id] = cls
+                    }
+                }
+                WorkRelationKind.DISTINCT_WORK -> Unit
             }
         }
 
@@ -245,52 +284,51 @@ class RelatedBlendedRepository(
             isBehavioralSeedOf = { it.id in behavioralSeedIds }
         )
 
-        val promotedOfflineSeries = ArrayList<GallerySummary>(offlineRecs.seriesInLibrary.size + unifiedCluster.seriesSiblings.size)
-        val promotedOfflineSeriesKeys = HashSet<String>((offlineRecs.seriesInLibrary.size + unifiedCluster.seriesSiblings.size) * 2)
-        fun summaryDedupKey(s: GallerySummary): String? {
-            if (s.id > 0) return "id:${s.id}"
-            val lp = s.localFolderPath?.takeIf { it.isNotBlank() } ?: return null
-            return "p:$lp"
-        }
+        val promotedOfflineSeries = ArrayList<GallerySummary>(offlineRecs.seriesInLibrary.size + unifiedSeriesSiblings.size)
+        val promotedOfflineSeriesKeys = HashSet<String>((offlineRecs.seriesInLibrary.size + unifiedSeriesSiblings.size) * 2)
         for (ser in offlineRecs.seriesInLibrary) {
-            val k = summaryDedupKey(ser)
+            val k = summaryCacheKey(ser)
             if (k != null && k in editionExcludedKeys) continue
             if (k == null || promotedOfflineSeriesKeys.add(k)) {
                 promotedOfflineSeries.add(ser)
             }
         }
-        for (sib in unifiedCluster.seriesSiblings) {
-            val s = sib.summary
+        for (s in unifiedSeriesSiblings) {
             val isOfflineItem = s.isLocal || (s.id > 0 && s.id in offlineById)
             if (!isOfflineItem) continue
-            val k = summaryDedupKey(s)
+            val k = summaryCacheKey(s)
             if (k != null && k in editionExcludedKeys) continue
             if (k == null || promotedOfflineSeriesKeys.add(k)) {
                 promotedOfflineSeries.add(s)
             }
         }
 
+        val onlineSeriesRaw = ArrayList<Pair<GallerySummary, Boolean>>(onlineSeriesMatches.size)
+        for (onl in rankedOnline) {
+            if (onl.id in onlineSeriesMatches) {
+                onlineSeriesRaw.add(onl to (onl.id in offlineById))
+            }
+        }
         val rawSeriesPool = ArrayList<Pair<GallerySummary, Boolean>>(
-            promotedOfflineSeries.size + onlineSeriesMatches.size
+            promotedOfflineSeries.size + onlineSeriesRaw.size
         )
         for (ser in promotedOfflineSeries) {
             rawSeriesPool.add(ser to true)
         }
-        for (onl in rankedOnline) {
-            if (onl.id in onlineSeriesMatches) {
-                rawSeriesPool.add(onl to (onl.id in offlineById))
-            }
-        }
+        rawSeriesPool.addAll(onlineSeriesRaw)
 
-        val seriesEntries = orderAndDeduplicateSeries(
+        val seriesEntries = orderAndDeduplicateSeriesCached(
             anchor = anchor,
+            anchorProfile = anchorProfile,
             rawCandidates = rawSeriesPool,
             feedLanguage = feedLanguage,
             plan = plan,
             removeAvoided = removeAvoided,
             titleType = titleType,
             clusterHasThreePartSignal = clusterThreePart,
-            globalCountLookup = tagSearchIndex::lookupGlobalCount
+            profileByKey = profileByKey,
+            classificationByKey = classificationByKey,
+            globalCountLookup = globalCountLookup
         )
 
         val seriesSeenIds = HashSet<Int>(seriesEntries.size * 2)
@@ -335,11 +373,21 @@ class RelatedBlendedRepository(
             mergedNonSeriesRaw.add(onl to (onl.id in offlineById))
         }
 
-        val dedupNonSeriesSummaries = WorkRelationClassifier.deduplicateRelatedEditions(
-            candidates = mergedNonSeriesRaw.map { it.first },
-            preferredLanguage = if (feedLanguage != Language.ALL && feedLanguage != Language.UNKNOWN) feedLanguage else anchor.language,
+        val preferredLang = if (feedLanguage != Language.ALL && feedLanguage != Language.UNKNOWN) {
+            feedLanguage
+        } else {
+            anchor.language
+        }
+        val onlineNonSeriesCandidates = rankedOnline.filter {
+            it.id !in onlineSeriesMatches && "id:${it.id}" !in editionExcludedKeys
+        }
+        val (dedupNonSeriesSummaries, onlineNonSeriesDedup) = deduplicateBlendedAndOnlineEditions(
+            blendedCandidates = mergedNonSeriesRaw.map { it.first },
+            onlineCandidates = onlineNonSeriesCandidates,
+            preferredLanguage = preferredLang,
             offlineIds = offlineById.keys,
-            globalCountLookup = tagSearchIndex::lookupGlobalCount
+            profileByKey = profileByKey,
+            globalCountLookup = globalCountLookup
         )
         val dedupNonSeriesPairs = dedupNonSeriesSummaries.map { sum ->
             sum to (sum.isLocal || (sum.id > 0 && sum.id in offlineById))
@@ -377,15 +425,18 @@ class RelatedBlendedRepository(
         allBlended.addAll(seriesEntries)
         allBlended.addAll(nonSeriesEntries)
 
-        val offlineSeriesOrdered = orderAndDeduplicateSeries(
+        val offlineSeriesOrdered = orderAndDeduplicateSeriesCached(
             anchor = anchor,
+            anchorProfile = anchorProfile,
             rawCandidates = promotedOfflineSeries.map { it to true },
             feedLanguage = feedLanguage,
             plan = plan,
             removeAvoided = removeAvoided,
             titleType = titleType,
             clusterHasThreePartSignal = clusterThreePart,
-            globalCountLookup = tagSearchIndex::lookupGlobalCount
+            profileByKey = profileByKey,
+            classificationByKey = classificationByKey,
+            globalCountLookup = globalCountLookup
         )
         val offlineOnly = ArrayList<BlendedRelatedEntry>(offlineSeriesOrdered.size + offlineRecs.similarInLibrary.size)
         val offSeen = HashSet<String>()
@@ -421,21 +472,18 @@ class RelatedBlendedRepository(
             }
         }
 
-        val onlineSeriesOrdered = orderAndDeduplicateSeries(
+        val onlineSeriesOrdered = orderAndDeduplicateSeriesCached(
             anchor = anchor,
-            rawCandidates = rankedOnline.filter { it.id in onlineSeriesMatches }.map { it to (it.id in offlineById) },
+            anchorProfile = anchorProfile,
+            rawCandidates = onlineSeriesRaw,
             feedLanguage = feedLanguage,
             plan = plan,
             removeAvoided = removeAvoided,
             titleType = titleType,
             clusterHasThreePartSignal = clusterThreePart,
-            globalCountLookup = tagSearchIndex::lookupGlobalCount
-        )
-        val onlineNonSeriesDedup = WorkRelationClassifier.deduplicateRelatedEditions(
-            candidates = rankedOnline.filter { it.id !in onlineSeriesMatches && "id:${it.id}" !in editionExcludedKeys },
-            preferredLanguage = if (feedLanguage != Language.ALL && feedLanguage != Language.UNKNOWN) feedLanguage else anchor.language,
-            offlineIds = offlineById.keys,
-            globalCountLookup = tagSearchIndex::lookupGlobalCount
+            profileByKey = profileByKey,
+            classificationByKey = classificationByKey,
+            globalCountLookup = globalCountLookup
         )
         val onlineOnly = ArrayList<BlendedRelatedEntry>(onlineSeriesOrdered.size + onlineNonSeriesDedup.size)
         onlineOnly.addAll(onlineSeriesOrdered)
@@ -650,6 +698,171 @@ class RelatedBlendedRepository(
                 SeriesStemPolicy.looksLikeNumberedSeriesWork(anchor)
         }
 
+        private fun summaryCacheKey(s: GallerySummary): String? {
+            if (s.id > 0) return "id:${s.id}"
+            val lp = s.localFolderPath?.takeIf { it.isNotBlank() } ?: return null
+            return "p:$lp"
+        }
+
+        private fun belongsToAnchorSeriesCluster(
+            anchor: WorkRelationClassifier.WorkProfile,
+            cand: WorkRelationClassifier.WorkProfile
+        ): Boolean {
+            val sameCreator = anchor.creators.isNotEmpty() && cand.creators.any { it in anchor.creators }
+            val sameParody = anchor.nonOriginalParodies.isNotEmpty() &&
+                cand.nonOriginalParodies.any { it in anchor.nonOriginalParodies }
+            val jpScore = SeriesStemPolicy.scoreSeriesStemPair(anchor.jpSeries, cand.jpSeries, sameCreator, sameParody)
+            if (jpScore > 0.0) return true
+            val enScore = SeriesStemPolicy.scoreSeriesStemPair(anchor.enSeries, cand.enSeries, sameCreator, sameParody)
+            return enScore > 0.0
+        }
+
+        private fun editionPreferenceScore(
+            summary: GallerySummary,
+            preferredLanguage: Language?,
+            offlineIds: Set<Int>
+        ): Int {
+            var score = 0
+            if (preferredLanguage != null && summary.language == preferredLanguage) score += 8
+            if (summary.isLocal || (summary.id > 0 && summary.id in offlineIds)) score += 4
+            if (SeriesStemPolicy.hasUncensoredMarker(summary)) score += 1
+            return score
+        }
+
+        private fun deduplicateBlendedAndOnlineEditions(
+            blendedCandidates: List<GallerySummary>,
+            onlineCandidates: List<GallerySummary>,
+            preferredLanguage: Language,
+            offlineIds: Set<Int>,
+            profileByKey: MutableMap<String, WorkRelationClassifier.WorkProfile>,
+            globalCountLookup: (TagType, String) -> Int
+        ): Pair<List<GallerySummary>, List<GallerySummary>> {
+            fun profileFor(s: GallerySummary): WorkRelationClassifier.WorkProfile {
+                val k = summaryCacheKey(s)
+                return if (k != null) {
+                    profileByKey.getOrPut(k) { WorkRelationClassifier.buildProfile(s, globalCountLookup) }
+                } else {
+                    WorkRelationClassifier.buildProfile(s, globalCountLookup)
+                }
+            }
+
+            val prefLang = preferredLanguage.takeIf { it != Language.ALL && it != Language.UNKNOWN }
+            val onlineById = HashMap<Int, GallerySummary>(onlineCandidates.size * 2)
+            val onlineOrderById = HashMap<Int, Int>(onlineCandidates.size * 2)
+            for (idx in onlineCandidates.indices) {
+                val onl = onlineCandidates[idx]
+                if (onl.id > 0 && onl.id !in onlineById) {
+                    onlineById[onl.id] = onl
+                    onlineOrderById[onl.id] = idx
+                }
+            }
+
+            val blendedProfiles = ArrayList<WorkRelationClassifier.WorkProfile>(blendedCandidates.size)
+            for (c in blendedCandidates) {
+                blendedProfiles.add(profileFor(c))
+            }
+
+            val clusters = ArrayList<MutableList<Int>>(blendedCandidates.size)
+            for (i in blendedCandidates.indices) {
+                val p = blendedProfiles[i]
+                var matchedClusterIdx = -1
+                for (cIdx in clusters.indices) {
+                    val repIdx = clusters[cIdx][0]
+                    val rep = blendedProfiles[repIdx]
+                    val threePart = p.contributesThreePartSignal() || rep.contributesThreePartSignal()
+                    if (WorkRelationClassifier.classifyPair(rep, p, threePart).kind == WorkRelationKind.SAME_WORK_EDITION) {
+                        matchedClusterIdx = cIdx
+                        break
+                    }
+                }
+                if (matchedClusterIdx >= 0) {
+                    clusters[matchedClusterIdx].add(i)
+                } else {
+                    clusters.add(mutableListOf(i))
+                }
+            }
+
+            val blendedOut = ArrayList<GallerySummary>(clusters.size)
+            val onlineClusterReps = ArrayList<Pair<WorkRelationClassifier.WorkProfile, MutableList<GallerySummary>>>(clusters.size)
+            val visitedOnlineIds = HashSet<Int>(onlineById.size * 2)
+            for (group in clusters) {
+                if (group.size == 1) {
+                    val only = blendedCandidates[group[0]]
+                    blendedOut.add(only)
+                    val onlMatch = if (only.id > 0) onlineById[only.id] else null
+                    if (onlMatch != null && visitedOnlineIds.add(onlMatch.id)) {
+                        onlineClusterReps.add(blendedProfiles[group[0]] to mutableListOf(onlMatch))
+                    }
+                    continue
+                }
+                var bestIdx = group[0]
+                var bestScore = editionPreferenceScore(blendedCandidates[bestIdx], prefLang, offlineIds)
+                var onlineMembers: MutableList<GallerySummary>? = null
+                for (k in group.indices) {
+                    val idx = group[k]
+                    val cand = blendedCandidates[idx]
+                    if (k > 0) {
+                        val sc = editionPreferenceScore(cand, prefLang, offlineIds)
+                        if (sc > bestScore) {
+                            bestScore = sc
+                            bestIdx = idx
+                        }
+                    }
+                    val onlMatch = if (cand.id > 0) onlineById[cand.id] else null
+                    if (onlMatch != null && visitedOnlineIds.add(onlMatch.id)) {
+                        if (onlineMembers == null) onlineMembers = ArrayList(group.size)
+                        onlineMembers.add(onlMatch)
+                    }
+                }
+                blendedOut.add(blendedCandidates[bestIdx])
+                if (onlineMembers != null) {
+                    onlineClusterReps.add(blendedProfiles[group[0]] to onlineMembers)
+                }
+            }
+
+            for (onl in onlineCandidates) {
+                if (onl.id <= 0 || !visitedOnlineIds.add(onl.id)) continue
+                val p = profileFor(onl)
+                var matchedIdx = -1
+                for (cIdx in onlineClusterReps.indices) {
+                    val rep = onlineClusterReps[cIdx].first
+                    val threePart = p.contributesThreePartSignal() || rep.contributesThreePartSignal()
+                    if (WorkRelationClassifier.classifyPair(rep, p, threePart).kind == WorkRelationKind.SAME_WORK_EDITION) {
+                        matchedIdx = cIdx
+                        break
+                    }
+                }
+                if (matchedIdx >= 0) {
+                    onlineClusterReps[matchedIdx].second.add(onl)
+                } else {
+                    onlineClusterReps.add(p to mutableListOf(onl))
+                }
+            }
+
+            val orderedOnline = ArrayList<Pair<Int, GallerySummary>>(onlineClusterReps.size)
+            for ((_, members) in onlineClusterReps) {
+                var earliestOrder = Int.MAX_VALUE
+                var bestMember = members[0]
+                var bestScore = Int.MIN_VALUE
+                for (m in members) {
+                    val ord = onlineOrderById[m.id] ?: Int.MAX_VALUE
+                    if (ord < earliestOrder) earliestOrder = ord
+                    val sc = editionPreferenceScore(m, prefLang, offlineIds)
+                    if (sc > bestScore) {
+                        bestScore = sc
+                        bestMember = m
+                    }
+                }
+                orderedOnline.add(earliestOrder to bestMember)
+            }
+            orderedOnline.sortBy { it.first }
+            val onlineOut = ArrayList<GallerySummary>(orderedOnline.size)
+            for (pair in orderedOnline) {
+                onlineOut.add(pair.second)
+            }
+            return blendedOut to onlineOut
+        }
+
         fun orderAndDeduplicateSeries(
             anchor: GalleryDetail,
             rawCandidates: List<Pair<GallerySummary, Boolean>>,
@@ -661,27 +874,74 @@ class RelatedBlendedRepository(
             globalCountLookup: (TagType, String) -> Int = { _, _ -> 0 }
         ): List<BlendedRelatedEntry> {
             if (rawCandidates.isEmpty()) return emptyList()
+            val anchorProfile = WorkRelationClassifier.buildProfile(anchor, globalCountLookup)
+            val profileByKey = HashMap<String, WorkRelationClassifier.WorkProfile>(rawCandidates.size * 2)
+            return orderAndDeduplicateSeriesCached(
+                anchor = anchor,
+                anchorProfile = anchorProfile,
+                rawCandidates = rawCandidates,
+                feedLanguage = feedLanguage,
+                plan = plan,
+                removeAvoided = removeAvoided,
+                titleType = titleType,
+                clusterHasThreePartSignal = clusterHasThreePartSignal,
+                profileByKey = profileByKey,
+                classificationByKey = null,
+                globalCountLookup = globalCountLookup
+            )
+        }
+
+        private fun orderAndDeduplicateSeriesCached(
+            anchor: GalleryDetail,
+            anchorProfile: WorkRelationClassifier.WorkProfile,
+            rawCandidates: List<Pair<GallerySummary, Boolean>>,
+            feedLanguage: Language,
+            plan: RelatedQueryPlanner.Plan,
+            removeAvoided: Boolean,
+            titleType: TitleType,
+            clusterHasThreePartSignal: Boolean?,
+            profileByKey: MutableMap<String, WorkRelationClassifier.WorkProfile>,
+            classificationByKey: MutableMap<String, WorkClassification>?,
+            globalCountLookup: (TagType, String) -> Int
+        ): List<BlendedRelatedEntry> {
+            if (rawCandidates.isEmpty()) return emptyList()
             class CandidateSlot(
                 val summary: GallerySummary,
+                val profile: WorkRelationClassifier.WorkProfile,
                 val isOffline: Boolean,
                 val isAvoided: Boolean,
                 val partNumber: Int?,
                 val confidence: Double
             )
 
-            val classifiedPool = WorkRelationClassifier.classifyPool(
-                anchor = anchor,
-                candidates = rawCandidates,
-                summaryOf = { it.first },
-                globalCountLookup = globalCountLookup
-            )
-            val effectiveThreePart = clusterHasThreePartSignal ?: classifiedPool.clusterHasThreePartSignal
-            val anchorPart = SeriesStemPolicy.extractBestPartNumber(
-                titleJapanese = anchor.titleJapanese,
-                titlePretty = anchor.titlePretty,
-                titleEnglish = anchor.titleEnglish,
-                clusterHasThreePartSignal = effectiveThreePart
-            )
+            fun profileFor(s: GallerySummary): WorkRelationClassifier.WorkProfile {
+                val k = summaryCacheKey(s)
+                return if (k != null) {
+                    profileByKey.getOrPut(k) { WorkRelationClassifier.buildProfile(s, globalCountLookup) }
+                } else {
+                    WorkRelationClassifier.buildProfile(s, globalCountLookup)
+                }
+            }
+
+            val candidateProfiles = ArrayList<WorkRelationClassifier.WorkProfile>(rawCandidates.size)
+            for ((rawSum, _) in rawCandidates) {
+                candidateProfiles.add(profileFor(rawSum))
+            }
+
+            val effectiveThreePart = clusterHasThreePartSignal ?: run {
+                var threePart = anchorProfile.contributesThreePartSignal()
+                if (!threePart) {
+                    for (cand in candidateProfiles) {
+                        if (WorkRelationClassifier.isSameIdentity(anchorProfile, cand)) continue
+                        if (cand.contributesThreePartSignal() && belongsToAnchorSeriesCluster(anchorProfile, cand)) {
+                            threePart = true
+                            break
+                        }
+                    }
+                }
+                threePart
+            }
+            val anchorPart = anchorProfile.resolvedPart(effectiveThreePart)
 
             val byPart = LinkedHashMap<Int, CandidateSlot>(8)
             val unnumberedClusters = ArrayList<CandidateSlot>(4)
@@ -706,27 +966,25 @@ class RelatedBlendedRepository(
                 return cand.summary.id > cur.summary.id
             }
 
-            for ((rawSum, isOff) in rawCandidates) {
+            for (idx in rawCandidates.indices) {
+                val (rawSum, isOff) = rawCandidates[idx]
                 if (anchor.id > 0 && rawSum.id == anchor.id) continue
                 if (!anchor.localFolderPath.isNullOrBlank() && rawSum.localFolderPath == anchor.localFolderPath) continue
                 val isAv = RelatedQueryPlanner.hasAvoidedTag(plan, rawSum.tags.allTags)
                 if (removeAvoided && isAv) continue
 
-                val cls = WorkRelationClassifier.classifySingle(
-                    anchor = anchor,
-                    candidate = rawSum,
-                    clusterHasThreePartSignal = effectiveThreePart,
-                    globalCountLookup = globalCountLookup
-                )
+                val candProfile = candidateProfiles[idx]
+                val cacheKey = summaryCacheKey(rawSum)
+                val cls = if (classificationByKey != null && cacheKey != null) {
+                    classificationByKey.getOrPut(cacheKey) {
+                        WorkRelationClassifier.classifyPair(anchorProfile, candProfile, effectiveThreePart)
+                    }
+                } else {
+                    WorkRelationClassifier.classifyPair(anchorProfile, candProfile, effectiveThreePart)
+                }
                 if (cls.kind == WorkRelationKind.SAME_WORK_EDITION) continue
 
-                val partNum = cls.resolvedCandidatePart ?: SeriesStemPolicy.extractBestPartNumber(
-                    titleJapanese = rawSum.titleJapanese,
-                    titlePretty = rawSum.titlePretty,
-                    titleEnglish = rawSum.titleEnglish,
-                    fallbackTitle = rawSum.title,
-                    clusterHasThreePartSignal = effectiveThreePart
-                )
+                val partNum = cls.resolvedCandidatePart ?: candProfile.resolvedPart(effectiveThreePart)
                 if (anchorPart != null && partNum != null && anchorPart == partNum) continue
 
                 if (rawSum.id > 0 && !seenIds.add(rawSum.id)) continue
@@ -736,6 +994,7 @@ class RelatedBlendedRepository(
                 val normalized = rawSum.withPreferredTitle(titleType)
                 val slot = CandidateSlot(
                     summary = normalized,
+                    profile = candProfile,
                     isOffline = isOff,
                     isAvoided = isAv,
                     partNumber = partNum,
@@ -749,15 +1008,18 @@ class RelatedBlendedRepository(
                     }
                 } else {
                     var mergedIdx = -1
-                    for (idx in unnumberedClusters.indices) {
-                        if (WorkRelationClassifier.areSameEdition(
-                                a = unnumberedClusters[idx].summary,
-                                b = normalized,
-                                clusterHasThreePartSignal = effectiveThreePart,
-                                globalCountLookup = globalCountLookup
-                            )
-                        ) {
-                            mergedIdx = idx
+                    for (cIdx in unnumberedClusters.indices) {
+                        val repProfile = unnumberedClusters[cIdx].profile
+                        val sameEd = if (WorkRelationClassifier.isSameIdentity(repProfile, candProfile)) {
+                            true
+                        } else {
+                            val pairThreePart = effectiveThreePart ||
+                                repProfile.contributesThreePartSignal() ||
+                                candProfile.contributesThreePartSignal()
+                            WorkRelationClassifier.classifyPair(repProfile, candProfile, pairThreePart).kind == WorkRelationKind.SAME_WORK_EDITION
+                        }
+                        if (sameEd) {
+                            mergedIdx = cIdx
                             break
                         }
                     }

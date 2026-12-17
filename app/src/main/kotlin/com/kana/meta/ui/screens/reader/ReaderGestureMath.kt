@@ -20,13 +20,22 @@ data class ZoomTranslationBounds(
     val minY: Float,
     val maxY: Float
 ) {
-    fun clampX(x: Float): Float = if (minX >= maxX) minX else x.coerceIn(minX, maxX)
+    fun clampX(x: Float): Float {
+        if (!minX.isFinite() || !maxX.isFinite()) return 0f
+        if (!x.isFinite()) return if (minX >= maxX) minX else 0f.coerceIn(minX, maxX)
+        return if (minX >= maxX) minX else x.coerceIn(minX, maxX)
+    }
 
-    fun clampY(y: Float): Float = if (minY >= maxY) minY else y.coerceIn(minY, maxY)
+    fun clampY(y: Float): Float {
+        if (!minY.isFinite() || !maxY.isFinite()) return 0f
+        if (!y.isFinite()) return if (minY >= maxY) minY else 0f.coerceIn(minY, maxY)
+        return if (minY >= maxY) minY else y.coerceIn(minY, maxY)
+    }
 
     fun clamp(offset: Offset): Offset = Offset(clampX(offset.x), clampY(offset.y))
 
     fun edgeX(currentX: Float): ScrollEdge {
+        if (!minX.isFinite() || !maxX.isFinite() || !currentX.isFinite()) return ScrollEdge.BOTH
         val minInt = minX.roundToInt()
         val maxInt = maxX.roundToInt()
         val curInt = currentX.roundToInt()
@@ -39,6 +48,7 @@ data class ZoomTranslationBounds(
     }
 
     fun edgeY(currentY: Float): ScrollEdge {
+        if (!minY.isFinite() || !maxY.isFinite() || !currentY.isFinite()) return ScrollEdge.BOTH
         val minInt = minY.roundToInt()
         val maxInt = maxY.roundToInt()
         val curInt = currentY.roundToInt()
@@ -73,7 +83,11 @@ object ReaderGestureMath {
         val vh = viewport.height.toFloat()
         if (vw <= 1f || vh <= 1f) return 2.4f.coerceIn(minScale, maxScale)
         if (fillWidthLayout) return minScale.coerceIn(2.0f, maxScale)
-        val safeRatio = contentAspectRatio.coerceIn(0.015f, 6.0f)
+        val safeRatio = if (contentAspectRatio.isFinite()) {
+            contentAspectRatio.coerceIn(0.015f, 6.0f)
+        } else {
+            100f / 141f
+        }
         val viewRatio = vw / vh
         val fitW: Float
         val fitH: Float
@@ -96,7 +110,7 @@ object ReaderGestureMath {
     ): ZoomTranslationBounds {
         val vw = viewport.width.toFloat()
         val vh = viewport.height.toFloat()
-        if (vw <= 1f || vh <= 1f) {
+        if (vw <= 1f || vh <= 1f || !scale.isFinite() || !contentAspectRatio.isFinite()) {
             return ZoomTranslationBounds(0f, 0f, 0f, 0f)
         }
         val safeScale = scale.coerceAtLeast(1f)
@@ -167,14 +181,26 @@ object ReaderGestureMath {
         nextScale: Float,
         panDelta: Offset = Offset.Zero
     ): Offset {
+        val safePrevX = if (previousOffset.x.isFinite()) previousOffset.x else 0f
+        val safePrevY = if (previousOffset.y.isFinite()) previousOffset.y else 0f
+        val safePanX = if (panDelta.x.isFinite()) panDelta.x else 0f
+        val safePanY = if (panDelta.y.isFinite()) panDelta.y else 0f
+        if (!focalPoint.x.isFinite() || !focalPoint.y.isFinite() ||
+            !previousScale.isFinite() || !nextScale.isFinite()
+        ) {
+            return Offset(safePrevX + safePanX, safePrevY + safePanY)
+        }
         val ratio = nextScale / previousScale.coerceAtLeast(0.01f)
-        val nx = (focalPoint.x + panDelta.x) - (focalPoint.x - previousOffset.x) * ratio
-        val ny = (focalPoint.y + panDelta.y) - (focalPoint.y - previousOffset.y) * ratio
-        return Offset(nx, ny)
+        val nx = (focalPoint.x + safePanX) - (focalPoint.x - safePrevX) * ratio
+        val ny = (focalPoint.y + safePanY) - (focalPoint.y - safePrevY) * ratio
+        return Offset(
+            if (nx.isFinite()) nx else safePrevX,
+            if (ny.isFinite()) ny else safePrevY
+        )
     }
 
     fun canEdgeConsumeDelta(edge: ScrollEdge, delta: Float): Boolean {
-        if (abs(delta) < 0.05f) return true
+        if (!delta.isFinite() || abs(delta) < 0.05f) return true
         return when (edge) {
             ScrollEdge.BOTH -> false
             ScrollEdge.START -> delta < 0f

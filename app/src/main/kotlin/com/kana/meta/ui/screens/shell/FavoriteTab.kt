@@ -220,10 +220,11 @@ fun FavoriteTab(
         }
     }
 
-    LaunchedEffect(gridState) {
+    LaunchedEffect(gridState, isTabActive) {
+        if (!isTabActive) return@LaunchedEffect
         val controller = ScrollFabVisibilityController(thresholdPx = 28)
-        var prevIndex = viewModel.favoriteScrollTracker.currentIndex
-        var prevOffset = viewModel.favoriteScrollTracker.currentOffset
+        var prevIndex = gridState.firstVisibleItemIndex
+        var prevOffset = gridState.firstVisibleItemScrollOffset
         snapshotFlow {
             (gridState.firstVisibleItemIndex.toLong() shl 32) or
                 (gridState.firstVisibleItemScrollOffset.toLong() and 0xFFFF_FFFFL)

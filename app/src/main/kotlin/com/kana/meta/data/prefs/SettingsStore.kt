@@ -1264,13 +1264,37 @@ class SettingsStore(private val appContext: Context) {
         }
     }
 
-    fun getIntSafe(key: String, default: Int): Int = readIntFrom(prefs.all, key, default)
+    fun getIntSafe(key: String, default: Int): Int {
+        return try {
+            prefs.getInt(key, default)
+        } catch (_: ClassCastException) {
+            readIntFrom(prefs.all, key, default)
+        }
+    }
 
-    fun getLongSafe(key: String, default: Long): Long = readLongFrom(prefs.all, key, default)
+    fun getLongSafe(key: String, default: Long): Long {
+        return try {
+            prefs.getLong(key, default)
+        } catch (_: ClassCastException) {
+            readLongFrom(prefs.all, key, default)
+        }
+    }
 
-    fun getBooleanSafe(key: String, default: Boolean): Boolean = readBooleanFrom(prefs.all, key, default)
+    fun getBooleanSafe(key: String, default: Boolean): Boolean {
+        return try {
+            prefs.getBoolean(key, default)
+        } catch (_: ClassCastException) {
+            readBooleanFrom(prefs.all, key, default)
+        }
+    }
 
-    fun getStringSafe(key: String, default: String?): String? = readStringFrom(prefs.all, key, default)
+    fun getStringSafe(key: String, default: String?): String? {
+        return try {
+            prefs.getString(key, default)
+        } catch (_: ClassCastException) {
+            readStringFrom(prefs.all, key, default)
+        }
+    }
 
     companion object {
         const val PREFS_NAME: String = "Settings"

@@ -1,11 +1,5 @@
 package com.kana.meta.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -32,10 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,8 +61,6 @@ private val UnselectedCheckBg = Color(0x990F141D)
 private val PosterOverlayBrush = Brush.verticalGradient(
     colors = listOf(Color.Transparent, Color(0xCC0A0D14))
 )
-private val SelectionEnter = fadeIn(tween(130)) + scaleIn(tween(150), initialScale = 0.75f)
-private val SelectionExit = fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 0.75f)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -188,7 +177,7 @@ fun FluentGalleryCard(
                     layoutCoordsRef[0] = coords
                 }
             }
-            .graphicsLayer { alpha = if (isHiddenForPeek) 0f else 1f }
+            .then(if (isHiddenForPeek) Modifier.graphicsLayer { alpha = 0f } else Modifier)
             .clip(CardShape)
             .background(fluent.surface)
             .border(BorderStroke(borderWidth, borderColor), CardShape)
@@ -218,8 +207,7 @@ fun FluentGalleryCard(
                     contentScale = if (isPeekClone || displayMode == LibraryDisplayMode.COVER_POSTER) ContentScale.Crop else ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(SharedGalleryCoverShape)
-                        .graphicsLayer { alpha = if (maskedByAvoid) 0.14f else 1f }
+                        .then(if (maskedByAvoid) Modifier.graphicsLayer { alpha = 0.14f } else Modifier)
                 )
             }
 
@@ -235,63 +223,71 @@ fun FluentGalleryCard(
 
             if (!selectionMode && !relationBadge.isNullOrBlank() && !maskedByAvoid) {
                 val isPartBadge = relationBadge.startsWith("Part ")
-                Surface(
+                Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(6.dp),
-                    shape = PageBadgeShape,
-                    color = if (isPartBadge) fluent.accent else PageBadgeBg,
-                    border = if (isPartBadge) null else BorderStroke(0.75.dp, fluent.accent.copy(alpha = 0.65f))
+                        .padding(6.dp)
+                        .background(
+                            color = if (isPartBadge) fluent.accent else PageBadgeBg,
+                            shape = PageBadgeShape
+                        )
+                        .then(
+                            if (isPartBadge) {
+                                Modifier
+                            } else {
+                                Modifier.border(
+                                    width = 0.75.dp,
+                                    color = fluent.accent.copy(alpha = 0.65f),
+                                    shape = PageBadgeShape
+                                )
+                            }
+                        )
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = relationBadge,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = if (isPartBadge) FontWeight.Bold else FontWeight.SemiBold,
                         color = if (isPartBadge) fluent.onAccent else fluent.accent,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        maxLines = 1
                     )
                 }
             }
 
             val hasFormatBadge = !gallery.formatBadge.isNullOrBlank()
             if (gallery.pageCount > 0 || isDownloaded || hasFormatBadge) {
-                Surface(
+                Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(6.dp),
-                    shape = PageBadgeShape,
-                    color = PageBadgeBg
+                        .padding(6.dp)
+                        .background(PageBadgeBg, PageBadgeShape)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        if (isDownloaded) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_check_circle),
-                                contentDescription = "Downloaded offline",
-                                tint = fluent.success,
-                                modifier = Modifier.size(12.dp)
-                            )
-                        }
-                        if (hasFormatBadge) {
-                            Text(
-                                text = gallery.formatBadge.orEmpty(),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = fluent.accent
-                            )
-                        }
-                        if (gallery.pageCount > 0) {
-                            Text(
-                                text = "${gallery.pageCount}P",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White
-                            )
-                        }
+                    if (isDownloaded) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_check_circle),
+                            contentDescription = "Downloaded offline",
+                            tint = fluent.success,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                    if (hasFormatBadge) {
+                        Text(
+                            text = gallery.formatBadge.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = fluent.accent
+                        )
+                    }
+                    if (gallery.pageCount > 0) {
+                        Text(
+                            text = "${gallery.pageCount}P",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
                     }
                 }
             }
@@ -401,35 +397,28 @@ fun FluentGalleryCard(
                 }
             }
 
-            if (enableSelection) {
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = selectionMode,
-                    enter = SelectionEnter,
-                    exit = SelectionExit,
+            if (enableSelection && selectionMode) {
+                Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(6.dp)
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) fluent.accent else UnselectedCheckBg)
+                        .border(
+                            width = 1.5.dp,
+                            color = if (selected) fluent.onAccent else Color.White.copy(alpha = 0.85f),
+                            shape = CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) fluent.accent else UnselectedCheckBg)
-                            .border(
-                                width = 1.5.dp,
-                                color = if (selected) fluent.onAccent else Color.White.copy(alpha = 0.85f),
-                                shape = CircleShape
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (selected) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_check),
-                                contentDescription = "Selected",
-                                tint = fluent.onAccent,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
+                    if (selected) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_check),
+                            contentDescription = "Selected",
+                            tint = fluent.onAccent,
+                            modifier = Modifier.size(15.dp)
+                        )
                     }
                 }
             }
@@ -477,19 +466,19 @@ fun FluentGalleryCard(
                             height = 14.dp
                         )
                         if (!parody.isNullOrBlank()) {
-                            Surface(
-                                modifier = Modifier.weight(1f, fill = false),
-                                shape = ParodyPillShape,
-                                color = fluent.sunken,
-                                border = BorderStroke(0.75.dp, fluent.borderStrong)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .background(fluent.sunken, ParodyPillShape)
+                                    .border(0.75.dp, fluent.borderStrong, ParodyPillShape)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
                             ) {
                                 Text(
                                     text = parody,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = fluent.textSecondary,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -598,7 +587,7 @@ fun FluentGalleryDetailedRow(
                     rowCoordsRef[0] = coords
                 }
             }
-            .graphicsLayer { alpha = if (isHiddenForPeek) 0f else 1f }
+            .then(if (isHiddenForPeek) Modifier.graphicsLayer { alpha = 0f } else Modifier)
             .clip(CardShape)
             .background(fluent.surface)
             .border(BorderStroke(borderWidth, borderColor), CardShape)
@@ -630,7 +619,7 @@ fun FluentGalleryDetailedRow(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer { alpha = if (maskedByAvoid) 0.14f else 1f }
+                        .then(if (maskedByAvoid) Modifier.graphicsLayer { alpha = 0.14f } else Modifier)
                 )
             }
             if (progressFraction > 0f && !maskedByAvoid) {

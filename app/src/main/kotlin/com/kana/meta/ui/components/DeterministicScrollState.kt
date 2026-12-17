@@ -28,12 +28,11 @@ fun rememberDeterministicGridState(
 
     LaunchedEffect(gridState, tracker) {
         snapshotFlow {
-            Triple(
-                gridState.firstVisibleItemIndex,
-                gridState.firstVisibleItemScrollOffset,
-                gridState.isScrollInProgress
-            )
-        }.distinctUntilChanged().collect { (idx, off, _) ->
+            (gridState.firstVisibleItemIndex.toLong() shl 32) or
+                (gridState.firstVisibleItemScrollOffset.toLong() and 0xFFFF_FFFFL)
+        }.distinctUntilChanged().collect { packed ->
+            val idx = (packed ushr 32).toInt()
+            val off = (packed and 0xFFFF_FFFFL).toInt()
             tracker.updatePosition(idx, off)
         }
     }
@@ -79,12 +78,11 @@ fun rememberDeterministicListState(
 
     LaunchedEffect(listState, tracker) {
         snapshotFlow {
-            Triple(
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset,
-                listState.isScrollInProgress
-            )
-        }.distinctUntilChanged().collect { (idx, off, _) ->
+            (listState.firstVisibleItemIndex.toLong() shl 32) or
+                (listState.firstVisibleItemScrollOffset.toLong() and 0xFFFF_FFFFL)
+        }.distinctUntilChanged().collect { packed ->
+            val idx = (packed ushr 32).toInt()
+            val off = (packed and 0xFFFF_FFFFL).toInt()
             tracker.updatePosition(idx, off)
         }
     }

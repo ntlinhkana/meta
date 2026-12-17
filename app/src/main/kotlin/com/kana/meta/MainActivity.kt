@@ -273,6 +273,7 @@ private fun AppUpdateOverlayHost(
     activity: MainActivity
 ) {
     val updateState by container.appUpdateManager.state.collectAsState()
+    if (!updateState.showSheet) return
     val isSessionLocked by container.isSessionLocked.collectAsState()
     var canInstallPackages by remember {
         mutableStateOf(container.appUpdateManager.canRequestPackageInstalls(activity))
@@ -312,7 +313,7 @@ private fun AppUpdateOverlayHost(
         }
     }
 
-    if (!isSessionLocked && updateState.showSheet && updateState.candidate != null) {
+    if (!isSessionLocked && updateState.candidate != null) {
         AppUpdateSheet(
             state = updateState,
             canInstallPackages = canInstallPackages,

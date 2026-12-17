@@ -221,16 +221,31 @@ class NhentaiRateLimitInterceptor(
                 response.close()
                 val jitterMs = retryJitterMsProvider().coerceIn(150L, 400L)
                 sleepCancellable(chain, backoffMs + jitterMs)
-                val retryAcquiredAt = clockElapsedMs()
+                var retryAcquiredAt = UNSET_ELAPSED_MS
+                var replayBlockedWaitSec = 0
                 synchronized(state) {
-                    pruneExpiredLocked(state, bucket, retryAcquiredAt)
-                    state.timestamps.addLast(retryAcquiredAt)
-                    val baseTat = if (state.nextSlotElapsedMs == UNSET_ELAPSED_MS || state.nextSlotElapsedMs < retryAcquiredAt) {
-                        retryAcquiredAt
+                    val now = clockElapsedMs()
+                    pruneExpiredLocked(state, bucket, now)
+                    if (state.blockedUntilElapsedMs > now) {
+                        val remainMs = state.blockedUntilElapsedMs - now
+                        replayBlockedWaitSec = ((remainMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+                    } else if (state.timestamps.size >= limit) {
+                        val oldest = state.timestamps.peekFirst() ?: now
+                        val remainMs = ((oldest + bucket.windowMs) - now).coerceAtLeast(1_000L)
+                        replayBlockedWaitSec = ((remainMs + 999L) / 1000L).toInt().coerceAtLeast(1)
                     } else {
-                        state.nextSlotElapsedMs
+                        state.timestamps.addLast(now)
+                        val baseTat = if (state.nextSlotElapsedMs == UNSET_ELAPSED_MS || state.nextSlotElapsedMs < now) {
+                            now
+                        } else {
+                            state.nextSlotElapsedMs
+                        }
+                        state.nextSlotElapsedMs = baseTat + minSpacingMs
+                        retryAcquiredAt = now
                     }
-                    state.nextSlotElapsedMs = baseTat + minSpacingMs
+                }
+                if (replayBlockedWaitSec > 0) {
+                    throw buildRateLimitedException(isAuthenticated = isAuthenticated, waitSeconds = replayBlockedWaitSec)
                 }
                 val retryResponse = try {
                     chain.proceed(req)
@@ -260,8 +275,8 @@ class NhentaiRateLimitInterceptor(
                         state.blockedUntilElapsedMs = until2
                     }
                 }
-                onRateLimited429?.invoke(req.url.host, bucket, retryAfter2)
                 retryResponse.close()
+                onRateLimited429?.invoke(req.url.host, bucket, retryAfter2)
                 throw buildRateLimitedException(isAuthenticated = isAuthenticated, waitSeconds = retryAfter2 ?: backoff2)
             }
 
@@ -271,8 +286,8 @@ class NhentaiRateLimitInterceptor(
                     state.blockedUntilElapsedMs = until
                 }
             }
-            onRateLimited429?.invoke(req.url.host, bucket, retryAfterSecs)
             response.close()
+            onRateLimited429?.invoke(req.url.host, bucket, retryAfterSecs)
             throw buildRateLimitedException(isAuthenticated = isAuthenticated, waitSeconds = retryAfterSecs ?: backoffSecs)
         }
         return response

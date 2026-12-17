@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -51,12 +52,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -102,7 +106,9 @@ import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
@@ -131,6 +137,39 @@ private data class PagedViewportSnapshot(
     val offsetY: Float,
     val tileDecodePaused: Boolean
 )
+
+private data class PdfViewportSnapshot(
+    val scale: Float,
+    val offsetX: Float,
+    val offsetY: Float,
+    val paused: Boolean,
+    val cropU0: Float,
+    val cropV0: Float,
+    val cropU1: Float,
+    val cropV1: Float
+)
+
+private fun resolveSafeCentroid(event: PointerEvent): Offset? {
+    val raw = event.calculateCentroid(useCurrent = true)
+    if (raw.isSpecified && raw.x.isFinite() && raw.y.isFinite()) {
+        return raw
+    }
+    var sumX = 0f
+    var sumY = 0f
+    var count = 0
+    for (i in event.changes.indices) {
+        val c = event.changes[i]
+        if (c.pressed && c.position.x.isFinite() && c.position.y.isFinite()) {
+            sumX += c.position.x
+            sumY += c.position.y
+            count++
+        }
+    }
+    if (count <= 0) return null
+    val avgX = sumX / count.toFloat()
+    val avgY = sumY / count.toFloat()
+    return if (avgX.isFinite() && avgY.isFinite()) Offset(avgX, avgY) else null
+}
 
 private fun Modifier.subRegionCropFrame(
     u0: Float,
@@ -171,11 +210,12 @@ private fun Modifier.subRegionCropFrame(
             val fullW = (frameW / spanU).roundToInt().coerceAtLeast(1)
             val fullH = (frameH / spanV).roundToInt().coerceAtLeast(1)
             val placeable = measurable.measure(Constraints.fixed(fullW, fullH))
+            val layoutH = if (fillWidthLayout) frameH else maxH
             val frameLeft = (maxW - frameW) / 2
-            val frameTop = (maxH - frameH) / 2
+            val frameTop = (layoutH - frameH) / 2
             val innerX = (-u0 * fullW).roundToInt()
             val innerY = (-v0 * fullH).roundToInt()
-            layout(maxW, if (fillWidthLayout) frameH else maxH) {
+            layout(maxW, layoutH) {
                 placeable.place(frameLeft + innerX, frameTop + innerY)
             }
         }
@@ -343,6 +383,13 @@ fun ZoomableMangaPage(
     val activeAnimJobHolder = remember(galleryId, page.index, sliceHalf) { arrayOfNulls<Job>(1) }
     val activeFlingJobHolder = remember(galleryId, page.index, sliceHalf) { arrayOfNulls<Job>(1) }
 
+    DisposableEffect(galleryId, page.index, sliceHalf) {
+        onDispose {
+            activeAnimJobHolder[0]?.cancel()
+            activeFlingJobHolder[0]?.cancel()
+        }
+    }
+
     val fillWidthLayout = inVerticalList || webtoonMode
 
     LaunchedEffect(clampedInitialScale, webtoonMode) {
@@ -437,32 +484,41 @@ fun ZoomableMangaPage(
         }
     }
 
+    val currentTrimOffViewportTiles by rememberUpdatedState(::trimOffViewportTiles)
+
     LaunchedEffect(Unit) {
         var initialized = false
         WebtoonTileDecoder.trimEpoch.collect {
             if (!initialized) {
                 initialized = true
             } else {
-                trimOffViewportTiles()
+                currentTrimOffViewportTiles()
             }
         }
     }
 
     LaunchedEffect(memoryTrimEpoch) {
         if (memoryTrimEpoch > 0) {
-            trimOffViewportTiles()
+            currentTrimOffViewportTiles()
         }
     }
 
+    var isLifecycleStarted by remember { mutableStateOf(true) }
+
     DisposableEffect(lifecycleOwner, loadedTiles) {
+        isLifecycleStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
+                    isLifecycleStarted = false
                     loadedTiles.clear()
                     pdfZoomOverlay = null
                     pagedTile = null
                 }
-                Lifecycle.Event.ON_START -> lifecycleResumeEpoch++
+                Lifecycle.Event.ON_START -> {
+                    isLifecycleStarted = true
+                    lifecycleResumeEpoch++
+                }
                 else -> Unit
             }
         }
@@ -473,13 +529,28 @@ fun ZoomableMangaPage(
     }
 
     val activePlan = tallPlan
-    val isTransformPausedNow = localTransformFlags != ReaderGestureMath.TRANSFORM_FLAG_NONE || currentExternalTransformPaused()
-    val isTileDecodePausedNow =
-        (localTransformFlags and ReaderGestureMath.TRANSFORM_MASK_PAUSE_TILES) != 0 ||
-            currentExternalTransformPaused()
+    val isTransformPausedNow by remember(galleryId, page.index, sliceHalf) {
+        derivedStateOf {
+            localTransformFlags != ReaderGestureMath.TRANSFORM_FLAG_NONE || currentExternalTransformPaused()
+        }
+    }
+    val isTileDecodePausedNow by remember(galleryId, page.index, sliceHalf) {
+        derivedStateOf {
+            (localTransformFlags and ReaderGestureMath.TRANSFORM_MASK_PAUSE_TILES) != 0 ||
+                currentExternalTransformPaused()
+        }
+    }
 
-    val shouldUsePaged2DTiles = !webtoonMode && pdfRef == null && currentScale >= 1.55f
-    val shouldReleasePagedTile = !webtoonMode && currentScale <= 1.35f
+    val shouldUsePaged2DTiles by remember(galleryId, page.index, sliceHalf, webtoonMode, pdfRef) {
+        derivedStateOf {
+            !webtoonMode && pdfRef == null && currentScale >= 1.55f
+        }
+    }
+    val shouldReleasePagedTile by remember(galleryId, page.index, sliceHalf, webtoonMode) {
+        derivedStateOf {
+            !webtoonMode && currentScale <= 1.35f
+        }
+    }
     LaunchedEffect(shouldReleasePagedTile) {
         if (shouldReleasePagedTile) {
             pagedTile = null
@@ -510,8 +581,13 @@ fun ZoomableMangaPage(
         cropV0,
         cropU1,
         cropV1,
-        lifecycleResumeEpoch
+        lifecycleResumeEpoch,
+        isLifecycleStarted
     ) {
+        if (!isLifecycleStarted) {
+            pagedTile = null
+            return@LaunchedEffect
+        }
         if (!shouldUsePaged2DTiles) {
             if (currentScale <= 1.35f) {
                 pagedTile = null
@@ -561,6 +637,7 @@ fun ZoomableMangaPage(
             .distinctUntilChanged()
             .conflate()
             .collect { snap ->
+                if (!isLifecycleStarted) return@collect
                 if (snap.scale < 1.55f) {
                     if (snap.scale <= 1.35f) {
                         pagedTile = null
@@ -640,9 +717,10 @@ fun ZoomableMangaPage(
                             (localTransformFlags and ReaderGestureMath.TRANSFORM_MASK_PAUSE_TILES) != 0 ||
                                 currentExternalTransformPaused()
                         },
-                        isCancelled = { cancelled || !coroutineContext.isActive }
+                        isCancelled = { cancelled || !isLifecycleStarted || !coroutineContext.isActive },
+                        cacheDir = context.cacheDir
                     )
-                    if (decoded != null && currentScale >= 1.50f) {
+                    if (decoded != null && isLifecycleStarted && currentScale >= 1.50f) {
                         pagedTile = decoded
                     }
                 } finally {
@@ -651,7 +729,8 @@ fun ZoomableMangaPage(
             }
     }
 
-    LaunchedEffect(activePlan, visibleSliceRangePacked, isTileDecodePausedNow, lifecycleResumeEpoch) {
+    LaunchedEffect(activePlan, visibleSliceRangePacked, isTileDecodePausedNow, lifecycleResumeEpoch, isLifecycleStarted) {
+        if (!isLifecycleStarted) return@LaunchedEffect
         val plan = activePlan ?: return@LaunchedEffect
         if (plan.slices.isEmpty() || isTileDecodePausedNow) return@LaunchedEffect
         val lastIdx = plan.slices.lastIndex
@@ -683,11 +762,14 @@ fun ZoomableMangaPage(
                     (localTransformFlags and ReaderGestureMath.TRANSFORM_MASK_PAUSE_TILES) != 0 ||
                         currentExternalTransformPaused()
                 },
-                isCancelled = { cancelled || !coroutineContext.isActive }
+                isCancelled = { cancelled || !isLifecycleStarted || !coroutineContext.isActive },
+                cacheDir = context.cacheDir
             )
-            for ((idx, bmp) in decoded) {
-                if (idx in retainFirst..retainLast) {
-                    loadedTiles[idx] = bmp
+            if (isLifecycleStarted) {
+                for ((idx, bmp) in decoded) {
+                    if (idx in retainFirst..retainLast) {
+                        loadedTiles[idx] = bmp
+                    }
                 }
             }
         } finally {
@@ -721,59 +803,66 @@ fun ZoomableMangaPage(
     var pdfZoomU1 by remember(galleryId, page.index, retryNonce) { mutableFloatStateOf(1f) }
     var pdfZoomV1 by remember(galleryId, page.index, retryNonce) { mutableFloatStateOf(1f) }
 
-    LaunchedEffect(
-        pdfRef,
-        webtoonMode,
-        cropU0,
-        cropV0,
-        cropU1,
-        cropV1,
-        currentScale,
-        offsetX,
-        offsetY,
-        viewportSize,
-        fillWidthLayout,
-        isTransformPausedNow,
-        lifecycleResumeEpoch
-    ) {
-        if (pdfRef == null || webtoonMode || currentScale <= 1.55f) {
-            pdfZoomOverlay = null
-            return@LaunchedEffect
-        }
-        if (isTransformPausedNow || viewportSize.width < 32 || viewportSize.height < 32) {
-            return@LaunchedEffect
-        }
-        val targetScale = currentScale
-        val targetOx = offsetX
-        val targetOy = offsetY
-        val targetU0 = cropU0
-        val targetV0 = cropV0
-        val targetU1 = cropU1
-        val targetV1 = cropV1
-        delay(90L)
-        val rendered = ArchiveDocumentEngine.renderPdfZoomViewport(
-            pdfFile = File(pdfRef.filePath),
-            pageZeroBased = pdfRef.pageZeroBased,
-            viewportWidth = viewportSize.width,
-            viewportHeight = viewportSize.height,
-            scale = targetScale,
-            offsetX = targetOx,
-            offsetY = targetOy,
-            fillWidthLayout = fillWidthLayout,
-            cropU0 = targetU0,
-            cropV0 = targetV0,
-            cropU1 = targetU1,
-            cropV1 = targetV1
-        )
-        if (rendered != null) {
-            pdfZoomScale = targetScale
-            pdfZoomOx = targetOx
-            pdfZoomOy = targetOy
-            pdfZoomU0 = targetU0
-            pdfZoomV0 = targetV0
-            pdfZoomU1 = targetU1
-            pdfZoomV1 = targetV1
-            pdfZoomOverlay = rendered.asImageBitmap()
+    if (pdfRef != null && !webtoonMode) {
+        val latestCropU0 by rememberUpdatedState(cropU0)
+        val latestCropV0 by rememberUpdatedState(cropV0)
+        val latestCropU1 by rememberUpdatedState(cropU1)
+        val latestCropV1 by rememberUpdatedState(cropV1)
+        LaunchedEffect(pdfRef, viewportSize, fillWidthLayout, lifecycleResumeEpoch, isLifecycleStarted) {
+            if (!isLifecycleStarted) {
+                pdfZoomOverlay = null
+                return@LaunchedEffect
+            }
+            snapshotFlow {
+                PdfViewportSnapshot(
+                    scale = currentScale,
+                    offsetX = offsetX,
+                    offsetY = offsetY,
+                    paused = localTransformFlags != ReaderGestureMath.TRANSFORM_FLAG_NONE ||
+                        currentExternalTransformPaused(),
+                    cropU0 = latestCropU0,
+                    cropV0 = latestCropV0,
+                    cropU1 = latestCropU1,
+                    cropV1 = latestCropV1
+                )
+            }
+                .distinctUntilChanged()
+                .collectLatest { snap ->
+                    if (snap.scale <= 1.55f) {
+                        pdfZoomOverlay = null
+                        return@collectLatest
+                    }
+                    if (snap.paused || viewportSize.width < 32 || viewportSize.height < 32) {
+                        return@collectLatest
+                    }
+                    delay(90L)
+                    val rendered = ArchiveDocumentEngine.renderPdfZoomViewport(
+                        pdfFile = File(pdfRef.filePath),
+                        pageZeroBased = pdfRef.pageZeroBased,
+                        viewportWidth = viewportSize.width,
+                        viewportHeight = viewportSize.height,
+                        scale = snap.scale,
+                        offsetX = snap.offsetX,
+                        offsetY = snap.offsetY,
+                        fillWidthLayout = fillWidthLayout,
+                        cropU0 = snap.cropU0,
+                        cropV0 = snap.cropV0,
+                        cropU1 = snap.cropU1,
+                        cropV1 = snap.cropV1
+                    )
+                    if (rendered != null && isLifecycleStarted && currentCoroutineContext().isActive) {
+                        pdfZoomScale = snap.scale
+                        pdfZoomOx = snap.offsetX
+                        pdfZoomOy = snap.offsetY
+                        pdfZoomU0 = snap.cropU0
+                        pdfZoomV0 = snap.cropV0
+                        pdfZoomU1 = snap.cropU1
+                        pdfZoomV1 = snap.cropV1
+                        pdfZoomOverlay = rendered.asImageBitmap()
+                    } else if (rendered != null && !rendered.isRecycled) {
+                        rendered.recycle()
+                    }
+                }
         }
     }
 
@@ -782,6 +871,7 @@ fun ZoomableMangaPage(
     val quickScaleSpanPx = with(density) { 200.dp.toPx() }
     val decaySpec = remember(density) { splineBasedDecay<Float>(density) }
     val windowLeftPxRef = remember { FloatArray(1) }
+    val velocityTracker = remember(galleryId, page.index, sliceHalf) { VelocityTracker() }
     var lastScrollStopMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(Unit) {
@@ -811,7 +901,8 @@ fun ZoomableMangaPage(
             val startOx = offsetX
             val targetOx = bounds.clampX(startOx + stepSign * vw * 0.75f)
             activeAnimJobHolder[0] = scope.launch {
-                localTransformFlags = ReaderGestureMath.TRANSFORM_FLAG_OFFSET
+                val ownedMask = ReaderGestureMath.TRANSFORM_FLAG_OFFSET
+                localTransformFlags = localTransformFlags or ownedMask
                 try {
                     animate(
                         initialValue = startOx,
@@ -821,7 +912,7 @@ fun ZoomableMangaPage(
                         offsetX = v
                     }
                 } finally {
-                    localTransformFlags = ReaderGestureMath.TRANSFORM_FLAG_NONE
+                    localTransformFlags = localTransformFlags and ownedMask.inv()
                 }
             }
         } else {
@@ -881,8 +972,13 @@ fun ZoomableMangaPage(
             var lastArmedTapUptimeMs = -1000L
             var lastArmedTapPos = Offset.Zero
             var pendingSingleTapJob: Job? = null
+            val gestureFlagsMask = ReaderGestureMath.TRANSFORM_FLAG_SCALE or
+                ReaderGestureMath.TRANSFORM_FLAG_OFFSET or
+                ReaderGestureMath.TRANSFORM_FLAG_DRAG or
+                ReaderGestureMath.TRANSFORM_FLAG_FAST_DRAG
 
-            awaitEachGesture {
+            try {
+                awaitEachGesture {
                 val firstDown = awaitFirstDown(requireUnconsumed = false)
                 currentOnUserTouchChanged?.invoke(true)
                 val downPos = firstDown.position
@@ -931,7 +1027,7 @@ fun ZoomableMangaPage(
                 var maxExcursionPx = 0f
                 var cumulativePathPx = 0f
                 val touchSlop = viewConfiguration.touchSlop
-                val velocityTracker = VelocityTracker()
+                velocityTracker.resetTracking()
                 velocityTracker.addPosition(downUptime, downPos)
 
                 val longPressJob: Job? = if (!inOuterBezel && !wasFlingingOnDown && !isSecondTapCandidate) {
@@ -1000,32 +1096,42 @@ fun ZoomableMangaPage(
                             longPressJob?.cancel()
                         }
 
-                        val zoomChange = event.calculateZoom()
-                        val panChange = event.calculatePan()
+                        val rawZoom = event.calculateZoom()
+                        val zoomChange = if (rawZoom.isFinite() && rawZoom > 0f) rawZoom else 1f
+                        val rawPan = event.calculatePan()
+                        val panChange = if (rawPan.x.isFinite() && rawPan.y.isFinite()) rawPan else Offset.Zero
 
                         if (pressedCount >= 2 || zoomChange != 1f) {
                             activeAnimJobHolder[0]?.cancel()
-                            localTransformFlags = ReaderGestureMath.TRANSFORM_FLAG_SCALE or ReaderGestureMath.TRANSFORM_FLAG_OFFSET
+                            localTransformFlags = (localTransformFlags and gestureFlagsMask.inv()) or
+                                ReaderGestureMath.TRANSFORM_FLAG_SCALE or
+                                ReaderGestureMath.TRANSFORM_FLAG_OFFSET
                             val prevScale = currentScale
                             val nextScale = (prevScale * zoomChange).coerceIn(1f, maxAllowedScale)
-                            val centroid = event.calculateCentroid(useCurrent = true)
-                            val rawOffset = ReaderGestureMath.computeFocalOffset(
-                                focalPoint = centroid,
-                                previousOffset = Offset(offsetX, offsetY),
-                                previousScale = prevScale,
-                                nextScale = nextScale,
-                                panDelta = panChange
-                            )
-                            if (nextScale <= 1.005f) {
+                            val centroid = resolveSafeCentroid(event)
+                            if (centroid != null) {
+                                val rawOffset = ReaderGestureMath.computeFocalOffset(
+                                    focalPoint = centroid,
+                                    previousOffset = Offset(offsetX, offsetY),
+                                    previousScale = prevScale,
+                                    nextScale = nextScale,
+                                    panDelta = panChange
+                                )
+                                if (nextScale <= 1.005f) {
+                                    currentScale = 1f
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                } else {
+                                    val bounds = ReaderGestureMath.computeBounds(viewportSize, effectiveRatio, fillWidthLayout, nextScale)
+                                    val clamped = bounds.clamp(rawOffset)
+                                    currentScale = nextScale
+                                    offsetX = clamped.x
+                                    offsetY = clamped.y
+                                }
+                            } else if (nextScale <= 1.005f) {
                                 currentScale = 1f
                                 offsetX = 0f
                                 offsetY = 0f
-                            } else {
-                                val bounds = ReaderGestureMath.computeBounds(viewportSize, effectiveRatio, fillWidthLayout, nextScale)
-                                val clamped = bounds.clamp(rawOffset)
-                                currentScale = nextScale
-                                offsetX = clamped.x
-                                offsetY = clamped.y
                             }
                             for (i in event.changes.indices) {
                                 val c = event.changes[i]
@@ -1034,7 +1140,9 @@ fun ZoomableMangaPage(
                         } else if (isSecondTapCandidate && !hadMultiTouch && (isQuickScaling || abs(primaryPos.y - downPos.y) > touchSlop)) {
                             isQuickScaling = true
                             activeAnimJobHolder[0]?.cancel()
-                            localTransformFlags = ReaderGestureMath.TRANSFORM_FLAG_SCALE or ReaderGestureMath.TRANSFORM_FLAG_OFFSET
+                            localTransformFlags = (localTransformFlags and gestureFlagsMask.inv()) or
+                                ReaderGestureMath.TRANSFORM_FLAG_SCALE or
+                                ReaderGestureMath.TRANSFORM_FLAG_OFFSET
                             val totalPanY = primaryPos.y - downPos.y
                             val factor = (1f + totalPanY / quickScaleSpanPx).coerceAtLeast(0.20f)
                             val nextScale = (quickScaleAnchorScale * factor).coerceIn(1f, maxAllowedScale)
@@ -1082,11 +1190,12 @@ fun ZoomableMangaPage(
                                 } else {
                                     smoothedDragSpeed * 0.65f + instSpeed * 0.35f
                                 }
-                                localTransformFlags = if (smoothedDragSpeed >= FAST_DRAG_SPEED_THRESHOLD_PX_PER_SEC) {
+                                val dragFlags = if (smoothedDragSpeed >= FAST_DRAG_SPEED_THRESHOLD_PX_PER_SEC) {
                                     ReaderGestureMath.TRANSFORM_FLAG_DRAG or ReaderGestureMath.TRANSFORM_FLAG_FAST_DRAG
                                 } else {
                                     ReaderGestureMath.TRANSFORM_FLAG_DRAG
                                 }
+                                localTransformFlags = (localTransformFlags and gestureFlagsMask.inv()) or dragFlags
                                 offsetX = bounds.clampX(offsetX + panChange.x)
                                 offsetY = bounds.clampY(offsetY + panChange.y)
                                 for (i in event.changes.indices) {
@@ -1098,26 +1207,28 @@ fun ZoomableMangaPage(
                             (localTransformFlags and ReaderGestureMath.TRANSFORM_FLAG_FAST_DRAG) != 0
                         ) {
                             smoothedDragSpeed = 0f
-                            localTransformFlags = ReaderGestureMath.TRANSFORM_FLAG_DRAG
+                            localTransformFlags = (localTransformFlags and ReaderGestureMath.TRANSFORM_FLAG_FAST_DRAG.inv()) or
+                                ReaderGestureMath.TRANSFORM_FLAG_DRAG
                         }
                     } while (event.changes.any { it.pressed })
                 } finally {
                     longPressJob?.cancel()
-                    localTransformFlags = ReaderGestureMath.TRANSFORM_FLAG_NONE
+                    localTransformFlags = localTransformFlags and gestureFlagsMask.inv()
                     currentOnUserTouchChanged?.invoke(false)
                 }
 
                 if (!hadMultiTouch && !isQuickScaling && !notInterceptEventsUntilUp && movedPastSlop && currentScale > 1.01f) {
                     val vel = velocityTracker.calculateVelocity()
-                    val vx = vel.x.coerceIn(-7000f, 7000f)
-                    val vy = vel.y.coerceIn(-7000f, 7000f)
+                    val vx = if (vel.x.isFinite()) vel.x.coerceIn(-7000f, 7000f) else 0f
+                    val vy = if (vel.y.isFinite()) vel.y.coerceIn(-7000f, 7000f) else 0f
                     val speed = hypot(vx, vy)
                     if (speed > 140f) {
                         val dirX = vx / speed
                         val dirY = vy / speed
                         activeFlingJobHolder[0]?.cancel()
                         activeFlingJobHolder[0] = scope.launch {
-                            localTransformFlags = ReaderGestureMath.TRANSFORM_FLAG_FLING
+                            val flingMask = ReaderGestureMath.TRANSFORM_FLAG_FLING
+                            localTransformFlags = localTransformFlags or flingMask
                             try {
                                 var lastDist = 0f
                                 AnimationState(0f, speed).animateDecay(decaySpec) {
@@ -1137,7 +1248,7 @@ fun ZoomableMangaPage(
                                     }
                                 }
                             } finally {
-                                localTransformFlags = localTransformFlags and ReaderGestureMath.TRANSFORM_FLAG_FLING.inv()
+                                localTransformFlags = localTransformFlags and flingMask.inv()
                             }
                         }
                     }
@@ -1186,7 +1297,8 @@ fun ZoomableMangaPage(
                                 .clamp(rawTarget)
                         }
                         activeAnimJobHolder[0] = scope.launch {
-                            localTransformFlags = ReaderGestureMath.TRANSFORM_FLAG_SCALE or ReaderGestureMath.TRANSFORM_FLAG_ROLLBACK
+                            val animMask = ReaderGestureMath.TRANSFORM_FLAG_SCALE or ReaderGestureMath.TRANSFORM_FLAG_ROLLBACK
+                            localTransformFlags = localTransformFlags or animMask
                             try {
                                 animate(
                                     initialValue = 0f,
@@ -1198,7 +1310,7 @@ fun ZoomableMangaPage(
                                     offsetY = startOy + (targetOffset.y - startOy) * frac
                                 }
                             } finally {
-                                localTransformFlags = ReaderGestureMath.TRANSFORM_FLAG_NONE
+                                localTransformFlags = localTransformFlags and animMask.inv()
                             }
                         }
                     } else {
@@ -1234,6 +1346,9 @@ fun ZoomableMangaPage(
                         }
                     }
                 }
+                }
+            } finally {
+                pendingSingleTapJob?.cancel()
             }
         }
     }
@@ -1387,24 +1502,26 @@ fun ZoomableMangaPage(
         }
 
         val activePdfZoom = pdfZoomOverlay
-        if (activePdfZoom != null &&
-            !webtoonMode &&
-            !isTransformPausedNow &&
-            currentScale > 1.55f &&
-            abs(currentScale - pdfZoomScale) <= 0.02f &&
-            abs(offsetX - pdfZoomOx) <= 2.5f &&
-            abs(offsetY - pdfZoomOy) <= 2.5f &&
-            abs(cropU0 - pdfZoomU0) <= 0.002f &&
-            abs(cropV0 - pdfZoomV0) <= 0.002f &&
-            abs(cropU1 - pdfZoomU1) <= 0.002f &&
-            abs(cropV1 - pdfZoomV1) <= 0.002f
-        ) {
-            Image(
-                bitmap = activePdfZoom,
-                contentDescription = "Page ${page.index + 1} high-DPI PDF render",
+        if (pdfRef != null && !webtoonMode && activePdfZoom != null) {
+            PdfZoomOverlayImage(
+                overlay = activePdfZoom,
+                pageNumberOneBased = page.index + 1,
                 colorFilter = pageColorFilter,
-                contentScale = ContentScale.FillBounds,
-                modifier = Modifier.fillMaxSize()
+                pdfZoomScale = pdfZoomScale,
+                pdfZoomOx = pdfZoomOx,
+                pdfZoomOy = pdfZoomOy,
+                pdfZoomU0 = pdfZoomU0,
+                pdfZoomV0 = pdfZoomV0,
+                pdfZoomU1 = pdfZoomU1,
+                pdfZoomV1 = pdfZoomV1,
+                cropU0 = cropU0,
+                cropV0 = cropV0,
+                cropU1 = cropU1,
+                cropV1 = cropV1,
+                scaleProvider = { currentScale },
+                offsetXProvider = { offsetX },
+                offsetYProvider = { offsetY },
+                isTransformPausedProvider = { isTransformPausedNow }
             )
         }
 
@@ -1428,6 +1545,67 @@ fun ZoomableMangaPage(
                 onRetry = { retryNonce++ }
             )
         }
+    }
+}
+
+@Composable
+private fun PdfZoomOverlayImage(
+    overlay: ImageBitmap,
+    pageNumberOneBased: Int,
+    colorFilter: ColorFilter?,
+    pdfZoomScale: Float,
+    pdfZoomOx: Float,
+    pdfZoomOy: Float,
+    pdfZoomU0: Float,
+    pdfZoomV0: Float,
+    pdfZoomU1: Float,
+    pdfZoomV1: Float,
+    cropU0: Float,
+    cropV0: Float,
+    cropU1: Float,
+    cropV1: Float,
+    scaleProvider: () -> Float,
+    offsetXProvider: () -> Float,
+    offsetYProvider: () -> Float,
+    isTransformPausedProvider: () -> Boolean
+) {
+    val matchesViewport by remember(
+        overlay,
+        pdfZoomScale,
+        pdfZoomOx,
+        pdfZoomOy,
+        pdfZoomU0,
+        pdfZoomV0,
+        pdfZoomU1,
+        pdfZoomV1,
+        cropU0,
+        cropV0,
+        cropU1,
+        cropV1
+    ) {
+        derivedStateOf {
+            val s = scaleProvider()
+            val ox = offsetXProvider()
+            val oy = offsetYProvider()
+            !isTransformPausedProvider() &&
+                s > 1.55f &&
+                abs(s - pdfZoomScale) <= 0.02f &&
+                abs(ox - pdfZoomOx) <= 2.5f &&
+                abs(oy - pdfZoomOy) <= 2.5f &&
+                abs(cropU0 - pdfZoomU0) <= 0.002f &&
+                abs(cropV0 - pdfZoomV0) <= 0.002f &&
+                abs(cropU1 - pdfZoomU1) <= 0.002f &&
+                abs(cropV1 - pdfZoomV1) <= 0.002f
+        }
+    }
+    if (matchesViewport) {
+        Image(
+            bitmap = overlay,
+            contentDescription = "Page $pageNumberOneBased high-DPI PDF render",
+            colorFilter = colorFilter,
+            contentScale = ContentScale.FillBounds,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
 
@@ -1679,11 +1857,19 @@ fun DoublePairMangaSpread(
     val animJobHolder = remember(galleryId, firstPage.index, secondPage.index) { arrayOfNulls<Job>(1) }
     val flingJobHolder = remember(galleryId, firstPage.index, secondPage.index) { arrayOfNulls<Job>(1) }
 
+    DisposableEffect(galleryId, firstPage.index, secondPage.index) {
+        onDispose {
+            animJobHolder[0]?.cancel()
+            flingJobHolder[0]?.cancel()
+        }
+    }
+
     val bezelExclusionPx = with(density) { BEZEL_EXCLUSION_DP.dp.toPx() }
     val doubleTapSlopPx = with(density) { 42.dp.toPx() }
     val quickScaleSpanPx = with(density) { 200.dp.toPx() }
     val decaySpec = remember(density) { splineBasedDecay<Float>(density) }
     val windowLeftPxRef = remember { FloatArray(1) }
+    val velocityTracker = remember(galleryId, firstPage.index, secondPage.index) { VelocityTracker() }
     var lastScrollStopMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(Unit) {
@@ -1725,7 +1911,8 @@ fun DoublePairMangaSpread(
                 var lastArmedTapPos = Offset.Zero
                 var pendingSingleTapJob: Job? = null
 
-                awaitEachGesture {
+                try {
+                    awaitEachGesture {
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
                     currentOnUserTouchChanged?.invoke(true)
                     val downPos = firstDown.position
@@ -1773,7 +1960,7 @@ fun DoublePairMangaSpread(
                     var maxExcursionPx = 0f
                     var cumulativePathPx = 0f
                     val touchSlop = viewConfiguration.touchSlop
-                    val velocityTracker = VelocityTracker()
+                    velocityTracker.resetTracking()
                     velocityTracker.addPosition(downUptime, downPos)
 
                     val longPressJob: Job? = if (!inOuterBezel && !wasFlingingOnDown && !isSecondTapCandidate) {
@@ -1837,31 +2024,39 @@ fun DoublePairMangaSpread(
                             }
                             if (externalConsumed) longPressJob?.cancel()
 
-                            val zoomChange = event.calculateZoom()
-                            val panChange = event.calculatePan()
+                            val rawZoom = event.calculateZoom()
+                            val zoomChange = if (rawZoom.isFinite() && rawZoom > 0f) rawZoom else 1f
+                            val rawPan = event.calculatePan()
+                            val panChange = if (rawPan.x.isFinite() && rawPan.y.isFinite()) rawPan else Offset.Zero
 
                             if (pressedCount >= 2 || zoomChange != 1f) {
                                 animJobHolder[0]?.cancel()
                                 val prevScale = currentScale
                                 val nextScale = (prevScale * zoomChange).coerceIn(1f, PAGED_MAX_SCALE)
-                                val centroid = event.calculateCentroid(useCurrent = true)
-                                val rawOffset = ReaderGestureMath.computeFocalOffset(
-                                    focalPoint = centroid,
-                                    previousOffset = Offset(offsetX, offsetY),
-                                    previousScale = prevScale,
-                                    nextScale = nextScale,
-                                    panDelta = panChange
-                                )
-                                if (nextScale <= 1.005f) {
+                                val centroid = resolveSafeCentroid(event)
+                                if (centroid != null) {
+                                    val rawOffset = ReaderGestureMath.computeFocalOffset(
+                                        focalPoint = centroid,
+                                        previousOffset = Offset(offsetX, offsetY),
+                                        previousScale = prevScale,
+                                        nextScale = nextScale,
+                                        panDelta = panChange
+                                    )
+                                    if (nextScale <= 1.005f) {
+                                        currentScale = 1f
+                                        offsetX = 0f
+                                        offsetY = 0f
+                                    } else {
+                                        val b = ReaderGestureMath.computeBounds(viewportSize, combinedRatio, false, nextScale)
+                                        val clamped = b.clamp(rawOffset)
+                                        currentScale = nextScale
+                                        offsetX = clamped.x
+                                        offsetY = clamped.y
+                                    }
+                                } else if (nextScale <= 1.005f) {
                                     currentScale = 1f
                                     offsetX = 0f
                                     offsetY = 0f
-                                } else {
-                                    val b = ReaderGestureMath.computeBounds(viewportSize, combinedRatio, false, nextScale)
-                                    val clamped = b.clamp(rawOffset)
-                                    currentScale = nextScale
-                                    offsetX = clamped.x
-                                    offsetY = clamped.y
                                 }
                                 for (i in event.changes.indices) {
                                     val c = event.changes[i]
@@ -1923,8 +2118,8 @@ fun DoublePairMangaSpread(
 
                     if (!hadMultiTouch && !isQuickScaling && !notInterceptEventsUntilUp && movedPastSlop && currentScale > 1.01f) {
                         val vel = velocityTracker.calculateVelocity()
-                        val vx = vel.x.coerceIn(-7000f, 7000f)
-                        val vy = vel.y.coerceIn(-7000f, 7000f)
+                        val vx = if (vel.x.isFinite()) vel.x.coerceIn(-7000f, 7000f) else 0f
+                        val vy = if (vel.y.isFinite()) vel.y.coerceIn(-7000f, 7000f) else 0f
                         val speed = hypot(vx, vy)
                         if (speed > 140f) {
                             val dirX = vx / speed
@@ -2044,6 +2239,9 @@ fun DoublePairMangaSpread(
                             }
                         }
                     }
+                    }
+                } finally {
+                    pendingSingleTapJob?.cancel()
                 }
             },
         contentAlignment = Alignment.Center
@@ -2166,6 +2364,13 @@ fun WebtoonZoomContainer(
     val flingJobHolder = remember { arrayOfNulls<Job>(1) }
     var lastScrollStopMs by remember { mutableLongStateOf(0L) }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            animJobHolder[0]?.cancel()
+            flingJobHolder[0]?.cancel()
+        }
+    }
+
     LaunchedEffect(listState.isScrollInProgress) {
         if (!listState.isScrollInProgress) {
             lastScrollStopMs = SystemClock.uptimeMillis()
@@ -2174,9 +2379,9 @@ fun WebtoonZoomContainer(
 
     fun clampWebtoonX(rawX: Float, s: Float): Float {
         val vw = viewportSize.width.toFloat()
-        if (vw <= 1f || s <= 1.005f) return 0f
+        if (!rawX.isFinite() || !s.isFinite() || !vw.isFinite() || vw <= 1f || s <= 1.005f) return 0f
         val minX = vw * (1f - s)
-        return rawX.coerceIn(minX, 0f)
+        return if (minX >= 0f) 0f else rawX.coerceIn(minX, 0f)
     }
 
     LaunchedEffect(viewportSize) {
@@ -2188,6 +2393,7 @@ fun WebtoonZoomContainer(
     val quickScaleSpanPx = with(density) { 200.dp.toPx() }
     val decaySpec = remember(density) { splineBasedDecay<Float>(density) }
     val windowLeftPxRef = remember { FloatArray(1) }
+    val velocityTracker = remember { VelocityTracker() }
 
     fun resolvePageIndexAtTouchY(touchY: Float): Int? {
         if (pageCount <= 0) return null
@@ -2222,7 +2428,8 @@ fun WebtoonZoomContainer(
                 var lastArmedTapPos = Offset.Zero
                 var pendingMenuTapJob: Job? = null
 
-                awaitEachGesture {
+                try {
+                    awaitEachGesture {
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
                     currentOnUserTouchChanged?.invoke(true)
                     val downPos = firstDown.position
@@ -2270,7 +2477,7 @@ fun WebtoonZoomContainer(
                     var maxExcursionPx = 0f
                     var cumulativePathPx = 0f
                     val touchSlop = viewConfiguration.touchSlop
-                    val velocityTracker = VelocityTracker()
+                    velocityTracker.resetTracking()
                     velocityTracker.addPosition(downUptime, downPos)
 
                     val longPressJob: Job? = if (!inOuterBezel && !wasFlingingOnDown && !isSecondTapCandidate) {
@@ -2334,24 +2541,31 @@ fun WebtoonZoomContainer(
                                 longPressJob?.cancel()
                             }
 
-                            val zoomChange = event.calculateZoom()
-                            val panChange = event.calculatePan()
+                            val rawZoom = event.calculateZoom()
+                            val zoomChange = if (rawZoom.isFinite() && rawZoom > 0f) rawZoom else 1f
+                            val rawPan = event.calculatePan()
+                            val panChange = if (rawPan.x.isFinite() && rawPan.y.isFinite()) rawPan else Offset.Zero
 
                             if (pressedCount >= 2 || zoomChange != 1f) {
                                 animJobHolder[0]?.cancel()
                                 currentOnTransformChanged(true)
                                 val prevScale = currentScale
                                 val nextScale = (prevScale * zoomChange).coerceIn(1f, WEBTOON_MAX_SCALE)
-                                val centroid = event.calculateCentroid(useCurrent = true)
-                                val ratio = nextScale / prevScale.coerceAtLeast(0.01f)
-                                val rawOx = (centroid.x + panChange.x) - (centroid.x - offsetX) * ratio
-                                val focalContentDeltaY = (centroid.y / prevScale.coerceAtLeast(1f)) -
-                                    ((centroid.y + panChange.y) / nextScale.coerceAtLeast(1f))
-                                if (abs(focalContentDeltaY) > 0.1f) {
-                                    listState.dispatchRawDelta(focalContentDeltaY)
+                                val centroid = resolveSafeCentroid(event)
+                                if (centroid != null) {
+                                    val ratio = nextScale / prevScale.coerceAtLeast(0.01f)
+                                    val rawOx = (centroid.x + panChange.x) - (centroid.x - offsetX) * ratio
+                                    val focalContentDeltaY = (centroid.y / prevScale.coerceAtLeast(1f)) -
+                                        ((centroid.y + panChange.y) / nextScale.coerceAtLeast(1f))
+                                    if (focalContentDeltaY.isFinite() && abs(focalContentDeltaY) > 0.1f) {
+                                        listState.dispatchRawDelta(focalContentDeltaY)
+                                    }
+                                    currentScale = if (nextScale <= 1.005f) 1f else nextScale
+                                    offsetX = clampWebtoonX(rawOx, currentScale)
+                                } else if (nextScale <= 1.005f) {
+                                    currentScale = 1f
+                                    offsetX = 0f
                                 }
-                                currentScale = if (nextScale <= 1.005f) 1f else nextScale
-                                offsetX = clampWebtoonX(rawOx, currentScale)
                                 for (i in event.changes.indices) {
                                     val c = event.changes[i]
                                     if (pressedCount >= 2 || c.positionChanged()) c.consume()
@@ -2368,7 +2582,7 @@ fun WebtoonZoomContainer(
                                 val rawOx = quickScaleFocal.x - (quickScaleFocal.x - quickScaleAnchorOx) * ratio
                                 val focalDeltaY = (quickScaleFocal.y / prevScale.coerceAtLeast(1f)) -
                                     (quickScaleFocal.y / nextScale.coerceAtLeast(1f))
-                                if (abs(focalDeltaY) > 0.1f) {
+                                if (focalDeltaY.isFinite() && abs(focalDeltaY) > 0.1f) {
                                     listState.dispatchRawDelta(focalDeltaY)
                                 }
                                 currentScale = if (nextScale <= 1.005f) 1f else nextScale
@@ -2398,8 +2612,8 @@ fun WebtoonZoomContainer(
 
                     if (!hadMultiTouch && !isQuickScaling && movedPastSlop && currentScale > 1.01f) {
                         val vel = velocityTracker.calculateVelocity()
-                        val vx = vel.x.coerceIn(-7000f, 7000f)
-                        val vy = vel.y.coerceIn(-8500f, 8500f)
+                        val vx = if (vel.x.isFinite()) vel.x.coerceIn(-7000f, 7000f) else 0f
+                        val vy = if (vel.y.isFinite()) vel.y.coerceIn(-8500f, 8500f) else 0f
                         val speed = hypot(vx, vy)
                         if (speed > 140f) {
                             val dirX = vx / speed
@@ -2508,6 +2722,9 @@ fun WebtoonZoomContainer(
                             }
                         }
                     }
+                    }
+                } finally {
+                    pendingMenuTapJob?.cancel()
                 }
             }
     ) {

@@ -7,7 +7,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -59,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -82,7 +82,6 @@ import com.kana.meta.core.policy.ReaderSpreadMode
 import com.kana.meta.core.policy.ReaderTapAction
 import com.kana.meta.core.policy.ReaderTapInvertMode
 import com.kana.meta.core.policy.ReaderTapZoneLayout
-import com.kana.meta.core.policy.ReaderTapZonePolicy
 import com.kana.meta.core.policy.ReaderVisualPolicy
 import com.kana.meta.ui.components.MiniMangaVisualPreviewCard
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -708,6 +707,77 @@ fun AutoScrollFloatingPill(
     }
 }
 
+private data class TapZoneNormalizedRect(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val action: ReaderTapAction
+)
+
+private data class CachedTapZoneRect(
+    val color: Color,
+    val topLeft: Offset,
+    val size: Size
+)
+
+private val TapZonePrevColor = Color(0x523B82F6)
+private val TapZoneNextColor = Color(0x5210B981)
+private val TapZoneMenuColor = Color(0x456B7280)
+private val TapZoneGridStrokeColor = Color.White.copy(alpha = 0.22f)
+
+private fun buildTapZoneNormalizedRects(
+    layout: ReaderTapZoneLayout,
+    useRtl: Boolean,
+    invertMode: ReaderTapInvertMode,
+    readingMode: ReadingMode
+): List<TapZoneNormalizedRect> {
+    if (readingMode == ReadingMode.VERTICAL ||
+        readingMode == ReadingMode.WEBTOON ||
+        layout == ReaderTapZoneLayout.DISABLED
+    ) {
+        return listOf(TapZoneNormalizedRect(0f, 0f, 1f, 1f, ReaderTapAction.MENU))
+    }
+    val base = when (layout) {
+        ReaderTapZoneLayout.RIGHT_AND_LEFT -> listOf(
+            TapZoneNormalizedRect(0f, 0f, 0.15f, 1f, ReaderTapAction.PREV),
+            TapZoneNormalizedRect(0.15f, 0f, 0.85f, 1f, ReaderTapAction.MENU),
+            TapZoneNormalizedRect(0.85f, 0f, 1f, 1f, ReaderTapAction.NEXT)
+        )
+        ReaderTapZoneLayout.EDGE -> listOf(
+            TapZoneNormalizedRect(0f, 0f, 0.14f, 1f, ReaderTapAction.PREV),
+            TapZoneNormalizedRect(0.14f, 0f, 0.86f, 1f, ReaderTapAction.MENU),
+            TapZoneNormalizedRect(0.86f, 0f, 1f, 1f, ReaderTapAction.NEXT)
+        )
+        ReaderTapZoneLayout.KINDLE -> listOf(
+            TapZoneNormalizedRect(0f, 0f, 1f, 0.20f, ReaderTapAction.MENU),
+            TapZoneNormalizedRect(0f, 0.20f, 0.25f, 1f, ReaderTapAction.PREV),
+            TapZoneNormalizedRect(0.25f, 0.20f, 1f, 1f, ReaderTapAction.NEXT)
+        )
+        ReaderTapZoneLayout.L_SHAPED -> listOf(
+            TapZoneNormalizedRect(0f, 0f, 1f, 0.30f, ReaderTapAction.PREV),
+            TapZoneNormalizedRect(0f, 0.30f, 0.30f, 0.72f, ReaderTapAction.PREV),
+            TapZoneNormalizedRect(0.30f, 0.30f, 0.70f, 0.70f, ReaderTapAction.MENU),
+            TapZoneNormalizedRect(0.70f, 0.30f, 1f, 1f, ReaderTapAction.NEXT),
+            TapZoneNormalizedRect(0.30f, 0.70f, 0.70f, 1f, ReaderTapAction.NEXT),
+            TapZoneNormalizedRect(0f, 0.72f, 0.30f, 1f, ReaderTapAction.NEXT)
+        )
+        ReaderTapZoneLayout.DISABLED -> listOf(
+            TapZoneNormalizedRect(0f, 0f, 1f, 1f, ReaderTapAction.MENU)
+        )
+    }
+    val flipX = useRtl xor invertMode.invertX
+    val flipY = invertMode.invertY
+    if (!flipX && !flipY) return base
+    return base.map { r ->
+        val l = if (flipX) 1f - r.right else r.left
+        val ri = if (flipX) 1f - r.left else r.right
+        val t = if (flipY) 1f - r.bottom else r.top
+        val b = if (flipY) 1f - r.top else r.bottom
+        TapZoneNormalizedRect(l, t, ri, b, r.action)
+    }
+}
+
 @Composable
 fun TapZonePreviewOverlay(
     visible: Boolean,
@@ -718,6 +788,9 @@ fun TapZonePreviewOverlay(
     readingMode: ReadingMode = ReadingMode.PAGED
 ) {
     val fluent = LocalFluentColors.current
+    val normalizedRects = remember(layout, useRtl, invertMode, readingMode) {
+        buildTapZoneNormalizedRects(layout, useRtl, invertMode, readingMode)
+    }
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(140)),
@@ -725,39 +798,42 @@ fun TapZonePreviewOverlay(
         modifier = modifier.fillMaxSize()
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            val prevColor = Color(0x523B82F6)
-            val nextColor = Color(0x5210B981)
-            val menuColor = Color(0x456B7280)
-            val gridStroke = Color.White.copy(alpha = 0.22f)
-
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val cols = 20
-                val rows = 20
-                val cellW = size.width / cols
-                val cellH = size.height / rows
-                for (r in 0 until rows) {
-                    val relY = (r + 0.5f) / rows
-                    for (c in 0 until cols) {
-                        val relX = (c + 0.5f) / cols
-                        val act = ReaderTapZonePolicy.resolveAction(relX, relY, layout, useRtl, invertMode, readingMode)
-                        val fill = when (act) {
-                            ReaderTapAction.PREV -> prevColor
-                            ReaderTapAction.NEXT -> nextColor
-                            ReaderTapAction.MENU -> menuColor
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val w = size.width
+                        val h = size.height
+                        val cachedRects = normalizedRects.map { r ->
+                            val fill = when (r.action) {
+                                ReaderTapAction.PREV -> TapZonePrevColor
+                                ReaderTapAction.NEXT -> TapZoneNextColor
+                                ReaderTapAction.MENU -> TapZoneMenuColor
+                            }
+                            CachedTapZoneRect(
+                                color = fill,
+                                topLeft = Offset(r.left * w, r.top * h),
+                                size = Size((r.right - r.left) * w, (r.bottom - r.top) * h)
+                            )
                         }
-                        drawRect(
-                            color = fill,
-                            topLeft = Offset(c * cellW, r * cellH),
-                            size = Size(cellW + 0.5f, cellH + 0.5f)
-                        )
+                        val borderStroke = Stroke(width = 2.dp.toPx())
+                        onDrawBehind {
+                            for (i in cachedRects.indices) {
+                                val rect = cachedRects[i]
+                                drawRect(
+                                    color = rect.color,
+                                    topLeft = rect.topLeft,
+                                    size = rect.size
+                                )
+                            }
+                            drawRect(
+                                color = TapZoneGridStrokeColor,
+                                size = size,
+                                style = borderStroke
+                            )
+                        }
                     }
-                }
-                drawRect(
-                    color = gridStroke,
-                    size = size,
-                    style = Stroke(width = 2.dp.toPx())
-                )
-            }
+            )
 
             Surface(
                 modifier = Modifier

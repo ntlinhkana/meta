@@ -23,6 +23,7 @@ import com.kana.meta.data.prefs.SettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -190,19 +191,25 @@ class MetaDpiBypassManager(
     @Volatile
     private var lastAppliedRoutingKey: String? = null
 
-    private val isTestingAtomic = AtomicBoolean(false)
+    private val benchmarkLock = Any()
+    private var activeTestDeferred: Deferred<IspBypassProbeResult>? = null
     private val isTestingCustomProxyAtomic = AtomicBoolean(false)
-    private val activeTestDeferred = AtomicReference<Deferred<IspBypassProbeResult>?>(null)
     private val failedIpCooldownUntilMs = ConcurrentHashMap<String, Long>()
     private val consecutiveTransportFailures = AtomicInteger(0)
     private val lastFailureWaveElapsedMs = AtomicLong(0L)
     private val lastSelfHealElapsedMs = AtomicLong(0L)
     private val selfHealingInFlight = AtomicBoolean(false)
+    private val onboardingStateLock = Any()
     private val onboardingProbeInFlight = AtomicBoolean(false)
-    private val onboardingUserToggledOff = AtomicBoolean(false)
     private val onboardingManualOverrideGen = AtomicLong(0L)
     private val runtimeAutoEnableInFlight = AtomicBoolean(false)
     private val runtimeAutoEnableCooldownByFingerprint = ConcurrentHashMap<String, Long>()
+
+    private fun isProbeBenchmarkRunning(): Boolean {
+        return synchronized(benchmarkLock) {
+            activeTestDeferred?.isActive == true
+        }
+    }
 
     private val _onboardingProbeState = MutableStateFlow(OnboardingNetworkProbeState())
     val onboardingProbeState: StateFlow<OnboardingNetworkProbeState> = _onboardingProbeState.asStateFlow()
@@ -286,7 +293,6 @@ class MetaDpiBypassManager(
     }
 
     fun applyCurrentSettings() {
-        var clearWebViewAndStop = false
         val shouldNotifyRouting = synchronized(lifecycleLock) {
             val snap = settingsStore.current
             val prefEnabled = snap.ispBypassEnabled
@@ -314,7 +320,11 @@ class MetaDpiBypassManager(
                 }
             } else {
                 port = 0
-                clearWebViewAndStop = true
+                syncWebViewProxyOverride(0) {
+                    managerScope.launch {
+                        stopProxyIfInactive()
+                    }
+                }
                 _runtimeStatus.update {
                     it.copy(
                         enabled = prefEnabled,
@@ -333,13 +343,6 @@ class MetaDpiBypassManager(
             val changed = lastAppliedRoutingKey != null && lastAppliedRoutingKey != nextKey
             lastAppliedRoutingKey = nextKey
             changed
-        }
-        if (clearWebViewAndStop) {
-            syncWebViewProxyOverride(0) {
-                managerScope.launch {
-                    stopProxyIfInactive()
-                }
-            }
         }
         if (shouldNotifyRouting) {
             nioRelay.closeAllTunnels()
@@ -425,7 +428,7 @@ class MetaDpiBypassManager(
             return
         }
         if (!isBypassEffectivelyActive(snap)) return
-        if (isTestingAtomic.get() || selfHealingInFlight.get()) return
+        if (isProbeBenchmarkRunning() || selfHealingInFlight.get()) return
 
         val nowElapsed = SystemClock.elapsedRealtime()
         val prevWave = lastFailureWaveElapsedMs.get()
@@ -514,151 +517,191 @@ class MetaDpiBypassManager(
         return false
     }
 
+    private fun tryUpdateOnboardingState(
+        expectedGen: Long,
+        next: OnboardingNetworkProbeState
+    ): Boolean {
+        return synchronized(onboardingStateLock) {
+            if (onboardingManualOverrideGen.get() != expectedGen ||
+                settingsStore.current.ispBypassUserExplicitOptOut
+            ) {
+                false
+            } else {
+                _onboardingProbeState.value = next
+                true
+            }
+        }
+    }
+
     fun startOnboardingAutoProbeIfNeeded(userAgent: String) {
-        if (settingsStore.current.ispBypassUserExplicitOptOut) {
-            onboardingUserToggledOff.set(true)
-            _onboardingProbeState.value = OnboardingNetworkProbeState(
-                verdict = OnboardingIspVerdict.USER_DISABLED,
-                headline = "ISP Bypass turned off",
-                detail = "Direct connection will be used. You can enable ISP Bypass anytime in Settings."
-            )
-            return
+        val startGen = synchronized(onboardingStateLock) {
+            if (settingsStore.current.ispBypassUserExplicitOptOut) {
+                _onboardingProbeState.value = OnboardingNetworkProbeState(
+                    verdict = OnboardingIspVerdict.USER_DISABLED,
+                    headline = "ISP Bypass turned off",
+                    detail = "Direct connection will be used. You can enable ISP Bypass anytime in Settings."
+                )
+                return
+            }
+            val currentVerdict = _onboardingProbeState.value.verdict
+            if (currentVerdict != OnboardingIspVerdict.IDLE &&
+                currentVerdict != OnboardingIspVerdict.OFFLINE_OR_UNREACHABLE
+            ) {
+                return
+            }
+            if (!onboardingProbeInFlight.compareAndSet(false, true)) return
+            onboardingManualOverrideGen.get()
         }
-        val currentVerdict = _onboardingProbeState.value.verdict
-        if (currentVerdict != OnboardingIspVerdict.IDLE &&
-            currentVerdict != OnboardingIspVerdict.OFFLINE_OR_UNREACHABLE
-        ) {
-            return
-        }
-        if (!onboardingProbeInFlight.compareAndSet(false, true)) return
-        val startGen = onboardingManualOverrideGen.get()
         managerScope.launch {
             try {
-                if (onboardingManualOverrideGen.get() != startGen ||
-                    onboardingUserToggledOff.get() ||
-                    settingsStore.current.ispBypassUserExplicitOptOut
+                if (synchronized(onboardingStateLock) {
+                        onboardingManualOverrideGen.get() != startGen ||
+                            settingsStore.current.ispBypassUserExplicitOptOut
+                    }
                 ) {
                     return@launch
                 }
                 if (isVpnActiveSupplier()) {
-                    _onboardingProbeState.value = OnboardingNetworkProbeState(
-                        verdict = OnboardingIspVerdict.VPN_DETECTED,
-                        headline = "External VPN detected",
-                        detail = "Direct VPN tunnel active — ISP Bypass paused automatically."
+                    tryUpdateOnboardingState(
+                        startGen,
+                        OnboardingNetworkProbeState(
+                            verdict = OnboardingIspVerdict.VPN_DETECTED,
+                            headline = "External VPN detected",
+                            detail = "Direct VPN tunnel active — ISP Bypass paused automatically."
+                        )
                     )
                     return@launch
                 }
                 if (!isOnlineSupplier()) {
-                    _onboardingProbeState.value = OnboardingNetworkProbeState(
-                        verdict = OnboardingIspVerdict.OFFLINE_OR_UNREACHABLE,
-                        headline = "Offline or unreachable",
-                        detail = "No active internet connection detected — you can configure ISP Bypass later in Settings."
+                    tryUpdateOnboardingState(
+                        startGen,
+                        OnboardingNetworkProbeState(
+                            verdict = OnboardingIspVerdict.OFFLINE_OR_UNREACHABLE,
+                            headline = "Offline or unreachable",
+                            detail = "No active internet connection detected — you can configure ISP Bypass later in Settings."
+                        )
                     )
                     return@launch
                 }
 
-                _onboardingProbeState.value = OnboardingNetworkProbeState(
-                    verdict = OnboardingIspVerdict.PROBING,
-                    headline = "Checking connection...",
-                    detail = "Testing direct access quietly in the background."
-                )
-
-                val directOk = probeDirectSiteAccess(userAgent)
-                if (onboardingManualOverrideGen.get() != startGen ||
-                    onboardingUserToggledOff.get() ||
-                    settingsStore.current.ispBypassUserExplicitOptOut
+                if (!tryUpdateOnboardingState(
+                        startGen,
+                        OnboardingNetworkProbeState(
+                            verdict = OnboardingIspVerdict.PROBING,
+                            headline = "Checking connection...",
+                            detail = "Testing direct access quietly in the background."
+                        )
+                    )
                 ) {
                     return@launch
                 }
+
+                val directOk = probeDirectSiteAccess(userAgent)
                 if (isVpnActiveSupplier()) {
-                    _onboardingProbeState.value = OnboardingNetworkProbeState(
-                        verdict = OnboardingIspVerdict.VPN_DETECTED,
-                        headline = "External VPN detected",
-                        detail = "Direct VPN tunnel active — ISP Bypass paused automatically."
+                    tryUpdateOnboardingState(
+                        startGen,
+                        OnboardingNetworkProbeState(
+                            verdict = OnboardingIspVerdict.VPN_DETECTED,
+                            headline = "External VPN detected",
+                            detail = "Direct VPN tunnel active — ISP Bypass paused automatically."
+                        )
                     )
                     return@launch
                 }
                 if (directOk) {
-                    _onboardingProbeState.value = OnboardingNetworkProbeState(
-                        verdict = OnboardingIspVerdict.DIRECT_OK,
-                        headline = "Direct connection works",
-                        detail = "nhentai.net is reachable directly — ISP Bypass not needed."
+                    tryUpdateOnboardingState(
+                        startGen,
+                        OnboardingNetworkProbeState(
+                            verdict = OnboardingIspVerdict.DIRECT_OK,
+                            headline = "Direct connection works",
+                            detail = "nhentai.net is reachable directly — ISP Bypass not needed."
+                        )
                     )
                     return@launch
                 }
 
                 val generalInternetOk = probeChinaSafeGeneralInternet()
-                if (onboardingManualOverrideGen.get() != startGen ||
-                    onboardingUserToggledOff.get() ||
-                    settingsStore.current.ispBypassUserExplicitOptOut
-                ) {
-                    return@launch
-                }
                 if (isVpnActiveSupplier()) {
-                    _onboardingProbeState.value = OnboardingNetworkProbeState(
-                        verdict = OnboardingIspVerdict.VPN_DETECTED,
-                        headline = "External VPN detected",
-                        detail = "Direct VPN tunnel active — ISP Bypass paused automatically."
+                    tryUpdateOnboardingState(
+                        startGen,
+                        OnboardingNetworkProbeState(
+                            verdict = OnboardingIspVerdict.VPN_DETECTED,
+                            headline = "External VPN detected",
+                            detail = "Direct VPN tunnel active — ISP Bypass paused automatically."
+                        )
                     )
                     return@launch
                 }
                 if (!generalInternetOk) {
-                    _onboardingProbeState.value = OnboardingNetworkProbeState(
-                        verdict = OnboardingIspVerdict.OFFLINE_OR_UNREACHABLE,
-                        headline = "Offline or unreachable",
-                        detail = "Could not verify internet connectivity right now. You can configure ISP Bypass later in Settings."
+                    tryUpdateOnboardingState(
+                        startGen,
+                        OnboardingNetworkProbeState(
+                            verdict = OnboardingIspVerdict.OFFLINE_OR_UNREACHABLE,
+                            headline = "Offline or unreachable",
+                            detail = "Could not verify internet connectivity right now. You can configure ISP Bypass later in Settings."
+                        )
                     )
                     return@launch
                 }
 
-                _onboardingProbeState.value = OnboardingNetworkProbeState(
-                    verdict = OnboardingIspVerdict.PROBING,
-                    headline = "ISP restriction detected",
-                    detail = "Selecting the fastest built-in DoH and DPI bypass strategy..."
-                )
+                if (!tryUpdateOnboardingState(
+                        startGen,
+                        OnboardingNetworkProbeState(
+                            verdict = OnboardingIspVerdict.PROBING,
+                            headline = "ISP restriction detected",
+                            detail = "Selecting the fastest built-in DoH and DPI bypass strategy..."
+                        )
+                    )
+                ) {
+                    return@launch
+                }
 
                 val targetCellular = activeOnlineCellular
                 val probeResult = runProbeBenchmarkSingleFlight(
                     userAgent = userAgent,
                     targetCellular = targetCellular
                 )
-                if (onboardingManualOverrideGen.get() != startGen ||
-                    onboardingUserToggledOff.get() ||
-                    settingsStore.current.ispBypassUserExplicitOptOut
-                ) {
-                    return@launch
+                val committed = synchronized(onboardingStateLock) {
+                    if (onboardingManualOverrideGen.get() != startGen ||
+                        settingsStore.current.ispBypassUserExplicitOptOut
+                    ) {
+                        false
+                    } else if (isVpnActiveSupplier()) {
+                        _onboardingProbeState.value = OnboardingNetworkProbeState(
+                            verdict = OnboardingIspVerdict.VPN_DETECTED,
+                            headline = "External VPN detected",
+                            detail = "Direct VPN tunnel active — ISP Bypass paused automatically."
+                        )
+                        false
+                    } else {
+                        val winningMode = probeResult.selectedMode
+                        if (probeResult.succeeded && winningMode != null) {
+                            val winningProvider = probeResult.resolvedDohProvider ?: settingsStore.current.dohProvider
+                            settingsStore.setDohProvider(winningProvider)
+                            settingsStore.setIspBypassModeForProfile(targetCellular, IspBypassMode.AUTO)
+                            settingsStore.setIspBypassAutoResolvedModeForProfile(targetCellular, winningMode)
+                            settingsStore.setIspBypassEnabled(true)
+                            _runtimeStatus.update { it.copy(lastProbeSummary = probeResult.summary, probeStageLabel = null) }
+                            _onboardingProbeState.value = OnboardingNetworkProbeState(
+                                verdict = OnboardingIspVerdict.AUTO_ENABLED_FOR_BLOCK,
+                                headline = "ISP Bypass enabled automatically",
+                                detail = "Detected ISP restriction and verified ${winningMode.displayLabel} via ${winningProvider.displayLabel}.",
+                                resolvedProviderLabel = winningProvider.displayLabel,
+                                resolvedStrategyLabel = winningMode.displayLabel
+                            )
+                            true
+                        } else {
+                            _onboardingProbeState.value = OnboardingNetworkProbeState(
+                                verdict = OnboardingIspVerdict.OFFLINE_OR_UNREACHABLE,
+                                headline = "Could not reach nhentai",
+                                detail = "Direct access and built-in bypass could not connect right now. Try a VPN or custom proxy in Settings."
+                            )
+                            false
+                        }
+                    }
                 }
-                if (isVpnActiveSupplier()) {
-                    _onboardingProbeState.value = OnboardingNetworkProbeState(
-                        verdict = OnboardingIspVerdict.VPN_DETECTED,
-                        headline = "External VPN detected",
-                        detail = "Direct VPN tunnel active — ISP Bypass paused automatically."
-                    )
-                    return@launch
-                }
-
-                val winningMode = probeResult.selectedMode
-                if (probeResult.succeeded && winningMode != null) {
-                    val winningProvider = probeResult.resolvedDohProvider ?: settingsStore.current.dohProvider
-                    settingsStore.setDohProvider(winningProvider)
-                    settingsStore.setIspBypassModeForProfile(targetCellular, IspBypassMode.AUTO)
-                    settingsStore.setIspBypassAutoResolvedModeForProfile(targetCellular, winningMode)
-                    settingsStore.setIspBypassEnabled(true)
+                if (committed) {
                     applyCurrentSettings()
-                    _runtimeStatus.update { it.copy(lastProbeSummary = probeResult.summary, probeStageLabel = null) }
-                    _onboardingProbeState.value = OnboardingNetworkProbeState(
-                        verdict = OnboardingIspVerdict.AUTO_ENABLED_FOR_BLOCK,
-                        headline = "ISP Bypass enabled automatically",
-                        detail = "Detected ISP restriction and verified ${winningMode.displayLabel} via ${winningProvider.displayLabel}.",
-                        resolvedProviderLabel = winningProvider.displayLabel,
-                        resolvedStrategyLabel = winningMode.displayLabel
-                    )
-                } else {
-                    _onboardingProbeState.value = OnboardingNetworkProbeState(
-                        verdict = OnboardingIspVerdict.OFFLINE_OR_UNREACHABLE,
-                        headline = "Could not reach nhentai",
-                        detail = "Direct access and built-in bypass could not connect right now. Try a VPN or custom proxy in Settings."
-                    )
                 }
             } finally {
                 onboardingProbeInFlight.set(false)
@@ -667,71 +710,80 @@ class MetaDpiBypassManager(
     }
 
     fun setOnboardingManualToggle(enabled: Boolean, userAgent: String) {
-        val myGen = onboardingManualOverrideGen.incrementAndGet()
-        if (!enabled) {
-            onboardingUserToggledOff.set(true)
-            settingsStore.setIspBypassUserExplicitOptOut(true)
-            settingsStore.setIspBypassEnabled(false)
-            applyCurrentSettingsAsync()
-            _onboardingProbeState.value = OnboardingNetworkProbeState(
-                verdict = OnboardingIspVerdict.USER_DISABLED,
-                headline = "ISP Bypass turned off",
-                detail = "Direct connection will be used. You can enable ISP Bypass anytime in Settings."
-            )
-            return
+        val myGen: Long
+        var shouldRunBenchmark = false
+        synchronized(onboardingStateLock) {
+            myGen = onboardingManualOverrideGen.incrementAndGet()
+            if (!enabled) {
+                settingsStore.setIspBypassUserExplicitOptOut(true)
+                settingsStore.setIspBypassEnabled(false)
+                _onboardingProbeState.value = OnboardingNetworkProbeState(
+                    verdict = OnboardingIspVerdict.USER_DISABLED,
+                    headline = "ISP Bypass turned off",
+                    detail = "Direct connection will be used. You can enable ISP Bypass anytime in Settings."
+                )
+            } else {
+                settingsStore.setIspBypassUserExplicitOptOut(false)
+                settingsStore.setIspBypassEnabled(true)
+                if (isVpnActiveSupplier()) {
+                    _onboardingProbeState.value = OnboardingNetworkProbeState(
+                        verdict = OnboardingIspVerdict.VPN_DETECTED,
+                        headline = "External VPN detected",
+                        detail = "Direct VPN tunnel active — ISP Bypass saved and will auto-resume when VPN disconnects."
+                    )
+                } else {
+                    val snap = settingsStore.current
+                    val currentMode = snap.effectiveBypassModeFor(activeOnlineCellular)
+                    val currentProvider = snap.dohProvider
+                    _onboardingProbeState.value = OnboardingNetworkProbeState(
+                        verdict = OnboardingIspVerdict.AUTO_ENABLED_FOR_BLOCK,
+                        headline = "ISP Bypass enabled",
+                        detail = "Active with ${currentMode.displayLabel} via ${currentProvider.displayLabel}.",
+                        resolvedProviderLabel = currentProvider.displayLabel,
+                        resolvedStrategyLabel = currentMode.displayLabel
+                    )
+                    shouldRunBenchmark = isOnlineSupplier()
+                }
+            }
         }
-        onboardingUserToggledOff.set(false)
-        settingsStore.setIspBypassUserExplicitOptOut(false)
-        settingsStore.setIspBypassEnabled(true)
         applyCurrentSettingsAsync()
-        if (isVpnActiveSupplier()) {
-            _onboardingProbeState.value = OnboardingNetworkProbeState(
-                verdict = OnboardingIspVerdict.VPN_DETECTED,
-                headline = "External VPN detected",
-                detail = "Direct VPN tunnel active — ISP Bypass saved and will auto-resume when VPN disconnects."
-            )
-            return
-        }
-        val snap = settingsStore.current
-        val currentMode = snap.effectiveBypassModeFor(activeOnlineCellular)
-        val currentProvider = snap.dohProvider
-        _onboardingProbeState.value = OnboardingNetworkProbeState(
-            verdict = OnboardingIspVerdict.AUTO_ENABLED_FOR_BLOCK,
-            headline = "ISP Bypass enabled",
-            detail = "Active with ${currentMode.displayLabel} via ${currentProvider.displayLabel}.",
-            resolvedProviderLabel = currentProvider.displayLabel,
-            resolvedStrategyLabel = currentMode.displayLabel
-        )
-        if (!isOnlineSupplier()) return
+        if (!shouldRunBenchmark) return
         managerScope.launch {
             val targetCellular = activeOnlineCellular
             val probeResult = runProbeBenchmarkSingleFlight(
                 userAgent = userAgent,
                 targetCellular = targetCellular
             )
-            if (onboardingManualOverrideGen.get() != myGen ||
-                onboardingUserToggledOff.get() ||
-                settingsStore.current.ispBypassUserExplicitOptOut ||
-                isVpnActiveSupplier()
-            ) {
-                return@launch
+            val committed = synchronized(onboardingStateLock) {
+                if (onboardingManualOverrideGen.get() != myGen ||
+                    settingsStore.current.ispBypassUserExplicitOptOut ||
+                    isVpnActiveSupplier()
+                ) {
+                    false
+                } else {
+                    val winningMode = probeResult.selectedMode
+                    if (probeResult.succeeded && winningMode != null) {
+                        val winningProvider = probeResult.resolvedDohProvider ?: settingsStore.current.dohProvider
+                        settingsStore.setDohProvider(winningProvider)
+                        settingsStore.setIspBypassModeForProfile(targetCellular, IspBypassMode.AUTO)
+                        settingsStore.setIspBypassAutoResolvedModeForProfile(targetCellular, winningMode)
+                        settingsStore.setIspBypassEnabled(true)
+                        _runtimeStatus.update { it.copy(lastProbeSummary = probeResult.summary, probeStageLabel = null) }
+                        _onboardingProbeState.value = OnboardingNetworkProbeState(
+                            verdict = OnboardingIspVerdict.AUTO_ENABLED_FOR_BLOCK,
+                            headline = "ISP Bypass enabled",
+                            detail = "Verified ${winningMode.displayLabel} via ${winningProvider.displayLabel}.",
+                            resolvedProviderLabel = winningProvider.displayLabel,
+                            resolvedStrategyLabel = winningMode.displayLabel
+                        )
+                        true
+                    } else {
+                        false
+                    }
+                }
             }
-            val winningMode = probeResult.selectedMode
-            if (probeResult.succeeded && winningMode != null) {
-                val winningProvider = probeResult.resolvedDohProvider ?: settingsStore.current.dohProvider
-                settingsStore.setDohProvider(winningProvider)
-                settingsStore.setIspBypassModeForProfile(targetCellular, IspBypassMode.AUTO)
-                settingsStore.setIspBypassAutoResolvedModeForProfile(targetCellular, winningMode)
-                settingsStore.setIspBypassEnabled(true)
+            if (committed) {
                 applyCurrentSettings()
-                _runtimeStatus.update { it.copy(lastProbeSummary = probeResult.summary, probeStageLabel = null) }
-                _onboardingProbeState.value = OnboardingNetworkProbeState(
-                    verdict = OnboardingIspVerdict.AUTO_ENABLED_FOR_BLOCK,
-                    headline = "ISP Bypass enabled",
-                    detail = "Verified ${winningMode.displayLabel} via ${winningProvider.displayLabel}.",
-                    resolvedProviderLabel = winningProvider.displayLabel,
-                    resolvedStrategyLabel = winningMode.displayLabel
-                )
             }
         }
     }
@@ -740,7 +792,7 @@ class MetaDpiBypassManager(
         if (!isOnlineSupplier() || isVpnActiveSupplier()) return
         val snap = settingsStore.current
         if (snap.ispBypassEnabled || snap.ispBypassUserExplicitOptOut || isCustomProxyEffectivelyActive(snap)) return
-        if (isTestingAtomic.get() || selfHealingInFlight.get()) return
+        if (isProbeBenchmarkRunning() || selfHealingInFlight.get()) return
         if (!isQualifyingRuntimeBlockError(error)) return
 
         val fingerprint = networkFingerprintSupplier()
@@ -775,23 +827,32 @@ class MetaDpiBypassManager(
                     userAgent = userAgent,
                     targetCellular = targetCellular
                 )
-                val postProbeSnap = settingsStore.current
-                if (postProbeSnap.ispBypassEnabled ||
-                    postProbeSnap.ispBypassUserExplicitOptOut ||
-                    isCustomProxyEffectivelyActive(postProbeSnap) ||
-                    isVpnActiveSupplier()
-                ) {
-                    return@launch
+                val committedInfo = synchronized(onboardingStateLock) {
+                    val postProbeSnap = settingsStore.current
+                    if (postProbeSnap.ispBypassEnabled ||
+                        postProbeSnap.ispBypassUserExplicitOptOut ||
+                        isCustomProxyEffectivelyActive(postProbeSnap) ||
+                        isVpnActiveSupplier()
+                    ) {
+                        null
+                    } else {
+                        val winningMode = probeResult.selectedMode
+                        if (probeResult.succeeded && winningMode != null) {
+                            val winningProvider = probeResult.resolvedDohProvider ?: postProbeSnap.dohProvider
+                            settingsStore.setDohProvider(winningProvider)
+                            settingsStore.setIspBypassModeForProfile(targetCellular, IspBypassMode.AUTO)
+                            settingsStore.setIspBypassAutoResolvedModeForProfile(targetCellular, winningMode)
+                            settingsStore.setIspBypassEnabled(true)
+                            _runtimeStatus.update { it.copy(lastProbeSummary = probeResult.summary, probeStageLabel = null) }
+                            winningMode to winningProvider
+                        } else {
+                            null
+                        }
+                    }
                 }
-                val winningMode = probeResult.selectedMode
-                if (probeResult.succeeded && winningMode != null) {
-                    val winningProvider = probeResult.resolvedDohProvider ?: postProbeSnap.dohProvider
-                    settingsStore.setDohProvider(winningProvider)
-                    settingsStore.setIspBypassModeForProfile(targetCellular, IspBypassMode.AUTO)
-                    settingsStore.setIspBypassAutoResolvedModeForProfile(targetCellular, winningMode)
-                    settingsStore.setIspBypassEnabled(true)
+                if (committedInfo != null) {
+                    val (winningMode, winningProvider) = committedInfo
                     applyCurrentSettings()
-                    _runtimeStatus.update { it.copy(lastProbeSummary = probeResult.summary, probeStageLabel = null) }
                     MetaLog.i("Runtime ISP block detected; auto-enabled ISP Bypass (${winningMode.displayLabel}, ${winningProvider.displayLabel})")
                     onRuntimeAutoEnabled?.let { cb ->
                         mainHandler.post { cb(RUNTIME_AUTO_ENABLE_MESSAGE) }
@@ -952,15 +1013,12 @@ class MetaDpiBypassManager(
     }
 
     fun shutdown() {
-        syncWebViewProxyOverride(0) {
-            synchronized(lifecycleLock) {
-                stopProxyInternalLocked()
-            }
-        }
         synchronized(lifecycleLock) {
+            syncWebViewProxyOverride(0)
             stopProxyInternalLocked()
         }
         nioRelay.shutdown()
+        dohDns.shutdown()
         handshakeExecutor.shutdownNow()
     }
 
@@ -975,9 +1033,14 @@ class MetaDpiBypassManager(
             if (activePort > 0 && recheckCh != null && recheckCh.isOpen) {
                 return@synchronized activePort
             }
+            var opened: ServerSocketChannel? = null
             try {
-                nioRelay.ensureStarted()
+                if (!nioRelay.ensureStarted()) {
+                    activePort = 0
+                    return@synchronized 0
+                }
                 val ssc = ServerSocketChannel.open()
+                opened = ssc
                 ssc.configureBlocking(true)
                 ssc.socket().reuseAddress = true
                 ssc.socket().bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 64)
@@ -991,9 +1054,13 @@ class MetaDpiBypassManager(
                 thread.start()
                 MetaLog.i("Started local NIO DPI loopback proxy on 127.0.0.1:$boundPort")
                 boundPort
-            } catch (e: Exception) {
-                MetaLog.e("Failed to start local DPI loopback proxy", e)
+            } catch (t: Throwable) {
+                runCatching { opened?.close() }
+                serverChannel = null
+                acceptThread = null
                 activePort = 0
+                if (t is CancellationException) throw t
+                MetaLog.e("Failed to start local DPI loopback proxy", t)
                 0
             }
         }
@@ -1153,9 +1220,10 @@ class MetaDpiBypassManager(
             }
 
             val localPort = clientSocket.localPort
-            val activeCustomProxy = fixedCustomProxy ?: run {
-                val cfg = settingsStore.current.customProxyConfig
-                if (cfg.isConfiguredAndValid(localPort)) cfg else null
+            val activeCustomProxy = when {
+                fixedCustomProxy != null -> fixedCustomProxy
+                fixedMode != null -> null
+                else -> settingsStore.current.customProxyConfig.takeIf { it.isConfiguredAndValid(localPort) }
             }
 
             if (activeCustomProxy != null) {
@@ -1258,6 +1326,8 @@ class MetaDpiBypassManager(
             upstreamChannel.configureBlocking(false)
 
             handedOff = relay.registerTunnel(clientChannel, upstreamChannel)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: IOException) {
         } catch (_: Throwable) {
         } finally {
@@ -1318,6 +1388,9 @@ class MetaDpiBypassManager(
             } catch (ioe: IOException) {
                 MetaLog.w("Upstream custom proxy (${proxy.redactedSummary()}) handshake failed: ${ioe.message}")
                 runCatching { ch.close() }
+            } catch (t: Throwable) {
+                runCatching { ch.close() }
+                throw t
             }
         }
         return null
@@ -1361,6 +1434,9 @@ class MetaDpiBypassManager(
             } catch (_: IOException) {
                 failedIpCooldownUntilMs[hostStr] = (System.nanoTime() / 1_000_000L) + IP_COOLDOWN_MS
                 runCatching { ch.close() }
+            } catch (t: Throwable) {
+                runCatching { ch.close() }
+                throw t
             }
         }
         return null
@@ -1596,10 +1672,10 @@ class MetaDpiBypassManager(
             try {
                 probeRelay.ensureStarted()
                 val ssc = ServerSocketChannel.open()
+                probeServer = ssc
                 ssc.configureBlocking(true)
                 ssc.socket().reuseAddress = true
                 ssc.socket().bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 16)
-                probeServer = ssc
                 val probePort = ssc.socket().localPort
                 probeAcceptThread = Thread(
                     { runAcceptLoop(ssc, fixedMode = null, customRelay = probeRelay, fixedCustomProxy = config) },
@@ -1667,7 +1743,7 @@ class MetaDpiBypassManager(
             }
             return
         }
-        if (isTestingAtomic.get()) return
+        if (isProbeBenchmarkRunning()) return
         managerScope.launch {
             val res = testAndAutoSelect(
                 userAgent = userAgent,
@@ -1723,20 +1799,40 @@ class MetaDpiBypassManager(
         userAgent: String,
         targetCellular: Boolean
     ): IspBypassProbeResult {
-        val existing = activeTestDeferred.get()
-        if (existing != null && existing.isActive) {
-            return existing.await()
+        val deferred = synchronized(benchmarkLock) {
+            val existing = activeTestDeferred
+            if (existing != null && existing.isActive) {
+                existing
+            } else {
+                var selfRef: Deferred<IspBypassProbeResult>? = null
+                val fresh = managerScope.async(start = CoroutineStart.LAZY) {
+                    try {
+                        runIsolatedProbeBenchmark(
+                            userAgent = userAgent,
+                            targetCellular = targetCellular
+                        )
+                    } finally {
+                        synchronized(benchmarkLock) {
+                            val self = selfRef
+                            if (self != null && activeTestDeferred === self) {
+                                activeTestDeferred = null
+                            }
+                        }
+                    }
+                }
+                selfRef = fresh
+                activeTestDeferred = fresh
+                fresh.invokeOnCompletion {
+                    synchronized(benchmarkLock) {
+                        if (activeTestDeferred === fresh) {
+                            activeTestDeferred = null
+                        }
+                    }
+                }
+                fresh.start()
+                fresh
+            }
         }
-        if (!isTestingAtomic.compareAndSet(false, true)) {
-            activeTestDeferred.get()?.let { return it.await() }
-        }
-        val deferred = managerScope.async {
-            runIsolatedProbeBenchmark(
-                userAgent = userAgent,
-                targetCellular = targetCellular
-            )
-        }
-        activeTestDeferred.set(deferred)
         return deferred.await()
     }
 
@@ -1778,10 +1874,10 @@ class MetaDpiBypassManager(
         try {
             probeRelay.ensureStarted()
             val ssc = ServerSocketChannel.open()
+            probeServer = ssc
             ssc.configureBlocking(true)
             ssc.socket().reuseAddress = true
             ssc.socket().bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 32)
-            probeServer = ssc
             probePort = ssc.socket().localPort
             probeAcceptThread = Thread({ runAcceptLoop(ssc, probeModeRef, probeRelay) }, "meta-dpi-probe-acc").apply {
                 isDaemon = true
@@ -1858,11 +1954,9 @@ class MetaDpiBypassManager(
                 runCatching { probeServer?.close() }
                 probeAcceptThread?.interrupt()
                 probeRelay.shutdown()
-                runCatching { probeDns.evictBootstrapConnections() }
+                runCatching { probeDns.shutdown() }
                 runCatching { probeDispatcher.executorService.shutdown() }
                 _runtimeStatus.update { it.copy(isTesting = false, probeStageLabel = null) }
-                activeTestDeferred.set(null)
-                isTestingAtomic.set(false)
             }
         }
     }
@@ -2114,6 +2208,7 @@ class MetaDpiBypassManager(
 
         private val lock = Any()
         private val running = AtomicBoolean(false)
+        private val permanentlyShutdown = AtomicBoolean(false)
         private val pendingRegistrations = ConcurrentLinkedQueue<TunnelPair>()
         private val closeAllFlag = AtomicBoolean(false)
 
@@ -2123,27 +2218,51 @@ class MetaDpiBypassManager(
         @Volatile
         private var relayThread: Thread? = null
 
-        fun ensureStarted() {
-            if (running.get() && selector != null) return
-            synchronized(lock) {
-                if (running.get() && selector != null) return
+        fun ensureStarted(): Boolean {
+            if (permanentlyShutdown.get()) return false
+            if (running.get() && selector?.isOpen == true) return true
+            return synchronized(lock) {
+                if (permanentlyShutdown.get()) return@synchronized false
+                val existing = selector
+                if (running.get() && existing != null && existing.isOpen) return@synchronized true
                 val sel = Selector.open()
-                selector = sel
-                running.set(true)
-                val t = Thread({ runSelectorLoop(sel) }, "meta-dpi-relay").apply {
-                    isDaemon = true
+                try {
+                    selector = sel
+                    running.set(true)
+                    val t = Thread({ runSelectorLoop(sel) }, "meta-dpi-relay").apply {
+                        isDaemon = true
+                    }
+                    relayThread = t
+                    t.start()
+                    true
+                } catch (t: Throwable) {
+                    running.set(false)
+                    if (selector === sel) {
+                        selector = null
+                        relayThread = null
+                    }
+                    runCatching { sel.close() }
+                    throw t
                 }
-                relayThread = t
-                t.start()
             }
         }
 
         fun registerTunnel(clientCh: SocketChannel, upstreamCh: SocketChannel): Boolean {
-            ensureStarted()
-            val sel = selector ?: return false
-            if (!running.get()) return false
-            pendingRegistrations.add(TunnelPair(clientCh, upstreamCh))
-            sel.wakeup()
+            if (permanentlyShutdown.get()) return false
+            val selToWake = synchronized(lock) {
+                if (permanentlyShutdown.get()) return@synchronized null
+                var sel = selector
+                if (!running.get() || sel == null || !sel.isOpen) {
+                    if (!ensureStarted()) return@synchronized null
+                    sel = selector
+                }
+                if (permanentlyShutdown.get() || !running.get() || sel == null || !sel.isOpen) {
+                    return@synchronized null
+                }
+                pendingRegistrations.add(TunnelPair(clientCh, upstreamCh))
+                sel
+            } ?: return false
+            selToWake.wakeup()
             return true
         }
 
@@ -2153,9 +2272,10 @@ class MetaDpiBypassManager(
         }
 
         fun shutdown() {
-            running.set(false)
             closeAllFlag.set(true)
             val sel = synchronized(lock) {
+                permanentlyShutdown.set(true)
+                running.set(false)
                 val s = selector
                 selector = null
                 relayThread?.interrupt()
@@ -2256,12 +2376,25 @@ class MetaDpiBypassManager(
                     }
                 }
             } finally {
+                val drainedPending = ArrayList<TunnelPair>()
+                synchronized(lock) {
+                    if (selector === sel) {
+                        running.set(false)
+                        selector = null
+                        relayThread = null
+                    }
+                    if (!running.get() || permanentlyShutdown.get()) {
+                        while (true) {
+                            val p = pendingRegistrations.poll() ?: break
+                            drainedPending.add(p)
+                        }
+                    }
+                }
                 for (p in activePairs) {
                     closePair(p)
                 }
                 activePairs.clear()
-                while (true) {
-                    val p = pendingRegistrations.poll() ?: break
+                for (p in drainedPending) {
                     closePair(p)
                 }
                 runCatching { sel.close() }

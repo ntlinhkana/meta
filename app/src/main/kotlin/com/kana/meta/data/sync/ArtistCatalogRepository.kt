@@ -20,10 +20,15 @@ import com.kana.meta.data.network.NetworkMonitor
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.tags.PascalTagSearchIndex
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 data class CreatorCatalogPartition(
     val sameWorkEditions: List<GallerySummary> = emptyList(),
@@ -42,14 +47,102 @@ class ArtistCatalogRepository(
     private val tagSearchIndex: PascalTagSearchIndex,
     private val networkMonitor: NetworkMonitor
 ) {
-    private val memCache = ConcurrentHashMap<String, List<GallerySummary>>()
-    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<List<GallerySummary>>>()
-    private val topicMemCache = ConcurrentHashMap<String, List<GallerySummary>>()
-    private val topicInFlight = ConcurrentHashMap<String, CompletableDeferred<List<GallerySummary>>>()
+    private data class TimedPoolEntry(
+        val items: List<GallerySummary>,
+        val storedAtMs: Long
+    )
+
+    private class BoundedTtlLruCache(
+        private val maxEntries: Int,
+        private val ttlMs: Long = ApiCachePolicy.DEFAULT_TTL_MS,
+        private val clockMs: () -> Long = { System.currentTimeMillis() }
+    ) {
+        private val lock = Any()
+        private val map = object : LinkedHashMap<String, TimedPoolEntry>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TimedPoolEntry>?): Boolean {
+                return size > maxEntries
+            }
+        }
+
+        fun get(key: String): List<GallerySummary>? {
+            val now = clockMs()
+            return synchronized(lock) {
+                val entry = map[key] ?: return@synchronized null
+                if (ApiCachePolicy.evaluateFreshness(entry.storedAtMs, now, ttlMs) == CacheFreshness.FRESH) {
+                    entry.items
+                } else {
+                    map.remove(key)
+                    null
+                }
+            }
+        }
+
+        fun put(key: String, items: List<GallerySummary>, storedAtMs: Long = clockMs()) {
+            val effectiveStoredAt = if (storedAtMs > 0L) storedAtMs else clockMs()
+            synchronized(lock) {
+                map[key] = TimedPoolEntry(items = items, storedAtMs = effectiveStoredAt)
+            }
+        }
+
+        fun clear() {
+            synchronized(lock) {
+                map.clear()
+            }
+        }
+    }
+
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cacheEpoch = AtomicLong(0L)
+    private val inFlightLock = Any()
+    private val memCache = BoundedTtlLruCache(maxEntries = MAX_ARTIST_MEM_ENTRIES)
+    private val inFlight = HashMap<String, Deferred<List<GallerySummary>>>()
+    private val topicMemCache = BoundedTtlLruCache(maxEntries = MAX_TOPIC_MEM_ENTRIES)
+    private val topicInFlight = HashMap<String, Deferred<List<GallerySummary>>>()
 
     fun clearMemory() {
+        cacheEpoch.incrementAndGet()
         memCache.clear()
         topicMemCache.clear()
+        repoScope.coroutineContext.cancelChildren()
+    }
+
+    private suspend fun runSingleFlight(
+        inFlightMap: HashMap<String, Deferred<List<GallerySummary>>>,
+        flightKey: String,
+        block: suspend () -> List<GallerySummary>
+    ): List<GallerySummary> {
+        val deferred = synchronized(inFlightLock) {
+            val existing = inFlightMap[flightKey]
+            if (existing != null && existing.isActive) {
+                existing
+            } else {
+                var selfRef: Deferred<List<GallerySummary>>? = null
+                val fresh = repoScope.async(start = CoroutineStart.LAZY) {
+                    try {
+                        block()
+                    } finally {
+                        synchronized(inFlightLock) {
+                            val self = selfRef
+                            if (self != null && inFlightMap[flightKey] === self) {
+                                inFlightMap.remove(flightKey)
+                            }
+                        }
+                    }
+                }
+                selfRef = fresh
+                inFlightMap[flightKey] = fresh
+                fresh.invokeOnCompletion {
+                    synchronized(inFlightLock) {
+                        if (inFlightMap[flightKey] === fresh) {
+                            inFlightMap.remove(flightKey)
+                        }
+                    }
+                }
+                fresh.start()
+                fresh
+            }
+        }
+        return deferred.await()
     }
 
     suspend fun fetchForAnchor(
@@ -174,7 +267,7 @@ class ArtistCatalogRepository(
         if (tagId <= 0) return emptyList()
         val safePage = page.coerceAtLeast(1)
         val memKey = "$tagId:$safePage"
-        memCache[memKey]?.let { cached ->
+        memCache.get(memKey)?.let { cached ->
             return cached.map { it.withPreferredTitle(titleType) }
         }
         val cacheKey = buildCacheKey(tagId, safePage)
@@ -183,7 +276,7 @@ class ArtistCatalogRepository(
         }
         val cachedPage = diskLookup.value
         if (diskLookup.freshness == CacheFreshness.FRESH && cachedPage != null) {
-            memCache[memKey] = cachedPage.galleries
+            memCache.put(memKey, cachedPage.galleries, storedAtMs = diskLookup.storedAtMs)
             return cachedPage.galleries.map { it.withPreferredTitle(titleType) }
         }
         if (!networkMonitor.isOnline) {
@@ -195,42 +288,36 @@ class ArtistCatalogRepository(
             return cachedPage?.galleries?.map { it.withPreferredTitle(titleType) }.orEmpty()
         }
 
-        val created = CompletableDeferred<List<GallerySummary>>()
-        val existing = inFlight.putIfAbsent(memKey, created)
-        if (existing != null) {
-            return existing.await().map { it.withPreferredTitle(titleType) }
-        }
-        return try {
-            val feed = api.fetchTaggedGalleries(
-                tagId = tagId,
-                sort = SortType.RECENT_ALL_TIME,
-                page = safePage,
-                perPage = CATALOG_PER_PAGE,
-                titleType = TitleType.PRETTY,
-                allowInteractiveChallenge = allowInteractiveChallenge,
-                priority = priority
-            )
-            memCache[memKey] = feed.galleries
-            withContext(Dispatchers.IO) {
+        val flightKey = "$memKey|cf=${if (allowInteractiveChallenge) 1 else 0}|p=${priority.ordinal}"
+        val resolved = runSingleFlight(inFlight, flightKey) {
+            val startEpoch = cacheEpoch.get()
+            try {
+                val feed = api.fetchTaggedGalleries(
+                    tagId = tagId,
+                    sort = SortType.RECENT_ALL_TIME,
+                    page = safePage,
+                    perPage = CATALOG_PER_PAGE,
+                    titleType = TitleType.PRETTY,
+                    allowInteractiveChallenge = allowInteractiveChallenge,
+                    priority = priority
+                )
+                if (cacheEpoch.get() == startEpoch) {
+                    memCache.put(memKey, feed.galleries)
+                }
                 runCatching { apiCache.putFeed(cacheKey, feed) }
+                feed.galleries
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                val stale = cachedPage?.galleries
+                if (!stale.isNullOrEmpty()) {
+                    stale
+                } else {
+                    throw err
+                }
             }
-            created.complete(feed.galleries)
-            feed.galleries.map { it.withPreferredTitle(titleType) }
-        } catch (ce: CancellationException) {
-            created.cancel(ce)
-            throw ce
-        } catch (err: Throwable) {
-            val stale = cachedPage?.galleries
-            if (!stale.isNullOrEmpty()) {
-                created.complete(stale)
-                stale.map { it.withPreferredTitle(titleType) }
-            } else {
-                created.completeExceptionally(err)
-                throw err
-            }
-        } finally {
-            inFlight.remove(memKey, created)
         }
+        return resolved.map { it.withPreferredTitle(titleType) }
     }
 
     suspend fun fetchTopicTagPool(
@@ -249,7 +336,7 @@ class ArtistCatalogRepository(
         if (resolvedTagId <= 0) return emptyList()
         val safePerPage = perPage.coerceIn(1, 100)
         val memKey = "$resolvedTagId|${sort.prefValue}|$safePerPage"
-        topicMemCache[memKey]?.let { cached ->
+        topicMemCache.get(memKey)?.let { cached ->
             return cached.map { it.withPreferredTitle(titleType) }
         }
         val cacheKey = buildTopicCacheKey(resolvedTagId, sort, safePerPage)
@@ -258,7 +345,7 @@ class ArtistCatalogRepository(
         }
         val cachedPage = diskLookup.value
         if (diskLookup.freshness == CacheFreshness.FRESH && cachedPage != null) {
-            topicMemCache[memKey] = cachedPage.galleries
+            topicMemCache.put(memKey, cachedPage.galleries, storedAtMs = diskLookup.storedAtMs)
             return cachedPage.galleries.map { it.withPreferredTitle(titleType) }
         }
         if (!networkMonitor.isOnline) {
@@ -270,42 +357,36 @@ class ArtistCatalogRepository(
             return cachedPage?.galleries?.map { it.withPreferredTitle(titleType) }.orEmpty()
         }
 
-        val created = CompletableDeferred<List<GallerySummary>>()
-        val existing = topicInFlight.putIfAbsent(memKey, created)
-        if (existing != null) {
-            return existing.await().map { it.withPreferredTitle(titleType) }
-        }
-        return try {
-            val feed = api.fetchTaggedGalleries(
-                tagId = resolvedTagId,
-                sort = sort,
-                page = 1,
-                perPage = safePerPage,
-                titleType = TitleType.PRETTY,
-                allowInteractiveChallenge = allowInteractiveChallenge,
-                priority = priority
-            )
-            topicMemCache[memKey] = feed.galleries
-            withContext(Dispatchers.IO) {
+        val flightKey = "$memKey|cf=${if (allowInteractiveChallenge) 1 else 0}|p=${priority.ordinal}"
+        val resolved = runSingleFlight(topicInFlight, flightKey) {
+            val startEpoch = cacheEpoch.get()
+            try {
+                val feed = api.fetchTaggedGalleries(
+                    tagId = resolvedTagId,
+                    sort = sort,
+                    page = 1,
+                    perPage = safePerPage,
+                    titleType = TitleType.PRETTY,
+                    allowInteractiveChallenge = allowInteractiveChallenge,
+                    priority = priority
+                )
+                if (cacheEpoch.get() == startEpoch) {
+                    topicMemCache.put(memKey, feed.galleries)
+                }
                 runCatching { apiCache.putFeed(cacheKey, feed) }
+                feed.galleries
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                val stale = cachedPage?.galleries
+                if (!stale.isNullOrEmpty()) {
+                    stale
+                } else {
+                    throw err
+                }
             }
-            created.complete(feed.galleries)
-            feed.galleries.map { it.withPreferredTitle(titleType) }
-        } catch (ce: CancellationException) {
-            created.cancel(ce)
-            throw ce
-        } catch (err: Throwable) {
-            val stale = cachedPage?.galleries
-            if (!stale.isNullOrEmpty()) {
-                created.complete(stale)
-                stale.map { it.withPreferredTitle(titleType) }
-            } else {
-                created.completeExceptionally(err)
-                throw err
-            }
-        } finally {
-            topicInFlight.remove(memKey, created)
         }
+        return resolved.map { it.withPreferredTitle(titleType) }
     }
 
     suspend fun fetchCrossArtistPoolsForAnchor(
@@ -362,6 +443,8 @@ class ArtistCatalogRepository(
         const val TOPIC_POOL_PER_PAGE: Int = 50
         const val MAX_AUTO_CATALOG_COUNT: Int = 800
         const val MAX_CREATOR_NON_SERIES_SEEDS: Int = 6
+        private const val MAX_ARTIST_MEM_ENTRIES: Int = 64
+        private const val MAX_TOPIC_MEM_ENTRIES: Int = 64
 
         fun buildCacheKey(tagId: Int, page: Int = 1): String {
             return ApiCachePolicy.buildFeedCacheKey(

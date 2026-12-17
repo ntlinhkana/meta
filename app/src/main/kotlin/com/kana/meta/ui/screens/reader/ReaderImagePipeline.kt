@@ -452,7 +452,8 @@ object WebtoonTileDecoder {
         requestedIndices: List<Int>,
         imageLoader: ImageLoader,
         isTransformPaused: () -> Boolean,
-        isCancelled: () -> Boolean
+        isCancelled: () -> Boolean,
+        cacheDir: File? = null
     ): Map<Int, ImageBitmap> {
         if (requestedIndices.isEmpty() || isCancelled()) return emptyMap()
         var pauseSpins = 0
@@ -465,7 +466,11 @@ object WebtoonTileDecoder {
         return decodeSemaphore.withPermit {
             if (isCancelled()) return@withPermit emptyMap()
             withContext(Dispatchers.IO) {
-                val localFile = plan.localFilePath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+                var localFile = plan.localFilePath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+                if (localFile == null && cacheDir != null && ArchivePageUri.isArchiveUri(plan.diskCacheKey)) {
+                    localFile = ArchiveDocumentEngine.materializeTempPageFile(cacheDir, plan.diskCacheKey)
+                        ?.takeIf { it.isFile && it.length() > 0L }
+                }
                 if (localFile != null) {
                     decodeFromResolvedFile(localFile, plan, requestedIndices, isTransformPaused, isCancelled)
                 } else {
@@ -578,7 +583,8 @@ object WebtoonTileDecoder {
         sampleSize: Int,
         imageLoader: ImageLoader,
         isTransformPaused: () -> Boolean,
-        isCancelled: () -> Boolean
+        isCancelled: () -> Boolean,
+        cacheDir: File? = null
     ): DecodedPagedTile? {
         if (isCancelled()) return null
         var pauseSpins = 0
@@ -597,7 +603,11 @@ object WebtoonTileDecoder {
         return decodeSemaphore.withPermit {
             if (isCancelled() || isTransformPaused()) return@withPermit null
             withContext(Dispatchers.IO) {
-                val localFile = source.localFilePath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+                var localFile = source.localFilePath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+                if (localFile == null && cacheDir != null && ArchivePageUri.isArchiveUri(source.diskCacheKey)) {
+                    localFile = ArchiveDocumentEngine.materializeTempPageFile(cacheDir, source.diskCacheKey)
+                        ?.takeIf { it.isFile && it.length() > 0L }
+                }
                 if (localFile != null) {
                     decodeSingleRegionFromFile(localFile, source, l, t, r, b, sampleSize, isCancelled)
                 } else {
@@ -789,7 +799,7 @@ object ReaderImageRequestFactory {
     const val MAX_TEXTURE_HEIGHT_PX: Int = 3840
 
     fun diskCacheKeyFor(page: Page, overrideUrl: String? = null, resolvedLocalFile: File? = null): String {
-        if (resolvedLocalFile != null && resolvedLocalFile.isFile && resolvedLocalFile.length() > 0L) {
+        if (resolvedLocalFile != null) {
             return resolvedLocalFile.absolutePath
         }
         val local = page.localPath?.takeIf { it.isNotBlank() }
@@ -829,7 +839,7 @@ object ReaderImageRequestFactory {
         val localFile = if (archiveUri != null) {
             null
         } else {
-            resolvedLocalFile?.takeIf { it.isFile && it.length() > 0L }
+            resolvedLocalFile
                 ?: page.localPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
         }
         val isLocal = localFile != null || archiveUri != null

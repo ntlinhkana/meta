@@ -10,6 +10,7 @@ import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.ClassifiedPoolItem
 import com.kana.meta.core.policy.SeriesStemPolicy
 import com.kana.meta.core.policy.WorkRelationClassifier
 import com.kana.meta.core.util.runSuspendCatching
@@ -22,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.max
@@ -142,12 +144,15 @@ class OtherVersionsRepository(
         if (passiveSeeded.isNotEmpty()) {
             offlineCandidates.addAll(passiveSeeded)
         }
-        val offlineVerified = verifyAndRankCandidates(
+        val offlinePreclassified = classifyOfflineCandidatesOnce(
             anchor = anchor,
-            candidates = offlineCandidates,
+            offlineCandidates = offlineCandidates,
+            extraOnlineSeeds = anchor.related + passiveSeeded,
             localById = localById,
             titleType = titleType
         )
+        val offlineVerified = offlinePreclassified.verified
+        val retainedOfflineCandidates = offlinePreclassified.retainedCandidates
 
         val onlinePossible = networkMonitor.isOnline
         val offlineNotice = if (!onlinePossible) {
@@ -200,15 +205,19 @@ class OtherVersionsRepository(
             onlinePool.addAll(catalogItems)
         }
 
-        val postCatalogRaw = ArrayList<GallerySummary>(offlineCandidates.size + onlinePool.size)
-        postCatalogRaw.addAll(offlineCandidates)
-        postCatalogRaw.addAll(onlinePool)
-        val postCatalogVerified = verifyAndRankCandidates(
-            anchor = anchor,
-            candidates = postCatalogRaw,
-            localById = localById,
-            titleType = titleType
-        )
+        val postCatalogVerified = if (onlinePool.isNotEmpty()) {
+            val postCatalogRaw = ArrayList<GallerySummary>(retainedOfflineCandidates.size + onlinePool.size)
+            postCatalogRaw.addAll(retainedOfflineCandidates)
+            postCatalogRaw.addAll(onlinePool)
+            verifyAndRankCandidates(
+                anchor = anchor,
+                candidates = postCatalogRaw,
+                localById = localById,
+                titleType = titleType
+            )
+        } else {
+            offlineVerified
+        }
         val hasOnlineEditionAlready = postCatalogVerified.any { ver ->
             !ver.isInLocalLibrary ||
                 anchor.related.any { it.id == ver.summary.id } ||
@@ -239,8 +248,8 @@ class OtherVersionsRepository(
                 }
                 if (searchItems.isNotEmpty()) {
                     onlinePool.addAll(searchItems)
-                    val mergedRaw = ArrayList<GallerySummary>(offlineCandidates.size + onlinePool.size)
-                    mergedRaw.addAll(offlineCandidates)
+                    val mergedRaw = ArrayList<GallerySummary>(retainedOfflineCandidates.size + onlinePool.size)
+                    mergedRaw.addAll(retainedOfflineCandidates)
                     mergedRaw.addAll(onlinePool)
                     verifyAndRankCandidates(
                         anchor = anchor,
@@ -275,6 +284,79 @@ class OtherVersionsRepository(
             )
         )
     }.flowOn(Dispatchers.Default)
+
+    private data class OfflinePreclassification(
+        val verified: List<VerifiedOtherVersion>,
+        val retainedCandidates: List<GallerySummary>
+    )
+
+    private fun classifyOfflineCandidatesOnce(
+        anchor: GalleryDetail,
+        offlineCandidates: List<GallerySummary>,
+        extraOnlineSeeds: List<GallerySummary>,
+        localById: Map<Int, LocalGalleryItem>,
+        titleType: TitleType
+    ): OfflinePreclassification {
+        val poolList = deduplicateAndEnrichCandidates(anchor, offlineCandidates, localById)
+        if (poolList.isEmpty()) {
+            return OfflinePreclassification(emptyList(), extraOnlineSeeds)
+        }
+        val classified = WorkRelationClassifier.classifyPool(
+            anchor = anchor,
+            candidates = poolList,
+            summaryOf = { it },
+            globalCountLookup = tagSearchIndex::lookupGlobalCount
+        )
+        val verified = rankSameWorkEditions(
+            anchor = anchor,
+            sameWorkEditions = classified.sameWorkEditions,
+            localById = localById,
+            titleType = titleType
+        )
+        val retainedByKey = LinkedHashMap<String, GallerySummary>(
+            classified.sameWorkEditions.size + classified.seriesSiblings.size + extraOnlineSeeds.size + 4
+        )
+        fun retain(summary: GallerySummary) {
+            val k = if (summary.id > 0) "id:${summary.id}" else "p:${summary.localFolderPath.orEmpty()}"
+            if (k != "p:" && k !in retainedByKey) {
+                retainedByKey[k] = summary
+            }
+        }
+        for (entry in classified.sameWorkEditions) {
+            retain(entry.summary)
+        }
+        for (entry in classified.seriesSiblings) {
+            retain(entry.summary)
+        }
+        if (!classified.clusterHasThreePartSignal) {
+            val anchorCreators = HashSet<String>(4)
+            for (t in anchor.tags.allTags) {
+                if (t.type == TagType.ARTIST || t.type == TagType.GROUP) {
+                    val low = t.name.trim().lowercase(Locale.ROOT)
+                    if (low.isNotEmpty()) anchorCreators.add(low)
+                }
+            }
+            if (anchorCreators.isNotEmpty()) {
+                for (entry in classified.distinctWorks) {
+                    val s = entry.summary
+                    val sharesCreator = s.tags.allTags.any { t ->
+                        (t.type == TagType.ARTIST || t.type == TagType.GROUP) &&
+                            t.name.trim().lowercase(Locale.ROOT) in anchorCreators
+                    }
+                    if (sharesCreator) {
+                        retain(s)
+                    }
+                }
+            }
+        }
+        for (seed in extraOnlineSeeds) {
+            retain(seed)
+        }
+        return OfflinePreclassification(
+            verified = verified,
+            retainedCandidates = ArrayList(retainedByKey.values)
+        )
+    }
 
     internal fun buildDualAnchorQueries(anchor: GalleryDetail): List<String> =
         Companion.buildDualAnchorQueries(anchor, tagSearchIndex::lookupGlobalCount)
@@ -392,14 +474,11 @@ class OtherVersionsRepository(
             return null to null
         }
 
-        fun verifyAndRankCandidates(
+        private fun deduplicateAndEnrichCandidates(
             anchor: GalleryDetail,
             candidates: List<GallerySummary>,
-            localById: Map<Int, LocalGalleryItem>,
-            titleType: TitleType,
-            globalCountLookup: (TagType, String) -> Int = { _, _ -> 0 }
-        ): List<VerifiedOtherVersion> {
-            val anchorPages = anchor.pageCount.coerceAtLeast(anchor.pages.size)
+            localById: Map<Int, LocalGalleryItem>
+        ): ArrayList<GallerySummary> {
             val dedupedInput = LinkedHashMap<String, GallerySummary>(candidates.size)
             for (rawCand in candidates) {
                 if (anchor.id > 0 && rawCand.id == anchor.id) continue
@@ -424,19 +503,18 @@ class OtherVersionsRepository(
                     dedupedInput[dedupKey] = mergedCand
                 }
             }
+            return ArrayList(dedupedInput.values)
+        }
 
-            if (dedupedInput.isEmpty()) return emptyList()
-
-            val poolList = ArrayList<GallerySummary>(dedupedInput.values)
-            val classified = WorkRelationClassifier.classifyPool(
-                anchor = anchor,
-                candidates = poolList,
-                summaryOf = { it },
-                globalCountLookup = globalCountLookup
-            )
-
-            val bestById = LinkedHashMap<String, VerifiedOtherVersion>(classified.sameWorkEditions.size.coerceAtLeast(4))
-            for (entry in classified.sameWorkEditions) {
+        private fun rankSameWorkEditions(
+            anchor: GalleryDetail,
+            sameWorkEditions: List<ClassifiedPoolItem<GallerySummary>>,
+            localById: Map<Int, LocalGalleryItem>,
+            titleType: TitleType
+        ): List<VerifiedOtherVersion> {
+            val anchorPages = anchor.pageCount.coerceAtLeast(anchor.pages.size)
+            val bestById = LinkedHashMap<String, VerifiedOtherVersion>(sameWorkEditions.size.coerceAtLeast(4))
+            for (entry in sameWorkEditions) {
                 val mergedCand = entry.summary
                 val confidence = entry.classification.confidence
                 if (confidence < MIN_CONFIDENCE_FLOOR) continue
@@ -482,6 +560,31 @@ class OtherVersionsRepository(
                 compareByDescending<VerifiedOtherVersion> { it.confidence + (if (it.isInLocalLibrary) 0.04 else 0.0) }
                     .thenBy { it.pageDelta }
                     .thenByDescending { it.summary.id }
+            )
+        }
+
+        fun verifyAndRankCandidates(
+            anchor: GalleryDetail,
+            candidates: List<GallerySummary>,
+            localById: Map<Int, LocalGalleryItem>,
+            titleType: TitleType,
+            globalCountLookup: (TagType, String) -> Int = { _, _ -> 0 }
+        ): List<VerifiedOtherVersion> {
+            val poolList = deduplicateAndEnrichCandidates(anchor, candidates, localById)
+            if (poolList.isEmpty()) return emptyList()
+
+            val classified = WorkRelationClassifier.classifyPool(
+                anchor = anchor,
+                candidates = poolList,
+                summaryOf = { it },
+                globalCountLookup = globalCountLookup
+            )
+
+            return rankSameWorkEditions(
+                anchor = anchor,
+                sameWorkEditions = classified.sameWorkEditions,
+                localById = localById,
+                titleType = titleType
             )
         }
 

@@ -19,6 +19,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 @Immutable
 data class DailyReadingBucket(
@@ -55,6 +56,7 @@ class ReadingAnalyticsStore(
 
     private val lock = Any()
     private val writeMutex = Mutex()
+    private val saveGeneration = AtomicLong(0L)
     private val daysByIso = LinkedHashMap<String, MutableDay>()
     private val completedIds = LinkedHashSet<Int>()
 
@@ -68,6 +70,7 @@ class ReadingAnalyticsStore(
 
     fun reloadFromDisk() {
         synchronized(lock) {
+            saveGeneration.incrementAndGet()
             daysByIso.clear()
             completedIds.clear()
             loadSync()
@@ -77,15 +80,14 @@ class ReadingAnalyticsStore(
 
     fun recordSessionOpened(incognito: Boolean) {
         if (incognito) return
-        val rawJson = synchronized(lock) {
+        synchronized(lock) {
             val today = todayIso()
             val day = daysByIso.getOrPut(today) { MutableDay() }
             day.sessionsCount += 1
             pruneOldDaysLocked()
             _snapshot.value = buildSnapshotLocked()
-            encodeJsonLocked()
         }
-        persistAsync(rawJson)
+        persistAsync()
     }
 
     fun recordActiveDelta(
@@ -98,7 +100,7 @@ class ReadingAnalyticsStore(
         val safeSec = deltaSeconds.coerceIn(0L, 600L)
         val safePages = deltaPagesTurned.coerceIn(0, 500)
         if (safeSec == 0L && safePages == 0 && completedGalleryId <= 0) return
-        val rawJson = synchronized(lock) {
+        synchronized(lock) {
             if (safeSec > 0L || safePages > 0) {
                 val today = todayIso()
                 val day = daysByIso.getOrPut(today) { MutableDay() }
@@ -114,26 +116,24 @@ class ReadingAnalyticsStore(
             }
             pruneOldDaysLocked()
             _snapshot.value = buildSnapshotLocked()
-            encodeJsonLocked()
         }
-        persistAsync(rawJson)
+        persistAsync()
     }
 
     fun clearAll() {
-        val rawJson = synchronized(lock) {
+        synchronized(lock) {
             daysByIso.clear()
             completedIds.clear()
             _snapshot.value = buildSnapshotLocked()
-            encodeJsonLocked()
         }
-        persistAsync(rawJson)
+        persistAsync()
     }
 
     fun exportRawJson(): String = synchronized(lock) { encodeJsonLocked() }
 
     fun importRawJson(rawJson: String, merge: Boolean) {
         if (rawJson.isBlank()) return
-        val encoded = synchronized(lock) {
+        synchronized(lock) {
             if (!merge) {
                 daysByIso.clear()
                 completedIds.clear()
@@ -141,9 +141,8 @@ class ReadingAnalyticsStore(
             runCatching { applyDecodedJsonLocked(rawJson, merge = merge) }
             pruneOldDaysLocked()
             _snapshot.value = buildSnapshotLocked()
-            encodeJsonLocked()
         }
-        persistAsync(encoded)
+        persistAsync()
     }
 
     private fun pruneOldDaysLocked() {
@@ -281,9 +280,14 @@ class ReadingAnalyticsStore(
             .toString()
     }
 
-    private fun persistAsync(encoded: String) {
+    private fun persistAsync() {
+        val gen = saveGeneration.incrementAndGet()
         scope.launch {
             writeMutex.withLock {
+                if (gen < saveGeneration.get()) return@withLock
+                val encoded = synchronized(lock) {
+                    encodeJsonLocked()
+                }
                 val parent = file.parentFile
                 if (parent != null && !parent.exists()) parent.mkdirs()
                 val tmp = File(file.parentFile, "${file.name}.tmp")

@@ -119,7 +119,7 @@ fun HomeTab(
     val resumeById = viewModel.container.resumePagesById.collectAsStateWhenActive(isTabActive)
     val incognitoActive by viewModel.container.incognitoActive.collectAsState()
     val isVpnActive by viewModel.container.networkMonitor.isVpnActive.collectAsState()
-    val canOfferIspBypassRescue = !settings.ispBypassEnabled && !isVpnActive
+    val canOfferIspBypassRescue = !settings.ispBypassEnabled && !isVpnActive && !state.isRateLimitedError
     val avoidedIds by viewModel.avoidedTagIds.collectAsState()
     val revealedIds by viewModel.revealedGalleryIds.collectAsState()
     val tagFilterRevision by viewModel.container.tagFilterRevision.collectAsState()
@@ -377,7 +377,7 @@ fun HomeTab(
                     when {
                         state.errorMessage != null && state.galleries.isEmpty() -> {
                             FluentEmptyState(
-                                title = "Unable to load feed",
+                                title = if (state.isRateLimitedError) "Rate limited by nhentai" else "Unable to load feed",
                                 subtitle = state.errorMessage ?: "Check your connection or Cloudflare status.",
                                 actionLabel = "Retry",
                                 emptyKind = FluentEmptyKind.HOME_OFFLINE,

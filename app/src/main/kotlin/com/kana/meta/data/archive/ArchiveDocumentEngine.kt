@@ -27,14 +27,11 @@ import coil3.size.Dimension
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.LocalGalleryItem
-import com.kana.meta.core.model.Page
-import com.kana.meta.core.model.Size
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
-import com.kana.meta.core.policy.LocalSortComparators
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.core.util.WyHash
@@ -45,10 +42,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okio.Buffer
 import okio.FileSystem
 import okio.Path.Companion.toOkioPath
@@ -691,11 +690,13 @@ object ArchiveDocumentEngine {
         return created
     }
 
-    suspend fun probePdfPageSize(pdfFile: File, pageZeroBased: Int): Pair<Int, Int>? {
+    suspend fun probePdfPageSize(pdfFile: File, pageZeroBased: Int): Pair<Int, Int>? = withContext(Dispatchers.IO) {
         repeat(2) {
-            val session = acquirePdfSession(pdfFile) ?: return null
+            if (!coroutineContext.isActive) return@withContext null
+            val session = acquirePdfSession(pdfFile) ?: return@withContext null
             var closedObserved = false
             val res = session.renderMutex.withLock {
+                if (!coroutineContext.isActive) return@withLock null
                 if (session.closed) {
                     closedObserved = true
                     return@withLock null
@@ -713,9 +714,9 @@ object ArchiveDocumentEngine {
                     null
                 }
             }
-            if (!closedObserved) return res
+            if (!closedObserved) return@withContext res
         }
-        return null
+        null
     }
 
     suspend fun renderPdfPageBitmap(
@@ -723,11 +724,13 @@ object ArchiveDocumentEngine {
         pageZeroBased: Int,
         maxWidthPx: Int,
         maxHeightPx: Int
-    ): Bitmap? {
+    ): Bitmap? = withContext(Dispatchers.IO) {
         repeat(2) {
-            val session = acquirePdfSession(pdfFile) ?: return null
+            if (!coroutineContext.isActive) return@withContext null
+            val session = acquirePdfSession(pdfFile) ?: return@withContext null
             var closedObserved = false
             val res = session.renderMutex.withLock {
+                if (!coroutineContext.isActive) return@withLock null
                 if (session.closed) {
                     closedObserved = true
                     return@withLock null
@@ -756,6 +759,11 @@ object ArchiveDocumentEngine {
                         created.eraseColor(Color.WHITE)
                         bmp = created
                         page.render(created, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        if (!coroutineContext.isActive) {
+                            if (!created.isRecycled) created.recycle()
+                            bmp = null
+                            return@withLock null
+                        }
                         created
                     }
                 } catch (_: Throwable) {
@@ -763,9 +771,9 @@ object ArchiveDocumentEngine {
                     null
                 }
             }
-            if (!closedObserved) return res
+            if (!closedObserved) return@withContext res
         }
-        return null
+        null
     }
 
     suspend fun renderPdfZoomViewport(
@@ -781,8 +789,13 @@ object ArchiveDocumentEngine {
         cropV0: Float = 0f,
         cropU1: Float = 1f,
         cropV1: Float = 1f
-    ): Bitmap? {
-        if (viewportWidth < 32 || viewportHeight < 32 || scale <= 1.50f) return null
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        if (!scale.isFinite() || !offsetX.isFinite() || !offsetY.isFinite() ||
+            !cropU0.isFinite() || !cropV0.isFinite() || !cropU1.isFinite() || !cropV1.isFinite()
+        ) {
+            return@withContext null
+        }
+        if (viewportWidth < 32 || viewportHeight < 32 || scale <= 1.50f) return@withContext null
         val u0 = cropU0.coerceIn(0f, 0.90f)
         val v0 = cropV0.coerceIn(0f, 0.90f)
         val u1 = cropU1.coerceIn(u0 + 0.10f, 1f)
@@ -791,9 +804,11 @@ object ArchiveDocumentEngine {
         val spanV = (v1 - v0).coerceIn(0.10f, 1f)
 
         repeat(2) {
-            val session = acquirePdfSession(pdfFile) ?: return null
+            if (!coroutineContext.isActive) return@withContext null
+            val session = acquirePdfSession(pdfFile) ?: return@withContext null
             var closedObserved = false
             val res = session.renderMutex.withLock {
+                if (!coroutineContext.isActive) return@withLock null
                 if (session.closed) {
                     closedObserved = true
                     return@withLock null
@@ -881,6 +896,11 @@ object ArchiveDocumentEngine {
                             )
                         }
                         page.render(created, destClip, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        if (!coroutineContext.isActive) {
+                            if (!created.isRecycled) created.recycle()
+                            bmp = null
+                            return@withLock null
+                        }
                         created
                     }
                 } catch (_: Throwable) {
@@ -888,9 +908,9 @@ object ArchiveDocumentEngine {
                     null
                 }
             }
-            if (!closedObserved) return res
+            if (!closedObserved) return@withContext res
         }
-        return null
+        null
     }
 
     private fun readStreamBounded(input: InputStream, maxBytes: Long): ByteArray? {

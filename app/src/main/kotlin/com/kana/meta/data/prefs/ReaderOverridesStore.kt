@@ -19,6 +19,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicLong
 
 @Immutable
 data class GalleryReaderOverride(
@@ -47,6 +48,7 @@ class ReaderOverridesStore(
 
     private val stateLock = Any()
     private val writeMutex = Mutex()
+    private val saveGeneration = AtomicLong(0L)
     private val _overrides = MutableStateFlow<Map<Int, GalleryReaderOverride>>(loadSync())
     val overrides: StateFlow<Map<Int, GalleryReaderOverride>> = _overrides.asStateFlow()
 
@@ -58,13 +60,14 @@ class ReaderOverridesStore(
     fun reloadFromDisk() {
         val loaded = loadSync()
         synchronized(stateLock) {
+            saveGeneration.incrementAndGet()
             _overrides.value = loaded
         }
     }
 
     fun upsert(override: GalleryReaderOverride) {
         if (override.galleryId <= 0) return
-        val snapshot = synchronized(stateLock) {
+        synchronized(stateLock) {
             val next = LinkedHashMap(_overrides.value)
             if (override.isEmpty) {
                 next.remove(override.galleryId)
@@ -76,27 +79,30 @@ class ReaderOverridesStore(
                 }
             }
             _overrides.value = next
-            next.values.toList()
         }
-        persistAsync(snapshot)
+        persistAsync()
     }
 
     fun clearForGallery(galleryId: Int) {
         if (galleryId <= 0) return
-        val snapshot = synchronized(stateLock) {
+        synchronized(stateLock) {
             if (!_overrides.value.containsKey(galleryId)) return
             val next = LinkedHashMap(_overrides.value)
             next.remove(galleryId)
             _overrides.value = next
-            next.values.toList()
         }
-        persistAsync(snapshot)
+        persistAsync()
     }
 
-    private fun persistAsync(entries: List<GalleryReaderOverride>) {
+    private fun persistAsync() {
+        val gen = saveGeneration.incrementAndGet()
         scope.launch {
             writeMutex.withLock {
-                saveSync(entries)
+                if (gen < saveGeneration.get()) return@withLock
+                val latest = synchronized(stateLock) {
+                    _overrides.value.values.toList()
+                }
+                saveSync(latest)
             }
         }
     }

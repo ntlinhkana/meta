@@ -223,7 +223,20 @@ class MetaContainer private constructor(val appContext: Context) {
         val effective = status?.takeUnless { it.name == com.kana.meta.core.model.ReadingStatus.DEFAULT_NONE }
         appScope.launch {
             try {
-                database.setGalleryStatusById(galleryId, effective)
+                if (effective != null) {
+                    val detail = database.getGalleryById(galleryId)
+                        ?: localLibraryIndex.getRecord(galleryId)?.localGalleryItem?.detail
+                        ?: runSuspendCatching {
+                            api.fetchGalleryDetail(galleryId, includeRelatedAndFav = false)
+                        }.getOrNull()
+                    if (detail != null) {
+                        database.setGalleryStatus(detail, effective)
+                    } else {
+                        database.setGalleryStatusById(galleryId, effective)
+                    }
+                } else {
+                    database.setGalleryStatusById(galleryId, null)
+                }
                 galleryDetailCache.updateBadges(
                     galleryId = galleryId,
                     readingStatus = effective,
@@ -741,6 +754,12 @@ class MetaContainer private constructor(val appContext: Context) {
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         ) {
             apiCache.clearMemoryOnly()
+            if (relatedBlendedRepositoryLazy.isInitialized()) {
+                relatedBlendedRepositoryLazy.value.clearMemory()
+            }
+            if (otherVersionsRepositoryLazy.isInitialized()) {
+                otherVersionsRepositoryLazy.value.clearMemory()
+            }
             if (artistCatalogRepositoryLazy.isInitialized()) {
                 artistCatalogRepositoryLazy.value.clearMemory()
             }
@@ -756,14 +775,15 @@ class MetaContainer private constructor(val appContext: Context) {
     }
 
     @Volatile
-    private var lastKnownExternalStorageManager: Boolean = storageTree.isExternalStorageManager()
+    private var lastKnownExternalStorageManager: Boolean = false
 
     @Volatile
     private var startupStorageReconciled: Boolean = false
 
     init {
-        localLibraryIndex.hydrateSnapshotAsync()
-        networkMonitor.start()
+        appScope.launch {
+            networkMonitor.start()
+        }
         observeFavoriteQueueReplayTriggers()
         runStartupChecks()
     }

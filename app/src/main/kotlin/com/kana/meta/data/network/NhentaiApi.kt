@@ -258,6 +258,7 @@ class NhentaiApi(
             .build()
         val req = Request.Builder()
             .url(url)
+            .tag(InteractiveChallengePolicy::class.java, InteractiveChallengePolicy.BACKGROUND_SILENT)
             .post("".toRequestBody(null))
             .build()
         try {

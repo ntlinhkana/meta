@@ -131,7 +131,8 @@ object ApiCachePolicy {
 
     fun selectDiskEvictions(
         entries: List<DiskEntryMeta>,
-        maxBytes: Long = MAX_DISK_BYTES
+        maxBytes: Long = MAX_DISK_BYTES,
+        targetBytes: Long = (maxBytes * 85L) / 100L
     ): List<String> {
         val n = entries.size
         if (n == 0) return emptyList()
@@ -141,6 +142,7 @@ object ApiCachePolicy {
         }
         if (total <= maxBytes) return emptyList()
 
+        val effectiveTarget = targetBytes.coerceIn(0L, maxBytes)
         val heap = Array(n) { entries[it] }
         for (i in (n ushr 1) - 1 downTo 0) {
             siftDownMin(heap, n, i)
@@ -148,7 +150,7 @@ object ApiCachePolicy {
 
         val evict = ArrayList<String>()
         var heapSize = n
-        while (total > maxBytes && heapSize > 0) {
+        while (total > effectiveTarget && heapSize > 0) {
             val oldest = heap[0]
             evict.add(oldest.fileName)
             total -= oldest.sizeBytes.coerceAtLeast(0L)

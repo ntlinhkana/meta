@@ -6,6 +6,8 @@ import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import com.kana.meta.core.util.CrashCaptureHandler
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.prefs.SettingsStore
+import kotlinx.coroutines.Dispatchers
 
 class MetaApplication : Application(), SingletonImageLoader.Factory {
 
@@ -14,6 +16,17 @@ class MetaApplication : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        Thread({
+            runCatching {
+                getSharedPreferences(SettingsStore.PREFS_NAME, Context.MODE_PRIVATE)
+            }
+            runCatching {
+                Dispatchers.Main.immediate
+            }
+        }, "MetaStartupPrewarm").apply {
+            isDaemon = true
+            start()
+        }
         CrashCaptureHandler.install(this)
         container = MetaContainer.get(this)
     }

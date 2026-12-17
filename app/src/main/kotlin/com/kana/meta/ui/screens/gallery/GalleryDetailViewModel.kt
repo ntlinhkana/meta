@@ -611,7 +611,7 @@ class GalleryDetailViewModel(
 
     private fun fetchBackgroundMeta(loaded: GalleryDetail) {
         if (loaded.id <= 0) return
-        if (loaded.commentCount < 0 && _uiState.value.commentCount < 0) {
+        if (loaded.commentCount < 0 && _uiState.value.commentCount < 0 && container.networkMonitor.isOnline) {
             viewModelScope.launch {
                 try {
                     val count = container.api.fetchCommentCount(loaded.id)
@@ -650,13 +650,19 @@ class GalleryDetailViewModel(
                     }
                     return@launch
                 }
-                if (!loaded.isLocal) return@launch
+                if (!loaded.isLocal || !container.networkMonitor.isOnline) return@launch
                 try {
                     val online = container.api.fetchGalleryDetail(
                         id = loaded.id,
                         includeRelatedAndFav = true,
                         allowInteractiveChallenge = false
                     )
+                    withContext(Dispatchers.IO) {
+                        runCatching { container.apiCache.putDetail(online) }
+                        if (online.related.isNotEmpty()) {
+                            runCatching { container.apiCache.putRelated(loaded.id, online.related) }
+                        }
+                    }
                     if (online.related.isNotEmpty()) {
                         _uiState.update { prev ->
                             if (prev.detail?.id == loaded.id && prev.related.isEmpty()) {
@@ -702,6 +708,7 @@ class GalleryDetailViewModel(
 
     fun updateStatus(picked: ReadingStatus?) {
         val d = _uiState.value.detail ?: return
+        if (d.id <= 0) return
         viewModelScope.launch {
             container.database.setGalleryStatus(d, picked)
             container.galleryDetailCache.updateBadges(
@@ -883,6 +890,7 @@ class GalleryDetailViewModel(
     private fun recordReadingHistoryIfEligible(
         loaded: GalleryDetail
     ) {
+        if (loaded.id <= 0) return
         if (container.incognitoActive.value) return
         val settings = container.settingsStore.current
         if (!HistoryPruningPolicy.shouldRecordDetailOpen(

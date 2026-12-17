@@ -23,8 +23,12 @@ import java.util.Locale
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -78,9 +82,24 @@ class MetaDohDns(
     val lastSuccessfulEndpointUrl: String?
         get() = lastSuccessfulEndpointUrlRef.get()
 
-    private val swrExecutor = Executors.newFixedThreadPool(4) { runnable ->
-        Thread(runnable, "meta-doh-swr").apply { isDaemon = true }
+    private fun daemonFactory(prefix: String): ThreadFactory {
+        val seq = AtomicInteger(1)
+        return ThreadFactory { runnable ->
+            Thread(runnable, "$prefix-${seq.getAndIncrement()}").apply { isDaemon = true }
+        }
     }
+
+    private val swrExecutor = Executors.newFixedThreadPool(4, daemonFactory("meta-doh-swr"))
+
+    private val aaaaExecutor = ThreadPoolExecutor(
+        0,
+        8,
+        30L,
+        TimeUnit.SECONDS,
+        SynchronousQueue(),
+        daemonFactory("meta-doh-aaaa"),
+        ThreadPoolExecutor.CallerRunsPolicy()
+    )
 
     private val bootstrapClientLazy = lazy {
         OkHttpClient.Builder()
@@ -161,6 +180,16 @@ class MetaDohDns(
 
     fun evictBootstrapConnections() {
         if (bootstrapClientLazy.isInitialized()) {
+            runCatching { bootstrapClient.connectionPool.evictAll() }
+        }
+    }
+
+    fun shutdown() {
+        runCatching { swrExecutor.shutdownNow() }
+        runCatching { aaaaExecutor.shutdownNow() }
+        if (bootstrapClientLazy.isInitialized()) {
+            runCatching { bootstrapClient.dispatcher.cancelAll() }
+            runCatching { bootstrapClient.dispatcher.executorService.shutdown() }
             runCatching { bootstrapClient.connectionPool.evictAll() }
         }
     }
@@ -376,7 +405,7 @@ class MetaDohDns(
         val provider = dohProviderSupplier()
         val aaaaFuture = CompletableFuture.supplyAsync(
             { resolveRecordType(provider, normalizedHost, QTYPE_AAAA) },
-            swrExecutor
+            aaaaExecutor
         )
         val v4Batch = resolveRecordType(provider, normalizedHost, QTYPE_A)
         val v6Batch = try {

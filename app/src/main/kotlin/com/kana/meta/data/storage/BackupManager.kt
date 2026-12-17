@@ -995,41 +995,56 @@ class BackupManager(
     }
 
     private suspend fun streamDatabaseJsonToZip(zos: ZipOutputStream) {
-        database.runWrite { db ->
-            zos.putNextEntry(ZipEntry("Database.json"))
-            val writer = BufferedWriter(OutputStreamWriter(zos, StandardCharsets.UTF_8), STREAM_BUFFER_BYTES)
-            val jsonWriter = JsonWriter(writer)
-            db.transaction {
-                jsonWriter.beginObject()
-                for (table in exportedTables) {
-                    jsonWriter.name(table)
-                    jsonWriter.beginArray()
-                    rawQuery("SELECT * FROM `$table`", null).use { c ->
-                        val cols = c.columnNames
-                        val colCount = cols.size
-                        while (c.moveToNext()) {
-                            jsonWriter.beginObject()
-                            for (i in 0 until colCount) {
-                                jsonWriter.name(cols[i])
-                                when (c.getType(i)) {
-                                    Cursor.FIELD_TYPE_NULL -> jsonWriter.nullValue()
-                                    Cursor.FIELD_TYPE_INTEGER -> jsonWriter.value(c.getLong(i))
-                                    Cursor.FIELD_TYPE_FLOAT -> jsonWriter.value(c.getDouble(i))
-                                    Cursor.FIELD_TYPE_STRING -> jsonWriter.value(c.getString(i))
-                                    Cursor.FIELD_TYPE_BLOB -> jsonWriter.value("")
-                                    else -> jsonWriter.nullValue()
+        val tempDbJson = File(
+            appContext.cacheDir,
+            "meta_backup_db_${System.currentTimeMillis()}_${System.nanoTime()}.json"
+        )
+        try {
+            database.runWrite { db ->
+                BufferedWriter(
+                    OutputStreamWriter(
+                        BufferedOutputStream(FileOutputStream(tempDbJson), STREAM_BUFFER_BYTES),
+                        StandardCharsets.UTF_8
+                    ),
+                    STREAM_BUFFER_BYTES
+                ).use { writer ->
+                    val jsonWriter = JsonWriter(writer)
+                    jsonWriter.beginObject()
+                    for (table in exportedTables) {
+                        jsonWriter.name(table)
+                        jsonWriter.beginArray()
+                        db.rawQuery("SELECT * FROM `$table`", null).use { c ->
+                            val cols = c.columnNames
+                            val colCount = cols.size
+                            while (c.moveToNext()) {
+                                jsonWriter.beginObject()
+                                for (i in 0 until colCount) {
+                                    jsonWriter.name(cols[i])
+                                    when (c.getType(i)) {
+                                        Cursor.FIELD_TYPE_NULL -> jsonWriter.nullValue()
+                                        Cursor.FIELD_TYPE_INTEGER -> jsonWriter.value(c.getLong(i))
+                                        Cursor.FIELD_TYPE_FLOAT -> jsonWriter.value(c.getDouble(i))
+                                        Cursor.FIELD_TYPE_STRING -> jsonWriter.value(c.getString(i))
+                                        Cursor.FIELD_TYPE_BLOB -> jsonWriter.value("")
+                                        else -> jsonWriter.nullValue()
+                                    }
                                 }
+                                jsonWriter.endObject()
                             }
-                            jsonWriter.endObject()
                         }
+                        jsonWriter.endArray()
                     }
-                    jsonWriter.endArray()
+                    jsonWriter.endObject()
+                    jsonWriter.flush()
                 }
-                jsonWriter.endObject()
             }
-            jsonWriter.flush()
-            writer.flush()
+            zos.putNextEntry(ZipEntry("Database.json"))
+            BufferedInputStream(FileInputStream(tempDbJson), STREAM_BUFFER_BYTES).use { input ->
+                input.copyTo(zos, STREAM_BUFFER_BYTES)
+            }
             zos.closeEntry()
+        } finally {
+            runCatching { tempDbJson.delete() }
         }
     }
 
@@ -1115,6 +1130,23 @@ class BackupManager(
         return map
     }
 
+    private fun preloadExistingTagFlags(db: SQLiteDatabase): HashMap<Long, Long> {
+        val map = HashMap<Long, Long>()
+        runCatching {
+            db.rawQuery(
+                "SELECT `idTag`, `status`, `online` FROM `Tags` WHERE `status` != 0 OR `online` != 0",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val status = c.getLong(1) and 0xFFL
+                    val online = c.getLong(2) and 0xFFL
+                    map[c.getLong(0)] = (status shl 8) or online
+                }
+            }
+        }
+        return map
+    }
+
     private fun importTableRowsStream(
         db: SQLiteDatabase,
         table: String,
@@ -1122,6 +1154,9 @@ class BackupManager(
         mode: BackupRestoreMode
     ) {
         val isMerge = mode == BackupRestoreMode.MERGE
+        val existingTagFlags = if (isMerge && table == "Tags") {
+            preloadExistingTagFlags(db)
+        } else null
         val existingResume = if (isMerge && table == "Resume") {
             preloadExistingLongColumnMap(db, "Resume", "id_gallery", "page")
         } else null
@@ -1197,10 +1232,40 @@ class BackupManager(
                 if (isMerge) {
                     when (table) {
                         "Tags" -> {
+                            val idIdx = cols.indexOf("idTag")
+                            val tagId = if (idIdx >= 0) (vals[idIdx] as? Number)?.toLong() ?: -1L else -1L
                             val stIdx = cols.indexOf("status")
-                            val stVal = if (stIdx >= 0) (vals[stIdx] as? Number)?.toLong() ?: 0L else 0L
-                            if (stVal == 0L) {
+                            val onIdx = cols.indexOf("online")
+                            val incStatus = if (stIdx >= 0) (vals[stIdx] as? Number)?.toLong() ?: 0L else 0L
+                            val incOnline = if (onIdx >= 0) (vals[onIdx] as? Number)?.toLong() ?: 0L else 0L
+                            if (incStatus == 0L && incOnline == 0L) {
                                 useInsertIgnore = true
+                            } else {
+                                val localPacked = if (tagId > 0L) existingTagFlags?.get(tagId) ?: 0L else 0L
+                                val localStatus = (localPacked ushr 8) and 0xFFL
+                                val localOnline = localPacked and 0xFFL
+                                val mergedStatus = if (incStatus != 0L) incStatus else localStatus
+                                val mergedOnline = maxOf(localOnline, incOnline)
+                                if (stIdx >= 0) {
+                                    vals[stIdx] = mergedStatus
+                                } else if (tableSchema.containsKey("status")) {
+                                    cols.add("status")
+                                    vals.add(mergedStatus)
+                                    if (sigBuilder.isNotEmpty()) sigBuilder.append(',')
+                                    sigBuilder.append("status")
+                                }
+                                if (onIdx >= 0) {
+                                    vals[onIdx] = mergedOnline
+                                } else if (tableSchema.containsKey("online")) {
+                                    cols.add("online")
+                                    vals.add(mergedOnline)
+                                    if (sigBuilder.isNotEmpty()) sigBuilder.append(',')
+                                    sigBuilder.append("online")
+                                }
+                                if (tagId > 0L && existingTagFlags != null) {
+                                    existingTagFlags[tagId] =
+                                        ((mergedStatus and 0xFFL) shl 8) or (mergedOnline and 0xFFL)
+                                }
                             }
                         }
                         "Status" -> {

@@ -4,7 +4,6 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -60,6 +59,8 @@ import com.kana.meta.ui.screens.status.StatusViewerScreen
 import com.kana.meta.ui.screens.tags.ManageTagsScreen
 import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 private val SingleQualifierDisplayRegex = Regex(
     "^(?:artist|group|parody|character|tag|language|category):\"([^\"]+)\"$",
@@ -103,7 +104,11 @@ fun MetaNavHost(
     }
 
     val reduceMotion = LocalReduceMotion.current
-    val settings by container.settingsStore.state.collectAsState()
+    val isCalculatorDisguiseActive by remember(container) {
+        container.settingsStore.state
+            .map { it.isCalculatorDisguiseActive }
+            .distinctUntilChanged()
+    }.collectAsState(initial = container.settingsStore.current.isCalculatorDisguiseActive)
     val isSessionLocked by container.isSessionLocked.collectAsState()
 
     fun navigateToDetailWithSharedCover(targetId: Int, localPath: String? = null, randomMode: String = "NONE", enableShared: Boolean) {
@@ -181,7 +186,7 @@ fun MetaNavHost(
                 ) {
         composable(MetaRoutes.PIN_LOCK) {
             PinLockScreen(
-                disguiseActive = settings.isCalculatorDisguiseActive,
+                disguiseActive = isCalculatorDisguiseActive,
                 onUnlocked = {
                     container.markPinUnlocked()
                     val next = if (!container.settingsStore.current.onboardingCompleted) MetaRoutes.ONBOARDING else MetaRoutes.MAIN_SHELL
@@ -765,7 +770,7 @@ fun MetaNavHost(
                     .zIndex(100f)
             ) {
                 PinLockScreen(
-                    disguiseActive = settings.isCalculatorDisguiseActive,
+                    disguiseActive = isCalculatorDisguiseActive,
                     onUnlocked = { container.markPinUnlocked() }
                 )
             }

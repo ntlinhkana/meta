@@ -101,6 +101,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
@@ -1082,7 +1083,7 @@ fun ReaderScreen(
         themeCanvas = fluent.canvas,
         detectedPageBgArgb = detectedBgArgb
     )
-    val animatedCanvasBg by animateColorAsState(
+    val animatedCanvasBgState = animateColorAsState(
         targetValue = targetCanvasBg,
         animationSpec = tween(durationMillis = 220),
         label = "readerSmartCanvasBg"
@@ -1196,7 +1197,7 @@ fun ReaderScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(animatedCanvasBg)
+            .drawBehind { drawRect(animatedCanvasBgState.value) }
             .onSizeChanged { sz ->
                 if (sz.width > 0 && sz.width != readerViewportWidthPx) {
                     readerViewportWidthPx = sz.width
@@ -2000,6 +2001,32 @@ fun ReaderScreen(
             }
         }
 
+        val studioPreviewPathOrUrl = remember(
+            showVisualStudio,
+            activeGalleryId,
+            currentPageZero,
+            detail,
+            dataUsageType
+        ) {
+            if (!showVisualStudio) {
+                null
+            } else {
+                detail?.pages?.getOrNull(currentPageZero)?.let { p ->
+                    val resolved = ReaderPageSourceResolver.resolve(
+                        galleryId = activeGalleryId,
+                        page = p,
+                        dataUsageType = dataUsageType,
+                        localLibraryIndex = container.localLibraryIndex
+                    )
+                    resolved.localFile?.absolutePath
+                        ?: resolved.archiveUri
+                        ?: p.localPath
+                        ?: p.thumbUrl?.takeIf { it.isNotBlank() }
+                        ?: p.imageUrl
+                }
+            }
+        }
+
         ReaderVisualStudioOverlay(
             visible = showVisualStudio,
             galleryId = activeGalleryId,
@@ -2024,19 +2051,7 @@ fun ReaderScreen(
             volumeYieldMedia = settings.volumeYieldToPlayingMedia,
             autoScrollActive = autoScrollActive,
             autoScrollSpeedDp = settings.readerAutoScrollSpeedDp,
-            currentPagePreviewPathOrUrl = detail?.pages?.getOrNull(currentPageZero)?.let { p ->
-                val resolved = ReaderPageSourceResolver.resolve(
-                    galleryId = activeGalleryId,
-                    page = p,
-                    dataUsageType = dataUsageType,
-                    localLibraryIndex = container.localLibraryIndex
-                )
-                resolved.localFile?.absolutePath
-                    ?: resolved.archiveUri
-                    ?: p.localPath
-                    ?: p.thumbUrl?.takeIf { it.isNotBlank() }
-                    ?: p.imageUrl
-            },
+            currentPagePreviewPathOrUrl = studioPreviewPathOrUrl,
             onDismiss = { showVisualStudio = false },
             onSelectReadingMode = { nextMode ->
                 if (activeOverride != null && activeGalleryId > 0) {

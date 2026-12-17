@@ -86,8 +86,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
-import coil3.request.ImageRequest
-import coil3.size.Precision
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -112,7 +110,6 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.archive.GalleryExportFormat
 import com.kana.meta.data.download.DownloadRepository
 import com.kana.meta.data.download.PartialDownloadDiagnostic
-import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.prefs.GalleryAnnotation
 import com.kana.meta.data.prefs.GalleryNotesAndBookmarksStore
 import com.kana.meta.data.sync.BlendedRelatedSnapshot
@@ -126,7 +123,6 @@ import com.kana.meta.ui.components.FluentDetailSkeleton
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
-import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
@@ -146,14 +142,11 @@ import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.components.EditorialScreentoneSurface
-import com.kana.meta.ui.components.tactilePressScale
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 
 private val OrderedTagTypes = listOf(
@@ -1964,6 +1957,7 @@ private fun DownloadActionTile(
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
+    val scope = rememberCoroutineScope()
     var showExportMenu by remember { mutableStateOf(false) }
     val activeDownloadFlow = remember(container, detail.id) {
         container.downloadRepository.downloads
@@ -2121,11 +2115,18 @@ private fun DownloadActionTile(
                             val path = detail.localFolderPath
                                 ?: (if (detail.id > 0) container.localLibraryIndex.getRecord(detail.id)?.directory?.absolutePath else null)
                             if (!path.isNullOrBlank()) {
-                                val localItem = container.localLibraryIndex.items.value.firstOrNull { it.folderPath == path }
-                                    ?: container.localScanner.parseLocalFolder(File(path))
-                                if (localItem != null) {
-                                    container.downloadRepository.enqueueExport(localItem, fmt)
+                                val cachedItem = container.localLibraryIndex.items.value.firstOrNull { it.folderPath == path }
+                                if (cachedItem != null) {
+                                    container.downloadRepository.enqueueExport(cachedItem, fmt)
                                     container.statusFeedback.show("Exporting ${fmt.code.uppercase()}...")
+                                } else {
+                                    scope.launch(Dispatchers.IO) {
+                                        val localItem = container.localScanner.parseLocalFolder(File(path))
+                                        if (localItem != null) {
+                                            container.downloadRepository.enqueueExport(localItem, fmt)
+                                            container.statusFeedback.show("Exporting ${fmt.code.uppercase()}...")
+                                        }
+                                    }
                                 }
                             }
                         }

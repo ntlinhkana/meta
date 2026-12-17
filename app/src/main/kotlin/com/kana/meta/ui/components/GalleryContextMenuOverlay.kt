@@ -66,7 +66,7 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -76,6 +76,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -89,6 +90,10 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -127,6 +132,7 @@ class ContentBackdropState internal constructor(
 ) {
     internal var stageOriginInRoot by mutableStateOf(Offset.Zero)
     internal var stageSize by mutableStateOf(IntSize.Zero)
+    internal var lastReportedBoundsInRoot: Rect = Rect.Zero
 }
 
 @Composable
@@ -142,11 +148,74 @@ class ShellOverlayBridge(
 ) {
     var searchFabMenuActive by mutableStateOf(false)
     var cardPeekActive by mutableStateOf(false)
-    var activeTabContentBoundsInRoot by mutableStateOf(Rect.Zero)
+    private var _activeTabContentBoundsInRoot by mutableStateOf(Rect.Zero)
+    var activeTabContentBoundsInRoot: Rect
+        get() = _activeTabContentBoundsInRoot
+        set(value) {
+            if (_activeTabContentBoundsInRoot != value) {
+                _activeTabContentBoundsInRoot = value
+            }
+        }
     var dismissActiveCardPeek: (() -> Unit)? = null
 }
 
 val LocalShellOverlayBridge = staticCompositionLocalOf<ShellOverlayBridge?> { null }
+
+private class BackdropRecordNode(
+    var backdropState: ContentBackdropState,
+    var canvasColor: Color
+) : Modifier.Node(), DrawModifierNode {
+    private var lastRecordedSize: IntSize = IntSize.Zero
+    private var needsRecord: Boolean = true
+
+    override fun onAttach() {
+        needsRecord = true
+        lastRecordedSize = IntSize.Zero
+    }
+
+    fun updateParams(nextState: ContentBackdropState, nextColor: Color) {
+        if (backdropState !== nextState || canvasColor != nextColor) {
+            backdropState = nextState
+            canvasColor = nextColor
+            needsRecord = true
+            invalidateDraw()
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        val drawScope = this
+        val currentSize = IntSize(size.width.roundToInt(), size.height.roundToInt())
+        if (currentSize.width <= 0 || currentSize.height <= 0) {
+            drawContent()
+            return
+        }
+        if (needsRecord || lastRecordedSize != currentSize) {
+            backdropState.graphicsLayer.record(size = currentSize) {
+                drawRect(canvasColor)
+                drawScope.drawContent()
+            }
+            lastRecordedSize = currentSize
+            needsRecord = false
+        }
+        drawLayer(backdropState.graphicsLayer)
+    }
+}
+
+private data class BackdropRecordElement(
+    val backdropState: ContentBackdropState,
+    val canvasColor: Color
+) : ModifierNodeElement<BackdropRecordNode>() {
+    override fun create(): BackdropRecordNode = BackdropRecordNode(backdropState, canvasColor)
+
+    override fun update(node: BackdropRecordNode) {
+        node.updateParams(backdropState, canvasColor)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "backdropRecord"
+        properties["canvasColor"] = canvasColor
+    }
+}
 
 fun Modifier.recordAndSoftenContentBackdrop(
     backdropState: ContentBackdropState,
@@ -158,16 +227,32 @@ fun Modifier.recordAndSoftenContentBackdrop(
     val positioned = this.onGloballyPositioned { coords ->
         if (coords.isAttached) {
             val origin = coords.positionInRoot()
-            backdropState.stageOriginInRoot = origin
-            backdropState.stageSize = coords.size
-            onBoundsInRootChanged?.invoke(
-                Rect(
-                    left = origin.x,
-                    top = origin.y,
-                    right = origin.x + coords.size.width.toFloat(),
-                    bottom = origin.y + coords.size.height.toFloat()
-                )
-            )
+            val sz = coords.size
+            if (backdropState.stageOriginInRoot != origin) {
+                backdropState.stageOriginInRoot = origin
+            }
+            if (backdropState.stageSize != sz) {
+                backdropState.stageSize = sz
+            }
+            if (onBoundsInRootChanged != null) {
+                val right = origin.x + sz.width.toFloat()
+                val bottom = origin.y + sz.height.toFloat()
+                val prevBounds = backdropState.lastReportedBoundsInRoot
+                if (prevBounds.left != origin.x ||
+                    prevBounds.top != origin.y ||
+                    prevBounds.right != right ||
+                    prevBounds.bottom != bottom
+                ) {
+                    val nextBounds = Rect(
+                        left = origin.x,
+                        top = origin.y,
+                        right = right,
+                        bottom = bottom
+                    )
+                    backdropState.lastReportedBoundsInRoot = nextBounds
+                    onBoundsInRootChanged.invoke(nextBounds)
+                }
+            }
         }
     }
     if (!active) return positioned
@@ -178,13 +263,7 @@ fun Modifier.recordAndSoftenContentBackdrop(
     } else {
         positioned.clipToBounds()
     }
-    return softened.drawWithContent {
-        backdropState.graphicsLayer.record {
-            drawRect(canvasColor)
-            this@drawWithContent.drawContent()
-        }
-        this@drawWithContent.drawContent()
-    }
+    return softened.then(BackdropRecordElement(backdropState, canvasColor))
 }
 
 fun Modifier.chromeTapToDismissIfActive(
@@ -553,12 +632,12 @@ fun GalleryContextMenuOverlay(
         }
     }
 
-    val clampedProgress = enterProgress.value.coerceIn(0f, 1f)
-
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.35f * clampedProgress))
+            .drawBehind {
+                drawRect(Color.Black.copy(alpha = 0.35f * enterProgress.value.coerceIn(0f, 1f)))
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -620,11 +699,10 @@ fun GalleryContextMenuOverlay(
         val visualCardH: Float
         val menuWidthPx: Float
         val menuLeftPx: Float
-        val menuTopPx: Float
+        val startMenuTopPx: Float
+        val targetMenuTopPx: Float
         val startCardTopPx: Float
         val targetCardTopPx: Float
-        val animatedCardLeftPx: Float
-        val animatedCardTopPx: Float
         val menuPivotX: Float
         val maxGroupHeightPx: Float
 
@@ -680,9 +758,9 @@ fun GalleryContextMenuOverlay(
             }
             startCardTopPx = rawStartTop
             targetCardTopPx = rawStartTop.coerceIn(safeTopPx, (safeBottomPx - visualCardH).coerceAtLeast(safeTopPx))
-            animatedCardLeftPx = startCardLeftPx + (targetCardLeftPx - startCardLeftPx) * clampedProgress
-            animatedCardTopPx = startCardTopPx + (targetCardTopPx - startCardTopPx) * clampedProgress
-            menuTopPx = targetCardTopPx.coerceIn(safeTopPx, (safeBottomPx - effColH).coerceAtLeast(safeTopPx))
+            val staticMenuTopPx = targetCardTopPx.coerceIn(safeTopPx, (safeBottomPx - effColH).coerceAtLeast(safeTopPx))
+            startMenuTopPx = staticMenuTopPx
+            targetMenuTopPx = staticMenuTopPx
             maxGroupHeightPx = (safeHeightPx - effectiveCapsuleHeightPx - gapCapsuleToGroupPx)
                 .coerceAtLeast(with(density) { 96.dp.toPx() })
         } else {
@@ -719,9 +797,8 @@ fun GalleryContextMenuOverlay(
             } else {
                 safeTopPx
             }
-            animatedCardLeftPx = startCardLeftPx
-            animatedCardTopPx = startCardTopPx + (targetCardTopPx - startCardTopPx) * clampedProgress
-            menuTopPx = animatedCardTopPx + visualCardH + verticalGapPx
+            startMenuTopPx = startCardTopPx + visualCardH + verticalGapPx
+            targetMenuTopPx = targetCardTopPx + visualCardH + verticalGapPx
             maxGroupHeightPx = (safeHeightPx - visualCardH - verticalGapPx - effectiveCapsuleHeightPx - gapCapsuleToGroupPx)
                 .coerceAtLeast(with(density) { 104.dp.toPx() })
         }
@@ -731,15 +808,22 @@ fun GalleryContextMenuOverlay(
         val isCompactMenu = menuWidthDp < 185.dp
 
         if (hasValidBounds) {
-            val popProgress = if (reduceMotion) clampedProgress else enterProgress.value.coerceIn(0f, 1.03f)
-            val popFactor = 0.97f + 0.03f * popProgress
-            val currentCardScale = (1f + (uniformFitScale - 1f) * clampedProgress) * popFactor
             Box(
                 modifier = Modifier
-                    .offset { IntOffset(animatedCardLeftPx.roundToInt(), animatedCardTopPx.roundToInt()) }
+                    .offset {
+                        val p = enterProgress.value.coerceIn(0f, 1f)
+                        val leftPx = startCardLeftPx + (targetCardLeftPx - startCardLeftPx) * p
+                        val topPx = startCardTopPx + (targetCardTopPx - startCardTopPx) * p
+                        IntOffset(leftPx.roundToInt(), topPx.roundToInt())
+                    }
                     .width(with(density) { rawCardW.toDp() })
                     .onSizeChanged { measuredCardHeightPx = it.height }
                     .graphicsLayer {
+                        val rawP = enterProgress.value
+                        val clamped = rawP.coerceIn(0f, 1f)
+                        val popProgress = if (reduceMotion) clamped else rawP.coerceIn(0f, 1.03f)
+                        val popFactor = 0.97f + 0.03f * popProgress
+                        val currentCardScale = (1f + (uniformFitScale - 1f) * clamped) * popFactor
                         alpha = if (layoutMeasured) 1f else 0f
                         scaleX = currentCardScale
                         scaleY = currentCardScale
@@ -769,26 +853,32 @@ fun GalleryContextMenuOverlay(
             }
         }
 
-        val menuProgress = if (reduceMotion) clampedProgress else enterProgress.value.coerceIn(0f, 1.04f)
-        val capsuleScale = 0.92f + 0.08f * menuProgress
         val menuSlidePx = with(density) { 10.dp.toPx() }
-        val menuSlideX = if (useSideBySide) {
-            (1f - clampedProgress) * (if (menuPivotX == 0f) -menuSlidePx else menuSlidePx)
+        val menuSlideDirX = if (useSideBySide) {
+            if (menuPivotX == 0f) -menuSlidePx else menuSlidePx
         } else {
             0f
         }
-        val menuSlideY = if (useSideBySide) 0f else (1f - clampedProgress) * menuSlidePx
+        val menuSlideDirY = if (useSideBySide) 0f else menuSlidePx
 
         Column(
             modifier = Modifier
-                .offset { IntOffset(menuLeftPx.roundToInt(), menuTopPx.roundToInt()) }
+                .offset {
+                    val p = enterProgress.value.coerceIn(0f, 1f)
+                    val topPx = startMenuTopPx + (targetMenuTopPx - startMenuTopPx) * p
+                    IntOffset(menuLeftPx.roundToInt(), topPx.roundToInt())
+                }
                 .width(menuWidthDp)
                 .onSizeChanged { measuredMenuColumnHeightPx = it.height }
                 .graphicsLayer {
+                    val rawP = enterProgress.value
+                    val clamped = rawP.coerceIn(0f, 1f)
+                    val menuProgress = if (reduceMotion) clamped else rawP.coerceIn(0f, 1.04f)
+                    val capsuleScale = 0.92f + 0.08f * menuProgress
                     scaleX = capsuleScale
                     scaleY = capsuleScale
-                    translationX = menuSlideX
-                    translationY = menuSlideY
+                    translationX = (1f - clamped) * menuSlideDirX
+                    translationY = (1f - clamped) * menuSlideDirY
                     alpha = if (layoutMeasured) (menuProgress * 1.4f).coerceIn(0f, 1f) else 0f
                     transformOrigin = TransformOrigin(
                         pivotFractionX = menuPivotX,
@@ -1262,7 +1352,9 @@ fun QuickSearchFabMenuOverlay(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.35f * scrimAnim.value))
+            .drawBehind {
+                drawRect(Color.Black.copy(alpha = 0.35f * scrimAnim.value.coerceIn(0f, 1f)))
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

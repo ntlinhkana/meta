@@ -2,7 +2,6 @@ package com.kana.meta.ui.screens.search
 
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -49,7 +48,6 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -73,7 +71,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
-import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.MetaApiError
 import com.kana.meta.core.model.MetaApiException
 import com.kana.meta.core.model.SortType
@@ -131,7 +128,6 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -472,18 +468,6 @@ class FeedSubViewModel(
                     failedSort = if (append) it.failedSort else null
                 )
             }
-            if (forceNetwork && snap.infiniteScrollHome && targetPage == 1) {
-                withContext(Dispatchers.IO) {
-                    container.apiCache.invalidateFeedPagesFrom(
-                        scope = "search",
-                        query = currentQuery,
-                        sort = targetSort,
-                        feedLanguage = effectiveFeedLanguage,
-                        tagSignature = tagSig,
-                        fromPage = 2
-                    )
-                }
-            }
             val res = try {
                 Result.success(
                     container.api.searchGalleries(
@@ -501,6 +485,16 @@ class FeedSubViewModel(
             }
             res.onSuccess { feed ->
                 withContext(Dispatchers.IO) {
+                    if (forceNetwork && snap.infiniteScrollHome && targetPage == 1) {
+                        container.apiCache.invalidateFeedPagesFrom(
+                            scope = "search",
+                            query = currentQuery,
+                            sort = targetSort,
+                            feedLanguage = effectiveFeedLanguage,
+                            tagSignature = tagSig,
+                            fromPage = 2
+                        )
+                    }
                     container.apiCache.putFeed(cacheKey, feed)
                 }
                 val rawIncoming = feed.galleries.distinctBy { it.id }

@@ -140,7 +140,7 @@ fun MainShellScreen(
         viewModel.favoriteState.map { it.selectionMode }.distinctUntilChanged()
     }
     val favoriteSelectionMode by favSelectionFlow.collectAsState(initial = false)
-    val offlineCount = viewModel.container.localLibraryIndex.items.collectAsState().value.size
+    val offlineCount by viewModel.container.localLibraryIndex.itemCount.collectAsState()
     val isSessionLocked by viewModel.container.isSessionLocked.collectAsState()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current

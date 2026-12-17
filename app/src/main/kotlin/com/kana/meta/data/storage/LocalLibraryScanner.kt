@@ -2,13 +2,11 @@ package com.kana.meta.data.storage
 
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.LocalGalleryItem
-import com.kana.meta.core.model.Page
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
-import com.kana.meta.core.policy.LocalSortComparators
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.nativebridge.PascalEngine
@@ -731,6 +729,7 @@ class LocalLibraryScanner(
                 detectedId = detectedId,
                 explicitCoverName = explicitCoverName,
                 nomediaText = nomediaText,
+                nomediaByteLength = nomediaLen.coerceAtLeast(0).toLong(),
                 pageNums = pageNums,
                 pageWidths = pageWidths,
                 pageHeights = pageHeights,
@@ -750,6 +749,7 @@ class LocalLibraryScanner(
         detectedId: Int,
         explicitCoverName: String,
         nomediaText: String,
+        nomediaByteLength: Long = nomediaText.toByteArray(StandardCharsets.UTF_8).size.toLong(),
         pageNums: IntArray,
         pageWidths: IntArray,
         pageHeights: IntArray,
@@ -869,7 +869,7 @@ class LocalLibraryScanner(
                 folderCache[cacheKey] = CachedFolderEntry(
                     folderMtime = dirMtimeSec * 1000L,
                     nomediaMtime = nomediaMtimeSec * 1000L,
-                    nomediaLength = nomediaText.length.toLong(),
+                    nomediaLength = nomediaByteLength,
                     item = item,
                     snapshot = snapshot
                 )
@@ -1019,6 +1019,7 @@ class LocalLibraryScanner(
             detectedId = detectedId,
             explicitCoverName = explicitCoverName,
             nomediaText = nomediaText,
+            nomediaByteLength = nomediaLength,
             pageNums = sortedNums,
             pageWidths = sortedWidths,
             pageHeights = sortedHeights,

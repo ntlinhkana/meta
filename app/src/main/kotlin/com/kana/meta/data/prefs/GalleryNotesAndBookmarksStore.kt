@@ -15,6 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicLong
 
 @Immutable
 data class PageBookmarkEntry(
@@ -44,6 +45,7 @@ class GalleryNotesAndBookmarksStore(
 
     private val lock = Any()
     private val writeMutex = Mutex()
+    private val saveGeneration = AtomicLong(0L)
     private val _annotationsByKey = MutableStateFlow<Map<String, GalleryAnnotation>>(loadSync())
     val annotationsByKey: StateFlow<Map<String, GalleryAnnotation>> = _annotationsByKey.asStateFlow()
 
@@ -55,6 +57,7 @@ class GalleryNotesAndBookmarksStore(
     fun reloadFromDisk() {
         val loaded = loadSync()
         synchronized(lock) {
+            saveGeneration.incrementAndGet()
             _annotationsByKey.value = loaded
         }
     }
@@ -63,7 +66,7 @@ class GalleryNotesAndBookmarksStore(
         val key = canonicalKey(galleryId, localPath) ?: return
         val cleaned = noteText.trim()
         val now = System.currentTimeMillis()
-        val snapshot = synchronized(lock) {
+        synchronized(lock) {
             val cur = LinkedHashMap(_annotationsByKey.value)
             val existing = cur[key]
             val updated = GalleryAnnotation(
@@ -79,9 +82,8 @@ class GalleryNotesAndBookmarksStore(
                 cur[key] = updated
             }
             _annotationsByKey.value = cur
-            HashMap(cur)
         }
-        persistAsync(snapshot)
+        persistAsync()
     }
 
     fun upsertBookmark(
@@ -94,7 +96,7 @@ class GalleryNotesAndBookmarksStore(
         val key = canonicalKey(galleryId, localPath) ?: return
         val cleanLabel = label.trim()
         val now = System.currentTimeMillis()
-        val snapshot = synchronized(lock) {
+        synchronized(lock) {
             val cur = LinkedHashMap(_annotationsByKey.value)
             val existing = cur[key]
             val nextList = ArrayList<PageBookmarkEntry>((existing?.bookmarks?.size ?: 0) + 1)
@@ -121,15 +123,14 @@ class GalleryNotesAndBookmarksStore(
                 updatedAtMs = now
             )
             _annotationsByKey.value = cur
-            HashMap(cur)
         }
-        persistAsync(snapshot)
+        persistAsync()
     }
 
     fun removeBookmark(galleryId: Int, localPath: String? = null, pageOneBased: Int) {
         val key = canonicalKey(galleryId, localPath) ?: return
         val now = System.currentTimeMillis()
-        val snapshot = synchronized(lock) {
+        synchronized(lock) {
             val cur = LinkedHashMap(_annotationsByKey.value)
             val existing = cur[key] ?: return
             val nextList = existing.bookmarks.filterNot { it.pageOneBased == pageOneBased }
@@ -140,9 +141,8 @@ class GalleryNotesAndBookmarksStore(
                 cur[key] = updated
             }
             _annotationsByKey.value = cur
-            HashMap(cur)
         }
-        persistAsync(snapshot)
+        persistAsync()
     }
 
     fun exportRawJson(): String {
@@ -151,7 +151,7 @@ class GalleryNotesAndBookmarksStore(
 
     fun importRawJson(rawJson: String, merge: Boolean) {
         val parsed = decodeMapFromJson(rawJson)
-        val snapshot = synchronized(lock) {
+        synchronized(lock) {
             val next = if (merge) {
                 val combined = LinkedHashMap(_annotationsByKey.value)
                 for ((k, incoming) in parsed) {
@@ -186,15 +186,19 @@ class GalleryNotesAndBookmarksStore(
                 LinkedHashMap(parsed)
             }
             _annotationsByKey.value = next
-            HashMap(next)
         }
-        persistAsync(snapshot)
+        persistAsync()
     }
 
-    private fun persistAsync(snapshot: Map<String, GalleryAnnotation>) {
+    private fun persistAsync() {
+        val gen = saveGeneration.incrementAndGet()
         scope.launch {
             writeMutex.withLock {
-                saveSync(snapshot)
+                if (gen < saveGeneration.get()) return@withLock
+                val latest = synchronized(lock) {
+                    HashMap(_annotationsByKey.value)
+                }
+                saveSync(latest)
             }
         }
     }

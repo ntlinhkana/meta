@@ -65,6 +65,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     }
 
     suspend fun upsertGallery(detail: GalleryDetail) = runWrite { d ->
+        if (detail.id <= 0) return@runWrite
         d.beginTransaction()
         try {
             upsertGalleryInsideTx(d, detail)
@@ -80,6 +81,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         configuredCap: Int,
         userExplicitlyLowered: Boolean = false
     ): Int = runWrite { d ->
+        if (detail.id <= 0) return@runWrite countHistoryInternal(d)
         d.beginTransaction()
         try {
             upsertGalleryInsideTx(d, detail)
@@ -96,6 +98,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     }
 
     private fun upsertGalleryInsideTx(d: SQLiteDatabase, detail: GalleryDetail) {
+        if (detail.id <= 0) return
         val hasRemoteHttpPages = !detail.isLocal &&
             detail.pages.isNotEmpty() &&
             detail.pages.all { p ->
@@ -190,6 +193,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                 val galleryIdLong = detail.id.toLong()
                 for (i in tags.indices) {
                     val tag = tags[i]
+                    if (tag.id <= 0 || tag.name.isBlank()) continue
                     tagStmt.clearBindings()
                     tagStmt.bindLong(1, tag.id.toLong())
                     tagStmt.bindString(2, tag.name)
@@ -362,6 +366,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     }
 
     suspend fun addFavorite(detail: GalleryDetail) = runWrite { d ->
+        if (detail.id <= 0) return@runWrite
         d.beginTransaction()
         try {
             upsertGalleryInsideTx(d, detail)
@@ -1130,6 +1135,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     }
 
     suspend fun setGalleryStatus(detail: GalleryDetail, status: ReadingStatus?) = runWrite { d ->
+        if (detail.id <= 0) return@runWrite
         if (status == null || status.name == ReadingStatus.DEFAULT_NONE) {
             d.delete("StatusManga", "gallery = ?", arrayOf(detail.id.toString()))
             return@runWrite
@@ -1204,6 +1210,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
     suspend fun addPendingDownload(detail: GalleryDetail, rangeStart: Int, rangeEnd: Int) =
         runWrite { d ->
+            if (detail.id <= 0) return@runWrite
             d.beginTransaction()
             try {
                 upsertGalleryInsideTx(d, detail)
@@ -1218,6 +1225,41 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                 d.endTransaction()
             }
         }
+
+    suspend fun addPendingDownloadStubsBatch(items: List<Pair<Int, String>>) {
+        if (items.isEmpty()) return
+        runWrite { d ->
+            d.beginTransaction()
+            val galleryStmt = d.compileStatement(
+                "INSERT OR IGNORE INTO Gallery(idGallery, title_eng, title_jp, title_pretty, " +
+                    "favorite_count, mediaId, pages, upload, maxW, maxH, minW, minH) " +
+                    "VALUES(?, '', '', ?, 0, 0, '', 0, 0, 0, 0, 0)"
+            )
+            val dlStmt = d.compileStatement(
+                "INSERT OR REPLACE INTO Downloads(id_gallery, range_start, range_end) VALUES(?, -1, -1)"
+            )
+            try {
+                for (i in items.indices) {
+                    val (id, rawTitle) = items[i]
+                    if (id <= 0) continue
+                    val safeTitle = rawTitle.ifBlank { "Gallery #$id" }
+                    galleryStmt.clearBindings()
+                    galleryStmt.bindLong(1, id.toLong())
+                    galleryStmt.bindString(2, safeTitle)
+                    galleryStmt.executeInsert()
+
+                    dlStmt.clearBindings()
+                    dlStmt.bindLong(1, id.toLong())
+                    dlStmt.executeInsert()
+                }
+                d.setTransactionSuccessful()
+            } finally {
+                galleryStmt.close()
+                dlStmt.close()
+                d.endTransaction()
+            }
+        }
+    }
 
     suspend fun removePendingDownload(galleryId: Int) = runWrite { d ->
         d.delete("Downloads", "id_gallery = ?", arrayOf(galleryId.toString()))

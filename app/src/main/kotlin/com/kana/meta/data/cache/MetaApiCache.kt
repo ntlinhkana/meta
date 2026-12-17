@@ -94,10 +94,6 @@ class MetaApiCache(
     private val commentsL1 = lruMap<String, TimedEntry<CommentsPage>>(ApiCachePolicy.L1_COMMENTS_CAPACITY)
     private val relatedL1 = lruMap<String, TimedEntry<List<GallerySummary>>>(ApiCachePolicy.L1_RELATED_CAPACITY)
 
-    init {
-        runCatching { diskDir.mkdirs() }
-    }
-
     fun getFeed(key: String): CacheLookup<FeedPage> {
         val now = clockMs()
         val mem = synchronized(feedLock) { feedL1[key] }
@@ -374,8 +370,39 @@ class MetaApiCache(
                 )
             )
         }
+        val fileNames = ArrayList<String>(keysToEvict.size)
+        val legacyNames = if (hasLegacy40HexFiles) ArrayList<String>(keysToEvict.size) else null
+        val seq = seqGenerator.incrementAndGet()
         for (k in keysToEvict) {
-            deleteDiskEntry(k, PREFIX_FEED)
+            val fileName = ApiCachePolicy.diskFileNameForKey(k, PREFIX_FEED)
+            entryInvalidatedSeq[fileName] = seq
+            pendingWrites.remove(fileName)
+            fileNames.add(fileName)
+            if (legacyNames != null) {
+                legacyNames.add(ApiCachePolicy.legacySha256DiskFileNameForKey(k, PREFIX_FEED))
+            }
+        }
+        if (fileNames.isEmpty()) return
+        diskRwLock.write {
+            synchronized(indexLock) {
+                ensureDiskIndexLoadedLocked()
+                for (fileName in fileNames) {
+                    val removed = diskIndex.remove(fileName)
+                    if (removed != null) {
+                        runCatching { File(diskDir, fileName).delete() }
+                        totalDiskBytes = (totalDiskBytes - removed.sizeBytes).coerceAtLeast(0L)
+                    }
+                }
+                if (legacyNames != null) {
+                    for (legacyName in legacyNames) {
+                        val removed = diskIndex.remove(legacyName)
+                        if (removed != null) {
+                            runCatching { File(diskDir, legacyName).delete() }
+                            totalDiskBytes = (totalDiskBytes - removed.sizeBytes).coerceAtLeast(0L)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -483,11 +510,15 @@ class MetaApiCache(
         totalDiskBytes = 0L
         val files = diskDir.listFiles()
         if (files != null) {
+            val nowMs = System.currentTimeMillis()
             for (file in files) {
                 if (!file.isFile) continue
                 val name = file.name
                 if (name.endsWith(".tmp")) {
-                    runCatching { file.delete() }
+                    val mtime = file.lastModified()
+                    if (mtime > 0L && (nowMs - mtime) > STALE_TMP_AGE_MS) {
+                        runCatching { file.delete() }
+                    }
                     continue
                 }
                 if (name.endsWith(".json")) {
@@ -505,11 +536,12 @@ class MetaApiCache(
 
     private fun pruneDiskIndexLocked() {
         if (totalDiskBytes <= maxDiskBytes || diskIndex.isEmpty()) return
+        val targetBytes = (maxDiskBytes * 85L) / 100L
         val metas = ArrayList<DiskEntryMeta>(diskIndex.size)
         for ((name, meta) in diskIndex) {
             metas.add(DiskEntryMeta(name, meta.sizeBytes, meta.lastAccessedMs))
         }
-        val toDelete = ApiCachePolicy.selectDiskEvictions(metas, maxDiskBytes)
+        val toDelete = ApiCachePolicy.selectDiskEvictions(metas, maxDiskBytes, targetBytes)
         for (name in toDelete) {
             runCatching { File(diskDir, name).delete() }
             val removed = diskIndex.remove(name)
@@ -667,9 +699,11 @@ class MetaApiCache(
                 TimedEntry(decoder(pending.payload), pending.storedAtMs)
             }.getOrNull()
         }
-        synchronized(indexLock) {
+        val definiteMiss = synchronized(indexLock) {
             ensureDiskIndexLoadedLocked()
+            diskIndexLoaded && !hasLegacy40HexFiles && !diskIndex.containsKey(fileName)
         }
+        if (definiteMiss) return null
         var sawFileOnDisk = false
         var migratedLegacyName: String? = null
         val rawText = diskRwLock.read {
@@ -1037,6 +1071,7 @@ class MetaApiCache(
 
     companion object {
         private const val ENVELOPE_VERSION: Int = 2
+        private const val STALE_TMP_AGE_MS: Long = 60_000L
         private const val PREFIX_FEED: String = "f"
         private const val PREFIX_DETAIL: String = "d"
         private const val PREFIX_COMMENTS: String = "c"

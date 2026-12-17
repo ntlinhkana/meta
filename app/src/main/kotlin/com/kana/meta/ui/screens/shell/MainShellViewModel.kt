@@ -63,6 +63,7 @@ data class HomeTabUiState(
     val appendingNextPage: Boolean = false,
     val appendErrorMessage: String? = null,
     val errorMessage: String? = null,
+    val isRateLimitedError: Boolean = false,
     val failedPage: Int? = null,
     val failedSort: SortType? = null,
     val loadedOnce: Boolean = false,
@@ -525,7 +526,9 @@ class MainShellViewModel(
     }
 
     fun dismissHomeError() {
-        _homeState.update { it.copy(errorMessage = null, failedPage = null, failedSort = null) }
+        _homeState.update {
+            it.copy(errorMessage = null, isRateLimitedError = false, failedPage = null, failedSort = null)
+        }
     }
 
     fun retryFailedHomeRequest() {
@@ -541,7 +544,9 @@ class MainShellViewModel(
     fun selectHomeSort(sort: SortType) {
         userManuallySelectedSort = true
         if (_homeState.value.sort == sort && _homeState.value.loadedOnce && _homeState.value.errorMessage == null) return
-        _homeState.update { it.copy(sort = sort, errorMessage = null, failedPage = null, failedSort = null) }
+        _homeState.update {
+            it.copy(sort = sort, errorMessage = null, isRateLimitedError = false, failedPage = null, failedSort = null)
+        }
         requestHomeScrollToTop()
         loadHome(page = 1, forceNetwork = false)
     }
@@ -630,22 +635,10 @@ class MainShellViewModel(
                     appendingNextPage = append,
                     appendErrorMessage = null,
                     errorMessage = if (append) it.errorMessage else null,
+                    isRateLimitedError = if (append) it.isRateLimitedError else false,
                     failedPage = if (append) it.failedPage else null,
                     failedSort = if (append) it.failedSort else null
                 )
-            }
-
-            if (forceNetwork && snap.infiniteScrollHome && page == 1) {
-                withContext(Dispatchers.IO) {
-                    container.apiCache.invalidateFeedPagesFrom(
-                        scope = "home",
-                        query = "",
-                        sort = activeSort,
-                        feedLanguage = snap.feedLanguage,
-                        tagSignature = tagSig,
-                        fromPage = 2
-                    )
-                }
             }
 
             val result = try {
@@ -665,6 +658,16 @@ class MainShellViewModel(
             }
             result.onSuccess { feedPage ->
                 withContext(Dispatchers.IO) {
+                    if (forceNetwork && snap.infiniteScrollHome && page == 1) {
+                        container.apiCache.invalidateFeedPagesFrom(
+                            scope = "home",
+                            query = "",
+                            sort = activeSort,
+                            feedLanguage = snap.feedLanguage,
+                            tagSignature = tagSig,
+                            fromPage = 2
+                        )
+                    }
                     container.apiCache.putFeed(cacheKey, feedPage)
                 }
                 applyLoadedHomeFeed(
@@ -732,6 +735,7 @@ class MainShellViewModel(
                             appendingNextPage = false,
                             appendErrorMessage = null,
                             errorMessage = friendly,
+                            isRateLimitedError = isRateLimited,
                             failedPage = page,
                             failedSort = activeSort
                         )
@@ -817,6 +821,7 @@ class MainShellViewModel(
                 appendingNextPage = false,
                 appendErrorMessage = null,
                 errorMessage = null,
+                isRateLimitedError = false,
                 failedPage = null,
                 failedSort = null,
                 loadedOnce = true,
@@ -1424,6 +1429,7 @@ class MainShellViewModel(
         var deletedCount = 0
         var reclaimedBytes = 0L
         withContext(Dispatchers.IO) {
+            val deletedIndexTargets = ArrayList<Pair<Int, String?>>(targets.size)
             for (item in targets) {
                 ArchiveDocumentEngine.closeSessionsSync(item.folderPath)
                 val targetFile = File(item.folderPath)
@@ -1438,12 +1444,15 @@ class MainShellViewModel(
                     deletedCount++
                     reclaimedBytes += approxBytes
                     container.localScanner.invalidateCache(item.folderPath)
-                    container.localLibraryIndex.onGalleryDeleted(item.id, item.folderPath)
+                    deletedIndexTargets.add(item.id to item.folderPath)
                     if (item.id > 0) {
                         container.galleryDetailCache.invalidate(item.id)
                         container.database.removePendingDownload(item.id)
                     }
                 }
+            }
+            if (deletedIndexTargets.isNotEmpty()) {
+                container.localLibraryIndex.onGalleriesDeletedBatch(deletedIndexTargets)
             }
             container.storageTree.invalidateDirectoryCache()
         }

@@ -234,10 +234,11 @@ fun DownloadedTab(
         }
     }
 
-    LaunchedEffect(gridState) {
+    LaunchedEffect(gridState, tabOverlayActive) {
+        if (!tabOverlayActive) return@LaunchedEffect
         val controller = ScrollFabVisibilityController(thresholdPx = 28)
-        var prevIndex = viewModel.downloadedScrollTracker.currentIndex
-        var prevOffset = viewModel.downloadedScrollTracker.currentOffset
+        var prevIndex = gridState.firstVisibleItemIndex
+        var prevOffset = gridState.firstVisibleItemScrollOffset
         snapshotFlow {
             (gridState.firstVisibleItemIndex.toLong() shl 32) or
                 (gridState.firstVisibleItemScrollOffset.toLong() and 0xFFFF_FFFFL)

@@ -13,6 +13,7 @@ import coil3.gif.GifDecoder
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.allowRgb565
+import coil3.serviceLoaderEnabled
 import com.franmontiel.persistentcookiejar.PersistentCookieJar
 import com.franmontiel.persistentcookiejar.cache.SetCookieCache
 import com.franmontiel.persistentcookiejar.persistence.SharedPrefsCookiePersistor
@@ -30,6 +31,7 @@ import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.archive.ArchiveCoilFetcherFactory
 import com.kana.meta.data.cache.NoOpDiskOnlyDecoder
 import com.kana.meta.data.prefs.MetaAuthStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import okhttp3.ConnectionPool
 import okhttp3.Cookie
@@ -274,11 +276,13 @@ class HttpClientProvider(
 
     @SuppressLint("ObsoleteSdkInt")
     private fun buildCoilImageLoader(): ImageLoader {
-        val diskDir = File(appContext.cacheDir, "coil_image_cache").apply { mkdirs() }
         val isLowRam = runCatching {
             (appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
         }.getOrDefault(false)
         return ImageLoader.Builder(appContext)
+            .serviceLoaderEnabled(false)
+            .fetcherCoroutineContext(Dispatchers.IO.limitedParallelism(8))
+            .decoderCoroutineContext(Dispatchers.IO.limitedParallelism(3))
             .allowRgb565(isLowRam)
             .components {
                 add(NoOpDiskOnlyDecoder.Factory())
@@ -296,6 +300,7 @@ class HttpClientProvider(
                     .build()
             }
             .diskCache {
+                val diskDir = File(appContext.cacheDir, "coil_image_cache").apply { mkdirs() }
                 DiskCache.Builder()
                     .directory(diskDir.toOkioPath())
                     .maxSizeBytes(640L * 1024L * 1024L)
