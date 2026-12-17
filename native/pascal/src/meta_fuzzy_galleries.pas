@@ -1,6 +1,7 @@
 unit meta_fuzzy_galleries;
 
 {$mode objfpc}{$H+}
+{$IMPLICITEXCEPTIONS OFF}
 
 interface
 
@@ -19,9 +20,46 @@ const
   META_GALLERY_MAX_RESULTS = 512;
   META_GALLERY_MAX_QUERY_LEN = 128;
 
+type
+  TGalleryPoolEntry = record
+    Mask: QWord;
+    Off: LongInt;
+    Len: Word;
+    FieldIdx: Byte;
+    Reserved: Byte;
+  end;
+  PGalleryPoolEntry = ^TGalleryPoolEntry;
+
+  TGalleryFieldRec = record
+    UnionMask: QWord;
+    FieldMask: array[0..META_GALLERY_FIELD_COUNT - 1] of QWord;
+    RefStart: array[0..META_GALLERY_FIELD_COUNT - 1] of LongInt;
+    RefCount: array[0..META_GALLERY_FIELD_COUNT - 1] of Word;
+    MaxItemLen: array[0..META_GALLERY_FIELD_COUNT - 1] of Word;
+  end;
+  PGalleryFieldRec = ^TGalleryFieldRec;
+
+  TMetaGalleryReadOnlyView = record
+    Count: LongInt;
+    PoolCount: LongInt;
+    RefTotal: LongInt;
+    Ids: PLongInt;
+    Scores: PLongInt;
+    Recs: PGalleryFieldRec;
+    Pool: PGalleryPoolEntry;
+    PoolRefs: PLongInt;
+    LowerBytes: PByte;
+    OrigBytes: PByte;
+  end;
+
+procedure MetaGalleryEnsureInitialized;
 procedure MetaGalleryClearCorpus(CorpusId: LongInt);
 procedure MetaGalleryClearAll;
 function MetaGalleryCorpusCount(CorpusId: LongInt): LongInt;
+function MetaGalleryGetSlotReadOnly(
+  CorpusId: LongInt;
+  out View: TMetaGalleryReadOnlyView
+): Boolean;
 function MetaGalleryPrepareBuffers(
   CorpusId: LongInt;
   ItemCount: LongInt;
@@ -62,7 +100,7 @@ uses
 function c_malloc(Size: PtrUInt): Pointer; cdecl; external 'c' name 'malloc';
 procedure c_free(P: Pointer); cdecl; external 'c' name 'free';
 function c_memcpy(Dst: Pointer; Src: Pointer; N: PtrUInt): Pointer; cdecl; external 'c' name 'memcpy';
-function c_memset(Dst: Pointer; C: LongInt; N: PtrUInt): Pointer; cdecl; external 'c' name 'memset';
+function c_memset(Dst: Pointer; Val: LongInt; N: PtrUInt): Pointer; cdecl; external 'c' name 'memset';
 {$endif}
 
 const
@@ -74,47 +112,31 @@ const
   META_FIELD_ALL_MASK = $FF;
   META_FIELD_MAX_BYTES = 4096;
   META_DIRECT_ID_SCORE = 1250000;
-  META_FIELD_TITLE_WEIGHT = 108;
+  META_GALLERY_MIN_BASE_SCORE = 520000;
+  META_GALLERY_MIN_HEAP_CAP = 64;
+  META_TITLE_WEIGHT_PCT = 118;
   META_FIELD_WEIGHT_PCT: array[0..META_GALLERY_FIELD_COUNT - 1] of LongInt = (
-    108,
-    105,
+    118,
     104,
     102,
-    103,
-    96,
-    94,
-    92
+    98,
+    98,
+    86,
+    84,
+    82
   );
   META_FIELD_EVAL_ORDER: array[0..META_GALLERY_FIELD_COUNT - 1] of Byte = (
-    META_GF_CATEGORY,
-    META_GF_LANGUAGE,
+    META_GF_TITLE,
     META_GF_ARTIST,
     META_GF_GROUP,
-    META_GF_CHARACTER,
     META_GF_PARODY,
-    META_GF_TAG,
-    META_GF_TITLE
+    META_GF_CHARACTER,
+    META_GF_CATEGORY,
+    META_GF_LANGUAGE,
+    META_GF_TAG
   );
 
 type
-  TGalleryPoolEntry = packed record
-    Mask: QWord;
-    Off: LongInt;
-    Len: Word;
-    FieldIdx: Byte;
-    Reserved: Byte;
-  end;
-  PGalleryPoolEntry = ^TGalleryPoolEntry;
-
-  TGalleryFieldRec = packed record
-    UnionMask: QWord;
-    FieldMask: array[0..META_GALLERY_FIELD_COUNT - 1] of QWord;
-    RefStart: array[0..META_GALLERY_FIELD_COUNT - 1] of LongInt;
-    RefCount: array[0..META_GALLERY_FIELD_COUNT - 1] of Word;
-    MaxItemLen: array[0..META_GALLERY_FIELD_COUNT - 1] of Word;
-  end;
-  PGalleryFieldRec = ^TGalleryFieldRec;
-
   TGalleryQueryClause = record
     Kind: Byte;
     FieldMask: Byte;
@@ -135,14 +157,33 @@ type
     FreePhraseGenId: Word;
     FreePhrasePQ: TMetaPreparedQuery;
     DirectNumericId: LongInt;
+    DirectIdHasHash: Boolean;
+    DirectIdDigits: LongInt;
+    AllowDirectIdPrefix: Boolean;
   end;
   PGalleryParsedQuery = ^TGalleryParsedQuery;
+
+  TGallerySearchScratch = record
+    GenCounter: Word;
+    CacheCap: LongInt;
+    Parsed: PGalleryParsedQuery;
+    CacheScores: PLongInt;
+    CacheGens: PWord;
+  end;
+  PGallerySearchScratch = ^TGallerySearchScratch;
+
+  TSearchFoldEntry = record
+    Mask: QWord;
+    Off: LongInt;
+    Len: Word;
+    Pad: Word;
+  end;
+  PSearchFoldEntry = ^TSearchFoldEntry;
 
   TGalleryCorpusSlot = record
     Count: LongInt;
     PoolCount: LongInt;
     RefTotal: LongInt;
-    GenCounter: Word;
     RawIds: PLongInt;
     RawScores: PLongInt;
     RawOffsets: PLongInt;
@@ -154,47 +195,81 @@ type
     PoolRefs: PLongInt;
     LowerBytes: PByte;
     OrigBytes: PByte;
-    ScratchParsed: PGalleryParsedQuery;
-    ScratchScores: PLongInt;
-    ScratchGens: PWord;
+    FoldPool: PSearchFoldEntry;
+    FoldBytes: PByte;
   end;
   PGalleryCorpusSlot = ^TGalleryCorpusSlot;
+
+const
+  META_GALLERY_SCRATCH_POOL_SIZE = 4;
 
 var
   FSlots: array[0..META_GALLERY_MAX_CORPORA - 1] of TGalleryCorpusSlot;
   FSlotsInitialized: Boolean = False;
-
+  FScratchPool: array[0..META_GALLERY_SCRATCH_POOL_SIZE - 1] of TGallerySearchScratch;
+  FScratchInUse: array[0..META_GALLERY_SCRATCH_POOL_SIZE - 1] of LongInt;
 
 procedure RawZeroBytes(Dst: Pointer; Bytes: PtrUInt); inline;
+{$if not (defined(ANDROID) or defined(UNIX) or defined(DARWIN))}
+var
+  I: PtrUInt;
+  P: PByte;
+{$endif}
 begin
-  if Bytes = 0 then
+  if (Dst = nil) or (Bytes = 0) then
     Exit;
 {$if defined(ANDROID) or defined(UNIX) or defined(DARWIN)}
   c_memset(Dst, 0, Bytes);
 {$else}
-  FillChar(Dst^, Bytes, 0);
+  P := PByte(Dst);
+  for I := 0 to Bytes - 1 do
+    P[I] := 0;
 {$endif}
 end;
 
 procedure RawCopyBytes(Dst: Pointer; Src: Pointer; Bytes: PtrUInt); inline;
+{$if not (defined(ANDROID) or defined(UNIX) or defined(DARWIN))}
+var
+  I: PtrUInt;
+  D, S: PByte;
+{$endif}
 begin
-  if Bytes = 0 then
+  if (Dst = nil) or (Src = nil) or (Bytes = 0) then
     Exit;
 {$if defined(ANDROID) or defined(UNIX) or defined(DARWIN)}
   c_memcpy(Dst, Src, Bytes);
 {$else}
-  Move(Src^, Dst^, Bytes);
+  D := PByte(Dst);
+  S := PByte(Src);
+  for I := 0 to Bytes - 1 do
+    D[I] := S[I];
 {$endif}
 end;
 
-function BytesEqual(PA, PB: PByte; Len: LongInt): Boolean; inline;
-var
-  I: LongInt;
+function MetaRoundPos(V: Double): LongInt; inline;
 begin
-  for I := 0 to Len - 1 do
-    if PA[I] <> PB[I] then
-      Exit(False);
-  Result := True;
+  if V <= 0.0 then
+    Exit(0);
+  Result := LongInt(Trunc(V + 0.5));
+end;
+
+function SafeDivBySmallCount(Numer, CountVal: LongInt): LongInt; inline;
+begin
+  if CountVal <= 1 then
+    Exit(Numer);
+  case CountVal of
+    2: Result := Numer div 2;
+    3: Result := Numer div 3;
+    4: Result := Numer div 4;
+    5: Result := Numer div 5;
+    6: Result := Numer div 6;
+    7: Result := Numer div 7;
+    8: Result := Numer div 8;
+    9: Result := Numer div 9;
+    10: Result := Numer div 10;
+  else
+    Result := Trunc(Double(Numer) / Double(CountVal));
+  end;
 end;
 
 procedure EnsureSlots;
@@ -202,7 +277,14 @@ begin
   if FSlotsInitialized then
     Exit;
   RawZeroBytes(@FSlots[0], SizeOf(FSlots));
+  RawZeroBytes(@FScratchPool[0], SizeOf(FScratchPool));
+  RawZeroBytes(@FScratchInUse[0], SizeOf(FScratchInUse));
   FSlotsInitialized := True;
+end;
+
+procedure MetaGalleryEnsureInitialized;
+begin
+  EnsureSlots;
 end;
 
 function RawAlloc(Bytes: PtrUInt): Pointer; inline;
@@ -239,6 +321,107 @@ begin
   P := Slot^.RawBytes; RawFree(P); Slot^.RawBytes := nil;
 end;
 
+procedure FreeSearchScratchFields(var S: TGallerySearchScratch);
+var
+  P: Pointer;
+begin
+  P := S.Parsed; RawFree(P); S.Parsed := nil;
+  P := S.CacheScores; RawFree(P); S.CacheScores := nil;
+  P := S.CacheGens; RawFree(P); S.CacheGens := nil;
+  S.CacheCap := 0;
+  S.GenCounter := 0;
+end;
+
+function PrepareSearchScratch(S: PGallerySearchScratch; PoolCount: LongInt): Boolean;
+var
+  NewCap: LongInt;
+  P: Pointer;
+begin
+  if S = nil then
+    Exit(False);
+  if S^.Parsed = nil then
+  begin
+    S^.Parsed := PGalleryParsedQuery(RawAlloc(SizeOf(TGalleryParsedQuery)));
+    if S^.Parsed = nil then
+      Exit(False);
+  end;
+  if PoolCount > S^.CacheCap then
+  begin
+    NewCap := PoolCount;
+    if NewCap < 512 then
+      NewCap := 512;
+    P := S^.CacheScores; RawFree(P); S^.CacheScores := nil;
+    P := S^.CacheGens; RawFree(P); S^.CacheGens := nil;
+    S^.CacheCap := 0;
+    S^.CacheScores := PLongInt(RawAlloc(PtrUInt(NewCap) * META_GALLERY_CACHE_SLOTS * SizeOf(LongInt)));
+    S^.CacheGens := PWord(RawAlloc(PtrUInt(NewCap) * META_GALLERY_CACHE_SLOTS * SizeOf(Word)));
+    if (S^.CacheScores = nil) or (S^.CacheGens = nil) then
+    begin
+      P := S^.CacheScores; RawFree(P); S^.CacheScores := nil;
+      P := S^.CacheGens; RawFree(P); S^.CacheGens := nil;
+      Exit(False);
+    end;
+    RawZeroBytes(S^.CacheGens, PtrUInt(NewCap) * META_GALLERY_CACHE_SLOTS * SizeOf(Word));
+    S^.CacheCap := NewCap;
+    S^.GenCounter := 0;
+  end;
+  Result := True;
+end;
+
+function AcquireSearchScratch(PoolCount: LongInt; out PoolIdx: LongInt): PGallerySearchScratch;
+var
+  I: LongInt;
+  Temp: PGallerySearchScratch;
+  P: Pointer;
+begin
+  PoolIdx := -1;
+  for I := 0 to META_GALLERY_SCRATCH_POOL_SIZE - 1 do
+  begin
+    if InterlockedCompareExchange(FScratchInUse[I], 1, 0) = 0 then
+    begin
+      ReadBarrier;
+      if PrepareSearchScratch(@FScratchPool[I], PoolCount) then
+      begin
+        PoolIdx := I;
+        Exit(@FScratchPool[I]);
+      end;
+      ReadWriteBarrier;
+      InterlockedExchange(FScratchInUse[I], 0);
+      Exit(nil);
+    end;
+  end;
+  Temp := PGallerySearchScratch(RawAlloc(SizeOf(TGallerySearchScratch)));
+  if Temp = nil then
+    Exit(nil);
+  RawZeroBytes(Temp, SizeOf(TGallerySearchScratch));
+  if not PrepareSearchScratch(Temp, PoolCount) then
+  begin
+    FreeSearchScratchFields(Temp^);
+    P := Temp;
+    RawFree(P);
+    Exit(nil);
+  end;
+  Result := Temp;
+end;
+
+procedure ReleaseSearchScratch(S: PGallerySearchScratch; PoolIdx: LongInt);
+var
+  P: Pointer;
+begin
+  if PoolIdx >= 0 then
+  begin
+    ReadWriteBarrier;
+    InterlockedExchange(FScratchInUse[PoolIdx], 0);
+    Exit;
+  end;
+  if S <> nil then
+  begin
+    FreeSearchScratchFields(S^);
+    P := S;
+    RawFree(P);
+  end;
+end;
+
 procedure MetaGalleryClearCorpus(CorpusId: LongInt);
 var
   Slot: PGalleryCorpusSlot;
@@ -251,7 +434,6 @@ begin
   Slot^.Count := 0;
   Slot^.PoolCount := 0;
   Slot^.RefTotal := 0;
-  Slot^.GenCounter := 0;
   FreeSlotRaw(Slot);
   P := Slot^.Ids; RawFree(P); Slot^.Ids := nil;
   P := Slot^.Scores; RawFree(P); Slot^.Scores := nil;
@@ -260,9 +442,8 @@ begin
   P := Slot^.PoolRefs; RawFree(P); Slot^.PoolRefs := nil;
   P := Slot^.LowerBytes; RawFree(P); Slot^.LowerBytes := nil;
   P := Slot^.OrigBytes; RawFree(P); Slot^.OrigBytes := nil;
-  P := Slot^.ScratchParsed; RawFree(P); Slot^.ScratchParsed := nil;
-  P := Slot^.ScratchScores; RawFree(P); Slot^.ScratchScores := nil;
-  P := Slot^.ScratchGens; RawFree(P); Slot^.ScratchGens := nil;
+  P := Slot^.FoldPool; RawFree(P); Slot^.FoldPool := nil;
+  P := Slot^.FoldBytes; RawFree(P); Slot^.FoldBytes := nil;
 end;
 
 procedure MetaGalleryClearAll;
@@ -271,6 +452,16 @@ var
 begin
   for I := 0 to META_GALLERY_MAX_CORPORA - 1 do
     MetaGalleryClearCorpus(I);
+  for I := 0 to META_GALLERY_SCRATCH_POOL_SIZE - 1 do
+  begin
+    if InterlockedCompareExchange(FScratchInUse[I], 1, 0) = 0 then
+    begin
+      ReadBarrier;
+      FreeSearchScratchFields(FScratchPool[I]);
+      ReadWriteBarrier;
+      InterlockedExchange(FScratchInUse[I], 0);
+    end;
+  end;
 end;
 
 function MetaGalleryCorpusCount(CorpusId: LongInt): LongInt;
@@ -279,6 +470,35 @@ begin
   if (CorpusId < 0) or (CorpusId >= META_GALLERY_MAX_CORPORA) then
     Exit(0);
   Result := FSlots[CorpusId].Count;
+end;
+
+function MetaGalleryGetSlotReadOnly(
+  CorpusId: LongInt;
+  out View: TMetaGalleryReadOnlyView
+): Boolean;
+var
+  Slot: PGalleryCorpusSlot;
+begin
+  RawZeroBytes(@View, SizeOf(View));
+  EnsureSlots;
+  if (CorpusId < 0) or (CorpusId >= META_GALLERY_MAX_CORPORA) then
+    Exit(False);
+  Slot := @FSlots[CorpusId];
+  if (Slot^.Count <= 0) or (Slot^.Ids = nil) or (Slot^.Recs = nil) or
+     (Slot^.Pool = nil) or (Slot^.PoolRefs = nil) or
+     (Slot^.LowerBytes = nil) or (Slot^.OrigBytes = nil) then
+    Exit(False);
+  View.Count := Slot^.Count;
+  View.PoolCount := Slot^.PoolCount;
+  View.RefTotal := Slot^.RefTotal;
+  View.Ids := Slot^.Ids;
+  View.Scores := Slot^.Scores;
+  View.Recs := Slot^.Recs;
+  View.Pool := Slot^.Pool;
+  View.PoolRefs := Slot^.PoolRefs;
+  View.LowerBytes := Slot^.LowerBytes;
+  View.OrigBytes := Slot^.OrigBytes;
+  Result := True;
 end;
 
 function MetaGalleryPrepareBuffers(
@@ -387,15 +607,17 @@ function MetaGalleryFinalizeBuffers(
 ): LongInt;
 var
   Slot: PGalleryCorpusSlot;
-  I, F, OffIdx, Off, NextOff, FLen, TotalRefs, RefCursor, PoolCursor, OutOff: LongInt;
+  I, F, OffIdx, Off, NextOff, FLen, TotalRefs, RefCursor, PoolCursor, OutOff, FoldOutOff: LongInt;
   Pos, SegEnd, TStart, TEnd, SegLen, K, FieldRefCnt, FieldMaxLen: LongInt;
+  RawFoldLen, FoldStart, FoldEnd, FoldLen: LongInt;
   HashCap, HashMask, Bucket, ExistingId, PoolId: LongInt;
   HashBuckets: PLongInt;
   HashRaw: Pointer;
   Rec: PGalleryFieldRec;
   PE: PGalleryPoolEntry;
+  FE: PSearchFoldEntry;
   DstLower, DstRaw: PByte;
-  UnionM, FieldM, ItemM: QWord;
+  UnionM, FieldM, ItemM, FoldM: QWord;
   HVal: DWord;
 begin
   EnsureSlots;
@@ -411,6 +633,15 @@ begin
   end;
 
   TotalRefs := 0;
+  for K := 0 to ItemCount * META_GALLERY_FIELD_COUNT do
+  begin
+    Off := Slot^.RawOffsets[K];
+    if (Off < 0) or (Off > Utf8BytesLen) or ((K > 0) and (Off < Slot^.RawOffsets[K - 1])) then
+    begin
+      MetaGalleryClearCorpus(CorpusId);
+      Exit(0);
+    end;
+  end;
   for I := 0 to ItemCount - 1 do
   begin
     for F := 0 to META_GALLERY_FIELD_COUNT - 1 do
@@ -439,13 +670,15 @@ begin
   Slot^.PoolRefs := PLongInt(RawAlloc(PtrUInt(TotalRefs) * SizeOf(LongInt)));
   Slot^.LowerBytes := PByte(RawAlloc(PtrUInt(Utf8BytesLen)));
   Slot^.OrigBytes := PByte(RawAlloc(PtrUInt(Utf8BytesLen)));
-  Slot^.ScratchParsed := PGalleryParsedQuery(RawAlloc(SizeOf(TGalleryParsedQuery)));
+  Slot^.FoldPool := PSearchFoldEntry(RawAlloc(PtrUInt(TotalRefs) * SizeOf(TSearchFoldEntry)));
+  Slot^.FoldBytes := PByte(RawAlloc(PtrUInt(Utf8BytesLen)));
   HashRaw := RawAlloc(PtrUInt(HashCap) * SizeOf(LongInt));
   HashBuckets := PLongInt(HashRaw);
 
   if (Slot^.Ids = nil) or (Slot^.Scores = nil) or (Slot^.Recs = nil) or
      (Slot^.Pool = nil) or (Slot^.PoolRefs = nil) or (Slot^.LowerBytes = nil) or
-     (Slot^.OrigBytes = nil) or (Slot^.ScratchParsed = nil) or (HashBuckets = nil) then
+     (Slot^.OrigBytes = nil) or (Slot^.FoldPool = nil) or (Slot^.FoldBytes = nil) or
+     (HashBuckets = nil) then
   begin
     RawFree(HashRaw);
     MetaGalleryClearCorpus(CorpusId);
@@ -458,6 +691,7 @@ begin
   RefCursor := 0;
   PoolCursor := 0;
   OutOff := 0;
+  FoldOutOff := 0;
 
   for I := 0 to ItemCount - 1 do
   begin
@@ -535,6 +769,8 @@ begin
 
           if PoolId < 0 then
           begin
+            if OutOff + SegLen > Utf8BytesLen then
+              Break;
             PoolId := PoolCursor;
             DstLower := @Slot^.LowerBytes[OutOff];
             DstRaw := @Slot^.OrigBytes[OutOff];
@@ -550,20 +786,46 @@ begin
             PE^.Len := Word(SegLen);
             PE^.FieldIdx := Byte(F);
             PE^.Reserved := 0;
+
+            RawFoldLen := MetaFuzzyFoldUtf8Lower(
+              @Slot^.RawBytes[TStart],
+              SegLen,
+              @Slot^.FoldBytes[FoldOutOff],
+              Utf8BytesLen - FoldOutOff
+            );
+            FoldStart := FoldOutOff;
+            FoldEnd := FoldOutOff + RawFoldLen;
+            while (FoldStart < FoldEnd) and (Slot^.FoldBytes[FoldStart] <= 32) do
+              Inc(FoldStart);
+            while (FoldEnd > FoldStart) and (Slot^.FoldBytes[FoldEnd - 1] <= 32) do
+              Dec(FoldEnd);
+            FoldLen := FoldEnd - FoldStart;
+            if FoldLen > 0 then
+              FoldM := MetaFuzzyComputeMask(@Slot^.FoldBytes[FoldStart], FoldLen)
+            else
+              FoldM := 0;
+            FE := @Slot^.FoldPool[PoolId];
+            FE^.Mask := FoldM;
+            FE^.Off := FoldStart;
+            FE^.Len := Word(FoldLen);
+            FE^.Pad := 0;
+
             if Bucket >= 0 then
               HashBuckets[Bucket] := PoolId;
             Inc(OutOff, SegLen);
+            Inc(FoldOutOff, RawFoldLen);
             Inc(PoolCursor);
           end
           else
           begin
-            ItemM := Slot^.Pool[PoolId].Mask;
+            FoldM := Slot^.FoldPool[PoolId].Mask;
+            FoldLen := LongInt(Slot^.FoldPool[PoolId].Len);
           end;
 
           Slot^.PoolRefs[RefCursor] := PoolId;
-          FieldM := FieldM or ItemM;
-          if SegLen > FieldMaxLen then
-            FieldMaxLen := SegLen;
+          FieldM := FieldM or FoldM;
+          if FoldLen > FieldMaxLen then
+            FieldMaxLen := FoldLen;
           Inc(RefCursor);
           Inc(FieldRefCnt);
         end;
@@ -583,19 +845,6 @@ begin
 
   Slot^.PoolCount := PoolCursor;
   Slot^.RefTotal := RefCursor;
-  Slot^.GenCounter := 0;
-  if PoolCursor > 0 then
-  begin
-    Slot^.ScratchScores := PLongInt(RawAlloc(PtrUInt(PoolCursor) * META_GALLERY_CACHE_SLOTS * SizeOf(LongInt)));
-    Slot^.ScratchGens := PWord(RawAlloc(PtrUInt(PoolCursor) * META_GALLERY_CACHE_SLOTS * SizeOf(Word)));
-    if (Slot^.ScratchScores = nil) or (Slot^.ScratchGens = nil) then
-    begin
-      MetaGalleryClearCorpus(CorpusId);
-      Exit(0);
-    end;
-    RawZeroBytes(Slot^.ScratchGens, PtrUInt(PoolCursor) * META_GALLERY_CACHE_SLOTS * SizeOf(Word));
-  end;
-
   Slot^.Count := ItemCount;
   Result := ItemCount;
 end;
@@ -632,15 +881,15 @@ begin
   Result := MetaGalleryFinalizeBuffers(CorpusId, ItemCount, Utf8BytesLen);
 end;
 
-function PrefixEqualsLit(Ptr: PByte; Len: LongInt; const Lit: AnsiString): Boolean; inline;
+function PrefixEqualsLit(Ptr: PByte; Len: LongInt; Lit: PAnsiChar; LitLen: LongInt): Boolean;
 var
   I: LongInt;
 begin
-  if Len <> Length(Lit) then
+  if Len <> LitLen then
     Exit(False);
   for I := 0 to Len - 1 do
   begin
-    if MetaFuzzyLowerByte(Ptr[I]) <> Ord(Lit[I + 1]) then
+    if MetaFuzzyLowerByte(Ptr[I]) <> Byte(Lit[I]) then
       Exit(False);
   end;
   Result := True;
@@ -648,34 +897,50 @@ end;
 
 function ResolveQualifierFieldMask(Ptr: PByte; Len: LongInt): Byte;
 begin
-  if PrefixEqualsLit(Ptr, Len, 'title') or PrefixEqualsLit(Ptr, Len, 't') then
+  if PrefixEqualsLit(Ptr, Len, 'title', 5) or PrefixEqualsLit(Ptr, Len, 't', 1) then
     Exit(1 shl META_GF_TITLE);
-  if PrefixEqualsLit(Ptr, Len, 'artist') or PrefixEqualsLit(Ptr, Len, 'a') then
+  if PrefixEqualsLit(Ptr, Len, 'artist', 6) or PrefixEqualsLit(Ptr, Len, 'a', 1) then
     Exit(1 shl META_GF_ARTIST);
-  if PrefixEqualsLit(Ptr, Len, 'group') or PrefixEqualsLit(Ptr, Len, 'g') or PrefixEqualsLit(Ptr, Len, 'circle') then
+  if PrefixEqualsLit(Ptr, Len, 'group', 5) or PrefixEqualsLit(Ptr, Len, 'g', 1) or PrefixEqualsLit(Ptr, Len, 'circle', 6) then
     Exit(1 shl META_GF_GROUP);
-  if PrefixEqualsLit(Ptr, Len, 'parody') or PrefixEqualsLit(Ptr, Len, 'p') then
+  if PrefixEqualsLit(Ptr, Len, 'parody', 6) or PrefixEqualsLit(Ptr, Len, 'p', 1) then
     Exit(1 shl META_GF_PARODY);
-  if PrefixEqualsLit(Ptr, Len, 'character') or PrefixEqualsLit(Ptr, Len, 'ch') or PrefixEqualsLit(Ptr, Len, 'c') then
+  if PrefixEqualsLit(Ptr, Len, 'character', 9) or PrefixEqualsLit(Ptr, Len, 'ch', 2) or PrefixEqualsLit(Ptr, Len, 'c', 1) then
     Exit(1 shl META_GF_CHARACTER);
-  if PrefixEqualsLit(Ptr, Len, 'category') or PrefixEqualsLit(Ptr, Len, 'cat') or PrefixEqualsLit(Ptr, Len, 'type') then
+  if PrefixEqualsLit(Ptr, Len, 'category', 8) or PrefixEqualsLit(Ptr, Len, 'cat', 3) or PrefixEqualsLit(Ptr, Len, 'type', 4) then
     Exit(1 shl META_GF_CATEGORY);
-  if PrefixEqualsLit(Ptr, Len, 'language') or PrefixEqualsLit(Ptr, Len, 'lang') or PrefixEqualsLit(Ptr, Len, 'l') then
+  if PrefixEqualsLit(Ptr, Len, 'language', 8) or PrefixEqualsLit(Ptr, Len, 'lang', 4) or PrefixEqualsLit(Ptr, Len, 'l', 1) then
     Exit(1 shl META_GF_LANGUAGE);
-  if PrefixEqualsLit(Ptr, Len, 'tag') then
+  if PrefixEqualsLit(Ptr, Len, 'tag', 3) then
     Exit(1 shl META_GF_TAG);
   Result := 0;
 end;
 
-function NextCacheGen(Slot: PGalleryCorpusSlot): Word; inline;
+function NextCacheGen(Scratch: PGallerySearchScratch): Word; inline;
 begin
-  if Slot^.GenCounter >= 65500 then
+  if Scratch^.GenCounter >= 65500 then
   begin
-    RawZeroBytes(Slot^.ScratchGens, PtrUInt(Slot^.PoolCount) * META_GALLERY_CACHE_SLOTS * SizeOf(Word));
-    Slot^.GenCounter := 0;
+    RawZeroBytes(Scratch^.CacheGens, PtrUInt(Scratch^.CacheCap) * META_GALLERY_CACHE_SLOTS * SizeOf(Word));
+    Scratch^.GenCounter := 0;
   end;
-  Inc(Slot^.GenCounter);
-  Result := Slot^.GenCounter;
+  Inc(Scratch^.GenCounter);
+  Result := Scratch^.GenCounter;
+end;
+
+function IsQuerySpaceAt(Buf: PByte; Pos, Len: LongInt; out Step: LongInt): Boolean; inline;
+begin
+  if Buf[Pos] <= 32 then
+  begin
+    Step := 1;
+    Exit(True);
+  end;
+  if (Buf[Pos] = $E3) and (Pos + 2 < Len) and (Buf[Pos + 1] = $80) and (Buf[Pos + 2] = $80) then
+  begin
+    Step := 3;
+    Exit(True);
+  end;
+  Step := 0;
+  Result := False;
 end;
 
 function ParseGalleryQuery(
@@ -685,7 +950,7 @@ function ParseGalleryQuery(
   Parsed: PGalleryParsedQuery
 ): Boolean;
 var
-  I, ValStart, ValEnd, ColonPos, PrefixLen, PhraseLen, K, SlotIdx: LongInt;
+  I, ValStart, ValEnd, ColonPos, PrefixLen, PhraseLen, K, SlotIdx, SpStep: LongInt;
   Negated, Qualified: Boolean;
   FMask, KindVal: Byte;
   FreeBuf: array[0..META_GALLERY_MAX_QUERY_LEN - 1] of Byte;
@@ -697,6 +962,9 @@ begin
   Parsed^.FreeCount := 0;
   Parsed^.HasFreePhrase := False;
   Parsed^.DirectNumericId := -1;
+  Parsed^.DirectIdHasHash := False;
+  Parsed^.DirectIdDigits := 0;
+  Parsed^.AllowDirectIdPrefix := False;
 
   if (QueryUtf8 = nil) or (QueryLen <= 0) then
     Exit(False);
@@ -705,13 +973,14 @@ begin
   I := 0;
   while I < QueryLen do
   begin
-    while (I < QueryLen) and (QueryUtf8[I] <= 32) do
-      Inc(I);
+    while (I < QueryLen) and IsQuerySpaceAt(QueryUtf8, I, QueryLen, SpStep) do
+      Inc(I, SpStep);
     if I >= QueryLen then
       Break;
 
     Negated := False;
-    if (QueryUtf8[I] = Ord('-')) and (I + 1 < QueryLen) and (QueryUtf8[I + 1] > 32) then
+    if (QueryUtf8[I] = Ord('-')) and (I + 1 < QueryLen) and
+       (not IsQuerySpaceAt(QueryUtf8, I + 1, QueryLen, SpStep)) then
     begin
       Negated := True;
       Inc(I);
@@ -722,7 +991,7 @@ begin
 
     ColonPos := -1;
     K := I;
-    while (K < QueryLen) and (QueryUtf8[K] > 32) and (QueryUtf8[K] <> Ord('"')) do
+    while (K < QueryLen) and (not IsQuerySpaceAt(QueryUtf8, K, QueryLen, SpStep)) and (QueryUtf8[K] <> Ord('"')) do
     begin
       if QueryUtf8[K] = Ord(':') then
       begin
@@ -758,7 +1027,7 @@ begin
     else
     begin
       ValStart := I;
-      while (I < QueryLen) and (QueryUtf8[I] > 32) do
+      while (I < QueryLen) and (not IsQuerySpaceAt(QueryUtf8, I, QueryLen, SpStep)) do
         Inc(I);
       ValEnd := I;
     end;
@@ -788,6 +1057,9 @@ begin
         Inc(PhraseLen);
       end;
     end;
+
+    if (KindVal = META_CLAUSE_FREE) and (ValEnd - ValStart = 1) and MetaFuzzyIsWordSep(QueryUtf8[ValStart]) then
+      Continue;
 
     if Parsed^.ClauseCount >= META_GALLERY_MAX_CLAUSES then
       Continue;
@@ -827,7 +1099,18 @@ begin
       Parsed^.FreePhraseGenId := Parsed^.Clauses[Parsed^.FreeIdx[0]].CacheGenId;
       if (Parsed^.QualCount = 0) and (Parsed^.NegCount = 0) and
          (Parsed^.Clauses[Parsed^.FreeIdx[0]].PQ.NumericId > 0) then
+      begin
         Parsed^.DirectNumericId := Parsed^.Clauses[Parsed^.FreeIdx[0]].PQ.NumericId;
+        Parsed^.DirectIdHasHash := (Parsed^.Clauses[Parsed^.FreeIdx[0]].PQ.Len > 1) and
+          (Parsed^.Clauses[Parsed^.FreeIdx[0]].PQ.Buf[0] = Ord('#'));
+        if Parsed^.DirectIdHasHash then
+          Parsed^.DirectIdDigits := Parsed^.Clauses[Parsed^.FreeIdx[0]].PQ.Len - 1
+        else
+          Parsed^.DirectIdDigits := Parsed^.Clauses[Parsed^.FreeIdx[0]].PQ.Len;
+        Parsed^.AllowDirectIdPrefix := (Parsed^.DirectIdDigits > 0) and
+          (Parsed^.Clauses[Parsed^.FreeIdx[0]].PQ.Buf[Ord(Parsed^.DirectIdHasHash)] <> Ord('0')) and
+          (Parsed^.DirectIdHasHash or (Parsed^.DirectIdDigits >= 3));
+      end;
     end
     else
     begin
@@ -835,7 +1118,18 @@ begin
       Parsed^.FreePhraseGenId := Word(META_GALLERY_MAX_CLAUSES);
       if Parsed^.HasFreePhrase and (Parsed^.QualCount = 0) and (Parsed^.NegCount = 0) and
          (Parsed^.FreePhrasePQ.NumericId > 0) then
+      begin
         Parsed^.DirectNumericId := Parsed^.FreePhrasePQ.NumericId;
+        Parsed^.DirectIdHasHash := (Parsed^.FreePhrasePQ.Len > 1) and
+          (Parsed^.FreePhrasePQ.Buf[0] = Ord('#'));
+        if Parsed^.DirectIdHasHash then
+          Parsed^.DirectIdDigits := Parsed^.FreePhrasePQ.Len - 1
+        else
+          Parsed^.DirectIdDigits := Parsed^.FreePhrasePQ.Len;
+        Parsed^.AllowDirectIdPrefix := (Parsed^.DirectIdDigits > 0) and
+          (Parsed^.FreePhrasePQ.Buf[Ord(Parsed^.DirectIdHasHash)] <> Ord('0')) and
+          (Parsed^.DirectIdHasHash or (Parsed^.DirectIdDigits >= 3));
+      end;
     end;
   end;
 
@@ -854,8 +1148,8 @@ function ScoreFieldMemoized(
 ): LongInt;
 var
   StartIdx, EndIdx, K, PoolId, ItemLen, Profile, BestScore, ScoreVal: LongInt;
-  PE: PGalleryPoolEntry;
-  ItemLower, ItemRaw: PByte;
+  FE: PSearchFoldEntry;
+  ItemLower: PByte;
 begin
   StartIdx := Rec^.RefStart[FieldIdx];
   EndIdx := StartIdx + LongInt(Rec^.RefCount[FieldIdx]) - 1;
@@ -866,7 +1160,7 @@ begin
     Profile := META_PROFILE_LONG_GALLERY
   else
   begin
-    Profile := META_PROFILE_SHORT_TAG;
+    Profile := META_PROFILE_GALLERY_ENTITY;
     if (PQ.Len >= 4) and (LongInt(Rec^.MaxItemLen[FieldIdx]) + 2 < PQ.Len) then
       Exit(0);
   end;
@@ -881,9 +1175,9 @@ begin
     end
     else
     begin
-      PE := @Slot^.Pool[PoolId];
-      ItemLen := LongInt(PE^.Len);
-      if not MetaFuzzyPrefilterPass(PQ, PE^.Mask, ItemLen, Profile) then
+      FE := @Slot^.FoldPool[PoolId];
+      ItemLen := LongInt(FE^.Len);
+      if not MetaFuzzyPrefilterPass(PQ, FE^.Mask, ItemLen, Profile) then
       begin
         ScoreVal := 0;
         CacheScores[PoolId] := 0;
@@ -891,9 +1185,8 @@ begin
       end
       else
       begin
-        ItemLower := @Slot^.LowerBytes[PE^.Off];
-        if (ItemLen = PQ.Len) and (ItemLower[0] = PQ.FirstChar) and
-           BytesEqual(@PQ.Buf[0], ItemLower, ItemLen) then
+        ItemLower := @Slot^.FoldBytes[FE^.Off];
+        if (ItemLen = PQ.Len) and MetaFuzzyBytesEqualSepNorm(@PQ.Buf[0], ItemLower, ItemLen) then
         begin
           ScoreVal := META_TIER_EXACT;
           CacheScores[PoolId] := ScoreVal;
@@ -901,8 +1194,7 @@ begin
         end
         else
         begin
-          ItemRaw := @Slot^.OrigBytes[PE^.Off];
-          ScoreVal := MetaHybridScoreCandidate(PQ, ItemLower, ItemLen, ItemRaw, Profile, MinRawExclusive);
+          ScoreVal := MetaHybridScoreCandidate(PQ, ItemLower, ItemLen, nil, Profile, MinRawExclusive);
           if (MinRawExclusive = 0) or (ScoreVal > MinRawExclusive) then
           begin
             CacheScores[PoolId] := ScoreVal;
@@ -973,6 +1265,7 @@ function ScoreQueryAcrossFields(
   GenId: Word;
   CacheScores: PLongInt;
   CacheGens: PWord;
+  ApplyTitlePhraseBonus: Boolean;
   out MatchedFieldIdx: LongInt
 ): LongInt;
 var
@@ -989,13 +1282,15 @@ begin
     if Rec^.RefCount[F] = 0 then
       Continue;
     MaxFieldWeighted := LongInt((Int64(META_TIER_EXACT) * META_FIELD_WEIGHT_PCT[F]) div 100);
+    if ApplyTitlePhraseBonus and (F = META_GF_TITLE) then
+      MaxFieldWeighted := 1200000;
     if MaxFieldWeighted <= BestWeighted then
       Continue;
     if not MetaFuzzyPrefilterPass(PQ, Rec^.FieldMask[F], LongInt(Rec^.MaxItemLen[F]), META_PROFILE_LONG_GALLERY) then
       Continue;
 
-    if (F = META_GF_TITLE) and (BestWeighted > 0) then
-      MinRaw := LongInt((Int64(BestWeighted) * 100) div META_FIELD_TITLE_WEIGHT)
+    if (F = META_GF_TITLE) and (BestWeighted > 0) and (not ApplyTitlePhraseBonus) then
+      MinRaw := LongInt((Int64(BestWeighted) * 100) div META_TITLE_WEIGHT_PCT)
     else
       MinRaw := 0;
 
@@ -1004,6 +1299,12 @@ begin
       Continue;
 
     WeightedScore := LongInt((Int64(RawScore) * META_FIELD_WEIGHT_PCT[F]) div 100);
+    if ApplyTitlePhraseBonus and (F = META_GF_TITLE) and (RawScore >= 790000) then
+    begin
+      Inc(WeightedScore, 60000);
+      if WeightedScore > 1200000 then
+        WeightedScore := 1200000;
+    end;
     if WeightedScore > BestWeighted then
     begin
       BestWeighted := WeightedScore;
@@ -1027,20 +1328,46 @@ begin
   Result := C;
 end;
 
-function DivByClauseCount(Value, Count: LongInt): LongInt; inline;
+function MatchNumericIdPrefixDigits(TargetPrefix, CandId: LongInt): LongInt; inline;
+var
+  Tmp, Digits: LongInt;
 begin
-  case Count of
-    1: Result := Value;
-    2: Result := Value div 2;
-    3: Result := Value div 3;
-    4: Result := Value div 4;
-    5: Result := Value div 5;
-    6: Result := Value div 6;
-    7: Result := Value div 7;
-    8: Result := Value div 8;
-    9: Result := Value div 9;
-    else Result := 0;
+  if (TargetPrefix <= 0) or (CandId <= TargetPrefix) then
+    Exit(0);
+  Tmp := CandId;
+  Digits := 0;
+  while Tmp > 0 do
+  begin
+    Inc(Digits);
+    Tmp := Tmp div 10;
   end;
+  Tmp := CandId;
+  while Tmp > TargetPrefix do
+    Tmp := Tmp div 10;
+  if Tmp = TargetPrefix then
+    Result := Digits
+  else
+    Result := 0;
+end;
+
+function ComputeGalleryRelativeMinBase(TopEffectiveBase: LongInt): LongInt; inline;
+var
+  DeltaFloor, CappedTop: LongInt;
+begin
+  CappedTop := TopEffectiveBase;
+  if CappedTop > 1025000 then
+    CappedTop := 1025000;
+  if CappedTop >= 850000 then
+  begin
+    DeltaFloor := CappedTop - 300000;
+    if DeltaFloor > 680000 then
+      Exit(DeltaFloor)
+    else
+      Exit(680000);
+  end;
+  if CappedTop >= 700000 then
+    Exit(580000);
+  Result := META_GALLERY_MIN_BASE_SCORE;
 end;
 
 function MetaGallerySearchCorpus(
@@ -1055,10 +1382,13 @@ var
   Parsed: PGalleryParsedQuery;
   CacheScores: PLongInt;
   CacheGens: PWord;
+  Scratch: PGallerySearchScratch;
+  PoolIdx: LongInt;
   QueryGen: Word;
   Heap: array[0..META_GALLERY_MAX_RESULTS - 1] of TMetaTopHeapEntry;
-  HeapSize, I, CIdx, ClauseSlot, BaseScore, TotalScore, RecencyBoost: LongInt;
-  QualSum, SinglePhraseScore, CrossScore, ClauseScore, MatchedClauses, DistinctCount, HitFieldIdx: LongInt;
+  HeapSize, HeapCap, OutCount, I, CIdx, ClauseSlot, BaseScore, TotalScore, RecencyBoost: LongInt;
+  QualSum, SinglePhraseScore, CrossScore, ClauseScore, MinClauseScore, AvgClause, MatchedClauses, MissedClauses, DistinctCount, HitFieldIdx: LongInt;
+  IdPrefixDigits, IdPrefixScore, TopEffectiveBase, EffectiveBase, FinalMinBase, EntryBase: LongInt;
   DistinctFieldsMask: Byte;
   Rec: PGalleryFieldRec;
   Entry: TMetaTopHeapEntry;
@@ -1074,20 +1404,32 @@ begin
 
   Slot := @FSlots[CorpusId];
   if (Slot^.Count <= 0) or (Slot^.Recs = nil) or (Slot^.PoolCount <= 0) or
-     (Slot^.ScratchParsed = nil) or (Slot^.ScratchScores = nil) or (Slot^.ScratchGens = nil) then
+     (Slot^.FoldPool = nil) or (Slot^.FoldBytes = nil) then
     Exit(0);
 
   if Limit > META_GALLERY_MAX_RESULTS then
     Limit := META_GALLERY_MAX_RESULTS;
+  HeapCap := Limit;
+  if HeapCap < META_GALLERY_MIN_HEAP_CAP then
+    HeapCap := META_GALLERY_MIN_HEAP_CAP;
+  if HeapCap > META_GALLERY_MAX_RESULTS then
+    HeapCap := META_GALLERY_MAX_RESULTS;
 
-  Parsed := Slot^.ScratchParsed;
-  CacheScores := Slot^.ScratchScores;
-  CacheGens := Slot^.ScratchGens;
-
-  if not ParseGalleryQuery(Slot, QueryUtf8, QueryLen, Parsed) then
+  Scratch := AcquireSearchScratch(Slot^.PoolCount, PoolIdx);
+  if Scratch = nil then
     Exit(0);
 
-  QueryGen := NextCacheGen(Slot);
+  Parsed := Scratch^.Parsed;
+  CacheScores := Scratch^.CacheScores;
+  CacheGens := Scratch^.CacheGens;
+
+  if not ParseGalleryQuery(Slot, QueryUtf8, QueryLen, Parsed) then
+  begin
+    ReleaseSearchScratch(Scratch, PoolIdx);
+    Exit(0);
+  end;
+
+  QueryGen := NextCacheGen(Scratch);
 
   if Parsed^.FreeCount = 1 then
     PhrasePQPtr := @Parsed^.Clauses[Parsed^.FreeIdx[0]].PQ
@@ -1095,6 +1437,8 @@ begin
     PhrasePQPtr := @Parsed^.FreePhrasePQ;
 
   HeapSize := 0;
+  Heap[0].Score := 0;
+  TopEffectiveBase := 0;
 
   for I := 0 to Slot^.Count - 1 do
   begin
@@ -1125,16 +1469,32 @@ begin
     if RecencyBoost < 0 then RecencyBoost := 0;
     if RecencyBoost > META_MAX_TIE_BOOST then RecencyBoost := META_MAX_TIE_BOOST;
 
+    IdPrefixScore := 0;
     if (Parsed^.DirectNumericId > 0) and (IdVal = Parsed^.DirectNumericId) then
     begin
       BaseScore := META_DIRECT_ID_SCORE;
     end
+    else if Parsed^.AllowDirectIdPrefix and Parsed^.DirectIdHasHash then
+    begin
+      IdPrefixDigits := MatchNumericIdPrefixDigits(Parsed^.DirectNumericId, IdVal);
+      if IdPrefixDigits > 0 then
+        BaseScore := 950000 + MetaRoundPos(45000.0 * (Double(Parsed^.DirectIdDigits) / Double(IdPrefixDigits)))
+      else
+        BaseScore := 0;
+    end
     else if (Parsed^.QualCount = 0) and (Parsed^.FreeCount = 0) then
     begin
-      BaseScore := 400000;
+      BaseScore := 600000;
     end
     else
     begin
+      if Parsed^.AllowDirectIdPrefix then
+      begin
+        IdPrefixDigits := MatchNumericIdPrefixDigits(Parsed^.DirectNumericId, IdVal);
+        if IdPrefixDigits > 0 then
+          IdPrefixScore := 860000 + MetaRoundPos(60000.0 * (Double(Parsed^.DirectIdDigits) / Double(IdPrefixDigits)));
+      end;
+
       FailedQual := False;
       QualSum := 0;
       for CIdx := 0 to Parsed^.QualCount - 1 do
@@ -1148,6 +1508,7 @@ begin
           QueryGen,
           @CacheScores[PtrInt(Parsed^.Clauses[ClauseSlot].CacheGenId) * PtrInt(Slot^.PoolCount)],
           @CacheGens[PtrInt(Parsed^.Clauses[ClauseSlot].CacheGenId) * PtrInt(Slot^.PoolCount)],
+          False,
           HitFieldIdx
         );
         if ClauseScore <= 0 then
@@ -1179,6 +1540,7 @@ begin
               QueryGen,
               @CacheScores[PtrInt(Parsed^.FreePhraseGenId) * PtrInt(Slot^.PoolCount)],
               @CacheGens[PtrInt(Parsed^.FreePhraseGenId) * PtrInt(Slot^.PoolCount)],
+              False,
               HitFieldIdx
             );
           end;
@@ -1186,16 +1548,19 @@ begin
         else
         begin
           MatchedClauses := 0;
+          MissedClauses := 0;
           DistinctFieldsMask := 0;
           ClauseScore := 0;
+          MinClauseScore := High(LongInt);
           for CIdx := 0 to Parsed^.FreeCount - 1 do
           begin
             ClauseSlot := Parsed^.FreeIdx[CIdx];
             if not MetaFuzzyPrefilterPass(Parsed^.Clauses[ClauseSlot].PQ, Rec^.UnionMask, 64, META_PROFILE_LONG_GALLERY) then
             begin
-              if (Parsed^.FreeCount = 2) or
-                 ((HeapSize = Limit) and (Heap[0].Score > 560000)) or
-                 ((MatchedClauses + (Parsed^.FreeCount - 1 - CIdx)) * 2 < Parsed^.FreeCount) then
+              if Parsed^.FreeCount <= 4 then
+                Break;
+              Inc(MissedClauses);
+              if MissedClauses > 1 then
                 Break;
               Continue;
             end;
@@ -1207,68 +1572,73 @@ begin
               QueryGen,
               @CacheScores[PtrInt(Parsed^.Clauses[ClauseSlot].CacheGenId) * PtrInt(Slot^.PoolCount)],
               @CacheGens[PtrInt(Parsed^.Clauses[ClauseSlot].CacheGenId) * PtrInt(Slot^.PoolCount)],
+              False,
               HitFieldIdx
             );
             if BaseScore > 0 then
             begin
               Inc(MatchedClauses);
               Inc(ClauseScore, BaseScore);
+              if BaseScore < MinClauseScore then
+                MinClauseScore := BaseScore;
               if HitFieldIdx >= 0 then
                 DistinctFieldsMask := DistinctFieldsMask or Byte(1 shl HitFieldIdx);
             end
             else
             begin
-              if (Parsed^.FreeCount = 2) or
-                 ((HeapSize = Limit) and (Heap[0].Score > 560000)) or
-                 ((MatchedClauses + (Parsed^.FreeCount - 1 - CIdx)) * 2 < Parsed^.FreeCount) then
+              if Parsed^.FreeCount <= 4 then
+                Break;
+              Inc(MissedClauses);
+              if MissedClauses > 1 then
                 Break;
             end;
           end;
 
           if MatchedClauses = Parsed^.FreeCount then
           begin
-            CrossScore := DivByClauseCount(ClauseScore, Parsed^.FreeCount);
-            DistinctCount := PopCntByte(DistinctFieldsMask);
-            if DistinctCount >= 2 then
+            AvgClause := SafeDivBySmallCount(ClauseScore, Parsed^.FreeCount);
+            if MinClauseScore < 685000 then
             begin
-              if (DistinctCount - 1) * 15000 > 45000 then
-                Inc(CrossScore, 45000)
-              else
-                Inc(CrossScore, (DistinctCount - 1) * 15000);
+              CrossScore := MinClauseScore + ((AvgClause - MinClauseScore) div 4);
+              if CrossScore > 675000 then
+                CrossScore := 675000;
+            end
+            else
+            begin
+              CrossScore := AvgClause;
+              DistinctCount := PopCntByte(DistinctFieldsMask);
+              if DistinctCount >= 2 then
+              begin
+                Inc(CrossScore, (DistinctCount - 1) * 8000);
+                if (DistinctCount - 1) * 8000 > 24000 then
+                  CrossScore := AvgClause + 24000;
+              end;
             end;
           end
-          else if (Parsed^.FreeCount >= 3) and
-                  (MatchedClauses * 2 >= Parsed^.FreeCount) then
+          else if (Parsed^.FreeCount >= 5) and
+                  (MatchedClauses >= Parsed^.FreeCount - 1) and
+                  (Int64(ClauseScore) >= Int64(MatchedClauses) * 680000) then
           begin
-            CrossScore := LongInt((Int64(DivByClauseCount(ClauseScore, Parsed^.FreeCount)) * 68) div 100);
+            CrossScore := LongInt((Int64(SafeDivBySmallCount(ClauseScore, Parsed^.FreeCount)) * 88) div 100);
+            if (MinClauseScore < 685000) and (CrossScore > 675000) then
+              CrossScore := 675000;
           end;
 
-          if Parsed^.HasFreePhrase and (CrossScore < 900000) and
-             ((Parsed^.FreeCount <= 2) or (MatchedClauses > 0)) and
+          if Parsed^.HasFreePhrase and
+             ((Parsed^.FreeCount <= 4) or (MatchedClauses > 0)) and
              MetaFuzzyPrefilterPass(PhrasePQPtr^, Rec^.UnionMask, 64, META_PROFILE_LONG_GALLERY) then
           begin
-            if (Parsed^.FreeCount >= 3) and (MatchedClauses > 0) then
-              SinglePhraseScore := ScoreQueryAcrossFields(
-                Slot,
-                Rec,
-                PhrasePQPtr^,
-                DistinctFieldsMask,
-                QueryGen,
-                @CacheScores[PtrInt(Parsed^.FreePhraseGenId) * PtrInt(Slot^.PoolCount)],
-                @CacheGens[PtrInt(Parsed^.FreePhraseGenId) * PtrInt(Slot^.PoolCount)],
-                HitFieldIdx
-              )
-            else
-              SinglePhraseScore := ScoreQueryAcrossFields(
-                Slot,
-                Rec,
-                PhrasePQPtr^,
-                META_FIELD_ALL_MASK,
-                QueryGen,
-                @CacheScores[PtrInt(Parsed^.FreePhraseGenId) * PtrInt(Slot^.PoolCount)],
-                @CacheGens[PtrInt(Parsed^.FreePhraseGenId) * PtrInt(Slot^.PoolCount)],
-                HitFieldIdx
-              );
+            SinglePhraseScore := ScoreQueryAcrossFields(
+              Slot,
+              Rec,
+              PhrasePQPtr^,
+              META_FIELD_ALL_MASK,
+              QueryGen,
+              @CacheScores[PtrInt(Parsed^.FreePhraseGenId) * PtrInt(Slot^.PoolCount)],
+              @CacheGens[PtrInt(Parsed^.FreePhraseGenId) * PtrInt(Slot^.PoolCount)],
+              True,
+              HitFieldIdx
+            );
           end;
         end;
 
@@ -1277,36 +1647,59 @@ begin
         else
           BaseScore := SinglePhraseScore;
 
+        if IdPrefixScore > BaseScore then
+          BaseScore := IdPrefixScore;
+
         if BaseScore <= 0 then
           Continue;
 
         if Parsed^.QualCount > 0 then
-          BaseScore := DivByClauseCount(QualSum + BaseScore, Parsed^.QualCount + 1);
+          BaseScore := SafeDivBySmallCount(QualSum + BaseScore, Parsed^.QualCount + 1);
       end
       else
       begin
-        BaseScore := DivByClauseCount(QualSum, Parsed^.QualCount);
+        BaseScore := SafeDivBySmallCount(QualSum, Parsed^.QualCount);
       end;
     end;
 
-    if BaseScore <= 0 then
+    if BaseScore < META_GALLERY_MIN_BASE_SCORE then
+      Continue;
+
+    EffectiveBase := BaseScore;
+    if EffectiveBase > 1025000 then
+      EffectiveBase := 1025000;
+    if EffectiveBase > TopEffectiveBase then
+      TopEffectiveBase := EffectiveBase;
+
+    if BaseScore < ComputeGalleryRelativeMinBase(TopEffectiveBase) then
       Continue;
 
     TotalScore := BaseScore + RecencyBoost;
-    if (HeapSize = Limit) and (TotalScore < Heap[0].Score) then
+    if (HeapSize = HeapCap) and (TotalScore < Heap[0].Score) then
       Continue;
 
     Entry.Score := TotalScore;
-    Entry.TieA := Slot^.Scores[I];
+    Entry.TieA := RecencyBoost;
     Entry.TieB := I;
     Entry.Id := IdVal;
-    MetaHeapPushTopK(@Heap[0], HeapSize, Limit, Entry);
+    MetaHeapPushTopK(@Heap[0], HeapSize, HeapCap, Entry);
   end;
 
   MetaHeapSortDesc(@Heap[0], HeapSize);
+  FinalMinBase := ComputeGalleryRelativeMinBase(TopEffectiveBase);
+  OutCount := 0;
   for I := 0 to HeapSize - 1 do
-    OutIds[I] := Heap[I].Id;
-  Result := HeapSize;
+  begin
+    EntryBase := Heap[I].Score - Heap[I].TieA;
+    if EntryBase < FinalMinBase then
+      Continue;
+    OutIds[OutCount] := Heap[I].Id;
+    Inc(OutCount);
+    if OutCount >= Limit then
+      Break;
+  end;
+  ReleaseSearchScratch(Scratch, PoolIdx);
+  Result := OutCount;
 end;
 
 end.

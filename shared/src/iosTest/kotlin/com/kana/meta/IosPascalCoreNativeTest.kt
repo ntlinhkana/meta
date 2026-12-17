@@ -6,16 +6,23 @@ import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.data.cache.MetaLz4Codec
 import com.kana.meta.data.nativebridge.PascalEngine
+import com.kana.meta.data.reader.ImageHeaderProber
+import com.kana.meta.data.reader.ProbedImageFormat
+import com.kana.meta.data.storage.DownloadRootStatus
 import com.kana.meta.data.storage.LocalLibraryScanner
+import com.kana.meta.data.tags.CompactGalleryCorpus
 import com.kana.meta.data.tags.CompactTagCorpus
 import com.kana.meta.data.tags.PascalGallerySearchIndex
+import com.kana.meta.data.tags.PascalTagSearchIndex
 import kotlinx.coroutines.test.runTest
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformTime
 import com.kana.meta.platform.toLowerHexString
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -260,8 +267,154 @@ class IosPascalCoreNativeTest {
             assertEquals(2, item.pageFiles.size)
             assertTrue(item.pageFiles[0].localPath?.endsWith("001.jpg") == true)
             assertTrue(item.pageFiles[1].localPath?.endsWith("002.webp") == true)
+
+            val probe = scanner.probeRootSubdirs(downloadDir)
+            assertEquals(DownloadRootStatus.OK_WITH_ENTRIES, probe.status)
+            assertEquals(0, probe.errno)
+            assertEquals(1, probe.subdirs.size)
+
+            val validJpg = ByteArray(48)
+            validJpg[0] = 0xFF.toByte(); validJpg[1] = 0xD8.toByte(); validJpg[2] = 0xFF.toByte(); validJpg[3] = 0xE0.toByte()
+            validJpg[4] = 0; validJpg[5] = 2
+            validJpg[6] = 0xFF.toByte(); validJpg[7] = 0xC0.toByte(); validJpg[8] = 0; validJpg[9] = 11; validJpg[10] = 8
+            validJpg[11] = 0x03; validJpg[12] = 0x20; validJpg[13] = 0x02; validJpg[14] = 0x58
+            validJpg[46] = 0xFF.toByte(); validJpg[47] = 0xD9.toByte()
+            fs.write(galleryDir / "001.jpg") { write(validJpg) }
+            scanner.invalidateCache(galleryDir.toString())
+
+            val batchWithHeaders = scanner.scanGalleryDirsBatchFast(
+                dirPaths = listOf(galleryDir.toString()),
+                preferredTitle = TitleType.PRETTY,
+                probeHeaders = true
+            )
+            assertEquals(1, batchWithHeaders.size)
+            assertTrue(batchWithHeaders[0].item.totalSizeBytes >= 48L)
+            assertEquals(600, batchWithHeaders[0].item.pageFiles[0].width)
+            assertEquals(800, batchWithHeaders[0].item.pageFiles[0].height)
         } finally {
             PlatformFs.deleteRecursively(root)
         }
+    }
+
+    @Test
+    fun pascalNativeV2EnginesWorkOnIosArm64() = runTest {
+        assertEquals("FPC 3.2.4 (aarch64-ios, static C-ABI v2)", PascalEngine.engineInfo())
+        assertTrue(PascalEngine.diagnosticSummary().startsWith("Active: FPC 3.2.4"))
+
+        val sampleJson = (
+            """{"v":1,"k":"feed:","p":{"result":[{"id":177013,"title":{"english":"Sample","pretty":"Sample"},""" +
+                """"tags":[{"id":35762,"type":"tag","name":"sole female","count":100000},""" +
+                """{"id":12227,"type":"language","name":"english","count":90000}]}]}}"""
+            ).encodeToByteArray()
+        val mlz5 = MetaLz4Codec.compressJsonFrame(sampleJson)
+        assertTrue(MetaLz4Codec.isDictFrame(mlz5))
+        assertEquals(sampleJson.decodeToString(), MetaLz4Codec.decompressAuto(mlz5)?.decodeToString())
+
+        val pixels = ByteArray(100 * 120 * 4)
+        for (y in 0 until 120) {
+            for (x in 0 until 100) {
+                val off = (y * 100 + x) * 4
+                val c = if (x in 14..85 && y in 16..103) 20.toByte() else 252.toByte()
+                pixels[off] = c; pixels[off + 1] = c; pixels[off + 2] = c; pixels[off + 3] = 255.toByte()
+            }
+        }
+        val cropArr = PascalEngine.analyzePixelBufferCrop(pixels, 100, 120)
+        assertNotNull(cropArr)
+        assertEquals(10, cropArr.size)
+        assertTrue((cropArr[6] and 8) != 0)
+
+        val fs = PlatformFs.fileSystem
+        val root = PlatformFs.createTempDir("ios_pascal_v2_probe")
+        try {
+            val jpgPath = root / "test.jpg"
+            val jpg = ByteArray(48)
+            jpg[0] = 0xFF.toByte(); jpg[1] = 0xD8.toByte(); jpg[2] = 0xFF.toByte(); jpg[3] = 0xE0.toByte()
+            jpg[4] = 0; jpg[5] = 2
+            jpg[6] = 0xFF.toByte(); jpg[7] = 0xC0.toByte(); jpg[8] = 0; jpg[9] = 11; jpg[10] = 8
+            jpg[11] = 0x01; jpg[12] = 0xE0.toByte(); jpg[13] = 0x02; jpg[14] = 0x80.toByte()
+            jpg[46] = 0xFF.toByte(); jpg[47] = 0xD9.toByte()
+            fs.write(jpgPath) { write(jpg) }
+            val probed = ImageHeaderProber.probeFile(jpgPath, fs = fs, verifyTail = true)
+            assertNotNull(probed)
+            assertEquals(ProbedImageFormat.JPEG, probed.format)
+            assertEquals(640, probed.width)
+            assertEquals(480, probed.height)
+            assertTrue(probed.isTailVerified)
+            assertFalse(probed.isTruncated)
+        } finally {
+            PlatformFs.deleteRecursively(root)
+        }
+
+        val scoredTags = listOf(
+            Tag(10, "cafe", 500, TagType.TAG),
+            Tag(11, "sole female", 100000, TagType.TAG)
+        )
+        val tagIndex = PascalTagSearchIndex(
+            loadCorpus = { CompactTagCorpus.fromTags(scoredTags) },
+            hydrateTagsByIds = { ids -> scoredTags.filter { it.id in ids }.associateBy { it.id } },
+            isNativeAvailable = { true }
+        )
+        assertEquals(2, tagIndex.ensureLoaded())
+        val hits = tagIndex.searchTagsWithScores("café", limit = 4)
+        assertEquals(listOf(10), hits.map { it.tag.id })
+        tagIndex.invalidate()
+
+        val corpusSummaries = listOf(
+            GallerySummary(101, title = "Alpha Magic Ch. 1", thumbnailUrl = "", language = Language.ENGLISH,
+                tags = TagList.fromFlatList(listOf(
+                    Tag(1, "shindol", 2000, TagType.ARTIST),
+                    Tag(2, "vocaloid", 4000, TagType.PARODY),
+                    Tag(3, "miku hatsune", 15000, TagType.CHARACTER),
+                    Tag(4, "glasses", 5000, TagType.TAG)
+                ))),
+            GallerySummary(102, title = "Alpha Magic Ch. 2", thumbnailUrl = "", language = Language.ENGLISH,
+                tags = TagList.fromFlatList(listOf(
+                    Tag(1, "shindol", 2000, TagType.ARTIST),
+                    Tag(2, "vocaloid", 4000, TagType.PARODY),
+                    Tag(3, "miku hatsune", 15000, TagType.CHARACTER),
+                    Tag(4, "glasses", 5000, TagType.TAG)
+                ))),
+            GallerySummary(103, title = "Unrelated Crossover", thumbnailUrl = "", language = Language.ENGLISH,
+                tags = TagList.fromFlatList(listOf(
+                    Tag(1, "shindol", 2000, TagType.ARTIST),
+                    Tag(2, "vocaloid", 4000, TagType.PARODY),
+                    Tag(5, "hatsune miku", 15000, TagType.CHARACTER),
+                    Tag(4, "glasses", 5000, TagType.TAG)
+                ))),
+            GallerySummary(104, title = "Filler One", thumbnailUrl = "", language = Language.JAPANESE,
+                tags = TagList.fromFlatList(listOf(Tag(20, "other1", 10, TagType.ARTIST), Tag(21, "sportz", 10, TagType.PARODY)))),
+            GallerySummary(105, title = "Filler Two", thumbnailUrl = "", language = Language.JAPANESE,
+                tags = TagList.fromFlatList(listOf(Tag(22, "other2", 10, TagType.ARTIST), Tag(23, "fantasyx", 10, TagType.PARODY)))),
+            GallerySummary(106, title = "Filler Three", thumbnailUrl = "", language = Language.CHINESE,
+                tags = TagList.fromFlatList(listOf(Tag(24, "other3", 10, TagType.ARTIST), Tag(25, "cyberz", 10, TagType.PARODY)))),
+            GallerySummary(107, title = "Filler Four", thumbnailUrl = "", language = Language.JAPANESE,
+                tags = TagList.fromFlatList(listOf(Tag(26, "other4", 10, TagType.ARTIST), Tag(27, "cooking", 10, TagType.PARODY)))),
+            GallerySummary(108, title = "Filler Five", thumbnailUrl = "", language = Language.JAPANESE,
+                tags = TagList.fromFlatList(listOf(Tag(28, "other5", 10, TagType.ARTIST), Tag(29, "bandx", 10, TagType.PARODY))))
+        )
+        val galleryIdx = PascalGallerySearchIndex(isNativeAvailable = { true })
+        assertEquals(8, galleryIdx.indexSummaries(PascalGallerySearchIndex.CORPUS_FAVORITES, corpusSummaries))
+        val simPacked = PascalEngine.recommendSimilarInCorpus(
+            corpusId = PascalGallerySearchIndex.CORPUS_FAVORITES,
+            anchorGalleryId = 101,
+            fieldsConcatUtf8 = null,
+            fieldOffsets = null,
+            maxSeries = 4,
+            maxSimilar = 4
+        )
+        assertNotNull(simPacked)
+        assertTrue(simPacked.size >= 3)
+        assertEquals(1, simPacked[0])
+        assertEquals(102, simPacked[2])
+
+        val histRaw = PascalEngine.computeEntityHistogram(
+            corpusId = PascalGallerySearchIndex.CORPUS_FAVORITES,
+            fieldIdx = CompactGalleryCorpus.FIELD_CHARACTER,
+            topK = 5,
+            mergeNameSwaps = true
+        )
+        assertNotNull(histRaw)
+        assertTrue(histRaw.size >= 6)
+        galleryIdx.clearCorpus(PascalGallerySearchIndex.CORPUS_FAVORITES)
     }
 }

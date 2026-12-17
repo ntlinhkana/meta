@@ -159,7 +159,7 @@ build_target_archive() {
       "${SRC_DIR}/meta_pascal_capi.pas"
   fi
 
-  local units=(meta_sha256 meta_pow meta_fuzzy_core meta_fuzzy_tags meta_fuzzy_galleries meta_local_scanner meta_pascal_capi)
+  local units=(meta_sha256 meta_pow meta_fuzzy_core meta_fuzzy_tags meta_fuzzy_galleries meta_local_scanner meta_img_probe meta_image_crop meta_lz4 meta_similarity meta_library_stats meta_pascal_capi)
   local objs=()
   for u in "${units[@]}"; do
     local asm_file="${obj_dir}/${u}.s"
@@ -220,19 +220,32 @@ PYEOF
   local defined_syms
   defined_syms="$(nm -gU "${archive}")"
   for sym in \
+    _meta_pascal_init \
     _meta_pascal_engine_info \
+    _meta_pascal_version \
     _meta_pascal_sha256 \
     _meta_pascal_solve_pow_chunk \
     _meta_pascal_fuzzy_load \
     _meta_pascal_fuzzy_clear \
     _meta_pascal_fuzzy_count \
     _meta_pascal_fuzzy_search \
+    _meta_pascal_fuzzy_search_with_scores \
     _meta_pascal_gallery_load \
     _meta_pascal_gallery_search \
     _meta_pascal_gallery_clear \
     _meta_pascal_list_download_root_dirs \
     _meta_pascal_scan_gallery_dirs_batch \
-    _meta_pascal_scan_free
+    _meta_pascal_scan_free \
+    _meta_pascal_probe_image_file \
+    _meta_pascal_probe_image_buffer \
+    _meta_pascal_crop_analyze_rgba8888 \
+    _meta_pascal_lz4_compress_bound \
+    _meta_pascal_lz4_set_preset_dict \
+    _meta_pascal_lz4_compress \
+    _meta_pascal_lz4_decompress \
+    _meta_pascal_similarity_query \
+    _meta_pascal_library_stats_entity_top \
+    _meta_pascal_library_stats_free
   do
     echo "${defined_syms}" | grep -q " ${sym}$" || {
       echo "ERROR: Missing required C-ABI symbol ${sym} in ${archive}" >&2
@@ -246,14 +259,21 @@ PYEOF
     exit 1
   fi
 
+  if xcrun llvm-objdump -dr "${archive}" 2>/dev/null | grep -Eq 'fpc_pushexceptaddr|fpc_popaddrstack|fpc_reraise|FPC_DIVBYZERO|fpc_divbyzero|SYSTEM_\$\$|INIT\$_'; then
+    echo "ERROR: Forbidden FPC RTL/exception/divbyzero disassembly call target in ${archive}" >&2
+    exit 1
+  fi
+
   python3 - "${archive}" <<'PYEOF'
 import subprocess, sys
 archive = sys.argv[1]
 allowed = {
-    "_malloc", "_free", "_realloc", "_memcpy", "_memset", "_memmove",
+    "_malloc", "_free", "_realloc", "_memcpy", "_memset", "_memmove", "_memcmp",
     "_bzero", "___bzero", "___chkstk_darwin",
+    "___stack_chk_fail", "___stack_chk_guard",
     "_opendir", "_readdir", "_closedir", "_dirfd",
-    "_fstat", "_fstatat", "_openat", "_read", "_close"
+    "_fstat", "_fstatat", "_open", "_openat", "_read", "_pread", "_close",
+    "___error"
 }
 defined = set()
 for line in subprocess.check_output(["nm", "-gU", archive], text=True).splitlines():
@@ -290,6 +310,8 @@ verify_darwin_posix_abi() {
 #include <dirent.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
 
 _Static_assert(sizeof(struct dirent) == 1048, "struct dirent size must match TDarwinDirent");
 _Static_assert(offsetof(struct dirent, d_ino) == 0, "d_ino offset mismatch");
@@ -302,10 +324,14 @@ _Static_assert(sizeof(struct stat) == 144, "struct stat size must match TDarwinS
 _Static_assert(offsetof(struct stat, st_mode) == 4, "st_mode offset mismatch");
 _Static_assert(offsetof(struct stat, st_mtimespec) == 48, "st_mtimespec offset mismatch");
 _Static_assert(offsetof(struct stat, st_size) == 96, "st_size offset mismatch");
+_Static_assert(sizeof(off_t) == 8, "off_t must be 64-bit on Darwin ARM64");
 _Static_assert(AT_SYMLINK_NOFOLLOW == 0x0020, "AT_SYMLINK_NOFOLLOW mismatch");
 _Static_assert(O_RDONLY == 0, "O_RDONLY mismatch");
 _Static_assert(DT_DIR == 4 && DT_REG == 8 && DT_LNK == 10, "DT_* mismatch");
 _Static_assert(S_IFMT == 0xF000 && S_IFDIR == 0x4000 && S_IFREG == 0x8000, "S_IF* mismatch");
+_Static_assert(EPERM == 1 && ENOENT == 2 && EINTR == 4 && EIO == 5 && EACCES == 13 && EBUSY == 16 && ENOTDIR == 20 && EROFS == 30 && ENOTCONN == 57, "Darwin errno constant mismatch");
+void *meta_abi_probe_pread(void) { return (void *)&pread; }
+void *meta_abi_probe_errno(void) { return (void *)&__error; }
 int meta_darwin_abi_probe(void) { return (int)(sizeof(struct dirent) + sizeof(struct stat)); }
 CEOF
   xcrun --sdk "${sdk}" clang -target "${clang_target}" -std=c11 -c "${probe_c}" -o "${probe_o}"

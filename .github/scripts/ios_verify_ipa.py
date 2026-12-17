@@ -60,8 +60,8 @@ def verify_ipa(ipa_path: str) -> dict:
 
             with open(bin_path, "rb") as bf:
                 bin_bytes = bf.read()
-            assert b"FPC 3.2.4 (aarch64-ios, static C-ABI v1)" in bin_bytes, (
-                "Missing linked Free Pascal 3.2.4 static core banner in Meta binary!"
+            assert b"FPC 3.2.4 (aarch64-ios, static C-ABI v2)" in bin_bytes, (
+                "Missing linked Free Pascal 3.2.4 static core v2 banner in Meta binary!"
             )
             print("VERIFIED PASCAL STATIC CORE BANNER IN Payload/Meta.app/Meta")
 

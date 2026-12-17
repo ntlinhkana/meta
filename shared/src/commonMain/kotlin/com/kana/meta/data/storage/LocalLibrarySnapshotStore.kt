@@ -37,7 +37,10 @@ data class LocalLibrarySnapshotEntry(
     val coverRelativeName: String,
     val pageNumbers: IntArray,
     val pageRelativeNames: List<String>,
-    val tags: TagList
+    val tags: TagList,
+    val totalSizeBytes: Long = 0L,
+    val pageWidths: IntArray = IntArray(0),
+    val pageHeights: IntArray = IntArray(0)
 ) {
     fun toLocalGalleryItem(preferredTitle: TitleType): LocalGalleryItem {
         val dir = dirPath.toPath()
@@ -54,6 +57,8 @@ data class LocalLibrarySnapshotEntry(
                     index = i,
                     imageUrl = fileUri,
                     thumbUrl = fileUri,
+                    width = if (i < pageWidths.size) pageWidths[i] else 0,
+                    height = if (i < pageHeights.size) pageHeights[i] else 0,
                     localPath = absPath
                 )
             )
@@ -105,7 +110,8 @@ data class LocalLibrarySnapshotEntry(
             sortDateMillis = effectiveDate,
             sortPageCount = pages.size,
             sortArtist = LocalSortComparators.normalizeKey(firstArtist),
-            sortGroup = LocalSortComparators.normalizeKey(firstGroup)
+            sortGroup = LocalSortComparators.normalizeKey(firstGroup),
+            totalSizeBytes = totalSizeBytes
         )
     }
 
@@ -119,6 +125,8 @@ data class LocalLibrarySnapshotEntry(
             val detail = item.detail
             val pageCount = item.pageFiles.size
             val nums = IntArray(pageCount)
+            val widths = IntArray(pageCount)
+            val heights = IntArray(pageCount)
             val relNames = ArrayList<String>(pageCount)
             for (i in 0 until pageCount) {
                 val p = item.pageFiles[i]
@@ -126,6 +134,8 @@ data class LocalLibrarySnapshotEntry(
                 val rel = extractFileName(path)
                 val parsed = LocalLibraryScanner.parsePageFileNameFast(rel)
                 nums[i] = if (parsed > 0) parsed else i + 1
+                widths[i] = p.width
+                heights[i] = p.height
                 relNames.add(rel)
             }
             val coverRel = extractFileName(item.coverFilePath)
@@ -152,7 +162,10 @@ data class LocalLibrarySnapshotEntry(
                 coverRelativeName = coverRel,
                 pageNumbers = nums,
                 pageRelativeNames = relNames,
-                tags = item.tags
+                tags = item.tags,
+                totalSizeBytes = item.totalSizeBytes,
+                pageWidths = widths,
+                pageHeights = heights
             )
         }
 

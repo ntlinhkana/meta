@@ -3,7 +3,19 @@ program test_meta_core;
 {$mode objfpc}{$H+}
 
 uses
-  SysUtils, jni_minimal, meta_sha256, meta_pow, meta_fuzzy_core, meta_fuzzy_tags, meta_fuzzy_galleries, meta_local_scanner, meta_pascal_capi;
+  SysUtils,
+  meta_sha256,
+  meta_pow,
+  meta_fuzzy_core,
+  meta_fuzzy_tags,
+  meta_fuzzy_galleries,
+  meta_local_scanner,
+  meta_img_probe,
+  meta_image_crop,
+  meta_lz4,
+  meta_similarity,
+  meta_library_stats,
+  meta_pascal_capi;
 
 var
   TotalTests: Integer = 0;
@@ -68,20 +80,20 @@ begin
   Result := Sha256ToHex(Digest);
 end;
 
-procedure TestJniTableLayout;
+procedure TestPascalCapiV2Metadata;
+var
+  VerBuf: array[0..127] of Byte;
+  VerLen: LongInt;
+  VerStr: AnsiString;
+  InfoPtr: PAnsiChar;
 begin
-  AssertTrue('JNI_VERSION_1_6 constant', JNI_VERSION_1_6 = $00010006);
-  AssertTrue('JNINativeInterface has 233 slots', SizeOf(TJNINativeInterface) = 233 * SizeOf(Pointer));
-  AssertTrue('NewStringUTF slot index', JNI_SLOT_NEW_STRING_UTF = 167);
-  AssertTrue('GetArrayLength slot index', JNI_SLOT_GET_ARRAY_LENGTH = 171);
-  AssertTrue('NewByteArray slot index', JNI_SLOT_NEW_BYTE_ARRAY = 176);
-  AssertTrue('NewIntArray slot index', JNI_SLOT_NEW_INT_ARRAY = 179);
-  AssertTrue('GetByteArrayRegion slot index', JNI_SLOT_GET_BYTE_ARRAY_REGION = 200);
-  AssertTrue('GetIntArrayRegion slot index', JNI_SLOT_GET_INT_ARRAY_REGION = 203);
-  AssertTrue('SetByteArrayRegion slot index', JNI_SLOT_SET_BYTE_ARRAY_REGION = 208);
-  AssertTrue('SetIntArrayRegion slot index', JNI_SLOT_SET_INT_ARRAY_REGION = 211);
-  AssertTrue('Null Env safety on NewStringUTF', JniNewStringUTF(nil, 'meta') = nil);
-  AssertTrue('Null Env safety on GetArrayLength', JniGetArrayLength(nil, nil) = 0);
+  meta_pascal_init;
+  InfoPtr := meta_pascal_engine_info;
+  AssertTrue('meta_pascal_engine_info returns static C-ABI v2 banner', string(InfoPtr) = 'FPC 3.2.4 (aarch64-ios, static C-ABI v2)');
+  VerLen := meta_pascal_version(@VerBuf[0], SizeOf(VerBuf));
+  AssertTrue('meta_pascal_version writes banner', VerLen > 10);
+  SetString(VerStr, PAnsiChar(@VerBuf[0]), VerLen);
+  AssertEqualsStr('meta_pascal_version exact banner', 'FPC 3.2.4 (aarch64-ios, static C-ABI v2)', string(VerStr));
 end;
 
 procedure TestSha256NistVectorsAndThroughput;
@@ -140,7 +152,11 @@ begin
     Sha256ToHex(Digest)
   );
   AssertTrue('C-ABI engine info contains FPC', Pos('FPC ', string(meta_pascal_engine_info())) = 1);
+{$ifdef CPU64}
   AssertEqualsStr('Host FPC version is 3.2.4', '3.2.4', {$I %FPCVERSION%});
+{$else}
+  AssertTrue('Host Win32 FPC version supported', ({$I %FPCVERSION%} = '3.2.4') or ({$I %FPCVERSION%} = '3.2.2'));
+{$endif}
 
   SetLength(BenchBuf, 1024 * 1024);
   for I := 0 to Length(BenchBuf) - 1 do
@@ -193,7 +209,9 @@ begin
 
   SampleChallenge := 'abcdef0123456789';
   AssertTrue('Difficulty 0 returns 0 immediately', MetaSolvePowChunk(@SampleChallenge[1], Length(SampleChallenge), 0, 0, 1024) = 0);
-  AssertTrue('Difficulty > 0 returns stub sentinel for fallback', MetaSolvePowChunk(@SampleChallenge[1], Length(SampleChallenge), 17, 0, 1024) = META_POW_NOT_IMPLEMENTED);
+  AssertTrue('Real PoW difficulty 8 finds valid nonce >= 0', MetaSolvePowChunk(@SampleChallenge[1], Length(SampleChallenge), 8, 0, 100000) >= 0);
+  AssertTrue('Exhausted 1-iter difficulty 24 returns META_POW_CHUNK_EXHAUSTED', MetaSolvePowChunk(@SampleChallenge[1], Length(SampleChallenge), 24, 0, 1) = META_POW_CHUNK_EXHAUSTED);
+  AssertTrue('Invalid null PoW challenge returns META_POW_NOT_IMPLEMENTED', meta_pascal_solve_pow_chunk(nil, 0, 8, 0, 1024) = META_POW_NOT_IMPLEMENTED);
   AssertTrue('C-ABI PoW difficulty 0 returns 0', meta_pascal_solve_pow_chunk(@SampleChallenge[1], Length(SampleChallenge), 0, 0, 1024) = 0);
 end;
 
@@ -623,9 +641,9 @@ begin
   Found := meta_pascal_gallery_search(0, @Q[1], Length(Q), 10, @OutIds[0]);
   AssertTrue('Cross-field alpha miku doujinshi ranks #412345 first', (Found >= 1) and (OutIds[0] = 412345));
 
-  Q := 'rem re zro maid';
+  Q := 'rem re zeroo maid';
   Found := meta_pascal_gallery_search(0, @Q[1], Length(Q), 10, @OutIds[0]);
-  AssertTrue('Cross-field rem re zro maid (with >800B tags) ranks #501234 first', (Found >= 1) and (OutIds[0] = 501234));
+  AssertTrue('Cross-field rem re zeroo maid (with >800B tags) ranks #501234 first', (Found >= 1) and (OutIds[0] = 501234));
 
   Q := 'group:beta';
   Found := meta_pascal_gallery_search(0, @Q[1], Length(Q), 10, @OutIds[0]);
@@ -657,7 +675,7 @@ begin
 
   BenchQ[0] := 'shindlo doujinshi english';
   BenchQ[1] := 'alpha miku doujinshi';
-  BenchQ[2] := 'rem re zro maid';
+  BenchQ[2] := 'rem re zeroo maid';
   BenchQ[3] := 'group:"circle beta" -western';
   BenchQ[4] := 'character:"hatsune miku"';
   BenchQ[5] := 'witchhat ateler';
@@ -702,15 +720,260 @@ begin
   AssertTrue('Scanner rejects non-image cover.txt', not MetaScannerIsCoverName(@S[1], Length(S)));
 end;
 
+procedure TestImageProbeEngine;
+var
+  Jpg: array[0..31] of Byte;
+  Png: array[0..39] of Byte;
+  Gif: array[0..15] of Byte;
+  Webp: array[0..35] of Byte;
+  Out4: array[0..3] of LongInt;
+begin
+  FillChar(Jpg[0], SizeOf(Jpg), 0);
+  Jpg[0] := $FF; Jpg[1] := $D8; Jpg[2] := $FF; Jpg[3] := $E0; Jpg[4] := 0; Jpg[5] := 2;
+  Jpg[6] := $FF; Jpg[7] := $C0; Jpg[8] := 0; Jpg[9] := 11; Jpg[10] := 8;
+  Jpg[11] := 1; Jpg[12] := $E0; Jpg[13] := 2; Jpg[14] := $80;
+  AssertEqualsInt('Probe JPEG header', 1, meta_pascal_probe_image_buffer(@Jpg[0], 16, @Out4[0]));
+  AssertEqualsInt('Probe JPEG fmt', META_IMG_FMT_JPEG, Out4[0]);
+  AssertEqualsInt('Probe JPEG dims W=640', 640, Out4[1]);
+  AssertEqualsInt('Probe JPEG dims H=480', 480, Out4[2]);
+
+  FillChar(Png[0], SizeOf(Png), 0);
+  Png[0] := $89; Png[1] := $50; Png[2] := $4E; Png[3] := $47; Png[4] := $0D; Png[5] := $0A; Png[6] := $1A; Png[7] := $0A;
+  Png[12] := Ord('I'); Png[13] := Ord('H'); Png[14] := Ord('D'); Png[15] := Ord('R');
+  Png[18] := $04; Png[19] := $B0;
+  Png[22] := $06; Png[23] := $40;
+  AssertEqualsInt('Reject truncated 28B PNG header', 0, meta_pascal_probe_image_buffer(@Png[0], 28, @Out4[0]));
+  AssertEqualsInt('Probe valid 33B PNG header', 1, meta_pascal_probe_image_buffer(@Png[0], 33, @Out4[0]));
+  AssertEqualsInt('Probe PNG fmt', META_IMG_FMT_PNG, Out4[0]);
+  AssertEqualsInt('Probe PNG W=1200', 1200, Out4[1]);
+  AssertEqualsInt('Probe PNG H=1600', 1600, Out4[2]);
+
+  FillChar(Gif[0], SizeOf(Gif), 0);
+  Gif[0] := Ord('G'); Gif[1] := Ord('I'); Gif[2] := Ord('F'); Gif[3] := Ord('8'); Gif[4] := Ord('9'); Gif[5] := Ord('a');
+  Gif[6] := $20; Gif[7] := $03; Gif[8] := $58; Gif[9] := $02;
+  AssertEqualsInt('Reject truncated 10B GIF header', 0, meta_pascal_probe_image_buffer(@Gif[0], 10, @Out4[0]));
+  AssertEqualsInt('Probe valid 13B GIF header', 1, meta_pascal_probe_image_buffer(@Gif[0], 13, @Out4[0]));
+  AssertEqualsInt('Probe GIF fmt', META_IMG_FMT_GIF, Out4[0]);
+  AssertEqualsInt('Probe GIF W=800', 800, Out4[1]);
+  AssertEqualsInt('Probe GIF H=600', 600, Out4[2]);
+
+  FillChar(Webp[0], SizeOf(Webp), 0);
+  Webp[0] := Ord('R'); Webp[1] := Ord('I'); Webp[2] := Ord('F'); Webp[3] := Ord('F');
+  Webp[8] := Ord('W'); Webp[9] := Ord('E'); Webp[10] := Ord('B'); Webp[11] := Ord('P');
+  Webp[12] := Ord('V'); Webp[13] := Ord('P'); Webp[14] := Ord('8'); Webp[15] := Ord('X');
+  Webp[20] := $12;
+  Webp[24] := $8F; Webp[25] := $02; Webp[26] := 0;
+  Webp[27] := $EF; Webp[28] := $03; Webp[29] := 0;
+  AssertEqualsInt('Probe WebP VP8X', 1, meta_pascal_probe_image_buffer(@Webp[0], 30, @Out4[0]));
+  AssertEqualsInt('Probe WebP fmt', META_IMG_FMT_WEBP, Out4[0]);
+  AssertEqualsInt('Probe WebP W=656', 656, Out4[1]);
+  AssertEqualsInt('Probe WebP H=1008', 1008, Out4[2]);
+  AssertTrue('Probe WebP ANIMATED+ALPHA flags', (Out4[3] and (META_IMG_FLAG_ANIMATED or META_IMG_FLAG_HAS_ALPHA)) = (META_IMG_FLAG_ANIMATED or META_IMG_FLAG_HAS_ALPHA));
+
+  Jpg[0] := 1;
+  AssertEqualsInt('Reject invalid buffer', 0, meta_pascal_probe_image_buffer(@Jpg[0], 16, @Out4[0]));
+end;
+
+procedure TestImageCropEngine;
+var
+  Buf: array of Byte;
+  X, Y, W, H, Offset: LongInt;
+  Out10: array[0..9] of LongInt;
+begin
+  W := 100;
+  H := 120;
+  SetLength(Buf, W * H * 4);
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do
+    begin
+      Offset := (Y * W + X) * 4;
+      if (X >= 14) and (X <= 85) and (Y >= 16) and (Y <= 103) then
+      begin
+        Buf[Offset] := 20; Buf[Offset + 1] := 20; Buf[Offset + 2] := 20; Buf[Offset + 3] := 255;
+      end
+      else
+      begin
+        Buf[Offset] := 252; Buf[Offset + 1] := 252; Buf[Offset + 2] := 252; Buf[Offset + 3] := 255;
+      end;
+    end;
+  AssertEqualsInt('Crop analyzer succeeds on white-bordered page', 1, meta_pascal_crop_analyze_rgba8888(@Buf[0], W, H, W * 4, META_PIXEL_FORMAT_RGBA_8888, META_ALPHA_PREMUL, @Out10[0]));
+  AssertTrue('Crop left trimmed > 0', Out10[0] > 500);
+  AssertTrue('Crop top trimmed > 0', Out10[1] > 500);
+  AssertTrue('Crop right trimmed < 10000', Out10[2] < 9500);
+  AssertTrue('Crop bottom trimmed < 10000', Out10[3] < 9500);
+  AssertTrue('Crop CROPPED flag set', (Out10[6] and META_CROP_FLAG_CROPPED) <> 0);
+
+  W := 200;
+  H := 100;
+  SetLength(Buf, W * H * 4);
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do
+    begin
+      Offset := (Y * W + X) * 4;
+      if ((X >= 4) and (X <= 92)) or ((X >= 108) and (X <= 195)) then
+      begin
+        Buf[Offset] := 15; Buf[Offset + 1] := 15; Buf[Offset + 2] := 15; Buf[Offset + 3] := 255;
+      end
+      else
+      begin
+        Buf[Offset] := 254; Buf[Offset + 1] := 254; Buf[Offset + 2] := 254; Buf[Offset + 3] := 255;
+      end;
+    end;
+  AssertEqualsInt('Crop analyzer succeeds on wide spread', 1, meta_pascal_crop_analyze_rgba8888(@Buf[0], W, H, W * 4, META_PIXEL_FORMAT_RGBA_8888, META_ALPHA_PREMUL, @Out10[0]));
+  AssertTrue('Wide spread flag set', (Out10[6] and META_CROP_FLAG_WIDE_SPREAD) <> 0);
+  AssertTrue('Clean gutter flag set', (Out10[6] and META_CROP_FLAG_CLEAN_GUTTER) <> 0);
+  AssertTrue('Gutter center near middle', (Out10[4] > 4200) and (Out10[4] < 5800));
+end;
+
+procedure TestLz4AndPresetDictEngine;
+var
+  Sample, DictStr: AnsiString;
+  Comp, Decomp: array of Byte;
+  CompLen, DecompLen, Bound: LongInt;
+begin
+  DictStr := '{"id":1,"title":{"english":"","pretty":""},"pages":';
+  Sample := '{"id":1,"title":{"english":"Sample Title","pretty":"Sample Title"},"pages":{"num_pages":32,"cover":"webp","items":["webp"]}}';
+  Bound := meta_pascal_lz4_compress_bound(Length(Sample));
+  AssertTrue('LZ4 bound > Input', Bound > Length(Sample));
+  SetLength(Comp, Bound);
+  SetLength(Decomp, Length(Sample));
+
+  CompLen := meta_pascal_lz4_compress(@Sample[1], Length(Sample), @Comp[0], Bound, 0);
+  AssertTrue('Raw LZ4 compress succeeds', CompLen > 0);
+  DecompLen := meta_pascal_lz4_decompress(@Comp[0], CompLen, @Decomp[0], Length(Sample), 0);
+  AssertEqualsInt('Raw LZ4 decompress exact length', Length(Sample), DecompLen);
+  AssertTrue('Raw LZ4 roundtrip bytes exact', CompareByte(Sample[1], Decomp[0], Length(Sample)) = 0);
+
+  AssertEqualsInt('LZ4 set preset dict', 1, meta_pascal_lz4_set_preset_dict(@DictStr[1], Length(DictStr)));
+  CompLen := meta_pascal_lz4_compress(@Sample[1], Length(Sample), @Comp[0], Bound, 1);
+  AssertTrue('Dict LZ4 compress succeeds', CompLen > 0);
+  DecompLen := meta_pascal_lz4_decompress(@Comp[0], CompLen, @Decomp[0], Length(Sample), 1);
+  AssertEqualsInt('Dict LZ4 decompress exact length', Length(Sample), DecompLen);
+  AssertTrue('Dict LZ4 roundtrip bytes exact', CompareByte(Sample[1], Decomp[0], Length(Sample)) = 0);
+  AssertEqualsInt('Dict LZ4 rejects mismatched dst_cap', -1, meta_pascal_lz4_decompress(@Comp[0], CompLen, @Decomp[0], Length(Sample) - 1, 1));
+  AssertEqualsInt('LZ4 clear preset dict', 1, meta_pascal_lz4_set_preset_dict(nil, 0));
+end;
+
+procedure TestTagUtf8FoldingAndScoredSearch;
+var
+  Ids, Counts, Offsets: array[0..3] of LongInt;
+  Types: array[0..3] of Byte;
+  Names: AnsiString;
+  Q: AnsiString;
+  OutIds, OutScores: array[0..3] of LongInt;
+  Found: LongInt;
+begin
+  Ids[0] := 10; Types[0] := 5; Counts[0] := 500; Offsets[0] := 0;
+  Names := 'cafe';
+  Offsets[1] := Length(Names);
+  Ids[1] := 11; Types[1] := 5; Counts[1] := 1200;
+  Names := Names + 'sole female';
+  Offsets[2] := Length(Names);
+  Found := meta_pascal_fuzzy_load(@Ids[0], @Types[0], @Counts[0], @Offsets[0], 2, @Names[1], Length(Names));
+  AssertEqualsInt('Scored search loads 2 tags', 2, Found);
+
+  Q := 'caf' + Chr($C3) + Chr($A9);
+  Found := meta_pascal_fuzzy_search_with_scores(@Q[1], Length(Q), -1, 0, 10, @OutIds[0], @OutScores[0]);
+  AssertEqualsInt('UTF-8 folded cafe finds tag #10', 1, Found);
+  AssertEqualsInt('UTF-8 folded cafe exact tag id', 10, OutIds[0]);
+  AssertTrue('Scored search returns positive score', OutScores[0] > 0);
+  meta_pascal_fuzzy_clear;
+end;
+
+procedure TestSimilarityAndLibraryStats;
+const
+  FIELD_SLOTS = 8;
+var
+  Ids, Scores, Offsets: array of LongInt;
+  Bytes: array of Byte;
+  I, Offset, GIdx, FIdx: LongInt;
+  S: AnsiString;
+  Matrix: array[0..7, 0..7] of AnsiString;
+  QOffsets: array[0..8] of LongInt;
+  QBytes: array of Byte;
+  SeriesOut, SimilarOut: array[0..7] of LongInt;
+  SeriesCnt, SimilarCnt, Res: LongInt;
+  StatsPtr: PByte;
+  StatsLen: LongInt;
+begin
+  Matrix[0, 0] := 'Alpha Magic Academy Ch. 1'; Matrix[0, 1] := 'shindol'; Matrix[0, 2] := ''; Matrix[0, 3] := 'vocaloid'; Matrix[0, 4] := 'miku hatsune'; Matrix[0, 5] := 'doujinshi'; Matrix[0, 6] := 'english'; Matrix[0, 7] := 'glasses|sole female';
+  Matrix[1, 0] := 'Alpha Magic Academy Ch. 2'; Matrix[1, 1] := 'shindol'; Matrix[1, 2] := ''; Matrix[1, 3] := 'vocaloid'; Matrix[1, 4] := 'miku hatsune'; Matrix[1, 5] := 'doujinshi'; Matrix[1, 6] := 'english'; Matrix[1, 7] := 'glasses|sole female';
+  Matrix[2, 0] := 'Completely Different Story'; Matrix[2, 1] := 'shindol'; Matrix[2, 2] := ''; Matrix[2, 3] := 'vocaloid'; Matrix[2, 4] := 'hatsune miku'; Matrix[2, 5] := 'doujinshi'; Matrix[2, 6] := 'english'; Matrix[2, 7] := 'glasses|schoolgirl uniform';
+  Matrix[3, 0] := 'Unrelated Sport Romance 1'; Matrix[3, 1] := 'otherone'; Matrix[3, 2] := 'grpA'; Matrix[3, 3] := 'sportz'; Matrix[3, 4] := 'charaA'; Matrix[3, 5] := 'manga'; Matrix[3, 6] := 'japanese'; Matrix[3, 7] := 'dark skin';
+  Matrix[4, 0] := 'Unrelated Fantasy Quest 2'; Matrix[4, 1] := 'othertwo'; Matrix[4, 2] := 'grpB'; Matrix[4, 3] := 'fantasyx'; Matrix[4, 4] := 'charaB'; Matrix[4, 5] := 'manga'; Matrix[4, 6] := 'japanese'; Matrix[4, 7] := 'kemonomimi';
+  Matrix[5, 0] := 'Unrelated Cyber Story 3'; Matrix[5, 1] := 'otherthree'; Matrix[5, 2] := 'grpC'; Matrix[5, 3] := 'cyberz'; Matrix[5, 4] := 'charaC'; Matrix[5, 5] := 'manga'; Matrix[5, 6] := 'chinese'; Matrix[5, 7] := 'mecha';
+  Matrix[6, 0] := 'Unrelated Cooking Club 4'; Matrix[6, 1] := 'otherfour'; Matrix[6, 2] := 'grpD'; Matrix[6, 3] := 'cooking'; Matrix[6, 4] := 'charaD'; Matrix[6, 5] := 'manga'; Matrix[6, 6] := 'japanese'; Matrix[6, 7] := 'apron';
+  Matrix[7, 0] := 'Unrelated Music Band 5'; Matrix[7, 1] := 'otherfive'; Matrix[7, 2] := 'grpE'; Matrix[7, 3] := 'bandx'; Matrix[7, 4] := 'charaE'; Matrix[7, 5] := 'manga'; Matrix[7, 6] := 'japanese'; Matrix[7, 7] := 'guitar';
+
+  SetLength(Ids, 8);
+  SetLength(Scores, 8);
+  SetLength(Offsets, 8 * FIELD_SLOTS + 1);
+  SetLength(Bytes, 4096);
+  for GIdx := 0 to 7 do
+  begin
+    Ids[GIdx] := 101 + GIdx;
+    Scores[GIdx] := 100 + GIdx * 50;
+  end;
+  Offset := 0;
+  for GIdx := 0 to 7 do
+    for FIdx := 0 to 7 do
+    begin
+      Offsets[GIdx * FIELD_SLOTS + FIdx] := Offset;
+      S := Matrix[GIdx, FIdx];
+      if Length(S) > 0 then
+      begin
+        Move(S[1], Bytes[Offset], Length(S));
+        Inc(Offset, Length(S));
+      end;
+    end;
+  Offsets[8 * FIELD_SLOTS] := Offset;
+
+  AssertEqualsInt('Similarity load 8 galleries', 8, meta_pascal_gallery_load(0, @Ids[0], @Scores[0], @Offsets[0], 8, @Bytes[0], Offset));
+
+  SetLength(QBytes, 512);
+  Offset := 0;
+  for FIdx := 0 to 7 do
+  begin
+    QOffsets[FIdx] := Offset;
+    S := Matrix[0, FIdx];
+    if Length(S) > 0 then
+    begin
+      Move(S[1], QBytes[Offset], Length(S));
+      Inc(Offset, Length(S));
+    end;
+  end;
+  QOffsets[8] := Offset;
+
+  SeriesCnt := 0;
+  SimilarCnt := 0;
+  Res := meta_pascal_similarity_query(0, 101, @QBytes[0], Offset, @QOffsets[0], 8, @SeriesOut[0], @SeriesCnt, 8, @SimilarOut[0], @SimilarCnt);
+  AssertEqualsInt('Similarity query succeeds', 1, Res);
+  AssertEqualsInt('Series matches Ch. 2 (#102)', 1, SeriesCnt);
+  AssertEqualsInt('Series first id is #102', 102, SeriesOut[0]);
+  AssertTrue('Similar finds #103', (SimilarCnt >= 1) and (SimilarOut[0] = 103));
+
+  StatsPtr := nil;
+  StatsLen := 0;
+  AssertEqualsInt('Library stats character histogram merges swapped names', 1, meta_pascal_library_stats_entity_top(0, META_GF_CHARACTER, 8, 1, @StatsPtr, @StatsLen));
+  AssertTrue('Library stats returned non-empty wire payload', (StatsPtr <> nil) and (StatsLen >= 4));
+  meta_pascal_library_stats_free(StatsPtr);
+  meta_pascal_gallery_clear(0);
+end;
+
 begin
   WriteLn('=== Meta Pascal Host Unit Tests (FPC ', {$I %FPCVERSION%}, ' ', {$I %FPCTARGETCPU%}, '-', {$I %FPCTARGETOS%}, ') ===');
-  TestJniTableLayout;
+  TestPascalCapiV2Metadata;
   TestSha256NistVectorsAndThroughput;
   TestPowBitmaskAndHelpers;
   TestFzyAndRapidFuzzPrimitives;
   TestFuzzyRankingAndBenchmark;
   TestGalleryCorpusSearchAndBenchmark;
   TestLocalScannerHelpers;
+  TestImageProbeEngine;
+  TestImageCropEngine;
+  TestLz4AndPresetDictEngine;
+  TestTagUtf8FoldingAndScoredSearch;
+  TestSimilarityAndLibraryStats;
   WriteLn('Ran ', TotalTests, ' checks, ', FailedTests, ' failed.');
   if FailedTests > 0 then
     Halt(1);

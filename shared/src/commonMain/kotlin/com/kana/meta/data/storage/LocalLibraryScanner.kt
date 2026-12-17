@@ -15,6 +15,7 @@ import com.kana.meta.core.util.optLong
 import com.kana.meta.core.util.optObject
 import com.kana.meta.core.util.optString
 import com.kana.meta.data.nativebridge.PascalEngine
+import com.kana.meta.data.reader.ImageHeaderProber
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.withLock
@@ -33,10 +34,47 @@ import okio.Path
 import okio.Path.Companion.toPath
 import kotlin.concurrent.Volatile
 
+enum class DownloadRootStatus(val code: Int) {
+    OK_WITH_ENTRIES(1),
+    OK_EMPTY(2),
+    MISSING(3),
+    ACCESS_DENIED(4);
+
+    companion object {
+        fun fromNativeCode(code: Int): DownloadRootStatus = when (code) {
+            1 -> OK_WITH_ENTRIES
+            2 -> OK_EMPTY
+            3 -> MISSING
+            else -> ACCESS_DENIED
+        }
+
+        fun formatErrno(errno: Int): String = when (errno) {
+            0 -> "OK"
+            1 -> "EPERM (1)"
+            2 -> "ENOENT (2)"
+            5 -> "EIO (5)"
+            13 -> "EACCES (13)"
+            16 -> "EBUSY (16)"
+            20 -> "ENOTDIR (20)"
+            30 -> "EROFS (30)"
+            57, 107 -> "ENOTCONN ($errno)"
+            else -> "ERRNO ($errno)"
+        }
+    }
+}
+
 data class RootSubdirFingerprint(
     val dirPath: String,
     val dirName: String,
-    val mtimeSec: Long
+    val mtimeSec: Long,
+    val fileSizeBytes: Long = 0L
+)
+
+data class RootDirProbeResult(
+    val rootPath: String,
+    val status: DownloadRootStatus,
+    val errno: Int,
+    val subdirs: List<RootSubdirFingerprint>
 )
 
 data class ScannedLocalFolder(
@@ -95,20 +133,34 @@ class LocalLibraryScanner(
         }
     }
 
-    fun listRootSubdirsFast(rootDir: Path): List<RootSubdirFingerprint> {
+    fun probeRootSubdirs(rootDir: Path): RootDirProbeResult {
         val cleanRoot = rootDir.toString().trimEnd('/', '\\')
         if (PascalEngine.isAvailable && cleanRoot.isNotEmpty()) {
             val raw = PascalEngine.listDownloadRootDirs(cleanRoot.encodeToByteArray())
-            if (raw != null && raw.size >= 4) {
-                val parsed = decodeRootSubdirBuffer(raw, cleanRoot)
+            if (raw != null && raw.size >= 12) {
+                val parsed = decodeRootProbeBuffer(raw, cleanRoot)
                 if (parsed != null) {
                     return parsed
                 }
             }
         }
-        val children = runCatching { fs.list(rootDir) }.getOrDefault(emptyList())
+        return probeRootSubdirsOkio(rootDir, cleanRoot)
+    }
+
+    private fun probeRootSubdirsOkio(rootDir: Path, cleanRoot: String): RootDirProbeResult {
+        val rootMeta = runCatching { fs.metadataOrNull(rootDir) }.getOrNull()
+        if (rootMeta == null) {
+            return RootDirProbeResult(cleanRoot, DownloadRootStatus.MISSING, 2, emptyList())
+        }
+        if (!rootMeta.isDirectory) {
+            return RootDirProbeResult(cleanRoot, DownloadRootStatus.MISSING, 20, emptyList())
+        }
+        val children = runCatching { fs.list(rootDir) }.getOrElse {
+            return RootDirProbeResult(cleanRoot, DownloadRootStatus.ACCESS_DENIED, 13, emptyList())
+        }
         val out = ArrayList<RootSubdirFingerprint>(children.size)
         for (child in children) {
+            if (child.name.startsWith(".")) continue
             val meta = runCatching { fs.metadataOrNull(child) }.getOrNull() ?: continue
             if (!meta.isDirectory) continue
             val mtimeMs = PlatformFs.lastModifiedMillis(child)
@@ -121,7 +173,16 @@ class LocalLibraryScanner(
                 )
             )
         }
-        return out
+        return RootDirProbeResult(
+            rootPath = cleanRoot,
+            status = if (out.isNotEmpty()) DownloadRootStatus.OK_WITH_ENTRIES else DownloadRootStatus.OK_EMPTY,
+            errno = 0,
+            subdirs = out
+        )
+    }
+
+    fun listRootSubdirsFast(rootDir: Path): List<RootSubdirFingerprint> {
+        return probeRootSubdirs(rootDir).subdirs
     }
 
     suspend fun scanIncremental(
@@ -238,11 +299,12 @@ class LocalLibraryScanner(
 
     suspend fun scanGalleryDirsBatchFast(
         dirPaths: List<String>,
-        preferredTitle: TitleType = TitleType.PRETTY
+        preferredTitle: TitleType = TitleType.PRETTY,
+        probeHeaders: Boolean = false
     ): List<ScannedLocalFolder> = withContext(Dispatchers.IO) {
         if (dirPaths.isEmpty()) return@withContext emptyList()
         if (PascalEngine.isAvailable) {
-            val nativeParsed = scanGalleryDirsBatchNative(dirPaths, preferredTitle)
+            val nativeParsed = scanGalleryDirsBatchNative(dirPaths, preferredTitle, probeHeaders)
             if (nativeParsed != null) {
                 return@withContext nativeParsed
             }
@@ -251,7 +313,7 @@ class LocalLibraryScanner(
         val workerCount = minOf(SCAN_WORKERS, dirPaths.size)
         if (workerCount <= 1) {
             for (path in dirPaths) {
-                parseLocalFolderDetailed(path.toPath(), preferredTitle)?.let { out.add(it) }
+                parseLocalFolderDetailed(path.toPath(), preferredTitle, probeHeaders)?.let { out.add(it) }
             }
             return@withContext out
         }
@@ -270,7 +332,7 @@ class LocalLibraryScanner(
                                 current
                             }
                             if (idx >= dirPaths.size) break
-                            results[idx] = parseLocalFolderDetailed(dirPaths[idx].toPath(), preferredTitle)
+                            results[idx] = parseLocalFolderDetailed(dirPaths[idx].toPath(), preferredTitle, probeHeaders)
                         }
                     }
                 )
@@ -285,7 +347,8 @@ class LocalLibraryScanner(
 
     private fun scanGalleryDirsBatchNative(
         dirPaths: List<String>,
-        preferredTitle: TitleType
+        preferredTitle: TitleType,
+        probeHeaders: Boolean
     ): List<ScannedLocalFolder>? {
         val count = dirPaths.size
         val offsets = IntArray(count + 1)
@@ -295,7 +358,12 @@ class LocalLibraryScanner(
             buffer.write(dirPaths[i].encodeToByteArray())
         }
         offsets[count] = buffer.size.toInt()
-        val raw = PascalEngine.scanGalleryDirsBatch(buffer.readByteArray(), offsets) ?: return null
+        val raw = PascalEngine.scanGalleryDirsBatch(
+            pathsConcatUtf8 = buffer.readByteArray(),
+            pathOffsets = offsets,
+            batchCount = count,
+            probeHeaders = probeHeaders
+        ) ?: return null
         if (raw.size < 4) return null
 
         val cursor = BinaryReader(raw)
@@ -307,6 +375,7 @@ class LocalLibraryScanner(
             val flags = cursor.readByte()
             val dirMtimeSec = cursor.readLongLe()
             val nomediaMtimeSec = cursor.readLongLe()
+            val totalSizeBytes = cursor.readLongLe().coerceAtLeast(0L)
             val detectedId = cursor.readIntLe()
             val coverNameLen = cursor.readU16Le()
             val explicitCoverName = if (coverNameLen > 0) cursor.readUtf8(coverNameLen) else ""
@@ -316,9 +385,13 @@ class LocalLibraryScanner(
             if (pageCount < 0 || pageCount > 32_768) return null
 
             val pageNums = IntArray(pageCount)
+            val pageWidths = IntArray(pageCount)
+            val pageHeights = IntArray(pageCount)
             val pageNames = ArrayList<String>(pageCount)
             for (p in 0 until pageCount) {
                 pageNums[p] = cursor.readIntLe()
+                pageWidths[p] = cursor.readU16Le()
+                pageHeights[p] = cursor.readU16Le()
                 val nameLen = cursor.readU16Le()
                 pageNames.add(cursor.readUtf8(nameLen))
             }
@@ -331,10 +404,13 @@ class LocalLibraryScanner(
                 dirPath = dirPath,
                 dirMtimeSec = dirMtimeSec,
                 nomediaMtimeSec = nomediaMtimeSec,
+                totalSizeBytes = totalSizeBytes,
                 detectedId = detectedId,
                 explicitCoverName = explicitCoverName,
                 nomediaText = nomediaText,
                 pageNums = pageNums,
+                pageWidths = pageWidths,
+                pageHeights = pageHeights,
                 pageRelativeNames = pageNames,
                 preferredTitle = preferredTitle
             )
@@ -347,10 +423,13 @@ class LocalLibraryScanner(
         dirPath: String,
         dirMtimeSec: Long,
         nomediaMtimeSec: Long,
+        totalSizeBytes: Long,
         detectedId: Int,
         explicitCoverName: String,
         nomediaText: String,
         pageNums: IntArray,
+        pageWidths: IntArray,
+        pageHeights: IntArray,
         pageRelativeNames: List<String>,
         preferredTitle: TitleType
     ): ScannedLocalFolder {
@@ -378,8 +457,27 @@ class LocalLibraryScanner(
                     uploadMillis = if (rawUpload in 1L..9_999_999_999L) rawUpload * 1000L else rawUpload
                     favCount = json.optInt("num_favorites", 0)
                     nomediaNumPages = json.optInt("num_pages", 0)
+                    val imagesPagesArr = json.optObject("images")?.optArray("pages")
                     if (nomediaNumPages <= 0) {
-                        nomediaNumPages = json.optObject("images")?.optArray("pages")?.size ?: 0
+                        nomediaNumPages = imagesPagesArr?.size ?: 0
+                    }
+                    if (imagesPagesArr != null && imagesPagesArr.isNotEmpty()) {
+                        for (idx in pageNums.indices) {
+                            if (idx < pageWidths.size && idx < pageHeights.size && (pageWidths[idx] <= 0 || pageHeights[idx] <= 0)) {
+                                val jsonIdx = pageNums[idx] - 1
+                                if (jsonIdx in 0 until imagesPagesArr.size) {
+                                    val pageObj = imagesPagesArr.optObject(jsonIdx)
+                                    if (pageObj != null) {
+                                        val jw = pageObj.optInt("w", 0)
+                                        val jh = pageObj.optInt("h", 0)
+                                        if (jw in 1..65535 && jh in 1..65535) {
+                                            pageWidths[idx] = jw
+                                            pageHeights[idx] = jh
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     val titleObj = json.optObject("title")
@@ -438,7 +536,10 @@ class LocalLibraryScanner(
             coverRelativeName = coverRel,
             pageNumbers = pageNums,
             pageRelativeNames = pageRelativeNames,
-            tags = tags
+            tags = tags,
+            totalSizeBytes = totalSizeBytes,
+            pageWidths = pageWidths,
+            pageHeights = pageHeights
         )
         val item = snapshot.toLocalGalleryItem(preferredTitle)
         if (dirMtimeSec > 0L) {
@@ -500,7 +601,8 @@ class LocalLibraryScanner(
 
     fun parseLocalFolderDetailed(
         folder: Path,
-        preferredTitle: TitleType = TitleType.PRETTY
+        preferredTitle: TitleType = TitleType.PRETTY,
+        probeHeaders: Boolean = false
     ): ScannedLocalFolder? {
         if (runCatching { fs.metadataOrNull(folder)?.isDirectory != true }.getOrDefault(true)) return null
         val folderPath = folder.toString()
@@ -511,7 +613,7 @@ class LocalLibraryScanner(
         val nomediaMtime = if (nomediaIsReg) PlatformFs.lastModifiedMillis(nomediaCandidate) else 0L
         val nomediaLength = if (nomediaIsReg) (nomediaMeta?.size ?: 0L) else 0L
         val cacheKey = FolderCacheKey(folderPath, preferredTitle)
-        if (folderMtime > 0L) {
+        if (!probeHeaders && folderMtime > 0L) {
             val cached = cacheLock.withLock { folderCache[cacheKey] }
             if (cached != null &&
                 cached.folderMtime == folderMtime &&
@@ -528,8 +630,10 @@ class LocalLibraryScanner(
         var nomediaFile: Path? = null
         var nomediaSize = 0L
         var explicitCoverName = ""
+        var totalSizeBytes = 0L
         val pageNums = ArrayList<Int>(files.size)
         val pageNames = ArrayList<String>(files.size)
+        val pagePaths = ArrayList<Path>(files.size)
 
         for (file in files) {
             val meta = runCatching { fs.metadataOrNull(file) }.getOrNull() ?: continue
@@ -548,8 +652,10 @@ class LocalLibraryScanner(
             }
             val pageNum = parsePageFileNameFast(name)
             if (pageNum > 0 && size > 0L) {
+                totalSizeBytes += size
                 pageNums.add(pageNum)
                 pageNames.add(name)
+                pagePaths.add(file)
                 continue
             }
             if (explicitCoverName.isEmpty() && isCoverName(name) && size > 0L) {
@@ -564,11 +670,20 @@ class LocalLibraryScanner(
         sortPageIndices(order, pageNums)
 
         val sortedNums = IntArray(count)
+        val sortedWidths = IntArray(count)
+        val sortedHeights = IntArray(count)
         val sortedNames = ArrayList<String>(count)
         for (idx in 0 until count) {
             val origIdx = order[idx]
             sortedNums[idx] = pageNums[origIdx]
             sortedNames.add(pageNames[origIdx])
+            if (probeHeaders && idx < 256) {
+                val probed = ImageHeaderProber.probeFile(pagePaths[origIdx], fs = fs, verifyTail = false)
+                if (probed != null && probed.hasValidDimensions) {
+                    sortedWidths[idx] = probed.width.coerceAtMost(65535)
+                    sortedHeights[idx] = probed.height.coerceAtMost(65535)
+                }
+            }
         }
 
         val nomediaText = if (nomediaFile != null && nomediaSize > 2L) {
@@ -581,10 +696,13 @@ class LocalLibraryScanner(
             dirPath = folderPath,
             dirMtimeSec = if (folderMtime > 0L) folderMtime / 1000L else 0L,
             nomediaMtimeSec = if (nomediaMtime > 0L) nomediaMtime / 1000L else 0L,
+            totalSizeBytes = totalSizeBytes,
             detectedId = detectedId,
             explicitCoverName = explicitCoverName,
             nomediaText = nomediaText,
             pageNums = sortedNums,
+            pageWidths = sortedWidths,
+            pageHeights = sortedHeights,
             pageRelativeNames = sortedNames,
             preferredTitle = preferredTitle
         )
@@ -699,14 +817,16 @@ class LocalLibraryScanner(
         return outEntries to outItems
     }
 
-    private fun decodeRootSubdirBuffer(
+    private fun decodeRootProbeBuffer(
         raw: ByteArray,
         cleanRoot: String
-    ): List<RootSubdirFingerprint>? {
+    ): RootDirProbeResult? {
         return try {
             val reader = BinaryReader(raw)
+            val statusCode = reader.readIntLe()
+            val errno = reader.readIntLe()
             val count = reader.readIntLe()
-            if (count < 0 || count > 200_000) return null
+            if (statusCode !in 1..4 || count < 0 || count > 200_000) return null
             val out = ArrayList<RootSubdirFingerprint>(count)
             val basePath = cleanRoot.toPath()
             for (i in 0 until count) {
@@ -723,7 +843,12 @@ class LocalLibraryScanner(
                     )
                 }
             }
-            out
+            RootDirProbeResult(
+                rootPath = cleanRoot,
+                status = DownloadRootStatus.fromNativeCode(statusCode),
+                errno = errno,
+                subdirs = out
+            )
         } catch (_: Throwable) {
             null
         }

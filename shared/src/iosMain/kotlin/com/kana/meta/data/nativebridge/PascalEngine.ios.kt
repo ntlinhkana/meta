@@ -1,24 +1,39 @@
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
 package com.kana.meta.data.nativebridge
 
 import com.kana.meta.platform.PlatformReadWriteLock
+import com.kana.meta.platform.withReadLock
+import com.kana.meta.platform.withWriteLock
+import com.kana.meta.platform.pascal.meta_pascal_crop_analyze_rgba8888
 import com.kana.meta.platform.pascal.meta_pascal_engine_info
 import com.kana.meta.platform.pascal.meta_pascal_fuzzy_clear
 import com.kana.meta.platform.pascal.meta_pascal_fuzzy_count
 import com.kana.meta.platform.pascal.meta_pascal_fuzzy_load
 import com.kana.meta.platform.pascal.meta_pascal_fuzzy_search
+import com.kana.meta.platform.pascal.meta_pascal_fuzzy_search_with_scores
 import com.kana.meta.platform.pascal.meta_pascal_gallery_clear
 import com.kana.meta.platform.pascal.meta_pascal_gallery_load
 import com.kana.meta.platform.pascal.meta_pascal_gallery_search
+import com.kana.meta.platform.pascal.meta_pascal_init
+import com.kana.meta.platform.pascal.meta_pascal_library_stats_entity_top
+import com.kana.meta.platform.pascal.meta_pascal_library_stats_free
 import com.kana.meta.platform.pascal.meta_pascal_list_download_root_dirs
+import com.kana.meta.platform.pascal.meta_pascal_lz4_compress
+import com.kana.meta.platform.pascal.meta_pascal_lz4_compress_bound
+import com.kana.meta.platform.pascal.meta_pascal_lz4_decompress
+import com.kana.meta.platform.pascal.meta_pascal_lz4_set_preset_dict
+import com.kana.meta.platform.pascal.meta_pascal_probe_image_buffer
+import com.kana.meta.platform.pascal.meta_pascal_probe_image_file
 import com.kana.meta.platform.pascal.meta_pascal_scan_free
 import com.kana.meta.platform.pascal.meta_pascal_scan_gallery_dirs_batch
 import com.kana.meta.platform.pascal.meta_pascal_sha256
+import com.kana.meta.platform.pascal.meta_pascal_similarity_query
 import com.kana.meta.platform.pascal.meta_pascal_solve_pow_chunk
-import com.kana.meta.platform.withReadLock
-import com.kana.meta.platform.withWriteLock
+import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.CPointerVar
-import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.IntVar
+import kotlinx.cinterop.LongVar
 import kotlinx.cinterop.UByteVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
@@ -30,52 +45,77 @@ import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 
-@OptIn(ExperimentalForeignApi::class)
 actual object PascalEngine {
-    private const val MAX_SEARCH_RESULTS = 512
+    actual val POW_NOT_IMPLEMENTED: Long = -1L
+    actual val POW_CHUNK_EXHAUSTED: Long = -2L
+
     private const val GALLERY_SLOT_COUNT = 4
-    private const val GALLERY_FIELD_COUNT = 8
+    private const val MAX_SIMILARITY_RESULTS = 64
 
     private val tagIndexLock = PlatformReadWriteLock()
     private val galleryCorpusLocks = Array(GALLERY_SLOT_COUNT) { PlatformReadWriteLock() }
+    private val lz4DictLock = PlatformReadWriteLock()
 
-    actual val isAvailable: Boolean = true
-    actual val loadError: String? = null
+    actual val isAvailable: Boolean
+
+    init {
+        isAvailable = runCatching {
+            meta_pascal_init()
+            meta_pascal_engine_info()?.toKString()?.isNotBlank() == true
+        }.getOrDefault(false)
+    }
 
     actual fun engineInfo(): String {
-        return meta_pascal_engine_info()?.toKString() ?: "FPC 3.2.4 (aarch64-ios, static C-ABI v1)"
+        if (!isAvailable) return "Fallback: Kotlin Native"
+        return runCatching {
+            meta_pascal_engine_info()?.toKString()?.takeIf { it.isNotBlank() }
+        }.getOrNull() ?: "FPC 3.2.4 (aarch64-ios, static C-ABI v2)"
+    }
+
+    actual fun diagnosticSummary(): String {
+        if (!isAvailable) return "Fallback: Kotlin Native"
+        val info = engineInfo()
+        return if (info.startsWith("Fallback:")) info else "Active: $info"
     }
 
     actual fun sha256(input: ByteArray): ByteArray? {
-        val out = ByteArray(32)
-        out.usePinned { outPin ->
+        if (!isAvailable) return null
+        val digest = ByteArray(32)
+        digest.usePinned { outPin ->
             val outPtr = outPin.addressOf(0).reinterpret<UByteVar>()
             if (input.isEmpty()) {
                 meta_pascal_sha256(null, 0, outPtr)
             } else {
                 input.usePinned { inPin ->
-                    meta_pascal_sha256(inPin.addressOf(0).reinterpret<UByteVar>(), input.size, outPtr)
+                    meta_pascal_sha256(
+                        inPin.addressOf(0).reinterpret<UByteVar>(),
+                        input.size,
+                        outPtr
+                    )
                 }
             }
         }
-        return out
+        return digest
     }
 
     actual fun solvePowChunk(
-        prefixUtf8: ByteArray,
+        challengeUtf8: ByteArray,
         difficulty: Int,
         startNonce: Long,
         maxIterations: Int
     ): Long {
+        if (!isAvailable) return POW_NOT_IMPLEMENTED
         if (difficulty <= 0) return 0L
-        if (prefixUtf8.isEmpty() || maxIterations <= 0 || startNonce < 0L) return -1L
-        return prefixUtf8.usePinned { pin ->
+        if (challengeUtf8.isEmpty() || startNonce < 0L || maxIterations <= 0) {
+            return POW_NOT_IMPLEMENTED
+        }
+        return challengeUtf8.usePinned { pin ->
             meta_pascal_solve_pow_chunk(
-                challenge = pin.addressOf(0).reinterpret<UByteVar>(),
-                challenge_len = prefixUtf8.size,
-                difficulty = difficulty,
-                start_nonce = startNonce,
-                max_iterations = maxIterations
+                pin.addressOf(0).reinterpret<UByteVar>(),
+                challengeUtf8.size,
+                difficulty,
+                startNonce,
+                maxIterations
             )
         }
     }
@@ -87,9 +127,8 @@ actual object PascalEngine {
         nameOffsets: IntArray,
         nameBytes: ByteArray
     ): Int {
-        val tagCount = ids.size
-        if (tagCount <= 0 || types.size != tagCount || counts.size != tagCount || nameOffsets.size != tagCount + 1) {
-            clearTagIndex()
+        if (!isAvailable) return 0
+        if (ids.isEmpty() || types.size < ids.size || counts.size < ids.size || nameOffsets.size < ids.size + 1) {
             return 0
         }
         return tagIndexLock.withWriteLock {
@@ -99,24 +138,24 @@ actual object PascalEngine {
                         nameOffsets.usePinned { offsetsPin ->
                             if (nameBytes.isEmpty()) {
                                 meta_pascal_fuzzy_load(
-                                    ids = idsPin.addressOf(0),
-                                    types = typesPin.addressOf(0).reinterpret<UByteVar>(),
-                                    counts = countsPin.addressOf(0),
-                                    name_offsets = offsetsPin.addressOf(0),
-                                    tag_count = tagCount,
-                                    name_bytes = null,
-                                    name_bytes_len = 0
+                                    idsPin.addressOf(0),
+                                    typesPin.addressOf(0).reinterpret<UByteVar>(),
+                                    countsPin.addressOf(0),
+                                    offsetsPin.addressOf(0),
+                                    ids.size,
+                                    null,
+                                    0
                                 )
                             } else {
                                 nameBytes.usePinned { bytesPin ->
                                     meta_pascal_fuzzy_load(
-                                        ids = idsPin.addressOf(0),
-                                        types = typesPin.addressOf(0).reinterpret<UByteVar>(),
-                                        counts = countsPin.addressOf(0),
-                                        name_offsets = offsetsPin.addressOf(0),
-                                        tag_count = tagCount,
-                                        name_bytes = bytesPin.addressOf(0).reinterpret<UByteVar>(),
-                                        name_bytes_len = nameBytes.size
+                                        idsPin.addressOf(0),
+                                        typesPin.addressOf(0).reinterpret<UByteVar>(),
+                                        countsPin.addressOf(0),
+                                        offsetsPin.addressOf(0),
+                                        ids.size,
+                                        bytesPin.addressOf(0).reinterpret<UByteVar>(),
+                                        nameBytes.size
                                     )
                                 }
                             }
@@ -127,7 +166,15 @@ actual object PascalEngine {
         }
     }
 
+    actual fun clearTagIndex() {
+        if (!isAvailable) return
+        tagIndexLock.withWriteLock {
+            meta_pascal_fuzzy_clear()
+        }
+    }
+
     actual fun getTagIndexCount(): Int {
+        if (!isAvailable) return 0
         return tagIndexLock.withReadLock {
             meta_pascal_fuzzy_count()
         }
@@ -139,31 +186,61 @@ actual object PascalEngine {
         minCount: Int,
         limit: Int
     ): IntArray {
-        if (queryUtf8.isEmpty() || limit <= 0) return IntArray(0)
-        val clampedLimit = limit.coerceAtMost(MAX_SEARCH_RESULTS)
+        if (!isAvailable || queryUtf8.isEmpty() || limit <= 0) return IntArray(0)
+        val clampedLimit = limit.coerceAtMost(512)
         val outIds = IntArray(clampedLimit)
         val found = tagIndexLock.withReadLock {
             queryUtf8.usePinned { qPin ->
                 outIds.usePinned { outPin ->
                     meta_pascal_fuzzy_search(
-                        query_utf8 = qPin.addressOf(0).reinterpret<UByteVar>(),
-                        query_len = queryUtf8.size,
-                        type_filter = typeFilter,
-                        min_count = minCount,
-                        limit = clampedLimit,
-                        out_ids = outPin.addressOf(0)
+                        qPin.addressOf(0).reinterpret<UByteVar>(),
+                        queryUtf8.size,
+                        typeFilter,
+                        minCount,
+                        clampedLimit,
+                        outPin.addressOf(0)
                     )
                 }
             }
         }
-        if (found <= 0) return IntArray(0)
-        return if (found == outIds.size) outIds else outIds.copyOf(found)
+        return if (found <= 0) IntArray(0) else outIds.copyOf(found.coerceAtMost(clampedLimit))
     }
 
-    actual fun clearTagIndex() {
-        tagIndexLock.withWriteLock {
-            meta_pascal_fuzzy_clear()
+    actual fun searchTagsWithScores(
+        queryUtf8: ByteArray,
+        typeFilter: Int,
+        minCount: Int,
+        limit: Int
+    ): IntArray {
+        if (!isAvailable || queryUtf8.isEmpty() || limit <= 0) return IntArray(0)
+        val clampedLimit = limit.coerceAtMost(512)
+        val outIds = IntArray(clampedLimit)
+        val outScores = IntArray(clampedLimit)
+        val found = tagIndexLock.withReadLock {
+            queryUtf8.usePinned { qPin ->
+                outIds.usePinned { idPin ->
+                    outScores.usePinned { scorePin ->
+                        meta_pascal_fuzzy_search_with_scores(
+                            qPin.addressOf(0).reinterpret<UByteVar>(),
+                            queryUtf8.size,
+                            typeFilter,
+                            minCount,
+                            clampedLimit,
+                            idPin.addressOf(0),
+                            scorePin.addressOf(0)
+                        )
+                    }
+                }
+            }
         }
+        val count = found.coerceIn(0, clampedLimit)
+        if (count == 0) return IntArray(0)
+        val packed = IntArray(count * 2)
+        for (i in 0 until count) {
+            packed[i * 2] = outIds[i]
+            packed[i * 2 + 1] = outScores[i]
+        }
+        return packed
     }
 
     actual fun loadGalleryCorpus(
@@ -173,31 +250,40 @@ actual object PascalEngine {
         offsets: IntArray,
         utf8Data: ByteArray
     ): Int {
-        if (corpusId !in 0 until GALLERY_SLOT_COUNT) return 0
-        val lock = galleryCorpusLocks[corpusId]
-        val itemCount = ids.size
-        if (itemCount <= 0 || scores.size != itemCount || offsets.size != itemCount * GALLERY_FIELD_COUNT + 1) {
-            lock.withWriteLock {
+        if (!isAvailable || corpusId !in 0 until GALLERY_SLOT_COUNT) return 0
+        if (ids.isEmpty()) {
+            return galleryCorpusLocks[corpusId].withWriteLock {
                 meta_pascal_gallery_clear(corpusId)
+                0
             }
-            return 0
         }
-        val emptyByteSentinel = ByteArray(1)
-        val safeUtf8 = if (utf8Data.isEmpty()) emptyByteSentinel else utf8Data
-        return lock.withWriteLock {
+        if (scores.size < ids.size || offsets.size < ids.size * 8 + 1) return 0
+        return galleryCorpusLocks[corpusId].withWriteLock {
             ids.usePinned { idsPin ->
                 scores.usePinned { scoresPin ->
                     offsets.usePinned { offsetsPin ->
-                        safeUtf8.usePinned { utf8Pin ->
+                        if (utf8Data.isEmpty()) {
                             meta_pascal_gallery_load(
-                                corpus_id = corpusId,
-                                ids = idsPin.addressOf(0),
-                                scores = scoresPin.addressOf(0),
-                                offsets = offsetsPin.addressOf(0),
-                                item_count = itemCount,
-                                utf8_bytes = utf8Pin.addressOf(0).reinterpret<UByteVar>(),
-                                utf8_bytes_len = utf8Data.size
+                                corpusId,
+                                idsPin.addressOf(0),
+                                scoresPin.addressOf(0),
+                                offsetsPin.addressOf(0),
+                                ids.size,
+                                null,
+                                0
                             )
+                        } else {
+                            utf8Data.usePinned { bytesPin ->
+                                meta_pascal_gallery_load(
+                                    corpusId,
+                                    idsPin.addressOf(0),
+                                    scoresPin.addressOf(0),
+                                    offsetsPin.addressOf(0),
+                                    ids.size,
+                                    bytesPin.addressOf(0).reinterpret<UByteVar>(),
+                                    utf8Data.size
+                                )
+                            }
                         }
                     }
                 }
@@ -210,53 +296,55 @@ actual object PascalEngine {
         queryUtf8: ByteArray,
         limit: Int
     ): IntArray {
-        if (corpusId !in 0 until GALLERY_SLOT_COUNT || queryUtf8.isEmpty() || limit <= 0) {
+        if (!isAvailable || corpusId !in 0 until GALLERY_SLOT_COUNT || queryUtf8.isEmpty() || limit <= 0) {
             return IntArray(0)
         }
-        val clampedLimit = limit.coerceAtMost(MAX_SEARCH_RESULTS)
+        val clampedLimit = limit.coerceAtMost(512)
         val outIds = IntArray(clampedLimit)
         val found = galleryCorpusLocks[corpusId].withReadLock {
             queryUtf8.usePinned { qPin ->
                 outIds.usePinned { outPin ->
                     meta_pascal_gallery_search(
-                        corpus_id = corpusId,
-                        query_utf8 = qPin.addressOf(0).reinterpret<UByteVar>(),
-                        query_len = queryUtf8.size,
-                        limit = clampedLimit,
-                        out_ids = outPin.addressOf(0)
+                        corpusId,
+                        qPin.addressOf(0).reinterpret<UByteVar>(),
+                        queryUtf8.size,
+                        clampedLimit,
+                        outPin.addressOf(0)
                     )
                 }
             }
         }
-        if (found <= 0) return IntArray(0)
-        return if (found == outIds.size) outIds else outIds.copyOf(found)
+        return if (found <= 0) IntArray(0) else outIds.copyOf(found.coerceAtMost(clampedLimit))
     }
 
     actual fun clearGalleryCorpus(corpusId: Int) {
-        if (corpusId !in 0 until GALLERY_SLOT_COUNT) return
+        if (!isAvailable || corpusId !in 0 until GALLERY_SLOT_COUNT) return
         galleryCorpusLocks[corpusId].withWriteLock {
             meta_pascal_gallery_clear(corpusId)
         }
     }
 
     actual fun listDownloadRootDirs(rootPathUtf8: ByteArray): ByteArray? {
-        if (rootPathUtf8.isEmpty()) return null
+        if (!isAvailable || rootPathUtf8.isEmpty()) return null
         return memScoped {
-            val outData = alloc<CPointerVar<UByteVar>>()
-            val outLen = alloc<IntVar>()
+            val outBufVar = alloc<CPointerVar<UByteVar>>()
+            val outLenVar = alloc<IntVar>()
             val ok = rootPathUtf8.usePinned { pin ->
                 meta_pascal_list_download_root_dirs(
-                    root_path_utf8 = pin.addressOf(0).reinterpret<UByteVar>(),
-                    root_path_len = rootPathUtf8.size,
-                    out_data = outData.ptr,
-                    out_len = outLen.ptr
+                    pin.addressOf(0).reinterpret<UByteVar>(),
+                    rootPathUtf8.size,
+                    outBufVar.ptr,
+                    outLenVar.ptr
                 )
             }
-            val dataPtr = outData.value
+            val dataPtr: CPointer<UByteVar>? = outBufVar.value
+            val len = outLenVar.value
             try {
-                if (ok != 1 || dataPtr == null) return@memScoped null
-                val len = outLen.value
-                if (len <= 0) ByteArray(0) else dataPtr.readBytes(len)
+                if (ok == 0 || dataPtr == null || len <= 0) {
+                    null
+                } else {
+                    dataPtr.readBytes(len)
+                }
             } finally {
                 if (dataPtr != null) {
                     meta_pascal_scan_free(dataPtr)
@@ -265,32 +353,315 @@ actual object PascalEngine {
         }
     }
 
-    actual fun scanGalleryDirsBatch(pathsConcatUtf8: ByteArray, pathOffsets: IntArray): ByteArray? {
-        val batchCount = pathOffsets.size - 1
-        if (batchCount <= 0 || pathsConcatUtf8.isEmpty()) return null
+    actual fun scanGalleryDirsBatch(
+        pathsConcatUtf8: ByteArray,
+        pathOffsets: IntArray,
+        batchCount: Int,
+        probeHeaders: Boolean
+    ): ByteArray? {
+        if (!isAvailable || pathsConcatUtf8.isEmpty() || pathOffsets.size < 2 || batchCount <= 0) return null
+        val clampedCount = batchCount.coerceAtMost(pathOffsets.size - 1)
+        if (clampedCount <= 0) return null
         return memScoped {
-            val outData = alloc<CPointerVar<UByteVar>>()
-            val outLen = alloc<IntVar>()
+            val outBufVar = alloc<CPointerVar<UByteVar>>()
+            val outLenVar = alloc<IntVar>()
             val ok = pathsConcatUtf8.usePinned { bytesPin ->
-                pathOffsets.usePinned { offPin ->
+                pathOffsets.usePinned { offsetsPin ->
                     meta_pascal_scan_gallery_dirs_batch(
-                        paths_concat_utf8 = bytesPin.addressOf(0).reinterpret<UByteVar>(),
-                        paths_bytes_len = pathsConcatUtf8.size,
-                        path_offsets = offPin.addressOf(0),
-                        batch_count = batchCount,
-                        out_data = outData.ptr,
-                        out_len = outLen.ptr
+                        bytesPin.addressOf(0).reinterpret<UByteVar>(),
+                        pathsConcatUtf8.size,
+                        offsetsPin.addressOf(0),
+                        clampedCount,
+                        if (probeHeaders) 1 else 0,
+                        outBufVar.ptr,
+                        outLenVar.ptr
                     )
                 }
             }
-            val dataPtr = outData.value
+            val dataPtr: CPointer<UByteVar>? = outBufVar.value
+            val len = outLenVar.value
             try {
-                if (ok != 1 || dataPtr == null) return@memScoped null
-                val len = outLen.value
-                if (len <= 0) ByteArray(0) else dataPtr.readBytes(len)
+                if (ok == 0 || dataPtr == null || len <= 0) {
+                    null
+                } else {
+                    dataPtr.readBytes(len)
+                }
             } finally {
                 if (dataPtr != null) {
                     meta_pascal_scan_free(dataPtr)
+                }
+            }
+        }
+    }
+
+    actual fun probeImageFile(
+        pathUtf8: ByteArray,
+        verifyTail: Boolean
+    ): IntArray? {
+        if (!isAvailable || pathUtf8.isEmpty()) return null
+        val out4 = IntArray(4)
+        return memScoped {
+            val sizeVar = alloc<LongVar>()
+            val ok = pathUtf8.usePinned { pPin ->
+                out4.usePinned { oPin ->
+                    meta_pascal_probe_image_file(
+                        pPin.addressOf(0).reinterpret<UByteVar>(),
+                        pathUtf8.size,
+                        if (verifyTail) 1 else 0,
+                        oPin.addressOf(0),
+                        sizeVar.ptr
+                    )
+                }
+            }
+            if (ok == 0) {
+                null
+            } else {
+                val fileSize = sizeVar.value
+                intArrayOf(
+                    out4[0],
+                    out4[1],
+                    out4[2],
+                    out4[3],
+                    (fileSize and 0xFFFF_FFFFL).toInt(),
+                    (fileSize ushr 32).toInt()
+                )
+            }
+        }
+    }
+
+    actual fun probeImageBuffer(
+        buf: ByteArray,
+        len: Int
+    ): IntArray? {
+        if (!isAvailable || buf.isEmpty() || len <= 0) return null
+        val clampedLen = len.coerceAtMost(buf.size)
+        val out4 = IntArray(4)
+        val ok = buf.usePinned { bPin ->
+            out4.usePinned { oPin ->
+                meta_pascal_probe_image_buffer(
+                    bPin.addressOf(0).reinterpret<UByteVar>(),
+                    clampedLen,
+                    oPin.addressOf(0)
+                )
+            }
+        }
+        return if (ok == 0) null else out4
+    }
+
+    actual fun analyzePixelBufferCrop(
+        pixels: ByteArray,
+        width: Int,
+        height: Int,
+        stride: Int,
+        bitmapFormat: Int,
+        alphaFlags: Int
+    ): IntArray? {
+        if (!isAvailable || pixels.isEmpty() || width <= 0 || height <= 0 || stride <= 0) return null
+        val out10 = IntArray(10)
+        val ok = pixels.usePinned { pPin ->
+            out10.usePinned { oPin ->
+                meta_pascal_crop_analyze_rgba8888(
+                    pPin.addressOf(0).reinterpret<UByteVar>(),
+                    width,
+                    height,
+                    stride,
+                    bitmapFormat,
+                    alphaFlags,
+                    oPin.addressOf(0)
+                )
+            }
+        }
+        return if (ok == 0) null else out10
+    }
+
+    actual fun lz4CompressBound(inputSize: Int): Int {
+        if (!isAvailable || inputSize < 0) return 0
+        return meta_pascal_lz4_compress_bound(inputSize)
+    }
+
+    actual fun setLz4PresetDict(dict: ByteArray?): Boolean {
+        if (!isAvailable) return false
+        return lz4DictLock.withWriteLock {
+            if (dict == null || dict.isEmpty()) {
+                meta_pascal_lz4_set_preset_dict(null, 0) != 0
+            } else {
+                dict.usePinned { dPin ->
+                    meta_pascal_lz4_set_preset_dict(
+                        dPin.addressOf(0).reinterpret<UByteVar>(),
+                        dict.size
+                    ) != 0
+                }
+            }
+        }
+    }
+
+    actual fun lz4Compress(
+        input: ByteArray,
+        usePresetDict: Boolean
+    ): ByteArray? {
+        if (!isAvailable || input.isEmpty()) return null
+        val bound = meta_pascal_lz4_compress_bound(input.size)
+        if (bound <= 0) return null
+        val dst = ByteArray(bound)
+        val runBlock: () -> ByteArray? = {
+            val written = input.usePinned { inPin ->
+                dst.usePinned { outPin ->
+                    meta_pascal_lz4_compress(
+                        inPin.addressOf(0).reinterpret<UByteVar>(),
+                        input.size,
+                        outPin.addressOf(0).reinterpret<UByteVar>(),
+                        bound,
+                        if (usePresetDict) 1 else 0
+                    )
+                }
+            }
+            if (written <= 0 || written > bound) null else dst.copyOf(written)
+        }
+        return if (usePresetDict) lz4DictLock.withReadLock(runBlock) else runBlock()
+    }
+
+    actual fun lz4Decompress(
+        compressed: ByteArray,
+        originalLen: Int,
+        srcOffset: Int,
+        srcLen: Int,
+        usePresetDict: Boolean
+    ): ByteArray? {
+        if (!isAvailable || originalLen <= 0 || srcOffset < 0 || srcLen <= 0 ||
+            srcOffset > compressed.size || srcLen > compressed.size - srcOffset
+        ) {
+            return null
+        }
+        val dst = ByteArray(originalLen)
+        val runBlock: () -> ByteArray? = {
+            val decoded = compressed.usePinned { inPin ->
+                dst.usePinned { outPin ->
+                    meta_pascal_lz4_decompress(
+                        inPin.addressOf(srcOffset).reinterpret<UByteVar>(),
+                        srcLen,
+                        outPin.addressOf(0).reinterpret<UByteVar>(),
+                        originalLen,
+                        if (usePresetDict) 1 else 0
+                    )
+                }
+            }
+            if (decoded == originalLen) dst else null
+        }
+        return if (usePresetDict) lz4DictLock.withReadLock(runBlock) else runBlock()
+    }
+
+    actual fun recommendSimilarInCorpus(
+        corpusId: Int,
+        anchorGalleryId: Int,
+        fieldsConcatUtf8: ByteArray?,
+        fieldOffsets: IntArray?,
+        maxSeries: Int,
+        maxSimilar: Int
+    ): IntArray? {
+        if (!isAvailable || corpusId !in 0 until GALLERY_SLOT_COUNT || (maxSeries <= 0 && maxSimilar <= 0)) {
+            return null
+        }
+        val seriesCap = maxSeries.coerceIn(0, MAX_SIMILARITY_RESULTS)
+        val similarCap = maxSimilar.coerceIn(0, MAX_SIMILARITY_RESULTS)
+        val outSeries = IntArray(seriesCap.coerceAtLeast(1))
+        val outSimilar = IntArray(similarCap.coerceAtLeast(1))
+        val hasExt = fieldsConcatUtf8 != null && fieldOffsets != null &&
+            fieldsConcatUtf8.isNotEmpty() && fieldOffsets.size >= 9
+
+        return tagIndexLock.withReadLock {
+            galleryCorpusLocks[corpusId].withReadLock {
+                memScoped {
+                    val seriesCountVar = alloc<IntVar>()
+                    val similarCountVar = alloc<IntVar>()
+                    val ok = outSeries.usePinned { sPin ->
+                        outSimilar.usePinned { mPin ->
+                            if (hasExt) {
+                                fieldsConcatUtf8!!.usePinned { fPin ->
+                                    fieldOffsets!!.usePinned { oPin ->
+                                        meta_pascal_similarity_query(
+                                            corpusId,
+                                            anchorGalleryId,
+                                            fPin.addressOf(0).reinterpret<UByteVar>(),
+                                            fieldsConcatUtf8.size,
+                                            oPin.addressOf(0),
+                                            seriesCap,
+                                            sPin.addressOf(0),
+                                            seriesCountVar.ptr,
+                                            similarCap,
+                                            mPin.addressOf(0),
+                                            similarCountVar.ptr
+                                        )
+                                    }
+                                }
+                            } else {
+                                meta_pascal_similarity_query(
+                                    corpusId,
+                                    anchorGalleryId,
+                                    null,
+                                    0,
+                                    null,
+                                    seriesCap,
+                                    sPin.addressOf(0),
+                                    seriesCountVar.ptr,
+                                    similarCap,
+                                    mPin.addressOf(0),
+                                    similarCountVar.ptr
+                                )
+                            }
+                        }
+                    }
+                    if (ok == 0) {
+                        null
+                    } else {
+                        val sCnt = seriesCountVar.value.coerceIn(0, seriesCap)
+                        val mCnt = similarCountVar.value.coerceIn(0, similarCap)
+                        val packed = IntArray(2 + sCnt + mCnt)
+                        packed[0] = sCnt
+                        packed[1] = mCnt
+                        for (i in 0 until sCnt) {
+                            packed[2 + i] = outSeries[i]
+                        }
+                        for (i in 0 until mCnt) {
+                            packed[2 + sCnt + i] = outSimilar[i]
+                        }
+                        packed
+                    }
+                }
+            }
+        }
+    }
+
+    actual fun computeEntityHistogram(
+        corpusId: Int,
+        fieldIdx: Int,
+        topK: Int,
+        mergeNameSwaps: Boolean
+    ): ByteArray? {
+        if (!isAvailable || corpusId !in 0 until GALLERY_SLOT_COUNT || topK <= 0) return null
+        return galleryCorpusLocks[corpusId].withReadLock {
+            memScoped {
+                val outBufVar = alloc<CPointerVar<UByteVar>>()
+                val outLenVar = alloc<IntVar>()
+                val ok = meta_pascal_library_stats_entity_top(
+                    corpusId,
+                    fieldIdx,
+                    topK,
+                    if (mergeNameSwaps) 1 else 0,
+                    outBufVar.ptr,
+                    outLenVar.ptr
+                )
+                val dataPtr: CPointer<UByteVar>? = outBufVar.value
+                val len = outLenVar.value
+                try {
+                    if (ok == 0 || dataPtr == null || len <= 0) {
+                        null
+                    } else {
+                        dataPtr.readBytes(len)
+                    }
+                } finally {
+                    if (dataPtr != null) {
+                        meta_pascal_library_stats_free(dataPtr)
+                    }
                 }
             }
         }

@@ -5,13 +5,16 @@ import com.kana.meta.core.model.TagType
 import com.kana.meta.data.nativebridge.PascalEngine
 import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.withLock
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okio.Buffer
-import kotlin.concurrent.Volatile
-import kotlin.math.abs
+
+data class ScoredTag(
+    val tag: Tag,
+    val baseScore: Int
+)
 
 class CompactTagCorpus(
     val ids: IntArray,
@@ -38,25 +41,34 @@ class CompactTagCorpus(
             val types = ByteArray(n)
             val counts = IntArray(n)
             val offsets = IntArray(n + 1)
-            val out = Buffer()
-            var currentOffset = 0
+            var buf = ByteArray((n * 16).coerceAtLeast(64))
+            var writePos = 0
             for (i in 0 until n) {
                 val t = tags[i]
                 ids[i] = t.id
                 types[i] = t.type.id.toByte()
                 counts[i] = t.count
-                offsets[i] = currentOffset
-                val raw = t.name.encodeToByteArray()
-                out.write(raw)
-                currentOffset += raw.size
+                offsets[i] = writePos
+                val name = t.name
+                val nameLen = name.length
+                val needed = writePos + nameLen * 3
+                if (needed > buf.size) {
+                    var nextSize = buf.size shl 1
+                    while (nextSize < needed) {
+                        nextSize = nextSize shl 1
+                    }
+                    buf = buf.copyOf(nextSize)
+                }
+                writePos = encodeUtf8Into(name, buf, writePos)
             }
-            offsets[n] = currentOffset
+            offsets[n] = writePos
+            val finalBytes = if (writePos == buf.size) buf else buf.copyOf(writePos)
             return CompactTagCorpus(
                 ids = ids,
                 types = types,
                 counts = counts,
                 nameOffsets = offsets,
-                nameBytes = out.readByteArray()
+                nameBytes = finalBytes
             )
         }
 
@@ -107,34 +119,58 @@ class PascalTagSearchIndex(
     private val stateLock = PlatformLock()
 
     @Volatile
-    private var generation: Int = 0
+    private var requestedVersion: Long = 1L
 
     @Volatile
-    private var loaded: Boolean = false
+    private var loadedVersion: Long = 0L
 
     @Volatile
-    private var indexedCountValue: Int = 0
+    private var countRef: Int = 0
 
     @Volatile
     private var fallbackCorpus: FallbackPreparedCorpus? = null
 
-    val indexedCount: Int get() = indexedCountValue
+    @Volatile
+    private var globalCountTable: CompactGlobalCountLookup? = null
+
+    val indexedCount: Int get() = countRef
+
+    fun lookupGlobalCount(type: TagType, rawName: String): Int {
+        val table = globalCountTable ?: return 0
+        return table.lookup(type.id, rawName)
+    }
+
+    fun lookupExactTagId(type: TagType, rawName: String): Int {
+        val table = globalCountTable ?: return 0
+        return table.lookupExactId(type.id, rawName)
+    }
+
+    suspend fun resolveExactTagId(type: TagType, rawName: String): Int {
+        if (globalCountTable == null) {
+            ensureLoaded()
+        }
+        return lookupExactTagId(type, rawName)
+    }
 
     fun invalidate() {
-        stateLock.withLock {
-            generation += 1
-            loaded = false
-        }
+        stateLock.withLock { requestedVersion += 1L }
     }
 
     suspend fun ensureLoaded(): Int {
-        if (loaded) {
-            return indexedCountValue
+        val fastSnap = stateLock.withLock {
+            if (loadedVersion == requestedVersion) countRef else -1
+        }
+        if (fastSnap >= 0) {
+            return fastSnap
         }
         return loadMutex.withLock {
-            var resultCount = indexedCountValue
-            while (!loaded) {
-                val startGen = stateLock.withLock { generation }
+            while (true) {
+                val (targetVersion, alreadyLoaded, cachedCount) = stateLock.withLock {
+                    Triple(requestedVersion, loadedVersion == requestedVersion, countRef)
+                }
+                if (alreadyLoaded) {
+                    return@withLock cachedCount
+                }
                 val corpus = loadCorpus()
                 val loadedCount = withContext(Dispatchers.Default) {
                     if (corpus.size == 0) {
@@ -142,9 +178,11 @@ class PascalTagSearchIndex(
                             PascalEngine.clearTagIndex()
                         }
                         fallbackCorpus = null
+                        globalCountTable = null
                         0
                     } else if (isNativeAvailable()) {
                         fallbackCorpus = null
+                        globalCountTable = CompactGlobalCountLookup.build(corpus)
                         PascalEngine.loadTagIndex(
                             ids = corpus.ids,
                             types = corpus.types,
@@ -155,23 +193,21 @@ class PascalTagSearchIndex(
                     } else {
                         val prepared = TagFuzzyScorer.prepare(corpus)
                         fallbackCorpus = prepared
+                        globalCountTable = CompactGlobalCountLookup.build(corpus)
                         prepared.size
                     }
                 }
-                val committed = stateLock.withLock {
-                    if (generation == startGen) {
-                        indexedCountValue = loadedCount
-                        loaded = true
-                        true
-                    } else {
-                        false
-                    }
+                val upToDate = stateLock.withLock {
+                    countRef = loadedCount
+                    loadedVersion = targetVersion
+                    requestedVersion == targetVersion
                 }
-                if (committed) {
-                    resultCount = loadedCount
+                if (upToDate) {
+                    return@withLock loadedCount
                 }
             }
-            resultCount
+            @Suppress("UNREACHABLE_CODE")
+            countRef
         }
     }
 
@@ -212,6 +248,70 @@ class PascalTagSearchIndex(
         }
     }
 
+    suspend fun searchTagIdsWithScores(
+        query: String,
+        type: TagType? = null,
+        minCount: Int = 0,
+        limit: Int = 36
+    ): IntArray {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty() || limit <= 0) {
+            return IntArray(0)
+        }
+        val count = ensureLoaded()
+        if (count <= 0) {
+            return IntArray(0)
+        }
+        val typeFilter = type?.id ?: -1
+        val queryUtf8 = trimmed.encodeToByteArray()
+        return withContext(Dispatchers.Default) {
+            if (isNativeAvailable()) {
+                PascalEngine.searchTagsWithScores(
+                    queryUtf8 = queryUtf8,
+                    typeFilter = typeFilter,
+                    minCount = minCount,
+                    limit = limit
+                )
+            } else {
+                val prepared = fallbackCorpus ?: return@withContext IntArray(0)
+                TagFuzzyScorer.searchWithScores(
+                    corpus = prepared,
+                    queryUtf8 = queryUtf8,
+                    typeFilter = typeFilter,
+                    minCount = minCount,
+                    limit = limit
+                )
+            }
+        }
+    }
+
+    suspend fun searchTagsWithScores(
+        query: String,
+        type: TagType? = null,
+        minCount: Int = 0,
+        limit: Int = 36
+    ): List<ScoredTag> {
+        val interleaved = searchTagIdsWithScores(query = query, type = type, minCount = minCount, limit = limit)
+        val pairs = interleaved.size / 2
+        if (pairs <= 0) {
+            return emptyList()
+        }
+        val idList = ArrayList<Int>(pairs)
+        for (i in 0 until pairs) {
+            idList.add(interleaved[i * 2])
+        }
+        val hydrated = hydrateTagsByIds(idList)
+        val ordered = ArrayList<ScoredTag>(pairs)
+        for (i in 0 until pairs) {
+            val id = interleaved[i * 2]
+            val tag = hydrated[id]
+            if (tag != null) {
+                ordered.add(ScoredTag(tag = tag, baseScore = interleaved[i * 2 + 1]))
+            }
+        }
+        return ordered
+    }
+
     suspend fun searchTags(
         query: String,
         type: TagType? = null,
@@ -238,6 +338,143 @@ class PascalTagSearchIndex(
     }
 }
 
+internal class CompactGlobalCountLookup private constructor(
+    private val ids: IntArray,
+    private val types: ByteArray,
+    private val counts: IntArray,
+    private val nameOffsets: IntArray,
+    private val nameBytes: ByteArray,
+    private val slots: IntArray,
+    private val mask: Int
+) {
+    fun lookup(typeId: Int, rawName: String): Int {
+        val trimmed = rawName.trim()
+        if (trimmed.isEmpty()) return 0
+        val queryBytes = trimmed.encodeToByteArray()
+        val exactIdx = lookupExactIndex(typeId, queryBytes)
+        if (exactIdx >= 0) return counts[exactIdx]
+        if (typeId != TagType.TAG.id) {
+            val tagIdx = lookupExactIndex(TagType.TAG.id, queryBytes)
+            if (tagIdx >= 0) return counts[tagIdx]
+        }
+        return 0
+    }
+
+    fun lookupExactId(typeId: Int, rawName: String): Int {
+        val trimmed = rawName.trim()
+        if (trimmed.isEmpty()) return 0
+        val queryBytes = trimmed.encodeToByteArray()
+        val idx = lookupExactIndex(typeId, queryBytes)
+        return if (idx >= 0) ids[idx] else 0
+    }
+
+    private fun lookupExactIndex(typeId: Int, queryBytes: ByteArray): Int {
+        val h = hashKey(typeId, queryBytes, 0, queryBytes.size)
+        var slot = h and mask
+        while (true) {
+            val idx = slots[slot]
+            if (idx < 0) return -1
+            if ((types[idx].toInt() and 0xFF) == typeId) {
+                val start = nameOffsets[idx]
+                val end = nameOffsets[idx + 1]
+                if (equalsIgnoreAsciiCase(nameBytes, start, end - start, queryBytes)) {
+                    return idx
+                }
+            }
+            slot = (slot + 1) and mask
+        }
+    }
+
+    companion object {
+        fun build(corpus: CompactTagCorpus): CompactGlobalCountLookup {
+            val n = corpus.size
+            var cap = 16
+            while (cap < n * 2) cap = cap shl 1
+            val slots = IntArray(cap) { -1 }
+            val mask = cap - 1
+            val ids = corpus.ids
+            val types = corpus.types
+            val counts = corpus.counts
+            val offsets = corpus.nameOffsets
+            val bytes = corpus.nameBytes
+
+            for (i in 0 until n) {
+                val start = offsets[i]
+                val end = offsets[i + 1]
+                if (start < 0 || end <= start || end > bytes.size) continue
+                val typeId = types[i].toInt() and 0xFF
+                var slot = hashKey(typeId, bytes, start, end - start) and mask
+                while (true) {
+                    val existing = slots[slot]
+                    if (existing < 0) {
+                        slots[slot] = i
+                        break
+                    }
+                    if ((types[existing].toInt() and 0xFF) == typeId) {
+                        val eStart = offsets[existing]
+                        val eEnd = offsets[existing + 1]
+                        if (equalsIgnoreAsciiCaseSlice(bytes, eStart, eEnd - eStart, bytes, start, end - start)) {
+                            if (counts[i] > counts[existing]) {
+                                slots[slot] = i
+                            }
+                            break
+                        }
+                    }
+                    slot = (slot + 1) and mask
+                }
+            }
+            return CompactGlobalCountLookup(ids, types, counts, offsets, bytes, slots, mask)
+        }
+
+        private fun hashKey(typeId: Int, buf: ByteArray, offset: Int, len: Int): Int {
+            var h = 0x811C9DC5.toInt()
+            h = (h xor (typeId and 0xFF)) * 0x01000193
+            for (i in 0 until len) {
+                var b = buf[offset + i].toInt() and 0xFF
+                if (b in 65..90) b += 32
+                h = (h xor b) * 0x01000193
+            }
+            return h
+        }
+
+        private fun equalsIgnoreAsciiCase(
+            a: ByteArray,
+            aOff: Int,
+            aLen: Int,
+            b: ByteArray
+        ): Boolean {
+            if (aLen != b.size) return false
+            for (i in 0 until aLen) {
+                var ca = a[aOff + i].toInt() and 0xFF
+                var cb = b[i].toInt() and 0xFF
+                if (ca in 65..90) ca += 32
+                if (cb in 65..90) cb += 32
+                if (ca != cb) return false
+            }
+            return true
+        }
+
+        private fun equalsIgnoreAsciiCaseSlice(
+            a: ByteArray,
+            aOff: Int,
+            aLen: Int,
+            b: ByteArray,
+            bOff: Int,
+            bLen: Int
+        ): Boolean {
+            if (aLen != bLen) return false
+            for (i in 0 until aLen) {
+                var ca = a[aOff + i].toInt() and 0xFF
+                var cb = b[bOff + i].toInt() and 0xFF
+                if (ca in 65..90) ca += 32
+                if (cb in 65..90) cb += 32
+                if (ca != cb) return false
+            }
+            return true
+        }
+    }
+}
+
 internal class FallbackPreparedCorpus(
     val ids: IntArray,
     val types: ByteArray,
@@ -245,7 +482,6 @@ internal class FallbackPreparedCorpus(
     val nameOffsets: IntArray,
     val nameLengths: IntArray,
     val lowerNameBytes: ByteArray,
-    val rawNameBytes: ByteArray,
     val nameMasks: LongArray,
     val typeStarts: IntArray,
     val typeEnds: IntArray
@@ -301,7 +537,6 @@ internal object TagFuzzyScorer {
         val nameMasks = LongArray(n)
         val rawSrc = corpus.nameBytes
         val orderedLower = ByteArray(rawSrc.size)
-        val orderedRaw = ByteArray(rawSrc.size)
         var writeOff = 0
 
         for (i in 0 until n) {
@@ -314,20 +549,24 @@ internal object TagFuzzyScorer {
             val eOff = corpus.nameOffsets[rawIdx + 1]
             if (sOff >= 0 && eOff > sOff && eOff <= rawSrc.size) {
                 val segLen = eOff - sOff
+                val foldedLen = HybridFuzzyCore.foldUtf8Lower(
+                    src = rawSrc,
+                    srcOff = sOff,
+                    srcLen = segLen,
+                    dst = orderedLower,
+                    dstOff = writeOff,
+                    dstCap = orderedLower.size - writeOff
+                )
                 nameOffsets[i] = writeOff
-                nameLengths[i] = segLen
-                for (k in 0 until segLen) {
-                    val rawByte = rawSrc[sOff + k]
-                    orderedRaw[writeOff + k] = rawByte
-                    orderedLower[writeOff + k] = HybridFuzzyCore.ASCII_LOWER_LUT[rawByte.toInt() and 0xFF]
+                nameLengths[i] = foldedLen
+                if (foldedLen > 0) {
+                    nameMasks[i] = HybridFuzzyCore.computeMask(orderedLower, writeOff, foldedLen)
+                    writeOff += foldedLen
                 }
-                nameMasks[i] = HybridFuzzyCore.computeMask(orderedLower, writeOff, segLen)
-                writeOff += segLen
             }
         }
 
         val finalLower = if (writeOff == orderedLower.size) orderedLower else orderedLower.copyOf(writeOff)
-        val finalRaw = if (writeOff == orderedRaw.size) orderedRaw else orderedRaw.copyOf(writeOff)
         return FallbackPreparedCorpus(
             ids = orderedIds,
             types = orderedTypes,
@@ -335,7 +574,6 @@ internal object TagFuzzyScorer {
             nameOffsets = nameOffsets,
             nameLengths = nameLengths,
             lowerNameBytes = finalLower,
-            rawNameBytes = finalRaw,
             nameMasks = nameMasks,
             typeStarts = typeStarts,
             typeEnds = typeEnds
@@ -417,6 +655,27 @@ internal object TagFuzzyScorer {
         minCount: Int,
         limit: Int
     ): IntArray {
+        return searchInternal(corpus, queryUtf8, typeFilter, minCount, limit, includeBaseScores = false)
+    }
+
+    fun searchWithScores(
+        corpus: FallbackPreparedCorpus,
+        queryUtf8: ByteArray,
+        typeFilter: Int,
+        minCount: Int,
+        limit: Int
+    ): IntArray {
+        return searchInternal(corpus, queryUtf8, typeFilter, minCount, limit, includeBaseScores = true)
+    }
+
+    private fun searchInternal(
+        corpus: FallbackPreparedCorpus,
+        queryUtf8: ByteArray,
+        typeFilter: Int,
+        minCount: Int,
+        limit: Int,
+        includeBaseScores: Boolean
+    ): IntArray {
         val n = corpus.size
         if (n <= 0 || limit <= 0 || queryUtf8.isEmpty()) {
             return IntArray(0)
@@ -426,6 +685,7 @@ internal object TagFuzzyScorer {
 
         val heapKeys = LongArray(maxResults)
         val heapIds = IntArray(maxResults)
+        val heapBaseScores = if (includeBaseScores) IntArray(maxResults) else null
         var heapSize = 0
         var minTotalScore = 0
 
@@ -436,7 +696,6 @@ internal object TagFuzzyScorer {
         val offsets = corpus.nameOffsets
         val lengths = corpus.nameLengths
         val lowerBytes = corpus.lowerNameBytes
-        val rawBytes = corpus.rawNameBytes
         val checkExactType = typeFilter >= OTHER_BUCKET
 
         for (bucketStep in 0 until BUCKET_COUNT) {
@@ -472,8 +731,8 @@ internal object TagFuzzyScorer {
                     candLower = lowerBytes,
                     candOff = nameOff,
                     candLen = nameLen,
-                    candRaw = rawBytes,
-                    rawOff = nameOff,
+                    candRaw = null,
+                    rawOff = 0,
                     profile = HybridFuzzyCore.PROFILE_SHORT_TAG,
                     minScoreExclusive = minBaseNeeded
                 )
@@ -489,7 +748,8 @@ internal object TagFuzzyScorer {
                 if (heapSize < maxResults) {
                     heapKeys[heapSize] = candKey
                     heapIds[heapSize] = tagId
-                    siftUp(heapKeys, heapIds, heapSize)
+                    heapBaseScores?.set(heapSize, baseScore)
+                    siftUp(heapKeys, heapIds, heapBaseScores, heapSize)
                     heapSize++
                     if (heapSize == maxResults) {
                         minTotalScore = (heapKeys[0] ushr 32).toInt()
@@ -497,21 +757,39 @@ internal object TagFuzzyScorer {
                 } else if (isBetter(candKey, tagId, heapKeys[0], heapIds[0])) {
                     heapKeys[0] = candKey
                     heapIds[0] = tagId
-                    siftDown(heapKeys, heapIds, heapSize, 0)
+                    heapBaseScores?.set(0, baseScore)
+                    siftDown(heapKeys, heapIds, heapBaseScores, heapSize, 0)
                     minTotalScore = (heapKeys[0] ushr 32).toInt()
                 }
             }
         }
 
-        val out = IntArray(heapSize)
+        if (!includeBaseScores || heapBaseScores == null) {
+            val out = IntArray(heapSize)
+            var remaining = heapSize
+            for (pos in heapSize - 1 downTo 0) {
+                out[pos] = heapIds[0]
+                remaining--
+                if (remaining > 0) {
+                    heapKeys[0] = heapKeys[remaining]
+                    heapIds[0] = heapIds[remaining]
+                    siftDown(heapKeys, heapIds, null, remaining, 0)
+                }
+            }
+            return out
+        }
+
+        val out = IntArray(heapSize * 2)
         var remaining = heapSize
         for (pos in heapSize - 1 downTo 0) {
-            out[pos] = heapIds[0]
+            out[pos * 2] = heapIds[0]
+            out[pos * 2 + 1] = heapBaseScores[0]
             remaining--
             if (remaining > 0) {
                 heapKeys[0] = heapKeys[remaining]
                 heapIds[0] = heapIds[remaining]
-                siftDown(heapKeys, heapIds, remaining, 0)
+                heapBaseScores[0] = heapBaseScores[remaining]
+                siftDown(heapKeys, heapIds, heapBaseScores, remaining, 0)
             }
         }
         return out
@@ -522,15 +800,17 @@ internal object TagFuzzyScorer {
         return idA < idB
     }
 
-    private fun siftUp(keys: LongArray, ids: IntArray, startIdx: Int) {
+    private fun siftUp(keys: LongArray, ids: IntArray, baseScores: IntArray?, startIdx: Int) {
         var idx = startIdx
         val candKey = keys[idx]
         val candId = ids[idx]
+        val candBase = baseScores?.get(idx) ?: 0
         while (idx > 0) {
             val parent = (idx - 1) ushr 1
             if (isBetter(keys[parent], ids[parent], candKey, candId)) {
                 keys[idx] = keys[parent]
                 ids[idx] = ids[parent]
+                if (baseScores != null) baseScores[idx] = baseScores[parent]
                 idx = parent
             } else {
                 break
@@ -538,12 +818,14 @@ internal object TagFuzzyScorer {
         }
         keys[idx] = candKey
         ids[idx] = candId
+        if (baseScores != null) baseScores[idx] = candBase
     }
 
-    private fun siftDown(keys: LongArray, ids: IntArray, size: Int, startIdx: Int) {
+    private fun siftDown(keys: LongArray, ids: IntArray, baseScores: IntArray?, size: Int, startIdx: Int) {
         var idx = startIdx
         val candKey = keys[idx]
         val candId = ids[idx]
+        val candBase = baseScores?.get(idx) ?: 0
         while (true) {
             val left = (idx shl 1) + 1
             if (left >= size) break
@@ -555,6 +837,7 @@ internal object TagFuzzyScorer {
             if (isBetter(candKey, candId, keys[worst], ids[worst])) {
                 keys[idx] = keys[worst]
                 ids[idx] = ids[worst]
+                if (baseScores != null) baseScores[idx] = baseScores[worst]
                 idx = worst
             } else {
                 break
@@ -562,5 +845,6 @@ internal object TagFuzzyScorer {
         }
         keys[idx] = candKey
         ids[idx] = candId
+        if (baseScores != null) baseScores[idx] = candBase
     }
 }

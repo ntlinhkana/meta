@@ -1,6 +1,8 @@
 unit meta_pow;
 
-{$mode objfpc}{$H+}
+{$mode objfpc}{$H-}
+{$R-}{$Q-}{$S-}{$I-}
+{$IMPLICITEXCEPTIONS OFF}
 
 interface
 
@@ -56,6 +58,7 @@ function MetaFormatUnsignedInt64(Value: QWord; Buf: PByte): LongInt;
 var
   Temp: array[0..23] of Byte;
   Count, I: LongInt;
+  Q: QWord;
 begin
   if Value = 0 then
   begin
@@ -65,8 +68,9 @@ begin
   Count := 0;
   while Value > 0 do
   begin
-    Temp[Count] := Byte(Ord('0') + (Value mod 10));
-    Value := Value div 10;
+    Q := Value div 10;
+    Temp[Count] := Byte(Ord('0') + (Value - Q * 10));
+    Value := Q;
     Inc(Count);
   end;
   for I := 0 to Count - 1 do
@@ -81,21 +85,35 @@ function MetaSolvePowChunk(
   StartNonce: Int64;
   MaxIterations: LongInt
 ): Int64;
+var
+  Offset, NonceLen: LongInt;
+  Nonce: QWord;
+  NonceBuf: array[0..23] of Byte;
+  BaseCtx, WorkCtx: TSha256Context;
+  Digest: TSha256Digest;
 begin
   if Difficulty <= 0 then
     Exit(0);
   if (Challenge = nil) or (ChallengeLen <= 0) or (Difficulty > 256) or (StartNonce < 0) or (MaxIterations <= 0) then
     Exit(META_POW_NOT_IMPLEMENTED);
 
-  {
-    Owner-maintained native PoW nonce-search slot:
-    Iterate Offset := 0 to MaxIterations - 1, format Nonce := QWord(StartNonce + Offset)
-    with MetaFormatUnsignedInt64, compute SHA-256 over Challenge || NonceAscii using
-    Sha256Init/Sha256Update/Sha256Final, check MetaHasLeadingZeroBits(Digest, Difficulty),
-    and return Int64(Nonce) on match or META_POW_CHUNK_EXHAUSTED (-2) if the chunk finishes
-    without a hit. Returning META_POW_NOT_IMPLEMENTED (-1) delegates cleanly to DefaultPoWSolver.
-  }
-  Result := META_POW_NOT_IMPLEMENTED;
+  Sha256Init(BaseCtx);
+  Sha256Update(BaseCtx, Challenge, SizeInt(ChallengeLen));
+
+  Offset := 0;
+  while Offset < MaxIterations do
+  begin
+    Nonce := QWord(StartNonce) + QWord(Offset);
+    NonceLen := MetaFormatUnsignedInt64(Nonce, @NonceBuf[0]);
+    WorkCtx := BaseCtx;
+    Sha256Update(WorkCtx, @NonceBuf[0], SizeInt(NonceLen));
+    Sha256Final(WorkCtx, Digest);
+    if MetaHasLeadingZeroBits(Digest, Difficulty) then
+      Exit(Int64(Nonce));
+    Inc(Offset);
+  end;
+
+  Result := META_POW_CHUNK_EXHAUSTED;
 end;
 
 end.

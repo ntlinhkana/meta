@@ -32,3 +32,4 @@ ppas.bat
 ppas.sh
 __pycache__/
 *.pyc
+.parity_research

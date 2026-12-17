@@ -1,6 +1,7 @@
 package com.kana.meta.core.model
 
 import androidx.compose.runtime.Immutable
+import com.kana.meta.data.archive.LocalContainerFormat
 
 @Immutable
 data class Size(
@@ -34,7 +35,23 @@ data class TagList(
 
     fun forType(type: TagType): List<Tag> = tagsByType[type].orEmpty()
 
-    fun isEmpty(): Boolean = allTags.isEmpty()
+    fun isEmpty(): Boolean {
+        if (tagsByType.isEmpty()) return true
+        for (bucket in tagsByType.values) {
+            if (bucket.isNotEmpty()) return false
+        }
+        return true
+    }
+
+    fun hasAnyId(ids: Set<Int>): Boolean {
+        if (ids.isEmpty() || tagsByType.isEmpty()) return false
+        for (bucket in tagsByType.values) {
+            for (i in bucket.indices) {
+                if (ids.contains(bucket[i].id)) return true
+            }
+        }
+        return false
+    }
 
     fun language(): Language {
         val langTags = forType(TagType.LANGUAGE)
@@ -82,12 +99,32 @@ data class TagList(
     }
 
     companion object {
+        private val TAG_COUNT_DESC_COMPARATOR = Comparator<Tag> { a, b ->
+            b.count.compareTo(a.count)
+        }
+
         fun fromFlatList(tags: Collection<Tag>): TagList {
             if (tags.isEmpty()) return TagList()
-            val grouped = tags
-                .distinctBy { it.id to it.name.lowercase() }
-                .groupBy { it.type }
-                .mapValues { (_, list) -> list.sortedByDescending { it.count } }
+            val grouped = LinkedHashMap<TagType, ArrayList<Tag>>(TagType.entries.size)
+            for (tag in tags) {
+                val bucket = grouped[tag.type] ?: ArrayList<Tag>(4).also { grouped[tag.type] = it }
+                var duplicate = false
+                for (i in 0 until bucket.size) {
+                    val existing = bucket[i]
+                    if (existing.id == tag.id && existing.name.equals(tag.name, ignoreCase = true)) {
+                        duplicate = true
+                        break
+                    }
+                }
+                if (!duplicate) {
+                    bucket.add(tag)
+                }
+            }
+            for (bucket in grouped.values) {
+                if (bucket.size > 1) {
+                    bucket.sortWith(TAG_COUNT_DESC_COMPARATOR)
+                }
+            }
             return TagList(grouped)
         }
 
@@ -132,13 +169,38 @@ data class GallerySummary(
     val isLocal: Boolean = false,
     val localFolderPath: String? = null,
     val needsHydration: Boolean = false,
-    val searchTitles: String = ""
+    val searchTitles: String = "",
+    val formatBadge: String? = null,
+    val titlePretty: String = "",
+    val titleEnglish: String = "",
+    val titleJapanese: String = "",
+    val rawTagIds: Set<Int> = emptySet()
 ) {
     val authorDisplay: String?
         get() = tags.creatorAndGroupDisplay()
 
     val parodyDisplay: String?
         get() = tags.primaryParody()
+
+    fun resolvePreferredTitle(preferred: TitleType): String {
+        val candidates = when (preferred) {
+            TitleType.PRETTY -> listOf(titlePretty, titleEnglish, titleJapanese)
+            TitleType.ENGLISH -> listOf(titleEnglish, titlePretty, titleJapanese)
+            TitleType.JAPANESE -> listOf(titleJapanese, titlePretty, titleEnglish)
+        }
+        return candidates.firstOrNull { it.trim().length > 2 }?.trim()
+            ?: candidates.firstOrNull { it.isNotBlank() }?.trim()
+            ?: title.takeIf { it.isNotBlank() }
+            ?: "Gallery #$id"
+    }
+
+    fun withPreferredTitle(preferred: TitleType): GallerySummary {
+        if (titlePretty.isBlank() && titleEnglish.isBlank() && titleJapanese.isBlank()) {
+            return this
+        }
+        val nextTitle = resolvePreferredTitle(preferred)
+        return if (nextTitle == title) this else copy(title = nextTitle)
+    }
 
     companion object {
         fun combineSearchTitles(vararg titles: String?): String {
@@ -182,7 +244,8 @@ data class GalleryDetail(
     val isLocal: Boolean = false,
     val localFolderPath: String? = null,
     val maxSize: Size = Size(),
-    val minSize: Size = Size()
+    val minSize: Size = Size(),
+    val commentCount: Int = -1
 ) {
     fun displayTitle(preferred: TitleType = TitleType.PRETTY): String {
         val candidates = when (preferred) {
@@ -205,7 +268,10 @@ data class GalleryDetail(
         tags = tags,
         isLocal = isLocal,
         localFolderPath = localFolderPath,
-        searchTitles = GallerySummary.combineSearchTitles(titlePretty, titleEnglish, titleJapanese)
+        searchTitles = GallerySummary.combineSearchTitles(titlePretty, titleEnglish, titleJapanese),
+        titlePretty = titlePretty,
+        titleEnglish = titleEnglish,
+        titleJapanese = titleJapanese
     )
 }
 
@@ -236,7 +302,9 @@ data class LocalGalleryItem(
     override val sortDateMillis: Long,
     override val sortPageCount: Int,
     override val sortArtist: String,
-    override val sortGroup: String
+    override val sortGroup: String,
+    val totalSizeBytes: Long = 0L,
+    val containerFormat: LocalContainerFormat = LocalContainerFormat.FOLDER
 ) : SortableLocalItem {
     fun toSummary(): GallerySummary = GallerySummary(
         id = id,
@@ -254,7 +322,11 @@ data class LocalGalleryItem(
             detail?.titleJapanese,
             title,
             folderName
-        )
+        ),
+        formatBadge = containerFormat.badgeLabel,
+        titlePretty = detail?.titlePretty?.takeIf { it.isNotBlank() } ?: title,
+        titleEnglish = detail?.titleEnglish.orEmpty(),
+        titleJapanese = detail?.titleJapanese.orEmpty()
     )
 }
 
@@ -378,7 +450,11 @@ data class ActiveDownloadState(
     val downloadedPages: Int,
     val totalPages: Int,
     val rangeStart: Int = -1,
-    val rangeEnd: Int = -1
+    val rangeEnd: Int = -1,
+    val queueOrder: Long = 0L,
+    val bytesPerSecond: Long = 0L,
+    val etaSeconds: Int = -1,
+    val errorMessage: String? = null
 ) {
     val progressPercent: Int
         get() = if (totalPages <= 0) 0 else ((downloadedPages * 100) / totalPages).coerceIn(0, 100)
