@@ -116,25 +116,45 @@ begin
   end;
 end;
 
-function CountMatchBytes(A, B: PByte; MaxAdditional: LongInt): LongInt; inline;
+function CountMatchBytes(A, B: PByte; MaxAdditional: LongInt): LongInt;
 var
   Done: LongInt;
-  Diff: QWord;
+{$ifdef CPUAARCH64}
+  Diff64: QWord;
+{$else}
+  Diff32: DWord;
+{$endif}
 begin
   Done := 0;
+{$ifdef CPUAARCH64}
   while Done + 8 <= MaxAdditional do
   begin
-    Diff := Unaligned(PQWord(A + Done)^) xor Unaligned(PQWord(B + Done)^);
-    if Diff <> 0 then
+    Diff64 := Unaligned(PQWord(A + Done)^) xor Unaligned(PQWord(B + Done)^);
+    if Diff64 <> 0 then
     begin
 {$ifdef ENDIAN_LITTLE}
-      Exit(Done + LongInt(BsfQWord(Diff) shr 3));
+      Exit(Done + LongInt(BsfQWord(Diff64) shr 3));
 {$else}
       Break;
 {$endif}
     end;
     Inc(Done, 8);
   end;
+{$else}
+  while Done + 4 <= MaxAdditional do
+  begin
+    Diff32 := Unaligned(PDWord(A + Done)^) xor Unaligned(PDWord(B + Done)^);
+    if Diff32 <> 0 then
+    begin
+{$ifdef ENDIAN_LITTLE}
+      Exit(Done + LongInt(BsfDWord(Diff32) shr 3));
+{$else}
+      Break;
+{$endif}
+    end;
+    Inc(Done, 4);
+  end;
+{$endif}
   while (Done < MaxAdditional) and (A[Done] = B[Done]) do
     Inc(Done);
   Result := Done;
@@ -197,7 +217,7 @@ function FindBestTwoWayMatchExt(
   Table: PLz4HashTable;
   MinBeatLen: LongInt;
   out BestRef: LongInt
-): LongInt; inline;
+): LongInt;
 var
   VPos, Cand0, Cand1, MaxAdd, MaxPossible, MaxDictAdd, LocalRef, Len, CheckLen: LongInt;
 begin
@@ -634,19 +654,37 @@ begin
     if Offset <= DstPos then
     begin
       MatchSrc := DstPos - Offset;
-      Copied := 0;
-      if Offset >= 8 then
+      if Offset >= MatchLen then
       begin
-        while Copied + 8 <= MatchLen do
+        Move(Dst[MatchSrc], Dst[DstPos], MatchLen);
+      end
+      else
+      begin
+        Copied := 0;
+{$ifdef CPUAARCH64}
+        if Offset >= 8 then
         begin
-          Unaligned(PQWord(Dst + DstPos + Copied)^) := Unaligned(PQWord(Dst + MatchSrc + Copied)^);
-          Inc(Copied, 8);
+          while Copied + 8 <= MatchLen do
+          begin
+            Unaligned(PQWord(Dst + DstPos + Copied)^) := Unaligned(PQWord(Dst + MatchSrc + Copied)^);
+            Inc(Copied, 8);
+          end;
         end;
-      end;
-      while Copied < MatchLen do
-      begin
-        Dst[DstPos + Copied] := Dst[MatchSrc + Copied];
-        Inc(Copied);
+{$else}
+        if Offset >= 4 then
+        begin
+          while Copied + 4 <= MatchLen do
+          begin
+            Unaligned(PDWord(Dst + DstPos + Copied)^) := Unaligned(PDWord(Dst + MatchSrc + Copied)^);
+            Inc(Copied, 4);
+          end;
+        end;
+{$endif}
+        while Copied < MatchLen do
+        begin
+          Dst[DstPos + Copied] := Dst[MatchSrc + Copied];
+          Inc(Copied);
+        end;
       end;
       Inc(DstPos, MatchLen);
     end

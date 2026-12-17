@@ -120,7 +120,7 @@ begin
       Eq := True;
       for K := 0 to Len - 1 do
       begin
-        if LowerBuf[Off + K] <> Byte(ListPtr[S + K]) then
+        if MetaFuzzyLowerByte(LowerBuf[Off + K]) <> Byte(ListPtr[S + K]) then
         begin
           Eq := False;
           Break;
@@ -143,7 +143,7 @@ function IsBoilerplateOrFormatTag(LowerBuf: PByte; Off, Len: LongInt): Boolean;
 begin
   Result := MatchInPipeList(
     LowerBuf, Off, Len,
-    'translated|english|japanese|chinese|rewrite|digital|incomplete|sample|replaced|mosaic censorship|full censorship|uncensored'
+    'translated|english|japanese|chinese|rewrite|digital|incomplete|sample|replaced|mosaic censorship|full censorship|uncensored|sole female|sole male|multi-work series|story arc|tankoubon|doujinshi|manga|misc|artistcg|gamecg|imageset|western|non-h'
   );
 end;
 
@@ -1071,15 +1071,11 @@ begin
   if (AnchorStem.Len = CandStem.Len) and
      (CompareByte(AnchorStem.Buf[0], CandStem.Buf[0], AnchorStem.Len) = 0) then
   begin
-    if (CandStem.ChapterNum = AnchorStem.ChapterNum) and
-       (CandStem.PartKind = AnchorStem.PartKind) then
-      Exit(-1);
-    if (AnchorStem.PartKind = PART_KIND_EXPLICIT) and
-       (CandStem.PartKind = PART_KIND_EXPLICIT) and
-       (CandStem.ChapterNum = AnchorStem.ChapterNum) then
-      Exit(-1);
     if SameCreator or SameParody or (AnchorStem.Len >= 10) then
     begin
+      if (CandStem.ChapterNum = AnchorStem.ChapterNum) and
+         (CandStem.PartKind = AnchorStem.PartKind) then
+        Exit(-1);
       Result := 10000;
       if SameCreator then Inc(Result, 2500);
       if SameParody then Inc(Result, 1000);
@@ -1088,6 +1084,7 @@ begin
         Inc(Result, 1500 - Abs(CandStem.ChapterNum - AnchorStem.ChapterNum) * 20);
       Exit(Result);
     end;
+    Exit(0);
   end;
 
   { Prefix stem match when creator or parody matches }
@@ -1215,6 +1212,7 @@ var
   BestCandPartKind: Byte;
   SeriesPool: array[0..META_SIM_MAX_RESULTS - 1] of TSeriesCand;
   SimPool: array[0..MMR_POOL_CAP - 1] of TSimCand;
+  MaxRedArr: array[0..MMR_POOL_CAP - 1] of Single;
   SelectedOrder: array[0..META_SIM_MAX_RESULTS - 1] of LongInt;
   MaxRedundancy, PairSim, MmrVal, BestMmr: Single;
   SwapSeries: TSeriesCand;
@@ -1820,6 +1818,8 @@ begin
     { Greedy Maximal Marginal Relevance (MMR, lambda = 0.68) with hard per-20 creator exposure caps }
     if (OutSimilarIds <> nil) and (MaxSimilar > 0) and (PoolTopCount > 0) then
     begin
+      for I := 0 to PoolTopCount - 1 do
+        MaxRedArr[I] := 0.0;
       for PickStep := 0 to MaxSimilar - 1 do
       begin
         SlateStart := (OutSimilarCount div SLATE_WINDOW_SIZE) * SLATE_WINDOW_SIZE;
@@ -1851,31 +1851,12 @@ begin
              (CreatorInSlate >= MAX_OTHER_CREATOR_PER_SLATE) then
             Continue;
 
-          MaxRedundancy := 0.0;
-          if OutSimilarCount > 0 then
+          MaxRedundancy := MaxRedArr[I];
+          if (OutSimilarCount > 0) and (CreatorTotal > 0) then
           begin
-            for K := 0 to OutSimilarCount - 1 do
-            begin
-              SelIdx := SelectedOrder[K];
-              PairSim := ComputePairCosine(
-                View,
-                SimPool[I].ItemIdx,
-                SimPool[SelIdx].ItemIdx,
-                WeightsSq,
-                ItemNorms[SimPool[I].ItemIdx],
-                ItemNorms[SimPool[SelIdx].ItemIdx],
-                StampBuf,
-                StampGen
-              );
-              if PairSim > MaxRedundancy then
-                MaxRedundancy := PairSim;
-            end;
-            if CreatorTotal > 0 then
-            begin
-              MaxRedundancy := MaxRedundancy + CREATOR_SPACING_PENALTY * Single(CreatorTotal);
-              if MaxRedundancy > 1.40 then
-                MaxRedundancy := 1.40;
-            end;
+            MaxRedundancy := MaxRedundancy + CREATOR_SPACING_PENALTY * Single(CreatorTotal);
+            if MaxRedundancy > 1.40 then
+              MaxRedundancy := 1.40;
           end;
           MmrVal := MMR_LAMBDA * SimPool[I].Relevance - MMR_DIVERSITY * MaxRedundancy;
           if MmrVal > BestMmr then
@@ -1890,6 +1871,26 @@ begin
         SelectedOrder[OutSimilarCount] := BestIdx;
         OutSimilarIds[OutSimilarCount] := SimPool[BestIdx].GalleryId;
         Inc(OutSimilarCount);
+        if OutSimilarCount < MaxSimilar then
+        begin
+          for I := 0 to PoolTopCount - 1 do
+          begin
+            if SimPool[I].Selected then
+              Continue;
+            PairSim := ComputePairCosine(
+              View,
+              SimPool[I].ItemIdx,
+              SimPool[BestIdx].ItemIdx,
+              WeightsSq,
+              ItemNorms[SimPool[I].ItemIdx],
+              ItemNorms[SimPool[BestIdx].ItemIdx],
+              StampBuf,
+              StampGen
+            );
+            if PairSim > MaxRedArr[I] then
+              MaxRedArr[I] := PairSim;
+          end;
+        end;
       end;
     end;
 

@@ -231,7 +231,7 @@ begin
   Result := MaxBucket;
 end;
 
-function RowSpanMeanLuma(LumaBuf: PByte; Width, Y, SpanL, SpanR: LongInt): LongInt; inline;
+function RowSpanMeanLuma(LumaBuf: PByte; Width, Y, SpanL, SpanR: LongInt): LongInt;
 var
   X, RowOff, Count: LongInt;
   Sum: Int64;
@@ -246,7 +246,7 @@ begin
   Result := LongInt(Sum div Count);
 end;
 
-function ColSpanMeanLuma(LumaBuf: PByte; Width, X, SpanT, SpanB: LongInt): LongInt; inline;
+function ColSpanMeanLuma(LumaBuf: PByte; Width, X, SpanT, SpanB: LongInt): LongInt;
 var
   Y, Count: LongInt;
   Sum: Int64;
@@ -258,6 +258,80 @@ begin
   for Y := SpanT to SpanB do
     Sum := Sum + LumaBuf[Y * Width + X];
   Result := LongInt(Sum div Count);
+end;
+
+function SpanMeanLumaAxis(
+  LumaBuf: PByte;
+  Width: LongInt;
+  IsRow: Boolean;
+  PosIdx, SpanStart, SpanEnd: LongInt
+): LongInt;
+begin
+  if IsRow then
+    Result := RowSpanMeanLuma(LumaBuf, Width, PosIdx, SpanStart, SpanEnd)
+  else
+    Result := ColSpanMeanLuma(LumaBuf, Width, PosIdx, SpanStart, SpanEnd);
+end;
+
+function PeelDarkRimEdge(
+  LumaBuf: PByte;
+  Width: LongInt;
+  IsRow: Boolean;
+  StartIdx: LongInt;
+  InwardPositive: Boolean;
+  MaxRim, DimLimit, SpanStart, SpanEnd: LongInt
+): LongInt;
+var
+  EdgeLuma, RimSum, K, CandPos, CandLuma, StepOff, ProbePos, IntSum, ProbeCount, LVal: LongInt;
+  ProbeOk: Boolean;
+begin
+  Result := 0;
+  EdgeLuma := SpanMeanLumaAxis(LumaBuf, Width, IsRow, StartIdx, SpanStart, SpanEnd);
+  if EdgeLuma > 145 then
+    Exit;
+  RimSum := EdgeLuma;
+  for K := 1 to MaxRim do
+  begin
+    if InwardPositive then
+      CandPos := StartIdx + K
+    else
+      CandPos := StartIdx - K;
+    CandLuma := SpanMeanLumaAxis(LumaBuf, Width, IsRow, CandPos, SpanStart, SpanEnd);
+    if (CandLuma >= EdgeLuma + 85) and (CandLuma >= 175) then
+    begin
+      IntSum := 0;
+      ProbeCount := 0;
+      ProbeOk := True;
+      for StepOff := 0 to 2 do
+      begin
+        if InwardPositive then
+        begin
+          ProbePos := CandPos + StepOff;
+          if ProbePos >= DimLimit then
+            Break;
+        end
+        else
+        begin
+          ProbePos := CandPos - StepOff;
+          if ProbePos < 0 then
+            Break;
+        end;
+        LVal := SpanMeanLumaAxis(LumaBuf, Width, IsRow, ProbePos, SpanStart, SpanEnd);
+        if LVal < 165 then
+          ProbeOk := False;
+        IntSum := IntSum + LVal;
+        Inc(ProbeCount);
+      end;
+      if ProbeOk and (ProbeCount > 0) then
+      begin
+        LVal := IntSum div ProbeCount;
+        if (LVal >= (RimSum div K) + 85) and (LVal >= 175) and ((RimSum div K) <= 145) then
+          Result := K;
+      end;
+      Break;
+    end;
+    RimSum := RimSum + CandLuma;
+  end;
 end;
 
 function CountWindowHits(
@@ -289,8 +363,7 @@ function MetaAnalyzePixelBufferCropEx(
   out Res: TMetaCropResult
 ): Boolean;
 var
-  LumaBuf, FgBuf: PByte;
-  GradBuf: PWord;
+  LumaBuf, FgBuf, GradBuf: PByte;
   ColEnergy, SmoothEnergy, RowHits: PLongInt;
   WorkBytes: PtrUInt;
   WorkMem: PByte;
@@ -303,8 +376,6 @@ var
   IsOpaque, IsUnpremul, FoundTop, FoundBottom, FoundLeft, FoundRight: Boolean;
   MaxRimX, MaxRimY, SpanL, SpanR, SpanT, SpanB: LongInt;
   PeelL, PeelR, PeelT, PeelB, ScanL, ScanR, ScanT, ScanB, ScanW, ScanH: LongInt;
-  EdgeLuma, CandLuma, RimSum, IntSum, ProbeEnd, ProbeCount, K, P: LongInt;
-  ProbeOk: Boolean;
   MinRowHits, StrongRowHits, MinColHits, StrongColHits, Hits: LongInt;
   TopY, BottomY, LeftX, RightX: LongInt;
   Nx, Ny, GradVotes, ContrastVotes: LongInt;
@@ -334,7 +405,7 @@ begin
 
   WorkBytes := PtrUInt(Width * 2 * SizeOf(LongInt)) +
                PtrUInt(Height * SizeOf(LongInt)) +
-               PtrUInt(TotalArea * SizeOf(Word)) +
+               PtrUInt(TotalArea) +
                PtrUInt(TotalArea) +
                PtrUInt(TotalArea);
   WorkMem := PByte(CropAlloc(WorkBytes));
@@ -344,11 +415,11 @@ begin
   ColEnergy := PLongInt(WorkMem);
   SmoothEnergy := PLongInt(PByte(ColEnergy) + PtrUInt(Width * SizeOf(LongInt)));
   RowHits := PLongInt(PByte(SmoothEnergy) + PtrUInt(Width * SizeOf(LongInt)));
-  GradBuf := PWord(PByte(RowHits) + PtrUInt(Height * SizeOf(LongInt)));
-  LumaBuf := PByte(GradBuf) + PtrUInt(TotalArea * SizeOf(Word));
+  GradBuf := PByte(RowHits) + PtrUInt(Height * SizeOf(LongInt));
+  LumaBuf := GradBuf + PtrUInt(TotalArea);
   FgBuf := LumaBuf + PtrUInt(TotalArea);
 
-  FillChar(GradBuf^, PtrUInt(TotalArea * SizeOf(Word)), 0);
+  FillChar(GradBuf^, PtrUInt(TotalArea), 0);
   FillChar(FgBuf^, PtrUInt(TotalArea), 0);
   FillChar(HistR, SizeOf(HistR), 0);
   FillChar(HistG, SizeOf(HistG), 0);
@@ -389,141 +460,10 @@ begin
     SpanB := Height - 1;
   end;
 
-  PeelT := 0;
-  EdgeLuma := RowSpanMeanLuma(LumaBuf, Width, 0, SpanL, SpanR);
-  if EdgeLuma <= 145 then
-  begin
-    RimSum := EdgeLuma;
-    for K := 1 to MaxRimY do
-    begin
-      CandLuma := RowSpanMeanLuma(LumaBuf, Width, K, SpanL, SpanR);
-      if (CandLuma >= EdgeLuma + 85) and (CandLuma >= 175) then
-      begin
-        ProbeEnd := K + 2;
-        if ProbeEnd >= Height then ProbeEnd := Height - 1;
-        IntSum := 0;
-        ProbeCount := 0;
-        ProbeOk := True;
-        for P := K to ProbeEnd do
-        begin
-          LVal := RowSpanMeanLuma(LumaBuf, Width, P, SpanL, SpanR);
-          if LVal < 165 then ProbeOk := False;
-          IntSum := IntSum + LVal;
-          Inc(ProbeCount);
-        end;
-        if ProbeOk and (ProbeCount > 0) then
-        begin
-          LVal := IntSum div ProbeCount;
-          if (LVal >= (RimSum div K) + 85) and (LVal >= 175) and ((RimSum div K) <= 145) then
-            PeelT := K;
-        end;
-        Break;
-      end;
-      RimSum := RimSum + CandLuma;
-    end;
-  end;
-
-  PeelB := 0;
-  EdgeLuma := RowSpanMeanLuma(LumaBuf, Width, Height - 1, SpanL, SpanR);
-  if EdgeLuma <= 145 then
-  begin
-    RimSum := EdgeLuma;
-    for K := 1 to MaxRimY do
-    begin
-      CandLuma := RowSpanMeanLuma(LumaBuf, Width, Height - 1 - K, SpanL, SpanR);
-      if (CandLuma >= EdgeLuma + 85) and (CandLuma >= 175) then
-      begin
-        ProbeEnd := Height - 1 - K - 2;
-        if ProbeEnd < 0 then ProbeEnd := 0;
-        IntSum := 0;
-        ProbeCount := 0;
-        ProbeOk := True;
-        for P := Height - 1 - K downto ProbeEnd do
-        begin
-          LVal := RowSpanMeanLuma(LumaBuf, Width, P, SpanL, SpanR);
-          if LVal < 165 then ProbeOk := False;
-          IntSum := IntSum + LVal;
-          Inc(ProbeCount);
-        end;
-        if ProbeOk and (ProbeCount > 0) then
-        begin
-          LVal := IntSum div ProbeCount;
-          if (LVal >= (RimSum div K) + 85) and (LVal >= 175) and ((RimSum div K) <= 145) then
-            PeelB := K;
-        end;
-        Break;
-      end;
-      RimSum := RimSum + CandLuma;
-    end;
-  end;
-
-  PeelL := 0;
-  EdgeLuma := ColSpanMeanLuma(LumaBuf, Width, 0, SpanT, SpanB);
-  if EdgeLuma <= 145 then
-  begin
-    RimSum := EdgeLuma;
-    for K := 1 to MaxRimX do
-    begin
-      CandLuma := ColSpanMeanLuma(LumaBuf, Width, K, SpanT, SpanB);
-      if (CandLuma >= EdgeLuma + 85) and (CandLuma >= 175) then
-      begin
-        ProbeEnd := K + 2;
-        if ProbeEnd >= Width then ProbeEnd := Width - 1;
-        IntSum := 0;
-        ProbeCount := 0;
-        ProbeOk := True;
-        for P := K to ProbeEnd do
-        begin
-          LVal := ColSpanMeanLuma(LumaBuf, Width, P, SpanT, SpanB);
-          if LVal < 165 then ProbeOk := False;
-          IntSum := IntSum + LVal;
-          Inc(ProbeCount);
-        end;
-        if ProbeOk and (ProbeCount > 0) then
-        begin
-          LVal := IntSum div ProbeCount;
-          if (LVal >= (RimSum div K) + 85) and (LVal >= 175) and ((RimSum div K) <= 145) then
-            PeelL := K;
-        end;
-        Break;
-      end;
-      RimSum := RimSum + CandLuma;
-    end;
-  end;
-
-  PeelR := 0;
-  EdgeLuma := ColSpanMeanLuma(LumaBuf, Width, Width - 1, SpanT, SpanB);
-  if EdgeLuma <= 145 then
-  begin
-    RimSum := EdgeLuma;
-    for K := 1 to MaxRimX do
-    begin
-      CandLuma := ColSpanMeanLuma(LumaBuf, Width, Width - 1 - K, SpanT, SpanB);
-      if (CandLuma >= EdgeLuma + 85) and (CandLuma >= 175) then
-      begin
-        ProbeEnd := Width - 1 - K - 2;
-        if ProbeEnd < 0 then ProbeEnd := 0;
-        IntSum := 0;
-        ProbeCount := 0;
-        ProbeOk := True;
-        for P := Width - 1 - K downto ProbeEnd do
-        begin
-          LVal := ColSpanMeanLuma(LumaBuf, Width, P, SpanT, SpanB);
-          if LVal < 165 then ProbeOk := False;
-          IntSum := IntSum + LVal;
-          Inc(ProbeCount);
-        end;
-        if ProbeOk and (ProbeCount > 0) then
-        begin
-          LVal := IntSum div ProbeCount;
-          if (LVal >= (RimSum div K) + 85) and (LVal >= 175) and ((RimSum div K) <= 145) then
-            PeelR := K;
-        end;
-        Break;
-      end;
-      RimSum := RimSum + CandLuma;
-    end;
-  end;
+  PeelT := PeelDarkRimEdge(LumaBuf, Width, True, 0, True, MaxRimY, Height, SpanL, SpanR);
+  PeelB := PeelDarkRimEdge(LumaBuf, Width, True, Height - 1, False, MaxRimY, Height, SpanL, SpanR);
+  PeelL := PeelDarkRimEdge(LumaBuf, Width, False, 0, True, MaxRimX, Width, SpanT, SpanB);
+  PeelR := PeelDarkRimEdge(LumaBuf, Width, False, Width - 1, False, MaxRimX, Width, SpanT, SpanB);
 
   ScanL := PeelL;
   ScanR := Width - 1 - PeelR;
@@ -603,7 +543,10 @@ begin
       else
         Gy := 0;
       GSum := Gx + Gy;
-      GradBuf[Idx] := Word(GSum);
+      if GSum > 255 then
+        GradBuf[Idx] := 255
+      else
+        GradBuf[Idx] := Byte(GSum);
       if ((Y < ScanT + 2) or (Y > ScanB - 2) or (X < ScanL + 2) or (X > ScanR - 2)) and
          (X < ScanR) and (Y < ScanB) then
       begin

@@ -255,8 +255,16 @@ object OfflineSimilarityEngine {
 
         for (item in localItems) {
             val values: List<String> = when (fieldIdx) {
-                CompactGalleryCorpus.FIELD_ARTIST -> item.tags.forType(TagType.ARTIST).map { it.name }
-                CompactGalleryCorpus.FIELD_GROUP -> item.tags.forType(TagType.GROUP).map { it.name }
+                CompactGalleryCorpus.FIELD_ARTIST -> {
+                    val tags = item.tags.forType(TagType.ARTIST).map { it.name }
+                    val fallback = item.sortArtist.trim()
+                    if (fallback.isNotEmpty()) tags + fallback else tags
+                }
+                CompactGalleryCorpus.FIELD_GROUP -> {
+                    val tags = item.tags.forType(TagType.GROUP).map { it.name }
+                    val fallback = item.sortGroup.trim()
+                    if (fallback.isNotEmpty()) tags + fallback else tags
+                }
                 CompactGalleryCorpus.FIELD_PARODY -> item.tags.forType(TagType.PARODY).map { it.name }
                 CompactGalleryCorpus.FIELD_CHARACTER -> item.tags.forType(TagType.CHARACTER).map { it.name }
                 CompactGalleryCorpus.FIELD_CATEGORY -> item.tags.forType(TagType.CATEGORY).map { it.name }

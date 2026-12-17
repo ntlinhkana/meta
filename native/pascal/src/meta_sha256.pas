@@ -46,12 +46,8 @@ const
   HEX_DIGITS: array[0..15] of AnsiChar = '0123456789abcdef';
 
 function SwapEndian32(V: DWord): DWord; inline;
-var
-  T: DWord;
 begin
-  T := V xor RorDWord(V, 16);
-  T := T and $FF00FFFF;
-  Result := (T shr 8) xor RorDWord(V, 8);
+  Result := SwapEndian(V);
 end;
 
 procedure Sha256Transform(var State: TSha256State; Block: PByte);

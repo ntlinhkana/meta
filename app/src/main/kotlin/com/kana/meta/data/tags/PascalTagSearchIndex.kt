@@ -466,7 +466,6 @@ internal class FallbackPreparedCorpus(
     val nameOffsets: IntArray,
     val nameLengths: IntArray,
     val lowerNameBytes: ByteArray,
-    val rawNameBytes: ByteArray,
     val nameMasks: LongArray,
     val typeStarts: IntArray,
     val typeEnds: IntArray
@@ -522,7 +521,6 @@ internal object TagFuzzyScorer {
         val nameMasks = LongArray(n)
         val rawSrc = corpus.nameBytes
         val orderedLower = ByteArray(rawSrc.size)
-        val orderedRaw = ByteArray(rawSrc.size)
         var writeOff = 0
 
         for (i in 0 until n) {
@@ -535,20 +533,24 @@ internal object TagFuzzyScorer {
             val eOff = corpus.nameOffsets[rawIdx + 1]
             if (sOff >= 0 && eOff > sOff && eOff <= rawSrc.size) {
                 val segLen = eOff - sOff
+                val foldedLen = HybridFuzzyCore.foldUtf8Lower(
+                    src = rawSrc,
+                    srcOff = sOff,
+                    srcLen = segLen,
+                    dst = orderedLower,
+                    dstOff = writeOff,
+                    dstCap = orderedLower.size - writeOff
+                )
                 nameOffsets[i] = writeOff
-                nameLengths[i] = segLen
-                for (k in 0 until segLen) {
-                    val rawByte = rawSrc[sOff + k]
-                    orderedRaw[writeOff + k] = rawByte
-                    orderedLower[writeOff + k] = HybridFuzzyCore.ASCII_LOWER_LUT[rawByte.toInt() and 0xFF]
+                nameLengths[i] = foldedLen
+                if (foldedLen > 0) {
+                    nameMasks[i] = HybridFuzzyCore.computeMask(orderedLower, writeOff, foldedLen)
+                    writeOff += foldedLen
                 }
-                nameMasks[i] = HybridFuzzyCore.computeMask(orderedLower, writeOff, segLen)
-                writeOff += segLen
             }
         }
 
         val finalLower = if (writeOff == orderedLower.size) orderedLower else orderedLower.copyOf(writeOff)
-        val finalRaw = if (writeOff == orderedRaw.size) orderedRaw else orderedRaw.copyOf(writeOff)
         return FallbackPreparedCorpus(
             ids = orderedIds,
             types = orderedTypes,
@@ -556,7 +558,6 @@ internal object TagFuzzyScorer {
             nameOffsets = nameOffsets,
             nameLengths = nameLengths,
             lowerNameBytes = finalLower,
-            rawNameBytes = finalRaw,
             nameMasks = nameMasks,
             typeStarts = typeStarts,
             typeEnds = typeEnds
@@ -679,7 +680,6 @@ internal object TagFuzzyScorer {
         val offsets = corpus.nameOffsets
         val lengths = corpus.nameLengths
         val lowerBytes = corpus.lowerNameBytes
-        val rawBytes = corpus.rawNameBytes
         val checkExactType = typeFilter >= OTHER_BUCKET
 
         for (bucketStep in 0 until BUCKET_COUNT) {
@@ -715,8 +715,8 @@ internal object TagFuzzyScorer {
                     candLower = lowerBytes,
                     candOff = nameOff,
                     candLen = nameLen,
-                    candRaw = rawBytes,
-                    rawOff = nameOff,
+                    candRaw = null,
+                    rawOff = 0,
                     profile = HybridFuzzyCore.PROFILE_SHORT_TAG,
                     minScoreExclusive = minBaseNeeded
                 )

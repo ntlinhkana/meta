@@ -21,7 +21,7 @@ const
   META_GALLERY_MAX_QUERY_LEN = 128;
 
 type
-  TGalleryPoolEntry = packed record
+  TGalleryPoolEntry = record
     Mask: QWord;
     Off: LongInt;
     Len: Word;
@@ -30,7 +30,7 @@ type
   end;
   PGalleryPoolEntry = ^TGalleryPoolEntry;
 
-  TGalleryFieldRec = packed record
+  TGalleryFieldRec = record
     UnionMask: QWord;
     FieldMask: array[0..META_GALLERY_FIELD_COUNT - 1] of QWord;
     RefStart: array[0..META_GALLERY_FIELD_COUNT - 1] of LongInt;
@@ -169,7 +169,7 @@ type
   end;
   PGallerySearchScratch = ^TGallerySearchScratch;
 
-  TSearchFoldEntry = packed record
+  TSearchFoldEntry = record
     Mask: QWord;
     Off: LongInt;
     Len: Word;

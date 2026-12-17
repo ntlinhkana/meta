@@ -107,7 +107,7 @@ begin
   Result := True;
 end;
 
-function BufWriteI32(var Buf: TMetaStatsBuffer; V: LongInt): Boolean; inline;
+function BufWriteI32(var Buf: TMetaStatsBuffer; V: LongInt): Boolean;
 begin
   if not BufEnsure(Buf, 4) then
     Exit(False);
@@ -119,7 +119,7 @@ begin
   Result := True;
 end;
 
-function BufWriteU16(var Buf: TMetaStatsBuffer; V: Word): Boolean; inline;
+function BufWriteU16(var Buf: TMetaStatsBuffer; V: Word): Boolean;
 begin
   if not BufEnsure(Buf, 2) then
     Exit(False);
@@ -129,7 +129,7 @@ begin
   Result := True;
 end;
 
-function BufWriteBytes(var Buf: TMetaStatsBuffer; Src: PByte; Len: LongInt): Boolean; inline;
+function BufWriteBytes(var Buf: TMetaStatsBuffer; Src: PByte; Len: LongInt): Boolean;
 begin
   if Len <= 0 then
     Exit(True);

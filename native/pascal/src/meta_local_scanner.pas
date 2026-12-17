@@ -104,7 +104,7 @@ type
   end;
 
 {$ifdef CPUAARCH64}
-  TAndroidStat = packed record
+  TAndroidStat = record
     st_dev: QWord;
     st_ino: QWord;
     st_mode: LongWord;
@@ -128,7 +128,7 @@ type
   end;
 {$else}
   {$ifdef CPUARM}
-  TAndroidStat = packed record
+  TAndroidStat = record
     st_dev: QWord;
     __pad0: array[0..3] of Byte;
     __st_ino: LongWord;
@@ -263,7 +263,7 @@ begin
   Result := True;
 end;
 
-function BufWriteByte(var Buf: TMetaScanBuffer; V: Byte): Boolean; inline;
+function BufWriteByte(var Buf: TMetaScanBuffer; V: Byte): Boolean;
 begin
   if not BufEnsure(Buf, 1) then
     Exit(False);
@@ -272,7 +272,7 @@ begin
   Result := True;
 end;
 
-function BufWriteU16(var Buf: TMetaScanBuffer; V: Word): Boolean; inline;
+function BufWriteU16(var Buf: TMetaScanBuffer; V: Word): Boolean;
 begin
   if not BufEnsure(Buf, 2) then
     Exit(False);
@@ -282,7 +282,7 @@ begin
   Result := True;
 end;
 
-function BufWriteI32(var Buf: TMetaScanBuffer; V: LongInt): Boolean; inline;
+function BufWriteI32(var Buf: TMetaScanBuffer; V: LongInt): Boolean;
 var
   U: LongWord;
 begin
@@ -297,7 +297,7 @@ begin
   Result := True;
 end;
 
-procedure BufPatchI32(var Buf: TMetaScanBuffer; Offset: LongInt; V: LongInt); inline;
+procedure BufPatchI32(var Buf: TMetaScanBuffer; Offset: LongInt; V: LongInt);
 var
   U: LongWord;
 begin
@@ -308,7 +308,7 @@ begin
   Buf.Data[Offset + 3] := Byte((U shr 24) and $FF);
 end;
 
-function BufWriteI64(var Buf: TMetaScanBuffer; V: Int64): Boolean; inline;
+function BufWriteI64(var Buf: TMetaScanBuffer; V: Int64): Boolean;
 var
   U: QWord;
   I: LongInt;
@@ -322,7 +322,7 @@ begin
   Result := True;
 end;
 
-function BufWriteBytes(var Buf: TMetaScanBuffer; Src: PByte; Count: LongInt): Boolean; inline;
+function BufWriteBytes(var Buf: TMetaScanBuffer; Src: PByte; Count: LongInt): Boolean;
 begin
   if Count <= 0 then
     Exit(True);
@@ -744,7 +744,7 @@ begin
         begin
           NamePtr := @Entry^.d_name[0];
           NameLen := CStrLenBounded(NamePtr, 255);
-          if (NameLen > 0) and (NamePtr[0] <> '.') then
+          if (NameLen > 0) and (not IsDotOrDotDot(NamePtr, NameLen)) then
           begin
             IsReg := False;
             HasEntryStat := False;
@@ -807,12 +807,12 @@ begin
                   PageNum := ParsePageNumberAscii(NamePtr, NameLen);
                   if PageNum > 0 then
                   begin
-                    FileBytes := 1;
+                    FileBytes := 0;
                     PageW := 0;
                     PageH := 0;
                     if DirFd >= 0 then
                     begin
-                      if ProbeHeaders then
+                      if ProbeHeaders and (PageCount < 256) then
                       begin
                         ImgFd := c_openat(DirFd, NamePtr, O_RDONLY, 0);
                         if ImgFd >= 0 then
@@ -867,8 +867,14 @@ begin
                   end
                   else if (CoverLen = 0) and IsCoverNameAscii(NamePtr, NameLen) then
                   begin
-                    Move(NamePtr^, CoverBuf[0], NameLen);
-                    CoverLen := NameLen;
+                    if HasEntryStat or ((DirFd >= 0) and (c_fstatat(DirFd, NamePtr, @EntrySt, 0) = 0)) then
+                    begin
+                      if EntrySt.st_size > 0 then
+                      begin
+                        Move(NamePtr^, CoverBuf[0], NameLen);
+                        CoverLen := NameLen;
+                      end;
+                    end;
                   end;
                 end;
               end;

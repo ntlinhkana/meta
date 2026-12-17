@@ -70,7 +70,7 @@ const
   SCAN_ORDER: array[0..BUCKET_COUNT - 1] of LongInt = (3, 4, 1, 2, 5, 6, 7, 0, 8);
 
 type
-  TTagHotRec = packed record
+  TTagHotRec = record
     Mask: QWord;
     NameOff: LongInt;
     NameLen: Word;
@@ -93,7 +93,6 @@ var
   FOrderedCounts: PLongInt = nil;
   FOrderedTypes: PByte = nil;
   FOrderedLowerBytes: PByte = nil;
-  FOrderedRawBytes: PByte = nil;
   FHashSlots: PLongInt = nil;
   FHashMask: LongInt = 0;
   FTypeStarts: array[0..BUCKET_COUNT - 1] of LongInt;
@@ -146,7 +145,6 @@ begin
   P := FOrderedCounts; RawFree(P); FOrderedCounts := nil;
   P := FOrderedTypes; RawFree(P); FOrderedTypes := nil;
   P := FOrderedLowerBytes; RawFree(P); FOrderedLowerBytes := nil;
-  P := FOrderedRawBytes; RawFree(P); FOrderedRawBytes := nil;
   P := FHashSlots; RawFree(P); FHashSlots := nil;
   FHashMask := 0;
   for B := 0 to BUCKET_COUNT - 1 do
@@ -319,9 +317,9 @@ function MetaFuzzyFinalizeBuffers(TagCount: LongInt; NameBytesLen: LongInt): Lon
 var
   BucketCounts, WriteCursors: array[0..BUCKET_COUNT - 1] of LongInt;
   Order: PLongInt;
-  I, B, RawIdx, Off, NextOff, NLen, OutOff, K, TVal: LongInt;
+  I, B, RawIdx, Off, NextOff, NLen, FoldedLen, OutOff, K, TVal: LongInt;
   Rec: PTagHotRec;
-  DstLower, DstRaw, SrcPtr: PByte;
+  DstLower, SrcPtr: PByte;
   P: Pointer;
 begin
   MetaFuzzyCoreEnsureLuts;
@@ -393,10 +391,9 @@ begin
   FOrderedCounts := PLongInt(RawAlloc(PtrUInt(TagCount) * SizeOf(LongInt)));
   FOrderedTypes := PByte(RawAlloc(PtrUInt(TagCount)));
   FOrderedLowerBytes := PByte(RawAlloc(PtrUInt(NameBytesLen)));
-  FOrderedRawBytes := PByte(RawAlloc(PtrUInt(NameBytesLen)));
 
   if (FHotRecs = nil) or (FOrderedIds = nil) or (FOrderedCounts = nil) or
-     (FOrderedTypes = nil) or (FOrderedLowerBytes = nil) or (FOrderedRawBytes = nil) then
+     (FOrderedTypes = nil) or (FOrderedLowerBytes = nil) then
   begin
     P := Order; RawFree(P);
     MetaFuzzyClear;
@@ -419,34 +416,37 @@ begin
       NLen := NextOff - Off;
     if NLen > 65535 then
       NLen := 65535;
-    if OutOff + NLen > NameBytesLen then
-      NLen := NameBytesLen - OutOff;
-    if NLen < 0 then
-      NLen := 0;
 
     Rec := @FHotRecs[I];
     Rec^.NameOff := OutOff;
-    Rec^.NameLen := Word(NLen);
-    if NLen > 0 then
+    if (NLen > 0) and (OutOff < NameBytesLen) then
     begin
       SrcPtr := @FRawNameBytes[Off];
       DstLower := @FOrderedLowerBytes[OutOff];
-      DstRaw := @FOrderedRawBytes[OutOff];
-      for K := 0 to NLen - 1 do
+      FoldedLen := MetaFuzzyFoldUtf8Lower(SrcPtr, NLen, DstLower, NameBytesLen - OutOff);
+      if FoldedLen > 65535 then
+        FoldedLen := 65535;
+      Rec^.NameLen := Word(FoldedLen);
+      if FoldedLen > 0 then
       begin
-        DstRaw[K] := SrcPtr[K];
-        DstLower[K] := MetaFuzzyLowerByte(SrcPtr[K]);
-      end;
-      Rec^.Mask := MetaFuzzyComputeMask(DstLower, NLen);
-      Rec^.FirstChar := DstLower[0];
-      if NLen >= 2 then
-        Rec^.SecondChar := DstLower[1]
+        Rec^.Mask := MetaFuzzyComputeMask(DstLower, FoldedLen);
+        Rec^.FirstChar := DstLower[0];
+        if FoldedLen >= 2 then
+          Rec^.SecondChar := DstLower[1]
+        else
+          Rec^.SecondChar := 0;
+        Inc(OutOff, FoldedLen);
+      end
       else
+      begin
+        Rec^.Mask := 0;
+        Rec^.FirstChar := 0;
         Rec^.SecondChar := 0;
-      Inc(OutOff, NLen);
+      end;
     end
     else
     begin
+      Rec^.NameLen := 0;
       Rec^.Mask := 0;
       Rec^.FirstChar := 0;
       Rec^.SecondChar := 0;
@@ -517,6 +517,73 @@ begin
   Result := MetaFuzzyFinalizeBuffers(TagCount, NameBytesLen);
 end;
 
+procedure ScanTagBucket(
+  constref PQ: TMetaPreparedQuery;
+  StartIdx, EndIdx, TypeFilter, MinCount, Limit: LongInt;
+  Heap: PMetaTopHeapEntry;
+  var HeapSize: LongInt
+);
+var
+  HotRecs: PTagHotRec;
+  OrderedCounts, OrderedIds: PLongInt;
+  OrderedTypes, OrderedLower: PByte;
+  CheckExactType: Boolean;
+  I, CandLen, BaseScore, PopBoost, TotalScore, MinBaseNeeded: LongInt;
+  Rec: PTagHotRec;
+  Entry: TMetaTopHeapEntry;
+begin
+  HotRecs := FHotRecs;
+  OrderedCounts := FOrderedCounts;
+  OrderedIds := FOrderedIds;
+  OrderedTypes := FOrderedTypes;
+  OrderedLower := FOrderedLowerBytes;
+  CheckExactType := TypeFilter >= OTHER_BUCKET;
+
+  for I := StartIdx to EndIdx - 1 do
+  begin
+    if (MinCount > 0) and (OrderedCounts[I] < MinCount) then
+      Break;
+    if CheckExactType and (LongInt(OrderedTypes[I]) <> TypeFilter) then
+      Continue;
+
+    Rec := @HotRecs[I];
+    CandLen := LongInt(Rec^.NameLen);
+    if not MetaFuzzyPrefilterPass(PQ, Rec^.Mask, CandLen, META_PROFILE_SHORT_TAG) then
+      Continue;
+
+    PopBoost := MetaFuzzyLogPopBoost(OrderedCounts[I]);
+    if HeapSize = Limit then
+    begin
+      MinBaseNeeded := Heap[0].Score - PopBoost - 1;
+      if MinBaseNeeded < 0 then
+        MinBaseNeeded := 0;
+    end
+    else
+      MinBaseNeeded := 0;
+
+    BaseScore := MetaHybridScoreCandidate(
+      PQ,
+      @OrderedLower[Rec^.NameOff],
+      CandLen,
+      nil,
+      META_PROFILE_SHORT_TAG,
+      MinBaseNeeded
+    );
+    if BaseScore <= 0 then
+      Continue;
+
+    TotalScore := BaseScore + PopBoost;
+    if (HeapSize = Limit) and (TotalScore < Heap[0].Score) then
+      Continue;
+
+    Entry.Score := TotalScore;
+    Entry.TieA := OrderedCounts[I];
+    Entry.TieB := OrderedIds[I];
+    Entry.Id := OrderedIds[I];
+    MetaHeapPushTopK(Heap, HeapSize, Limit, Entry);
+  end;
+end;
+
 function MetaFuzzySearchScored(
   QueryUtf8: PByte;
   QueryLen: LongInt;
@@ -529,10 +596,7 @@ function MetaFuzzySearchScored(
 var
   PQ: TMetaPreparedQuery;
   Heap: array[0..META_FUZZY_MAX_RESULTS - 1] of TMetaTopHeapEntry;
-  HeapSize, BIdx, Bucket, StartIdx, EndIdx, I: LongInt;
-  CandLen, BaseScore, PopBoost, TotalScore, MinBaseNeeded: LongInt;
-  Rec: PTagHotRec;
-  Entry: TMetaTopHeapEntry;
+  HeapSize, BIdx, Bucket, TargetBucket, StartIdx, EndIdx, I, BaseScore: LongInt;
 begin
   MetaFuzzyCoreEnsureLuts;
   if (FTagCount <= 0) or (FHotRecs = nil) or (QueryUtf8 = nil) or (OutIds = nil) or (Limit <= 0) then
@@ -546,57 +610,25 @@ begin
 
   HeapSize := 0;
 
-  for BIdx := 0 to BUCKET_COUNT - 1 do
+  if TypeFilter >= 0 then
   begin
-    Bucket := SCAN_ORDER[BIdx];
-    if (TypeFilter >= 0) and (Bucket <> TypeFilter) then
-      Continue;
-
-    StartIdx := FTypeStarts[Bucket];
-    EndIdx := FTypeEnds[Bucket];
-    if StartIdx >= EndIdx then
-      Continue;
-
-    for I := StartIdx to EndIdx - 1 do
+    TargetBucket := TypeFilter;
+    if TargetBucket >= OTHER_BUCKET then
+      TargetBucket := OTHER_BUCKET;
+    StartIdx := FTypeStarts[TargetBucket];
+    EndIdx := FTypeEnds[TargetBucket];
+    if StartIdx < EndIdx then
+      ScanTagBucket(PQ, StartIdx, EndIdx, TypeFilter, MinCount, Limit, @Heap[0], HeapSize);
+  end
+  else
+  begin
+    for BIdx := 0 to BUCKET_COUNT - 1 do
     begin
-      if (MinCount > 0) and (FOrderedCounts[I] < MinCount) then
-        Break;
-
-      Rec := @FHotRecs[I];
-      CandLen := LongInt(Rec^.NameLen);
-      if not MetaFuzzyPrefilterPass(PQ, Rec^.Mask, CandLen, META_PROFILE_SHORT_TAG) then
-        Continue;
-
-      PopBoost := MetaFuzzyLogPopBoost(FOrderedCounts[I]);
-      if HeapSize = Limit then
-      begin
-        MinBaseNeeded := Heap[0].Score - PopBoost - 1;
-        if MinBaseNeeded < 0 then
-          MinBaseNeeded := 0;
-      end
-      else
-        MinBaseNeeded := 0;
-
-      BaseScore := MetaHybridScoreCandidate(
-        PQ,
-        @FOrderedLowerBytes[Rec^.NameOff],
-        CandLen,
-        @FOrderedRawBytes[Rec^.NameOff],
-        META_PROFILE_SHORT_TAG,
-        MinBaseNeeded
-      );
-      if BaseScore <= 0 then
-        Continue;
-
-      TotalScore := BaseScore + PopBoost;
-      if (HeapSize = Limit) and (TotalScore < Heap[0].Score) then
-        Continue;
-
-      Entry.Score := TotalScore;
-      Entry.TieA := FOrderedCounts[I];
-      Entry.TieB := FOrderedIds[I];
-      Entry.Id := FOrderedIds[I];
-      MetaHeapPushTopK(@Heap[0], HeapSize, Limit, Entry);
+      Bucket := SCAN_ORDER[BIdx];
+      StartIdx := FTypeStarts[Bucket];
+      EndIdx := FTypeEnds[Bucket];
+      if StartIdx < EndIdx then
+        ScanTagBucket(PQ, StartIdx, EndIdx, TypeFilter, MinCount, Limit, @Heap[0], HeapSize);
     end;
   end;
 
@@ -666,11 +698,32 @@ function MetaFuzzyLookupGlobalCount(
   NameLen: LongInt;
   NameMask: QWord
 ): LongInt;
+var
+  FoldBuf: array[0..255] of Byte;
+  LookupPtr: PByte;
+  LookupLen: LongInt;
+  LookupMask: QWord;
 begin
-  Result := LookupExactTypeCount(TagTypeId, LowerPtr, NameLen, NameMask);
-  { Some format categories like artistcg/western live under TagType=3 in tags.json }
-  if (Result < 0) and (TagTypeId = 7) then
-    Result := LookupExactTypeCount(3, LowerPtr, NameLen, NameMask);
+  if (FTagCount <= 0) or (LowerPtr = nil) or (NameLen <= 0) then
+    Exit(-1);
+  MetaFuzzyCoreEnsureLuts;
+  if NameLen <= SizeOf(FoldBuf) then
+  begin
+    LookupLen := MetaFuzzyFoldUtf8Lower(LowerPtr, NameLen, @FoldBuf[0], SizeOf(FoldBuf));
+    if LookupLen <= 0 then
+      Exit(-1);
+    LookupPtr := @FoldBuf[0];
+    LookupMask := MetaFuzzyComputeMask(LookupPtr, LookupLen);
+  end
+  else
+  begin
+    LookupPtr := LowerPtr;
+    LookupLen := NameLen;
+    LookupMask := NameMask;
+  end;
+  Result := LookupExactTypeCount(TagTypeId, LookupPtr, LookupLen, LookupMask);
+  if (Result < 0) and (TagTypeId <> 3) then
+    Result := LookupExactTypeCount(3, LookupPtr, LookupLen, LookupMask);
 end;
 
 end.

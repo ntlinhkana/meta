@@ -416,6 +416,7 @@ procedure MetaOsaBuildPattern(
 );
 var
   I: LongInt;
+  SepBits: QWord;
 begin
   FillChar(OsaPat, SizeOf(OsaPat), 0);
   if PatLen <= 0 then
@@ -430,6 +431,10 @@ begin
   OsaPat.EndMask := QWord(1) shl (PatLen - 1);
   for I := 0 to PatLen - 1 do
     OsaPat.Block[Pattern[I]] := OsaPat.Block[Pattern[I]] or (QWord(1) shl I);
+  SepBits := OsaPat.Block[32] or OsaPat.Block[45] or OsaPat.Block[95];
+  OsaPat.Block[32] := SepBits;
+  OsaPat.Block[45] := SepBits;
+  OsaPat.Block[95] := SepBits;
 end;
 
 function MetaOsaDistancePrepared(
@@ -578,7 +583,7 @@ begin
     RowMin := MaxDist + 2;
     for J := Lo to Hi do
     begin
-      if S1[I - 1] = S2[J - 1] then
+      if MetaFuzzyNormalizeSepByte(S1[I - 1]) = MetaFuzzyNormalizeSepByte(S2[J - 1]) then
         Cost := 0
       else
         Cost := 1;
@@ -590,7 +595,8 @@ begin
       if InsVal < BestVal then BestVal := InsVal;
 
       if (I > 1) and (J > 1) and
-         (S1[I - 1] = S2[J - 2]) and (S1[I - 2] = S2[J - 1]) then
+         (MetaFuzzyNormalizeSepByte(S1[I - 1]) = MetaFuzzyNormalizeSepByte(S2[J - 2])) and
+         (MetaFuzzyNormalizeSepByte(S1[I - 2]) = MetaFuzzyNormalizeSepByte(S2[J - 1])) then
       begin
         if Prev2[J - 2] + 1 < BestVal then
           BestVal := Prev2[J - 2] + 1;
@@ -664,8 +670,8 @@ begin
   HI := 0;
   while NI < NLen do
   begin
-    Target := LowerNeedle[NI];
-    while (HI < HLen) and (LowerHaystack[HI] <> Target) do
+    Target := MetaFuzzyNormalizeSepByte(LowerNeedle[NI]);
+    while (HI < HLen) and (MetaFuzzyNormalizeSepByte(LowerHaystack[HI]) <> Target) do
       Inc(HI);
     if HI >= HLen then
       Exit(False);
@@ -695,17 +701,16 @@ begin
 
   if NLen = HLen then
   begin
-    for I := 0 to NLen - 1 do
-      if LowerNeedle[I] <> LowerHaystack[I] then
-        Exit(META_CORE_FZY_SCORE_MIN);
+    if not MetaFuzzyBytesEqualSepNorm(LowerNeedle, LowerHaystack, NLen) then
+      Exit(META_CORE_FZY_SCORE_MIN);
     Exit(META_CORE_FZY_SCORE_MAX);
   end;
 
   J := 0;
   for I := 0 to NLen - 1 do
   begin
-    TargetCh := LowerNeedle[I];
-    while (J < HLen) and (LowerHaystack[J] <> TargetCh) do
+    TargetCh := MetaFuzzyNormalizeSepByte(LowerNeedle[I]);
+    while (J < HLen) and (MetaFuzzyNormalizeSepByte(LowerHaystack[J]) <> TargetCh) do
       Inc(J);
     if J >= HLen then
       Exit(META_CORE_FZY_SCORE_MIN);
@@ -716,9 +721,9 @@ begin
   J := HLen - 1;
   for I := NLen - 1 downto 0 do
   begin
-    TargetCh := LowerNeedle[I];
+    TargetCh := MetaFuzzyNormalizeSepByte(LowerNeedle[I]);
     FPos := FirstPos[I];
-    while (J >= FPos) and (LowerHaystack[J] <> TargetCh) do
+    while (J >= FPos) and (MetaFuzzyNormalizeSepByte(LowerHaystack[J]) <> TargetCh) do
       Dec(J);
     if J < FPos then
       Exit(META_CORE_FZY_SCORE_MIN);
@@ -785,10 +790,10 @@ begin
       PrevM := META_CORE_FZY_SCORE_MIN;
     end;
 
-    TargetCh := LowerNeedle[I];
+    TargetCh := MetaFuzzyNormalizeSepByte(LowerNeedle[I]);
     for J := FPos to LPos do
     begin
-      if TargetCh = LowerHaystack[J] then
+      if TargetCh = MetaFuzzyNormalizeSepByte(LowerHaystack[J]) then
       begin
         Score := META_CORE_FZY_SCORE_MIN;
         if I = 0 then
@@ -1098,6 +1103,11 @@ begin
         PQ.Tokens[I].OsaReady := True;
       end;
     end;
+  end
+  else if (PQ.TokenCount = 1) and (PQ.Tokens[0].Len <> PQ.Len) and (PQ.Tokens[0].Len <= 64) then
+  begin
+    MetaOsaBuildPattern(@PQ.Buf[PQ.Tokens[0].Off], PQ.Tokens[0].Len, PQ.Tokens[0].OsaPat);
+    PQ.Tokens[0].OsaReady := True;
   end;
 
   Result := True;
@@ -1110,7 +1120,7 @@ function MetaFuzzyPrefilterPass(
   Profile: LongInt
 ): Boolean; inline;
 var
-  Missing: LongInt;
+  M: QWord;
 begin
   if CandLen <= 0 then
     Exit(False);
@@ -1118,14 +1128,15 @@ begin
   if (Profile <> META_PROFILE_LONG_GALLERY) and (PQ.Len >= 4) and (CandLen + 2 < PQ.Len) then
     Exit(False);
 
-  Missing := MetaFuzzyPopCnt64(PQ.Mask and (not CandMask));
+  M := PQ.Mask and (not CandMask);
   if PQ.Len <= 3 then
-    Exit(Missing = 0);
+    Exit(M = 0);
 
+  M := M and (M - 1);
   if (PQ.Len <= 5) or (PQ.DistinctChars <= 6) then
-    Exit(Missing <= 1);
+    Exit(M = 0);
 
-  Result := Missing <= 2;
+  Result := (M and (M - 1)) = 0;
 end;
 
 function FindSubstringPos(
@@ -1362,7 +1373,7 @@ begin
           begin
             if PQ.Tokens[QI].OsaReady then
               Dist := MetaOsaDistancePrepared(PQ.Tokens[QI].OsaPat, CPtr, CLen)
-            else if (PQ.TokenCount = 1) and PQ.FullOsaReady then
+            else if (PQ.TokenCount = 1) and PQ.FullOsaReady and (PQ.Tokens[0].Off = 0) and (PQ.Tokens[0].Len = PQ.Len) then
               Dist := MetaOsaDistancePrepared(PQ.FullOsaPat, CPtr, CLen)
             else
               Dist := MetaOsaDistance(QPtr, QLen, CPtr, CLen, MaxAllowedDist);
@@ -1389,7 +1400,7 @@ begin
           begin
             if PQ.Tokens[QI].OsaReady then
               Dist := MetaOsaPrefixMinDistancePrepared(PQ.Tokens[QI].OsaPat, CPtr, CLen, 1)
-            else if (PQ.TokenCount = 1) and PQ.FullOsaReady then
+            else if (PQ.TokenCount = 1) and PQ.FullOsaReady and (PQ.Tokens[0].Off = 0) and (PQ.Tokens[0].Len = PQ.Len) then
               Dist := MetaOsaPrefixMinDistancePrepared(PQ.FullOsaPat, CPtr, CLen, 1)
             else
               Dist := MetaOsaDistance(QPtr, QLen, CPtr, QLen, 1);

@@ -59,7 +59,7 @@ const
 {$ifdef ANDROID}
 type
 {$ifdef CPUAARCH64}
-  TProbeStat = packed record
+  TProbeStat = record
     st_dev: QWord;
     st_ino: QWord;
     st_mode: LongWord;
@@ -83,7 +83,7 @@ type
   end;
 {$else}
   {$ifdef CPUARM}
-  TProbeStat = packed record
+  TProbeStat = record
     st_dev: QWord;
     __pad0: array[0..3] of Byte;
     __st_ino: LongWord;
@@ -278,10 +278,21 @@ begin
   Result := False;
 end;
 
+function MatchAppTag11(P: PByte; Tag: PAnsiChar): Boolean;
+var
+  K: LongInt;
+begin
+  for K := 0 to 10 do
+    if P[K] <> Byte(Tag[K]) then
+      Exit(False);
+  Result := True;
+end;
+
 function ParseGifBuffer(Buf: PByte; BufLen: LongInt; var Info: TMetaImageProbeInfo): Boolean;
 var
   W, H, Pos, SubLen, FrameCount, GceCount: LongInt;
-  PackedByte, BlockId: Byte;
+  PackedByte, BlockId, ExtLabel: Byte;
+  IsFirstSub: Boolean;
 begin
   if BufLen < 13 then
     Exit(False);
@@ -311,18 +322,26 @@ begin
     begin
       if Pos >= BufLen then
         Break;
-      if Buf[Pos] = $F9 then
+      ExtLabel := Buf[Pos];
+      if ExtLabel = $F9 then
         Inc(GceCount);
       Inc(Pos);
+      IsFirstSub := True;
       while Pos < BufLen do
       begin
         SubLen := Buf[Pos];
         Inc(Pos);
         if SubLen = 0 then
           Break;
+        if (ExtLabel = $FF) and IsFirstSub and (SubLen = 11) and (Pos + 11 <= BufLen) then
+        begin
+          if MatchAppTag11(@Buf[Pos], 'NETSCAPE2.0') or MatchAppTag11(@Buf[Pos], 'ANIMEXTS1.0') then
+            Info.Flags := Info.Flags or META_IMG_FLAG_ANIMATED;
+        end;
+        IsFirstSub := False;
         Pos := Pos + SubLen;
       end;
-      if GceCount >= 2 then
+      if ((Info.Flags and META_IMG_FLAG_ANIMATED) <> 0) or (GceCount >= 2) then
       begin
         Info.Flags := Info.Flags or META_IMG_FLAG_ANIMATED;
         Break;
