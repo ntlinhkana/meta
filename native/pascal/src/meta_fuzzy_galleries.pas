@@ -74,6 +74,7 @@ const
   META_FIELD_ALL_MASK = $FF;
   META_FIELD_MAX_BYTES = 4096;
   META_DIRECT_ID_SCORE = 1250000;
+  META_FIELD_TITLE_WEIGHT = 108;
   META_FIELD_WEIGHT_PCT: array[0..META_GALLERY_FIELD_COUNT - 1] of LongInt = (
     108,
     105,
@@ -994,7 +995,7 @@ begin
       Continue;
 
     if (F = META_GF_TITLE) and (BestWeighted > 0) then
-      MinRaw := LongInt((Int64(BestWeighted) * 100) div META_FIELD_WEIGHT_PCT[META_GF_TITLE])
+      MinRaw := LongInt((Int64(BestWeighted) * 100) div META_FIELD_TITLE_WEIGHT)
     else
       MinRaw := 0;
 
@@ -1024,6 +1025,22 @@ begin
     Inc(C);
   end;
   Result := C;
+end;
+
+function DivByClauseCount(Value, Count: LongInt): LongInt; inline;
+begin
+  case Count of
+    1: Result := Value;
+    2: Result := Value div 2;
+    3: Result := Value div 3;
+    4: Result := Value div 4;
+    5: Result := Value div 5;
+    6: Result := Value div 6;
+    7: Result := Value div 7;
+    8: Result := Value div 8;
+    9: Result := Value div 9;
+    else Result := 0;
+  end;
 end;
 
 function MetaGallerySearchCorpus(
@@ -1210,19 +1227,20 @@ begin
 
           if MatchedClauses = Parsed^.FreeCount then
           begin
-            CrossScore := ClauseScore div Parsed^.FreeCount;
+            CrossScore := DivByClauseCount(ClauseScore, Parsed^.FreeCount);
             DistinctCount := PopCntByte(DistinctFieldsMask);
             if DistinctCount >= 2 then
             begin
-              Inc(CrossScore, (DistinctCount - 1) * 15000);
               if (DistinctCount - 1) * 15000 > 45000 then
-                CrossScore := (ClauseScore div Parsed^.FreeCount) + 45000;
+                Inc(CrossScore, 45000)
+              else
+                Inc(CrossScore, (DistinctCount - 1) * 15000);
             end;
           end
           else if (Parsed^.FreeCount >= 3) and
                   (MatchedClauses * 2 >= Parsed^.FreeCount) then
           begin
-            CrossScore := LongInt((Int64(ClauseScore div Parsed^.FreeCount) * 68) div 100);
+            CrossScore := LongInt((Int64(DivByClauseCount(ClauseScore, Parsed^.FreeCount)) * 68) div 100);
           end;
 
           if Parsed^.HasFreePhrase and (CrossScore < 900000) and
@@ -1263,11 +1281,11 @@ begin
           Continue;
 
         if Parsed^.QualCount > 0 then
-          BaseScore := (QualSum + BaseScore) div (Parsed^.QualCount + 1);
+          BaseScore := DivByClauseCount(QualSum + BaseScore, Parsed^.QualCount + 1);
       end
       else
       begin
-        BaseScore := QualSum div Parsed^.QualCount;
+        BaseScore := DivByClauseCount(QualSum, Parsed^.QualCount);
       end;
     end;
 
