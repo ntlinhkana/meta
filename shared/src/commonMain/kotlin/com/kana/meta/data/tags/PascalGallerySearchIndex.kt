@@ -639,7 +639,9 @@ class PascalGallerySearchIndex(
                 )
                 for (tag in hits) {
                     if (collected.size >= limit) break
-                    collected.putIfAbsent(tag.id, tag)
+                    if (!collected.containsKey(tag.id)) {
+                        collected[tag.id] = tag
+                    }
                 }
             }
             return collected.values.toList()
@@ -1214,7 +1216,7 @@ internal object GalleryFuzzyScorer {
 
                         if (matchedClauses == freeCount) {
                             val avg = clauseSum / freeCount
-                            val distinctCount = Integer.bitCount(distinctMask)
+                            val distinctCount = distinctMask.countOneBits()
                             val synergy = if (distinctCount >= 2) ((distinctCount - 1) * 15_000).coerceAtMost(45_000) else 0
                             crossScore = avg + synergy
                         } else if (freeCount >= 3 && matchedClauses * 2 >= freeCount) {
