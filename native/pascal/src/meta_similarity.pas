@@ -33,6 +33,7 @@ uses
 {$if defined(ANDROID) or defined(UNIX) or defined(DARWIN)}
 function c_malloc(Size: PtrUInt): Pointer; cdecl; external 'c' name 'malloc';
 procedure c_free(P: Pointer); cdecl; external 'c' name 'free';
+function c_memcpy(Dst: Pointer; Src: Pointer; N: PtrUInt): Pointer; cdecl; external 'c' name 'memcpy';
 function c_memset(Dst: Pointer; Val: LongInt; N: PtrUInt): Pointer; cdecl; external 'c' name 'memset';
 function c_memcmp(A: Pointer; B: Pointer; N: PtrUInt): LongInt; cdecl; external 'c' name 'memcmp';
 {$endif}
@@ -118,6 +119,25 @@ begin
   P := PByte(Dst);
   for I := 0 to Bytes - 1 do
     P[I] := 0;
+{$endif}
+end;
+
+procedure RawCopyBytes(Dst: Pointer; Src: Pointer; Bytes: PtrUInt); inline;
+{$if not (defined(ANDROID) or defined(UNIX) or defined(DARWIN))}
+var
+  I: PtrUInt;
+  D, S: PByte;
+{$endif}
+begin
+  if (Dst = nil) or (Src = nil) or (Bytes = 0) then
+    Exit;
+{$if defined(ANDROID) or defined(UNIX) or defined(DARWIN)}
+  c_memcpy(Dst, Src, Bytes);
+{$else}
+  D := PByte(Dst);
+  S := PByte(Src);
+  for I := 0 to Bytes - 1 do
+    D[I] := S[I];
 {$endif}
 end;
 
@@ -1390,7 +1410,7 @@ begin
           ExtractNormalizedStem(View.OrigBytes, PE^.Off, PE^.Len, CandStem);
           if CandStem.Len >= 4 then
           begin
-            AnchorStems[AnchorStemCount] := CandStem;
+            RawCopyBytes(@AnchorStems[AnchorStemCount], @CandStem, SizeOf(TTitleStem));
             Inc(AnchorStemCount);
           end;
         end;
@@ -1444,7 +1464,7 @@ begin
                 end;
               if not DupStem then
               begin
-                AnchorStems[AnchorStemCount] := CandStem;
+                RawCopyBytes(@AnchorStems[AnchorStemCount], @CandStem, SizeOf(TTitleStem));
                 Inc(AnchorStemCount);
               end;
             end;
@@ -1824,7 +1844,7 @@ begin
       if (ResolvedAnchorChap > 0) and (SeriesPool[I].ChapterNum = ResolvedAnchorChap) then
         Continue;
       if WriteIdx <> I then
-        SeriesPool[WriteIdx] := SeriesPool[I];
+        RawCopyBytes(@SeriesPool[WriteIdx], @SeriesPool[I], SizeOf(TSeriesCand));
       Inc(WriteIdx);
     end;
     SeriesCount := WriteIdx;
@@ -1839,9 +1859,9 @@ begin
            ((SeriesPool[K].ChapterNum = SeriesPool[I].ChapterNum) and
             (SeriesPool[K].Score > SeriesPool[I].Score)) then
         begin
-          SwapSeries := SeriesPool[I];
-          SeriesPool[I] := SeriesPool[K];
-          SeriesPool[K] := SwapSeries;
+          RawCopyBytes(@SwapSeries, @SeriesPool[I], SizeOf(TSeriesCand));
+          RawCopyBytes(@SeriesPool[I], @SeriesPool[K], SizeOf(TSeriesCand));
+          RawCopyBytes(@SeriesPool[K], @SwapSeries, SizeOf(TSeriesCand));
         end;
       end;
 

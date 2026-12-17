@@ -102,6 +102,48 @@ procedure c_free(P: Pointer); cdecl; external 'c' name 'free';
 function c_memcpy(Dst: Pointer; Src: Pointer; N: PtrUInt): Pointer; cdecl; external 'c' name 'memcpy';
 function c_memset(Dst: Pointer; Val: LongInt; N: PtrUInt): Pointer; cdecl; external 'c' name 'memset';
 {$endif}
+{$ifdef DARWIN}
+function c_atomic_cas_i32(Target: PLongInt; NewVal, Comparand: LongInt): LongInt; cdecl; external 'c' name 'meta_darwin_atomic_cas_i32';
+function c_atomic_xchg_i32(Target: PLongInt; NewVal: LongInt): LongInt; cdecl; external 'c' name 'meta_darwin_atomic_xchg_i32';
+procedure c_fence_acq; cdecl; external 'c' name 'meta_darwin_fence_acq';
+procedure c_fence_seq; cdecl; external 'c' name 'meta_darwin_fence_seq';
+{$endif}
+
+function MetaCas32(var Target: LongInt; NewVal, Comparand: LongInt): LongInt; inline;
+begin
+{$ifdef DARWIN}
+  Result := c_atomic_cas_i32(@Target, NewVal, Comparand);
+{$else}
+  Result := InterlockedCompareExchange(Target, NewVal, Comparand);
+{$endif}
+end;
+
+function MetaXchg32(var Target: LongInt; NewVal: LongInt): LongInt; inline;
+begin
+{$ifdef DARWIN}
+  Result := c_atomic_xchg_i32(@Target, NewVal);
+{$else}
+  Result := InterlockedExchange(Target, NewVal);
+{$endif}
+end;
+
+procedure MetaReadFence; inline;
+begin
+{$ifdef DARWIN}
+  c_fence_acq;
+{$else}
+  ReadBarrier;
+{$endif}
+end;
+
+procedure MetaFullFence; inline;
+begin
+{$ifdef DARWIN}
+  c_fence_seq;
+{$else}
+  ReadWriteBarrier;
+{$endif}
+end;
 
 const
   META_GALLERY_MAX_CLAUSES = 8;
@@ -377,16 +419,16 @@ begin
   PoolIdx := -1;
   for I := 0 to META_GALLERY_SCRATCH_POOL_SIZE - 1 do
   begin
-    if InterlockedCompareExchange(FScratchInUse[I], 1, 0) = 0 then
+    if MetaCas32(FScratchInUse[I], 1, 0) = 0 then
     begin
-      ReadBarrier;
+      MetaReadFence;
       if PrepareSearchScratch(@FScratchPool[I], PoolCount) then
       begin
         PoolIdx := I;
         Exit(@FScratchPool[I]);
       end;
-      ReadWriteBarrier;
-      InterlockedExchange(FScratchInUse[I], 0);
+      MetaFullFence;
+      MetaXchg32(FScratchInUse[I], 0);
       Exit(nil);
     end;
   end;
@@ -410,8 +452,8 @@ var
 begin
   if PoolIdx >= 0 then
   begin
-    ReadWriteBarrier;
-    InterlockedExchange(FScratchInUse[PoolIdx], 0);
+    MetaFullFence;
+    MetaXchg32(FScratchInUse[PoolIdx], 0);
     Exit;
   end;
   if S <> nil then
@@ -454,12 +496,12 @@ begin
     MetaGalleryClearCorpus(I);
   for I := 0 to META_GALLERY_SCRATCH_POOL_SIZE - 1 do
   begin
-    if InterlockedCompareExchange(FScratchInUse[I], 1, 0) = 0 then
+    if MetaCas32(FScratchInUse[I], 1, 0) = 0 then
     begin
-      ReadBarrier;
+      MetaReadFence;
       FreeSearchScratchFields(FScratchPool[I]);
-      ReadWriteBarrier;
-      InterlockedExchange(FScratchInUse[I], 0);
+      MetaFullFence;
+      MetaXchg32(FScratchInUse[I], 0);
     end;
   end;
 end;

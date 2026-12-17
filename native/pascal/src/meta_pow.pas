@@ -25,6 +25,19 @@ function MetaSolvePowChunk(
 
 implementation
 
+{$if defined(ANDROID) or defined(UNIX) or defined(DARWIN)}
+function c_memcpy(Dst: Pointer; Src: Pointer; N: PtrUInt): Pointer; cdecl; external 'c' name 'memcpy';
+{$endif}
+
+procedure CopySha256Ctx(out Dst: TSha256Context; constref Src: TSha256Context); inline;
+begin
+{$if defined(ANDROID) or defined(UNIX) or defined(DARWIN)}
+  c_memcpy(@Dst, @Src, SizeOf(TSha256Context));
+{$else}
+  Dst := Src;
+{$endif}
+end;
+
 function MetaHasLeadingZeroBits(const Digest: TSha256Digest; Difficulty: LongInt): Boolean;
 var
   FullBytes, RemainingBits, I: LongInt;
@@ -105,7 +118,7 @@ begin
   begin
     Nonce := QWord(StartNonce) + QWord(Offset);
     NonceLen := MetaFormatUnsignedInt64(Nonce, @NonceBuf[0]);
-    WorkCtx := BaseCtx;
+    CopySha256Ctx(WorkCtx, BaseCtx);
     Sha256Update(WorkCtx, @NonceBuf[0], SizeInt(NonceLen));
     Sha256Final(WorkCtx, Digest);
     if MetaHasLeadingZeroBits(Digest, Difficulty) then

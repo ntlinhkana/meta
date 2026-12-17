@@ -62,6 +62,18 @@ procedure c_free(P: Pointer); cdecl; external 'c' name 'free';
 function c_memcpy(Dst: Pointer; Src: Pointer; N: PtrUInt): Pointer; cdecl; external 'c' name 'memcpy';
 function c_memset(Dst: Pointer; C: LongInt; N: PtrUInt): Pointer; cdecl; external 'c' name 'memset';
 {$endif}
+{$ifdef DARWIN}
+procedure c_fence_rel; cdecl; external 'c' name 'meta_darwin_fence_rel';
+{$endif}
+
+procedure MetaWriteFence; inline;
+begin
+{$ifdef DARWIN}
+  c_fence_rel;
+{$else}
+  WriteBarrier;
+{$endif}
+end;
 
 var
   FPresetDict: PByte = nil;
@@ -205,10 +217,10 @@ begin
   OldDict := FPresetDict;
   OldTable := FPresetTable;
   FPresetDictLen := 0;
-  WriteBarrier;
+  MetaWriteFence;
   FPresetDict := nil;
   FPresetTable := nil;
-  WriteBarrier;
+  MetaWriteFence;
   if OldDict <> nil then
     Lz4Free(OldDict);
   if OldTable <> nil then
@@ -247,9 +259,9 @@ begin
   OldTable := FPresetTable;
   FPresetDict := NewDict;
   FPresetTable := NewTable;
-  WriteBarrier;
+  MetaWriteFence;
   FPresetDictLen := DictLen;
-  WriteBarrier;
+  MetaWriteFence;
   if OldDict <> nil then
     Lz4Free(OldDict);
   if OldTable <> nil then

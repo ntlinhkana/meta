@@ -194,6 +194,14 @@ PYEOF
     objs+=("${obj_file}")
   done
 
+  local sync_obj="${obj_dir}/meta_darwin_sync.o"
+  xcrun --sdk "${sdk}" clang \
+    -target "${clang_target}" \
+    -std=c11 -O3 -fno-stack-protector \
+    -c "${SRC_DIR}/meta_darwin_sync.c" \
+    -o "${sync_obj}"
+  objs+=("${sync_obj}")
+
   local archive="${out_dir}/libmeta_pascal.a"
   xcrun ar rcs "${archive}" "${objs[@]}"
   xcrun ranlib "${archive}"
