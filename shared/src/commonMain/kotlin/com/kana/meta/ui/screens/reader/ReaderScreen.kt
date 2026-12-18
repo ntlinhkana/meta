@@ -128,8 +128,6 @@ import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_arrow_back
 import com.kana.meta.resources.ic_bookmark
 import com.kana.meta.resources.ic_bookmark_border
-import com.kana.meta.resources.ic_keyboard_arrow_left
-import com.kana.meta.resources.ic_keyboard_arrow_right
 import com.kana.meta.resources.ic_meta_eye
 import com.kana.meta.resources.ic_meta_eye_off
 import com.kana.meta.resources.ic_save

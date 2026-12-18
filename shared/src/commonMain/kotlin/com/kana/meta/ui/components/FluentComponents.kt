@@ -3,6 +3,7 @@ package com.kana.meta.ui.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -12,6 +13,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -49,6 +51,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -73,14 +76,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
@@ -103,8 +114,11 @@ import com.kana.meta.resources.ic_flag_jp
 import com.kana.meta.resources.ic_hashtag
 import com.kana.meta.resources.ic_refresh
 import com.kana.meta.resources.ic_search
+import com.kana.meta.ui.theme.DesignBookmarkMotionTokens
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LocalTabActive
+import kotlinx.coroutines.launch
 import io.github.alexzhirkevich.compottie.Compottie
 import io.github.alexzhirkevich.compottie.LottieCompositionSpec
 import io.github.alexzhirkevich.compottie.rememberLottieComposition
@@ -117,13 +131,18 @@ fun Modifier.tactilePressScale(
     interactionSource: MutableInteractionSource,
     pressedScale: Float = 0.97f
 ): Modifier = composed {
+    val reduceMotion = LocalReduceMotion.current
     val pressed by interactionSource.collectIsPressedAsState()
     val scaleState = animateFloatAsState(
-        targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
+        targetValue = if (pressed && !reduceMotion) pressedScale else 1f,
+        animationSpec = if (reduceMotion) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        },
         label = "tactileScale"
     )
     this.graphicsLayer {
@@ -165,6 +184,21 @@ fun FluentCard(
 }
 
 @Composable
+fun FluentSpringSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    FluentSwitch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        modifier = modifier,
+        enabled = enabled
+    )
+}
+
+@Composable
 fun FluentSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
@@ -172,70 +206,164 @@ fun FluentSwitch(
     enabled: Boolean = true
 ) {
     val fluent = LocalFluentColors.current
-    val trackColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> fluent.sunken
-            checked -> fluent.accent
-            else -> fluent.surfaceElevated
-        },
-        animationSpec = tween(170),
-        label = "switchTrack"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> fluent.border
-            checked -> fluent.accent
-            else -> fluent.borderStrong
-        },
-        animationSpec = tween(170),
-        label = "switchBorder"
-    )
-    val thumbColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> fluent.textTertiary
-            checked -> fluent.onAccent
-            else -> fluent.textSecondary
-        },
-        animationSpec = tween(170),
-        label = "switchThumb"
-    )
-    val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 24.dp else 4.dp,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "switchThumbOffset"
-    )
-    val thumbSize by animateDpAsState(
-        targetValue = if (checked) 20.dp else 16.dp,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "switchThumbSize"
-    )
-    Box(
+    val reduceMotion = LocalReduceMotion.current
+    val haptic = LocalHapticFeedback.current
+    val currentChecked by rememberUpdatedState(checked)
+    val currentReduceMotion by rememberUpdatedState(reduceMotion)
+    val interactionSource = remember { MutableInteractionSource() }
+
+    val pos = remember { Animatable(if (checked) 1f else 0f) }
+    val stretch = remember { Animatable(0f) }
+    var initialized by remember { mutableStateOf(false) }
+
+    LaunchedEffect(checked) {
+        val target = if (checked) 1f else 0f
+        if (!initialized) {
+            initialized = true
+            pos.snapTo(target)
+            stretch.snapTo(0f)
+            return@LaunchedEffect
+        }
+        if (currentReduceMotion) {
+            pos.snapTo(target)
+            stretch.snapTo(0f)
+        } else {
+            launch {
+                pos.animateTo(
+                    targetValue = target,
+                    animationSpec = DesignBookmarkMotionTokens.floatSpring(
+                        stiffness = DesignBookmarkMotionTokens.ToggleSwitch.POS_K,
+                        damping = DesignBookmarkMotionTokens.ToggleSwitch.POS_C
+                    )
+                )
+            }
+            launch {
+                stretch.animateTo(
+                    targetValue = 0f,
+                    animationSpec = DesignBookmarkMotionTokens.floatSpring(
+                        stiffness = DesignBookmarkMotionTokens.ToggleSwitch.STRETCH_K,
+                        damping = DesignBookmarkMotionTokens.ToggleSwitch.STRETCH_C
+                    ),
+                    initialVelocity = DesignBookmarkMotionTokens.ToggleSwitch.STRETCH_VELOCITY
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(reduceMotion) {
+        if (reduceMotion) {
+            pos.snapTo(if (currentChecked) 1f else 0f)
+            stretch.snapTo(0f)
+        }
+    }
+
+    val onTrackColor = fluent.accent
+    val offTrackColor = if (fluent.isDark) {
+        fluent.borderStrong
+    } else {
+        fluent.borderStrong.copy(alpha = 0.72f)
+    }
+    val disabledTrackColor = fluent.sunken
+    val uncheckedBorderColor = fluent.borderStrong
+    val disabledBorderColor = fluent.border
+    val onThumbColor = if (enabled) fluent.onAccent else fluent.textTertiary.copy(alpha = 0.65f)
+    val offThumbColor = if (enabled) {
+        if (fluent.isDark) Color.White else fluent.surfaceElevated
+    } else {
+        fluent.textTertiary.copy(alpha = 0.65f)
+    }
+
+    Spacer(
         modifier = modifier
-            .size(width = 50.dp, height = 28.dp)
-            .clip(CircleShape)
-            .background(trackColor)
-            .border(width = 1.5.dp, color = borderColor, shape = CircleShape)
-            .clickable(
+            .size(
+                width = DesignBookmarkMotionTokens.ToggleSwitch.TRACK_WIDTH_DP.dp,
+                height = DesignBookmarkMotionTokens.ToggleSwitch.TRACK_HEIGHT_DP.dp
+            )
+            .toggleable(
+                value = checked,
+                interactionSource = interactionSource,
+                indication = null,
                 enabled = enabled,
                 role = Role.Switch,
-                onClick = { onCheckedChange(!checked) }
-            ),
-        contentAlignment = Alignment.CenterStart
-    ) {
-        Box(
-            modifier = Modifier
-                .offset(x = thumbOffset)
-                .size(thumbSize)
-                .clip(CircleShape)
-                .background(thumbColor)
-        )
-    }
+                onValueChange = { next ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onCheckedChange(next)
+                }
+            )
+            .drawWithCache {
+                val borderWidthPx = 1.dp.toPx()
+                val halfBorderPx = borderWidthPx * 0.5f
+                val borderStroke = Stroke(width = borderWidthPx)
+                val insetPx = DesignBookmarkMotionTokens.ToggleSwitch.KNOB_INSET_DP.dp.toPx()
+                val knobBasePx = DesignBookmarkMotionTokens.ToggleSwitch.KNOB_BASE_DP.dp.toPx()
+                val travelPx = DesignBookmarkMotionTokens.ToggleSwitch.KNOB_TRAVEL_DP.dp.toPx()
+                val maxGrowPx = DesignBookmarkMotionTokens.ToggleSwitch.KNOB_MAX_GROW_DP.dp.toPx()
+                val overshootPadPx = 1.5.dp.toPx()
+                val trackCornerRadius = CornerRadius(size.height * 0.5f, size.height * 0.5f)
+                val borderTopLeft = Offset(halfBorderPx, halfBorderPx)
+                val borderSize = Size(
+                    (size.width - borderWidthPx).coerceAtLeast(0f),
+                    (size.height - borderWidthPx).coerceAtLeast(0f)
+                )
+                val borderRadiusVal = (borderSize.height * 0.5f).coerceAtLeast(0f)
+                val borderCornerRadius = CornerRadius(borderRadiusVal, borderRadiusVal)
+                onDrawBehind {
+                    val p = pos.value.coerceIn(0f, 1f)
+                    val trackColor = if (enabled) {
+                        lerp(offTrackColor, onTrackColor, p)
+                    } else {
+                        disabledTrackColor
+                    }
+                    drawRoundRect(
+                        color = trackColor,
+                        cornerRadius = trackCornerRadius
+                    )
+
+                    if (enabled) {
+                        val borderAlpha = (1f - p) * uncheckedBorderColor.alpha
+                        if (borderAlpha > 0.004f) {
+                            drawRoundRect(
+                                color = uncheckedBorderColor.copy(alpha = borderAlpha),
+                                topLeft = borderTopLeft,
+                                size = borderSize,
+                                cornerRadius = borderCornerRadius,
+                                style = borderStroke
+                            )
+                        }
+                    } else {
+                        drawRoundRect(
+                            color = disabledBorderColor,
+                            topLeft = borderTopLeft,
+                            size = borderSize,
+                            cornerRadius = borderCornerRadius,
+                            style = borderStroke
+                        )
+                    }
+
+                    val knobHeight = knobBasePx.coerceAtMost((size.height - insetPx * 2f).coerceAtLeast(0f))
+                    val innerTrackWidth = (size.width - insetPx * 2f).coerceAtLeast(0f)
+                    if (knobHeight > 0f && innerTrackWidth > 0f) {
+                        val effectiveKnobBase = knobHeight.coerceAtMost(innerTrackWidth)
+                        val growPx = stretch.value.coerceIn(0f, 1f) * maxGrowPx
+                        val knobWidth = (effectiveKnobBase + growPx).coerceAtMost(size.width)
+                        val xPx = pos.value * travelPx
+                        val rawLeft = insetPx + xPx - growPx * p
+                        val minLeft = -overshootPadPx
+                        val maxLeft = (size.width - knobWidth + overshootPadPx).coerceAtLeast(minLeft)
+                        val knobLeft = rawLeft.coerceIn(minLeft, maxLeft)
+                        val knobTop = (size.height - knobHeight) * 0.5f
+                        val knobRadius = knobHeight * 0.5f
+                        val thumbColor = lerp(offThumbColor, onThumbColor, p)
+                        drawRoundRect(
+                            color = thumbColor,
+                            topLeft = Offset(knobLeft, knobTop),
+                            size = Size(knobWidth, knobHeight),
+                            cornerRadius = CornerRadius(knobRadius, knobRadius)
+                        )
+                    }
+                }
+            }
+    )
 }
 
 @Composable

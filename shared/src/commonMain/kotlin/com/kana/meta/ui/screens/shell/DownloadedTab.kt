@@ -65,7 +65,6 @@ import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_archive
 import com.kana.meta.resources.ic_close
 import com.kana.meta.resources.ic_delete
-import com.kana.meta.resources.ic_first_page
 import com.kana.meta.resources.ic_open_in_new
 import com.kana.meta.resources.ic_pause
 import com.kana.meta.resources.ic_pdf
@@ -1034,14 +1033,23 @@ private fun ActiveDownloadCompactCard(
 
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (canMoveToTop) {
-                    FluentIconButton(
-                        iconRes = Res.drawable.ic_first_page,
-                        contentDescription = "Move to top of queue",
-                        onClick = onMoveToTop,
-                        size = 36.dp,
-                        iconSize = 18.dp,
-                        containerColor = fluent.surface
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = fluent.surface,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onMoveToTop)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = MetaIcons.VerticalAlignTop,
+                                contentDescription = "Move to top of queue",
+                                tint = fluent.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
                 FluentIconButton(
                     iconRes = Res.drawable.ic_open_in_new,
