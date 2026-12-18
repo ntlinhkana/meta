@@ -31,6 +31,7 @@ import platform.UIKit.UIScreen
 import platform.UIKit.UIUserInterfaceStyle
 import platform.UIKit.UIWindow
 import platform.UIKit.UIWindowScene
+import platform.UIKit.alternateIconName
 import platform.UIKit.setAlternateIconName
 import platform.UIKit.supportsAlternateIcons
 import platform.WebKit.WKNavigation

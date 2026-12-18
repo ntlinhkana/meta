@@ -130,7 +130,7 @@ actual object PlatformCustomFontLoader {
     private fun findFontTopViewController(): UIViewController? {
         for (scene in UIApplication.sharedApplication.connectedScenes) {
             val ws = scene as? UIWindowScene ?: continue
-            val root = (ws.windows.firstOrNull { (it as? UIWindow)?.isKeyWindow == true } as? UIWindow)
+            val root = (ws.windows.firstOrNull { (it as? UIWindow)?.isKeyWindow() == true } as? UIWindow)
                 ?.rootViewController
                 ?: (ws.windows.firstOrNull() as? UIWindow)?.rootViewController
                 ?: continue

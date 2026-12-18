@@ -177,18 +177,16 @@ actual class PlatformDpiRelay actual constructor(
     }
 
     actual fun stop() {
-        val jobToCancel: Job?
-        val fdToClose: Int
-        val flagToRelease: StopFlagHolder?
-        lifecycleLock.withLock {
+        val (jobToCancel, fdToClose, flagToRelease) = lifecycleLock.withLock {
             running = false
-            fdToClose = serverFd
+            val fd = serverFd
             serverFd = -1
             activePort = 0
-            jobToCancel = acceptJob
+            val job = acceptJob
             acceptJob = null
-            flagToRelease = activeStopFlag
+            val flag = activeStopFlag
             activeStopFlag = null
+            Triple(job, fd, flag)
         }
         flagToRelease?.signalStop()
         flagToRelease?.release()

@@ -1,6 +1,9 @@
 package com.kana.meta.platform
 
 import okio.Path
+import kotlin.contracts.ExperimentalContracts
+import kotlin.contracts.InvocationKind
+import kotlin.contracts.contract
 
 enum class NetworkErrorKind {
     DNS_FAILURE,
@@ -82,7 +85,11 @@ expect class PlatformLock() {
     fun unlock()
 }
 
+@OptIn(ExperimentalContracts::class)
 inline fun <T> PlatformLock.withLock(block: () -> T): T {
+    contract {
+        callsInPlace(block, InvocationKind.EXACTLY_ONCE)
+    }
     lock()
     return try {
         block()
@@ -98,7 +105,11 @@ expect class PlatformReadWriteLock() {
     fun writeUnlock()
 }
 
+@OptIn(ExperimentalContracts::class)
 inline fun <T> PlatformReadWriteLock.withReadLock(block: () -> T): T {
+    contract {
+        callsInPlace(block, InvocationKind.EXACTLY_ONCE)
+    }
     readLock()
     return try {
         block()
@@ -107,7 +118,11 @@ inline fun <T> PlatformReadWriteLock.withReadLock(block: () -> T): T {
     }
 }
 
+@OptIn(ExperimentalContracts::class)
 inline fun <T> PlatformReadWriteLock.withWriteLock(block: () -> T): T {
+    contract {
+        callsInPlace(block, InvocationKind.EXACTLY_ONCE)
+    }
     writeLock()
     return try {
         block()

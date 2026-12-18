@@ -82,11 +82,11 @@ class IosImageIoTilingNativeTest {
             val pngPath = dir / "framed_page.png"
             fs.write(pngPath) { write(pngBytes) }
 
-            val proxy = PlatformProxyDecoder.decodeFileProxyRgba(pngPath, targetMaxEdgePx = 128)
+            val proxy = PlatformProxyDecoder.decodeFileProxyRgba(pngPath, maxDimPx = 128)
             assertNotNull(proxy)
             assertTrue(proxy.width in 64..128)
             assertTrue(proxy.height in 64..128)
-            val metrics = SmartBorderCropAnalyzer.analyzeRgba8888(proxy.rgbaPixels, proxy.width, proxy.height)
+            val metrics = SmartBorderCropAnalyzer.analyzeRgba8888(proxy.rgbaBytes, proxy.width, proxy.height)
             assertTrue(metrics.isCropped)
             assertTrue(metrics.leftFrac in 0.06f..0.13f)
             assertTrue(metrics.rightFrac in 0.87f..0.94f)

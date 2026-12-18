@@ -8,6 +8,7 @@ package = com.kana.meta.platform.iosnet
 #include <fcntl.h>
 #include <poll.h>
 #include <time.h>
+#include <mach/mach_time.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -522,4 +523,17 @@ static inline void meta_net_inspect_interfaces(
     }
     if (out_vpn_active != NULL) *out_vpn_active = vpn;
     if (out_has_global_ipv6 != NULL) *out_has_global_ipv6 = global_v6;
+}
+
+static inline int64_t meta_net_continuous_realtime_ms(void) {
+    mach_timebase_info_data_t info;
+    if (mach_timebase_info(&info) != 0 || info.denom == 0) {
+        info.numer = 1;
+        info.denom = 1;
+    }
+    uint64_t ticks = mach_continuous_time();
+    uint64_t denom = (uint64_t)info.denom;
+    uint64_t numer = (uint64_t)info.numer;
+    uint64_t nanos = ((ticks / denom) * numer) + (((ticks % denom) * numer) / denom);
+    return (int64_t)(nanos / 1000000ULL);
 }

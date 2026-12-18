@@ -1,5 +1,6 @@
 package com.kana.meta.platform
 
+import com.kana.meta.platform.iosnet.meta_net_continuous_realtime_ms
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
@@ -30,9 +31,6 @@ import platform.Foundation.NSProcessInfo
 import platform.Foundation.NSRecursiveLock
 import platform.Foundation.dateWithTimeIntervalSince1970
 import platform.Foundation.timeIntervalSince1970
-import platform.darwin.mach_continuous_time
-import platform.darwin.mach_timebase_info
-import platform.darwin.mach_timebase_info_data_t
 import platform.posix.pthread_rwlock_init
 import platform.posix.pthread_rwlock_rdlock
 import platform.posix.pthread_rwlock_t
@@ -40,28 +38,13 @@ import platform.posix.pthread_rwlock_unlock
 import platform.posix.pthread_rwlock_wrlock
 
 actual object PlatformTime {
-    @OptIn(ExperimentalForeignApi::class)
-    private val machTimebase: Pair<ULong, ULong> by lazy {
-        memScoped {
-            val info = alloc<mach_timebase_info_data_t>()
-            if (mach_timebase_info(info.ptr) == 0 && info.denom > 0u) {
-                info.numer.toULong() to info.denom.toULong()
-            } else {
-                1uL to 1uL
-            }
-        }
-    }
-
     actual fun currentTimeMillis(): Long {
         return (NSDate().timeIntervalSince1970 * 1000.0).toLong()
     }
 
     @OptIn(ExperimentalForeignApi::class)
     actual fun elapsedRealtimeMillis(): Long {
-        val ticks = mach_continuous_time()
-        val (numer, denom) = machTimebase
-        val nanos = ((ticks / denom) * numer) + (((ticks % denom) * numer) / denom)
-        return (nanos / 1_000_000uL).toLong()
+        return meta_net_continuous_realtime_ms()
     }
 
     actual fun currentLocalClockHHmm(): String {

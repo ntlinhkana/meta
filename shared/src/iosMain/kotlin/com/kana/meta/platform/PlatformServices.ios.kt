@@ -141,10 +141,7 @@ actual object PlatformNotifications {
         stateLock.withLock {
             disguiseActiveOverride?.let { return it }
         }
-        val suite = NSUserDefaults(suiteName = "com.kana.meta.Settings")
-        val fakeIcon = suite.boolForKey("fake_icon")
-        val preset = suite.stringForKey("meta_launcher_icon_preset")
-        return fakeIcon || preset == "calculator"
+        return PlatformStartupTheme.isPersistedDisguiseActive()
     }
 
     actual fun ensurePermissionAndChannels() {
@@ -817,14 +814,13 @@ actual object PlatformTallStripDecoder {
         )
         val evictedIdle = ArrayList<PooledImageSource>(2)
         var duplicateToRelease: PooledImageSource? = null
-        val chosen: PooledImageSource
-        poolLock.withLock {
+        val chosen: PooledImageSource = poolLock.withLock {
             val raced = sourcePool.remove(key)
             if (raced != null && raced.lastModifiedMs == mtimeMs && raced.length == len && !raced.evicted && !raced.released) {
                 raced.activeLeases++
                 sourcePool[key] = raced
                 duplicateToRelease = created
-                chosen = raced
+                raced
             } else {
                 if (raced != null) {
                     raced.evicted = true
@@ -835,7 +831,6 @@ actual object PlatformTallStripDecoder {
                 }
                 created.activeLeases = 1
                 sourcePool[key] = created
-                chosen = created
                 while (sourcePool.size > MAX_POOLED_SOURCES) {
                     val iter = sourcePool.entries.iterator()
                     if (!iter.hasNext()) break
@@ -848,6 +843,7 @@ actual object PlatformTallStripDecoder {
                         evictedIdle.add(eldest)
                     }
                 }
+                created
             }
         }
         duplicateToRelease?.let { runCatching { CFRelease(it.source) } }
@@ -932,7 +928,7 @@ actual object PlatformTallStripDecoder {
             null
         }
         return try {
-            CFDictionaryAddValue(opts, kCFImageSourceShouldCache, kCFBooleanFalse)
+            CFDictionaryAddValue(opts, kCGImageSourceShouldCache, kCFBooleanFalse)
             if (needsTransformOrScale && cfMaxPx != null) {
                 CFDictionaryAddValue(opts, kCGImageSourceCreateThumbnailFromImageAlways, kCFBooleanTrue)
                 CFDictionaryAddValue(opts, kCGImageSourceCreateThumbnailWithTransform, kCFBooleanTrue)
@@ -1210,7 +1206,7 @@ actual object PlatformProxyDecoder {
             return null
         }
         val cgImg = try {
-            CFDictionaryAddValue(opts, kCFImageSourceShouldCache, kCFBooleanFalse)
+            CFDictionaryAddValue(opts, kCGImageSourceShouldCache, kCFBooleanFalse)
             CFDictionaryAddValue(opts, kCGImageSourceCreateThumbnailFromImageAlways, kCFBooleanTrue)
             CFDictionaryAddValue(opts, kCGImageSourceCreateThumbnailWithTransform, kCFBooleanTrue)
             CFDictionaryAddValue(opts, kCGImageSourceThumbnailMaxPixelSize, cfMaxPx)

@@ -9,6 +9,8 @@ import coil3.network.ktor3.KtorNetworkFetcherFactory
 import com.kana.meta.data.archive.ArchiveCoilFetcherFactory
 import com.kana.meta.data.cache.NoOpDiskOnlyDecoder
 import io.ktor.client.HttpClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import okio.FileSystem
 import okio.Path
 import okio.use
@@ -34,8 +36,8 @@ object MetaImageLoaderFactory {
         val ctx = PlatformCoilSupport.platformContext()
         val memBytes = PlatformCoilSupport.recommendedMemoryCacheBytes()
         return ImageLoader.Builder(ctx)
-            .fetcherCoroutineContext(kotlinx.coroutines.Dispatchers.IO.limitedParallelism(8))
-            .decoderCoroutineContext(kotlinx.coroutines.Dispatchers.IO.limitedParallelism(3))
+            .fetcherCoroutineContext(Dispatchers.IO.limitedParallelism(8))
+            .decoderCoroutineContext(Dispatchers.IO.limitedParallelism(3))
             .components {
                 add(NoOpDiskOnlyDecoder.Factory())
                 add(ArchiveCoilFetcherFactory(cacheDir = cacheRoot))
