@@ -99,6 +99,7 @@ import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
 import com.kana.meta.ui.components.LucianHistoryDatePickerSheet
 import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
+import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.formatHistoryPickerChipLabel
 import com.kana.meta.ui.components.formatHistoryPickerFullDate
@@ -598,242 +599,248 @@ fun HistoryScreen(
                     }
                 )
         ) {
-        AnimatedContent(
-            targetState = selectionMode,
-            transitionSpec = {
-                if (reduceMotion) {
-                    (fadeIn(tween(1)) togetherWith fadeOut(tween(1)))
-                        .using(SizeTransform(clip = false))
-                } else {
-                    (fadeIn(tween(200, easing = LucianMotionTokens.Ease)) +
-                        slideInVertically(tween(220, easing = LucianMotionTokens.Ease)) { h ->
-                            if (targetState) -h / 3 else h / 3
-                        } togetherWith
-                        fadeOut(tween(140, easing = LucianMotionTokens.Ease)) +
-                        slideOutVertically(tween(160, easing = LucianMotionTokens.Ease)) { h ->
-                            if (targetState) h / 3 else -h / 3
-                        }).using(SizeTransform(clip = false))
-                }
-            },
-            label = "historyTopBarMode"
-        ) { inSelectionMode ->
-            if (inSelectionMode) {
-                val displayedSelectedCount = if (selectedIds.isNotEmpty()) selectedIds.size else lastSelectedCount
-                FluentTopBar(
-                    title = "$displayedSelectedCount selected",
-                    onBack = { selectedIds = emptySet() },
-                    actions = {
-                        FluentIconButton(
-                            iconRes = R.drawable.ic_select_all,
-                            contentDescription = "Select all",
-                            onClick = {
-                                val allVisible = activeDisplayedItems.mapTo(LinkedHashSet()) { it.id }
-                                selectedIds = if (selectedIds.size == allVisible.size) emptySet() else allVisible
-                            }
-                        )
-                        FluentIconButton(
-                            iconRes = R.drawable.ic_delete,
-                            contentDescription = "Delete selected history",
-                            tint = fluent.danger,
-                            onClick = { showBatchDeleteConfirm = true }
-                        )
-                    }
-                )
-            } else {
-                FluentTopBar(
-                    title = if (viewMode == HistoryViewMode.READING) "Reading History" else "Random History",
-                    subtitle = when {
-                        isFiltering -> "${activeDisplayedItems.size} of ${activeSourceItems.size} matches"
-                        activeSourceItems.isNotEmpty() -> "${activeSourceItems.size} entries"
-                        else -> null
-                    },
-                    onBack = onBack
-                )
-            }
-        }
-
-        FluentExpandableSection(
-            visible = selectionMode && (selectedIds.size >= 2 || activeSourceItems.isNotEmpty()),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            val displayedSelectedCount = if (selectedIds.isNotEmpty()) selectedIds.size else lastSelectedCount
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .animateTopChromeFade()
             ) {
-                Text(
-                    text = "$displayedSelectedCount of ${activeDisplayedItems.size} visible",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = fluent.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (selectedIds.size >= 2) {
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { fillSelectionRange() },
-                        shape = RoundedCornerShape(10.dp),
-                        color = fluent.accentContainer,
-                        border = BorderStroke(1.dp, fluent.accent)
-                    ) {
-                        Text(
-                            text = "Range",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = fluent.accent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-                        )
-                    }
-                }
-                if (activeSourceItems.isNotEmpty()) {
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { showClearConfirm = true },
-                        shape = RoundedCornerShape(10.dp),
-                        color = fluent.surface,
-                        border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.55f))
-                    ) {
-                        Text(
-                            text = "Clear…",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = fluent.danger,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        FluentInlineSearchBar(
-            visible = searchOpen && !selectionMode,
-            query = searchQuery,
-            onQueryChange = { searchQuery = it },
-            placeholder = "Search history title, artist, tag, #ID...",
-            onClose = {
-                searchOpen = false
-                searchQuery = ""
-            },
-            focusRequestNonce = searchFocusNonce
-        )
-
-        val directCodeId = remember(searchOpen, selectionMode, searchQuery) {
-            if (searchOpen && !selectionMode) GalleryCodeJumpPolicy.parseDirectGalleryCode(searchQuery) else null
-        }
-        DirectGalleryCodeBanner(
-            galleryId = directCodeId,
-            onOpenGalleryById = onOpenGalleryById
-        )
-
-        FluentExpandableSection(
-            visible = !selectionMode,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                val modeSegments = remember(readingItems.size, randomItems.size) {
-                    listOf(
-                        FluentTabSegment(
-                            key = "history_mode_reading",
-                            label = "Reading",
-                            badgeCount = readingItems.size.takeIf { it > 0 }
-                        ),
-                        FluentTabSegment(
-                            key = "history_mode_random",
-                            label = "Random",
-                            badgeCount = randomItems.size.takeIf { it > 0 }
-                        )
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    FluentSegmentedTabPill(
-                        segments = modeSegments,
-                        selectedIndex = if (viewMode == HistoryViewMode.READING) 0 else 1,
-                        onSelectIndex = { idx ->
-                            viewModeName = if (idx == 0) {
-                                HistoryViewMode.READING.name
-                            } else {
-                                HistoryViewMode.RANDOM.name
+                AnimatedContent(
+                    targetState = selectionMode,
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            (fadeIn(tween(1)) togetherWith fadeOut(tween(1)))
+                                .using(SizeTransform(clip = false))
+                        } else {
+                            (fadeIn(tween(200, easing = LucianMotionTokens.Ease)) +
+                                slideInVertically(tween(220, easing = LucianMotionTokens.Ease)) { h ->
+                                    if (targetState) -h / 3 else h / 3
+                                } togetherWith
+                                fadeOut(tween(140, easing = LucianMotionTokens.Ease)) +
+                                slideOutVertically(tween(160, easing = LucianMotionTokens.Ease)) { h ->
+                                    if (targetState) h / 3 else -h / 3
+                                }).using(SizeTransform(clip = false))
+                        }
+                    },
+                    label = "historyTopBarMode"
+                ) { inSelectionMode ->
+                    if (inSelectionMode) {
+                        val displayedSelectedCount = if (selectedIds.isNotEmpty()) selectedIds.size else lastSelectedCount
+                        FluentTopBar(
+                            title = "$displayedSelectedCount selected",
+                            onBack = { selectedIds = emptySet() },
+                            actions = {
+                                FluentIconButton(
+                                    iconRes = R.drawable.ic_select_all,
+                                    contentDescription = "Select all",
+                                    onClick = {
+                                        val allVisible = activeDisplayedItems.mapTo(LinkedHashSet()) { it.id }
+                                        selectedIds = if (selectedIds.size == allVisible.size) emptySet() else allVisible
+                                    }
+                                )
+                                FluentIconButton(
+                                    iconRes = R.drawable.ic_delete,
+                                    contentDescription = "Delete selected history",
+                                    tint = fluent.danger,
+                                    onClick = { showBatchDeleteConfirm = true }
+                                )
                             }
-                        },
-                        modifier = Modifier.weight(1f),
-                        scrollable = false,
-                        compact = true
-                    )
-                    if (onOpenReadingInsights != null) {
-                        FluentChip(
-                            label = "Insights",
-                            selected = false,
-                            onClick = onOpenReadingInsights
+                        )
+                    } else {
+                        FluentTopBar(
+                            title = if (viewMode == HistoryViewMode.READING) "Reading History" else "Random History",
+                            subtitle = when {
+                                isFiltering -> "${activeDisplayedItems.size} of ${activeSourceItems.size} matches"
+                                activeSourceItems.isNotEmpty() -> "${activeSourceItems.size} entries"
+                                else -> null
+                            },
+                            onBack = onBack
                         )
                     }
                 }
 
                 FluentExpandableSection(
-                    visible = activeSourceItems.isNotEmpty() || selectedCustomDayKey != null,
+                    visible = selectionMode && (selectedIds.size >= 2 || activeSourceItems.isNotEmpty()),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    val pickDateLabel = remember(selectedCustomDayKey) {
-                        formatHistoryPickerChipLabel(selectedCustomDayKey)
-                    }
-                    val dateSegments = remember(pickDateLabel) {
-                        buildList {
-                            HistoryDateFilter.entries.forEach { pill ->
-                                add(
-                                    FluentTabSegment(
-                                        key = "hist_date_${pill.name}",
-                                        label = pill.label
-                                    )
+                    val displayedSelectedCount = if (selectedIds.isNotEmpty()) selectedIds.size else lastSelectedCount
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "$displayedSelectedCount of ${activeDisplayedItems.size} visible",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fluent.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (selectedIds.size >= 2) {
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { fillSelectionRange() },
+                                shape = RoundedCornerShape(10.dp),
+                                color = fluent.accentContainer,
+                                border = BorderStroke(1.dp, fluent.accent)
+                            ) {
+                                Text(
+                                    text = "Range",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
                                 )
                             }
-                            add(
+                        }
+                        if (activeSourceItems.isNotEmpty()) {
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { showClearConfirm = true },
+                                shape = RoundedCornerShape(10.dp),
+                                color = fluent.surface,
+                                border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.55f))
+                            ) {
+                                Text(
+                                    text = "Clear…",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.danger,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                FluentInlineSearchBar(
+                    visible = searchOpen && !selectionMode,
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
+                    placeholder = "Search history title, artist, tag, #ID...",
+                    onClose = {
+                        searchOpen = false
+                        searchQuery = ""
+                    },
+                    focusRequestNonce = searchFocusNonce
+                )
+
+                val directCodeId = remember(searchOpen, selectionMode, searchQuery) {
+                    if (searchOpen && !selectionMode) GalleryCodeJumpPolicy.parseDirectGalleryCode(searchQuery) else null
+                }
+                DirectGalleryCodeBanner(
+                    galleryId = directCodeId,
+                    onOpenGalleryById = onOpenGalleryById
+                )
+
+                FluentExpandableSection(
+                    visible = !selectionMode,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        val modeSegments = remember(readingItems.size, randomItems.size) {
+                            listOf(
                                 FluentTabSegment(
-                                    key = "hist_date_pick",
-                                    label = pickDateLabel
+                                    key = "history_mode_reading",
+                                    label = "Reading",
+                                    badgeCount = readingItems.size.takeIf { it > 0 }
+                                ),
+                                FluentTabSegment(
+                                    key = "history_mode_random",
+                                    label = "Random",
+                                    badgeCount = randomItems.size.takeIf { it > 0 }
                                 )
                             )
                         }
-                    }
-                    val selectedDateIndex = if (selectedCustomDayKey != null) {
-                        HistoryDateFilter.entries.size
-                    } else {
-                        dateFilter.ordinal
-                    }
-                    FluentSegmentedTabPill(
-                        segments = dateSegments,
-                        selectedIndex = selectedDateIndex,
-                        onSelectIndex = { idx ->
-                            if (idx >= HistoryDateFilter.entries.size) {
-                                showDatePickerSheet = true
-                            } else {
-                                selectedCustomDayKey = null
-                                dateFilterName = HistoryDateFilter.entries[idx].name
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FluentSegmentedTabPill(
+                                segments = modeSegments,
+                                selectedIndex = if (viewMode == HistoryViewMode.READING) 0 else 1,
+                                onSelectIndex = { idx ->
+                                    viewModeName = if (idx == 0) {
+                                        HistoryViewMode.READING.name
+                                    } else {
+                                        HistoryViewMode.RANDOM.name
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                scrollable = false,
+                                compact = true
+                            )
+                            if (onOpenReadingInsights != null) {
+                                FluentChip(
+                                    label = "Insights",
+                                    selected = false,
+                                    onClick = onOpenReadingInsights
+                                )
                             }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 6.dp),
-                        scrollable = true,
-                        compact = true
-                    )
+                        }
+
+                        FluentExpandableSection(
+                            visible = activeSourceItems.isNotEmpty() || selectedCustomDayKey != null,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            val pickDateLabel = remember(selectedCustomDayKey) {
+                                formatHistoryPickerChipLabel(selectedCustomDayKey)
+                            }
+                            val dateSegments = remember(pickDateLabel) {
+                                buildList {
+                                    HistoryDateFilter.entries.forEach { pill ->
+                                        add(
+                                            FluentTabSegment(
+                                                key = "hist_date_${pill.name}",
+                                                label = pill.label
+                                            )
+                                        )
+                                    }
+                                    add(
+                                        FluentTabSegment(
+                                            key = "hist_date_pick",
+                                            label = pickDateLabel
+                                        )
+                                    )
+                                }
+                            }
+                            val selectedDateIndex = if (selectedCustomDayKey != null) {
+                                HistoryDateFilter.entries.size
+                            } else {
+                                dateFilter.ordinal
+                            }
+                            FluentSegmentedTabPill(
+                                segments = dateSegments,
+                                selectedIndex = selectedDateIndex,
+                                onSelectIndex = { idx ->
+                                    if (idx >= HistoryDateFilter.entries.size) {
+                                        showDatePickerSheet = true
+                                    } else {
+                                        selectedCustomDayKey = null
+                                        dateFilterName = HistoryDateFilter.entries[idx].name
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 6.dp),
+                                scrollable = true,
+                                compact = true
+                            )
+                        }
+                    }
                 }
             }
-        }
         }
 
         Box(

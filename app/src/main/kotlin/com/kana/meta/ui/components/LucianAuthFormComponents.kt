@@ -65,6 +65,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -76,6 +77,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -109,6 +111,7 @@ fun LucianAuthTextField(
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     var isFocused by remember { mutableStateOf(false) }
     val isError = !errorText.isNullOrBlank()
@@ -375,7 +378,7 @@ fun LucianAuthTextField(
                                         translationY = (-labelFloatShiftDp.toPx()) * progress
                                         scaleX = scaleVal
                                         scaleY = scaleVal
-                                        transformOrigin = TransformOrigin(0f, 0f)
+                                        transformOrigin = TransformOrigin(if (isRtl) 1f else 0f, 0f)
                                     }
                             )
                         }
@@ -407,7 +410,7 @@ fun LucianAuthTextField(
                             .graphicsLayer {
                                 val clamped = underlineProgress.coerceIn(0f, 1f)
                                 scaleX = clamped
-                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                transformOrigin = TransformOrigin(if (isRtl) 1f else 0f, 0.5f)
                                 alpha = if (clamped > 0.001f) 1f else 0f
                             }
                             .background(fluent.danger, RoundedCornerShape(2.dp))

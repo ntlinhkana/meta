@@ -208,6 +208,24 @@ fun CommentsScreen(
 
     fun loadPage(targetPage: Int, forceNetwork: Boolean = false, isRefresh: Boolean = false) {
         val wasSameLoadedPage = loadedOnce && targetPage == loadedPage && comments.isNotEmpty()
+        if (!forceNetwork && !isRefresh && wasSameLoadedPage) {
+            if (fetchCommentsJob?.isActive == true ||
+                loading ||
+                turningPage ||
+                refreshing ||
+                page != loadedPage ||
+                requestedPage != loadedPage
+            ) {
+                fetchCommentsJob?.cancel()
+                fetchCommentsJob = null
+                page = loadedPage
+                requestedPage = loadedPage
+                loading = false
+                turningPage = false
+                refreshing = false
+            }
+            return
+        }
         pageDirection = if (targetPage >= page) 1 else -1
         requestedPage = targetPage
         fetchCommentsJob?.cancel()

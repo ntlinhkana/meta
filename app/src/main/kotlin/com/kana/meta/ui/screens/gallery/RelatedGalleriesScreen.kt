@@ -73,6 +73,7 @@ import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.lucianAnimateGridItem
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
@@ -510,37 +511,43 @@ fun RelatedGalleriesScreen(
                     onDismiss = { contextMenuTarget = null }
                 )
         ) {
-            FluentTopBar(
-                title = "Related Galleries",
-                subtitle = seedTitle.ifBlank { "#$seedGalleryId" },
-                onBack = onBack
-            )
-
-            FluentExpandableSection(
-                visible = offlineItems.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateTopChromeFade()
             ) {
-                val filterSegments = remember(totalOfflineMatches) {
-                    listOf(
-                        FluentTabSegment(key = "related_all", label = "All Blended"),
-                        FluentTabSegment(
-                            key = "related_local",
-                            label = "In Library",
-                            badgeCount = totalOfflineMatches
-                        ),
-                        FluentTabSegment(key = "related_online", label = "Online Only")
+                FluentTopBar(
+                    title = "Related Galleries",
+                    subtitle = seedTitle.ifBlank { "#$seedGalleryId" },
+                    onBack = onBack
+                )
+
+                FluentExpandableSection(
+                    visible = offlineItems.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val filterSegments = remember(totalOfflineMatches) {
+                        listOf(
+                            FluentTabSegment(key = "related_all", label = "All Blended"),
+                            FluentTabSegment(
+                                key = "related_local",
+                                label = "In Library",
+                                badgeCount = totalOfflineMatches
+                            ),
+                            FluentTabSegment(key = "related_online", label = "Online Only")
+                        )
+                    }
+                    FluentSegmentedTabPill(
+                        segments = filterSegments,
+                        selectedIndex = filterMode.coerceIn(0, 2),
+                        onSelectIndex = { idx -> filterMode = idx.coerceIn(0, 2) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        scrollable = false,
+                        compact = true
                     )
                 }
-                FluentSegmentedTabPill(
-                    segments = filterSegments,
-                    selectedIndex = filterMode.coerceIn(0, 2),
-                    onSelectIndex = { idx -> filterMode = idx.coerceIn(0, 2) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
-                    scrollable = false,
-                    compact = true
-                )
             }
         }
 

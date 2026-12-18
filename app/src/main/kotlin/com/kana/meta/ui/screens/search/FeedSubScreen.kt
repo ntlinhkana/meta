@@ -371,7 +371,41 @@ class FeedSubViewModel(
         append: Boolean = false
     ) {
         val cur = _state.value
-        if (append && (cur.appendingNextPage || cur.loading || targetPage <= cur.page)) {
+        if (append) {
+            if (cur.appendingNextPage || cur.loading || targetPage <= cur.page) {
+                return
+            }
+        } else if (!forceNetwork &&
+            !isPull &&
+            cur.loadedOnce &&
+            targetPage == cur.loadedPage &&
+            targetSort == cur.loadedSort &&
+            cur.activeQuery == cur.loadedQuery &&
+            cur.galleries.isNotEmpty()
+        ) {
+            if (fetchJob?.isActive == true ||
+                cur.loading ||
+                cur.turningPage ||
+                cur.refreshing ||
+                cur.appendingNextPage ||
+                cur.page != cur.loadedPage ||
+                cur.requestedPage != cur.loadedPage ||
+                cur.appendErrorMessage != null
+            ) {
+                fetchJob?.cancel()
+                fetchJob = null
+                _state.update { prev ->
+                    prev.copy(
+                        page = prev.loadedPage,
+                        requestedPage = prev.loadedPage,
+                        loading = false,
+                        turningPage = false,
+                        refreshing = false,
+                        appendingNextPage = false,
+                        appendErrorMessage = null
+                    )
+                }
+            }
             return
         }
         fetchJob?.cancel()

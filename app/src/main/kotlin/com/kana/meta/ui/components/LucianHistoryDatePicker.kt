@@ -22,7 +22,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -616,54 +618,111 @@ fun LucianHistoryDatePickerSheet(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        onSelectDayKey(null)
-                        onDismiss()
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 46.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, fluent.borderStrong),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = fluent.textPrimary
-                    )
-                ) {
-                    Text(
-                        text = "Clear Date",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Button(
-                    onClick = {
-                        onSelectDayKey(draftDayKey)
-                        onDismiss()
-                    },
-                    enabled = canApply,
-                    modifier = Modifier
-                        .weight(1.35f)
-                        .heightIn(min = 46.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = fluent.accent,
-                        contentColor = fluent.onAccent,
-                        disabledContainerColor = fluent.sunken,
-                        disabledContentColor = fluent.textTertiary
-                    )
-                ) {
-                    Text(
-                        text = if (draftDayKey == null && selectedDayKey != null) "Show All" else "Apply",
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            val applyLabel = if (draftDayKey == null && selectedDayKey != null) "Show All" else "Apply"
+            val clearColors = ButtonDefaults.outlinedButtonColors(
+                contentColor = fluent.textPrimary
+            )
+            val applyColors = ButtonDefaults.buttonColors(
+                containerColor = fluent.accent,
+                contentColor = fluent.onAccent,
+                disabledContainerColor = fluent.sunken,
+                disabledContentColor = fluent.textTertiary
+            )
+            val buttonContentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val stackButtons = LocalDensity.current.fontScale >= 1.15f && maxWidth < 420.dp
+                if (stackButtons) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                onSelectDayKey(draftDayKey)
+                                onDismiss()
+                            },
+                            enabled = canApply,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 46.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = applyColors,
+                            contentPadding = buttonContentPadding
+                        ) {
+                            Text(
+                                text = applyLabel,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onSelectDayKey(null)
+                                onDismiss()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 46.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, fluent.borderStrong),
+                            colors = clearColors,
+                            contentPadding = buttonContentPadding
+                        ) {
+                            Text(
+                                text = "Clear Date",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                onSelectDayKey(null)
+                                onDismiss()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 46.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, fluent.borderStrong),
+                            colors = clearColors,
+                            contentPadding = buttonContentPadding
+                        ) {
+                            Text(
+                                text = "Clear Date",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                onSelectDayKey(draftDayKey)
+                                onDismiss()
+                            },
+                            enabled = canApply,
+                            modifier = Modifier
+                                .weight(1.35f)
+                                .heightIn(min = 46.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = applyColors,
+                            contentPadding = buttonContentPadding
+                        ) {
+                            Text(
+                                text = applyLabel,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
 

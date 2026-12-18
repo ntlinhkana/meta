@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -81,6 +82,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.kana.meta.core.model.GallerySummary
@@ -1303,52 +1305,59 @@ fun ReaderContinuityCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Min),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    LucianHeartBurstButton(
-                        isFavorited = isFavorited,
-                        onToggle = onToggleFavorite,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                        label = if (isFavorited) "Favorited" else "Favorite",
-                        iconSize = 18.dp,
-                        contentDescription = if (isFavorited) "Remove from favorites" else "Add to favorites"
-                    )
-
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(onClick = onToggleCompleted),
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isCompletedStatus) fluent.accentContainer else fluent.surface,
-                        border = BorderStroke(1.dp, if (isCompletedStatus) fluent.accent else fluent.border)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
+                val fontScale = LocalDensity.current.fontScale
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val stackActions = fontScale >= 1.25f || maxWidth < 300.dp
+                    if (stackActions) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = if (isCompletedStatus) fluent.accent else fluent.textPrimary,
-                                modifier = Modifier.size(18.dp)
+                            LucianHeartBurstButton(
+                                isFavorited = isFavorited,
+                                onToggle = onToggleFavorite,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp),
+                                label = if (isFavorited) "Favorited" else "Favorite",
+                                iconSize = 18.dp,
+                                contentDescription = if (isFavorited) "Remove from favorites" else "Add to favorites"
                             )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (isCompletedStatus) "Completed" else "Mark Completed",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isCompletedStatus) fluent.accent else fluent.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+
+                            ContinuityCompletedActionPill(
+                                isCompletedStatus = isCompletedStatus,
+                                onToggleCompleted = onToggleCompleted,
+                                horizontalPadding = 12.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp)
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            LucianHeartBurstButton(
+                                isFavorited = isFavorited,
+                                onToggle = onToggleFavorite,
+                                modifier = Modifier
+                                    .weight(0.92f)
+                                    .fillMaxHeight(),
+                                label = if (isFavorited) "Favorited" else "Favorite",
+                                iconSize = 18.dp,
+                                contentDescription = if (isFavorited) "Remove from favorites" else "Add to favorites"
+                            )
+
+                            ContinuityCompletedActionPill(
+                                isCompletedStatus = isCompletedStatus,
+                                onToggleCompleted = onToggleCompleted,
+                                horizontalPadding = 10.dp,
+                                modifier = Modifier
+                                    .weight(1.18f)
+                                    .fillMaxHeight()
                             )
                         }
                     }
@@ -1685,5 +1694,46 @@ fun ReaderContinuityCard(
         }
 
         Spacer(Modifier.height(72.dp))
+    }
+}
+
+@Composable
+private fun ContinuityCompletedActionPill(
+    isCompletedStatus: Boolean,
+    onToggleCompleted: () -> Unit,
+    horizontalPadding: Dp,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onToggleCompleted),
+        shape = RoundedCornerShape(12.dp),
+        color = if (isCompletedStatus) fluent.accentContainer else fluent.surface,
+        border = BorderStroke(1.dp, if (isCompletedStatus) fluent.accent else fluent.border)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = null,
+                tint = if (isCompletedStatus) fluent.accent else fluent.textPrimary,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = if (isCompletedStatus) "Completed" else "Mark Completed",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isCompletedStatus) fluent.accent else fluent.textPrimary,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }

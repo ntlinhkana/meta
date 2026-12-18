@@ -265,6 +265,7 @@ fun ReadingInsightsScreen(
     var selectedHistogramTab by rememberSaveable { mutableIntStateOf(0) }
     var hasPlayedKpiIntro by rememberSaveable { mutableStateOf(false) }
     var hasPlayedChartIntro by rememberSaveable { mutableStateOf(false) }
+    var playedBreakdownTabMask by rememberSaveable { mutableIntStateOf(0) }
     var histogramsByField by remember { mutableStateOf<Map<Int, List<EntityHistogramEntry>>>(emptyMap()) }
     var resolvedHistogramFields by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var showResetConfirm by remember { mutableStateOf(false) }
@@ -410,6 +411,8 @@ fun ReadingInsightsScreen(
                         }
                     } else {
                         val maxCount = entries.firstOrNull()?.count?.coerceAtLeast(1) ?: 1
+                        val tabBit = 1 shl tabIndex
+                        val hasPlayedTabIntro = (playedBreakdownTabMask and tabBit) != 0
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -422,6 +425,10 @@ fun ReadingInsightsScreen(
                                         entry = entry,
                                         maxCount = maxCount,
                                         reduceMotion = reduceMotion,
+                                        hasPlayedIntro = hasPlayedTabIntro,
+                                        onIntroPlayed = {
+                                            playedBreakdownTabMask = playedBreakdownTabMask or tabBit
+                                        },
                                         onClick = {
                                             val prefix = option.tagType.single
                                             val query = if (prefix.isNotEmpty()) {
@@ -1826,6 +1833,8 @@ private fun BreakdownRankedRow(
     entry: EntityHistogramEntry,
     maxCount: Int,
     reduceMotion: Boolean,
+    hasPlayedIntro: Boolean,
+    onIntroPlayed: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -1834,14 +1843,22 @@ private fun BreakdownRankedRow(
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val interactionSource = remember { MutableInteractionSource() }
     val targetFraction = (entry.count.toFloat() / maxCount.coerceAtLeast(1).toFloat()).coerceIn(0.05f, 1f)
+    val skipIntro = reduceMotion || hasPlayedIntro
     val barProgress = remember(tabIndex, entry.name) {
-        Animatable(if (reduceMotion) 1f else 0f)
+        Animatable(if (skipIntro) 1f else 0f)
     }
+    var introStarted by remember(tabIndex, entry.name) { mutableStateOf(skipIntro) }
 
     LaunchedEffect(tabIndex, entry.name, reduceMotion) {
         if (reduceMotion) {
+            introStarted = true
+            if (!hasPlayedIntro) {
+                onIntroPlayed()
+            }
             barProgress.snapTo(1f)
-        } else {
+        } else if (!introStarted) {
+            introStarted = true
+            onIntroPlayed()
             val staggerStep = (rank - 1).coerceIn(0, BREAKDOWN_BAR_MAX_STAGGER_INDEX)
             barProgress.snapTo(0f)
             barProgress.animateTo(

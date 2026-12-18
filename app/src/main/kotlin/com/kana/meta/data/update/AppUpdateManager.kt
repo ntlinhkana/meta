@@ -101,7 +101,7 @@ class AppUpdateManager(
     }
     private val activeDownloadCall = AtomicReference<Call?>(null)
     private val downloadGeneration = AtomicLong(0L)
-    private val pausingGeneration = AtomicLong(-1L)
+    private val pausedGenerations = HashSet<Long>()
     private val downloadStateLock = Any()
 
     @Volatile
@@ -331,7 +331,7 @@ class AppUpdateManager(
         synchronized(downloadStateLock) {
             if (_state.value.phase != OtaPhase.DOWNLOADING) return
             val currentGen = downloadGeneration.get()
-            pausingGeneration.set(currentGen)
+            pausedGenerations.add(currentGen)
             downloadGeneration.incrementAndGet()
             pausedPartFileName = activePartFileName
                 ?: candidate?.let { "${candidateApkFileName(it)}.resume.part" }
@@ -370,7 +370,7 @@ class AppUpdateManager(
         val candidate = _state.value.candidate ?: return
         val jobToCancel: Job?
         synchronized(downloadStateLock) {
-            pausingGeneration.set(-1L)
+            pausedGenerations.clear()
             activePartFileName = null
             pausedPartFileName = null
             jobToCancel = downloadJob
@@ -403,7 +403,7 @@ class AppUpdateManager(
         val prevJob: Job?
         val cancelGen: Long
         synchronized(downloadStateLock) {
-            pausingGeneration.set(-1L)
+            pausedGenerations.clear()
             cancelGen = downloadGeneration.incrementAndGet()
             activePartFileName?.let { toDeleteNames.add(it) }
             pausedPartFileName?.let { toDeleteNames.add(it) }
@@ -489,15 +489,10 @@ class AppUpdateManager(
         val candidate = _state.value.candidate ?: return
         val gen: Long
         val prevJob: Job?
-        val prevJobActive: Boolean
         synchronized(downloadStateLock) {
             if (!forceRedownload && downloadJob?.isActive == true) return
             prevJob = lastDownloadJob
-            prevJobActive = prevJob?.isActive == true
             gen = downloadGeneration.incrementAndGet()
-            if (!prevJobActive) {
-                pausingGeneration.set(-1L)
-            }
         }
         _state.update {
             it.copy(
@@ -604,7 +599,6 @@ class AppUpdateManager(
 
             synchronized(downloadStateLock) {
                 if (downloadGeneration.get() != gen) return@launch
-                pausingGeneration.set(-1L)
                 activePartFileName = partFile.name
                 pausedPartFileName = null
             }
@@ -622,6 +616,7 @@ class AppUpdateManager(
             }
 
             var call: Call? = null
+            var wasPaused = false
             try {
                 if (!OtaUpdatePolicy.isSafeApkDownloadUrl(candidate.apkUrl)) {
                     throw IOException("Invalid or untrusted APK download URL")
@@ -908,7 +903,8 @@ class AppUpdateManager(
                     break@downloadAttempt
                 }
             } catch (e: CancellationException) {
-                val isPausing = pausingGeneration.get() == gen
+                val isPausing = synchronized(downloadStateLock) { pausedGenerations.remove(gen) }
+                wasPaused = isPausing
                 if (!isPausing) {
                     runCatching { partFile.delete() }
                 } else {
@@ -928,7 +924,8 @@ class AppUpdateManager(
                 }
                 throw e
             } catch (t: Throwable) {
-                val isPausing = pausingGeneration.get() == gen
+                val isPausing = synchronized(downloadStateLock) { pausedGenerations.remove(gen) }
+                wasPaused = isPausing
                 if (!isPausing) {
                     runCatching { partFile.delete() }
                 } else {
@@ -967,10 +964,16 @@ class AppUpdateManager(
                     if (activePartFileName == partFile.name) {
                         activePartFileName = null
                     }
-                    if (pausingGeneration.get() == gen) {
+                    val removedPause = pausedGenerations.remove(gen)
+                    if ((wasPaused || removedPause) && _state.value.phase == OtaPhase.PAUSED) {
                         pausedPartFileName = partFile.name
                     }
                 }
+            }
+        }
+        newJob.invokeOnCompletion {
+            synchronized(downloadStateLock) {
+                pausedGenerations.remove(gen)
             }
         }
         val shouldStart = synchronized(downloadStateLock) {

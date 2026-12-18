@@ -88,6 +88,7 @@ import com.kana.meta.ui.components.JumpToGalleryCodeDialog
 import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.ReadingStatusSheet
+import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.lucianAnimateGridItem
@@ -312,141 +313,147 @@ fun StatusViewerScreen(
                     }
                 )
         ) {
-            AnimatedContent(
-                targetState = selectionMode,
-                transitionSpec = {
-                    if (reduceMotion) {
-                        (fadeIn(tween(1)) togetherWith fadeOut(tween(1)))
-                            .using(SizeTransform(clip = false))
-                    } else {
-                        (fadeIn(tween(200, easing = LucianMotionTokens.Ease)) +
-                            slideInVertically(tween(220, easing = LucianMotionTokens.Ease)) { h ->
-                                if (targetState) -h / 3 else h / 3
-                            } togetherWith
-                            fadeOut(tween(140, easing = LucianMotionTokens.Ease)) +
-                            slideOutVertically(tween(160, easing = LucianMotionTokens.Ease)) { h ->
-                                if (targetState) h / 3 else -h / 3
-                            }).using(SizeTransform(clip = false))
-                    }
-                },
-                label = "statusViewerTopBarMode"
-            ) { inSelectionMode ->
-                if (inSelectionMode) {
-                    val allSelected = filteredGalleries.isNotEmpty() && selectedIds.size >= filteredGalleries.size
-                    val displayedSelectedCount = if (selectedIds.isNotEmpty()) selectedIds.size else lastSelectedCount
-                    FluentTopBar(
-                        title = "$displayedSelectedCount selected",
-                        subtitle = activeStatus.ifBlank { null },
-                        onBack = {
-                            selectionMode = false
-                            selectedIds = emptySet()
-                        },
-                        actions = {
-                            TextButton(
-                                onClick = {
-                                    selectedIds = if (allSelected) {
-                                        emptySet()
-                                    } else {
-                                        filteredGalleries.map { it.id }.toSet()
-                                    }
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = if (allSelected) "None" else "All",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (selectedIds.isNotEmpty()) {
-                                FluentIconButton(
-                                    iconRes = R.drawable.ic_bookmark,
-                                    contentDescription = "Move to status",
-                                    onClick = { pendingStatusGalleryIds = selectedIds.toList() }
-                                )
-                                FluentIconButton(
-                                    iconRes = R.drawable.ic_delete,
-                                    contentDescription = "Remove from status",
-                                    tint = fluent.danger,
-                                    onClick = { showBatchRemoveConfirm = true }
-                                )
-                            }
-                        }
-                    )
-                } else {
-                    FluentTopBar(
-                        title = "Status Viewer",
-                        subtitle = activeStatus.ifBlank { null },
-                        onBack = onBack
-                    )
-                }
-            }
-
-            FluentExpandableSection(
-                visible = statuses.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateTopChromeFade()
             ) {
-                val statusSegments = remember(statuses, statusCounts) {
-                    statuses.map { st ->
-                        FluentTabSegment(
-                            key = "status_tab_${st.name}",
-                            label = st.name,
-                            badgeCount = statusCounts[st.name] ?: 0,
-                            accentDotColor = Color(st.colorArgb)
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FluentSegmentedTabPill(
-                        segments = statusSegments,
-                        selectedIndex = activeStatusIndex,
-                        onSelectIndex = { idx ->
-                            statuses.getOrNull(idx)?.let { picked ->
-                                activeStatus = picked.name
+                AnimatedContent(
+                    targetState = selectionMode,
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            (fadeIn(tween(1)) togetherWith fadeOut(tween(1)))
+                                .using(SizeTransform(clip = false))
+                        } else {
+                            (fadeIn(tween(200, easing = LucianMotionTokens.Ease)) +
+                                slideInVertically(tween(220, easing = LucianMotionTokens.Ease)) { h ->
+                                    if (targetState) -h / 3 else h / 3
+                                } togetherWith
+                                fadeOut(tween(140, easing = LucianMotionTokens.Ease)) +
+                                slideOutVertically(tween(160, easing = LucianMotionTokens.Ease)) { h ->
+                                    if (targetState) h / 3 else -h / 3
+                                }).using(SizeTransform(clip = false))
+                        }
+                    },
+                    label = "statusViewerTopBarMode"
+                ) { inSelectionMode ->
+                    if (inSelectionMode) {
+                        val allSelected = filteredGalleries.isNotEmpty() && selectedIds.size >= filteredGalleries.size
+                        val displayedSelectedCount = if (selectedIds.isNotEmpty()) selectedIds.size else lastSelectedCount
+                        FluentTopBar(
+                            title = "$displayedSelectedCount selected",
+                            subtitle = activeStatus.ifBlank { null },
+                            onBack = {
+                                selectionMode = false
+                                selectedIds = emptySet()
+                            },
+                            actions = {
+                                TextButton(
+                                    onClick = {
+                                        selectedIds = if (allSelected) {
+                                            emptySet()
+                                        } else {
+                                            filteredGalleries.map { it.id }.toSet()
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = if (allSelected) "None" else "All",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (selectedIds.isNotEmpty()) {
+                                    FluentIconButton(
+                                        iconRes = R.drawable.ic_bookmark,
+                                        contentDescription = "Move to status",
+                                        onClick = { pendingStatusGalleryIds = selectedIds.toList() }
+                                    )
+                                    FluentIconButton(
+                                        iconRes = R.drawable.ic_delete,
+                                        contentDescription = "Remove from status",
+                                        tint = fluent.danger,
+                                        onClick = { showBatchRemoveConfirm = true }
+                                    )
+                                }
                             }
-                        },
-                        modifier = Modifier.weight(1f),
-                        scrollable = true,
-                        compact = true
-                    )
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(role = Role.Button) { onOpenStatusManager() },
-                        shape = RoundedCornerShape(12.dp),
-                        color = fluent.surfaceElevated,
-                        border = BorderStroke(1.dp, fluent.borderStrong)
-                    ) {
-                        Text(
-                            text = "Manage",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = fluent.accent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp)
+                        )
+                    } else {
+                        FluentTopBar(
+                            title = "Status Viewer",
+                            subtitle = activeStatus.ifBlank { null },
+                            onBack = onBack
                         )
                     }
                 }
-            }
 
-            FluentInlineSearchBar(
-                visible = searchOpen,
-                query = searchQuery,
-                onQueryChange = { searchQuery = it },
-                placeholder = "Filter ${activeStatus.ifBlank { "status" }}...",
-                onClose = {
-                    searchQuery = ""
-                    searchOpen = false
-                },
-                focusRequestNonce = searchFocusNonce
-            )
+                FluentExpandableSection(
+                    visible = statuses.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val statusSegments = remember(statuses, statusCounts) {
+                        statuses.map { st ->
+                            FluentTabSegment(
+                                key = "status_tab_${st.name}",
+                                label = st.name,
+                                badgeCount = statusCounts[st.name] ?: 0,
+                                accentDotColor = Color(st.colorArgb)
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FluentSegmentedTabPill(
+                            segments = statusSegments,
+                            selectedIndex = activeStatusIndex,
+                            onSelectIndex = { idx ->
+                                statuses.getOrNull(idx)?.let { picked ->
+                                    activeStatus = picked.name
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            scrollable = true,
+                            compact = true
+                        )
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(role = Role.Button) { onOpenStatusManager() },
+                            shape = RoundedCornerShape(12.dp),
+                            color = fluent.surfaceElevated,
+                            border = BorderStroke(1.dp, fluent.borderStrong)
+                        ) {
+                            Text(
+                                text = "Manage",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+                }
+
+                FluentInlineSearchBar(
+                    visible = searchOpen,
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
+                    placeholder = "Filter ${activeStatus.ifBlank { "status" }}...",
+                    onClose = {
+                        searchQuery = ""
+                        searchOpen = false
+                    },
+                    focusRequestNonce = searchFocusNonce
+                )
+            }
         }
 
         Box(

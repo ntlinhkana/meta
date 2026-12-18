@@ -432,38 +432,77 @@ fun RangeDownloadSheet(
                 valueRange = 1f..safeTotal.toFloat(),
                 valueLabel = "P$endPage"
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text(
-                        text = "Cancel",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Button(
-                    onClick = {
-                        onConfirmRange(startPage, endPage)
-                        onDismiss()
-                    },
-                    modifier = Modifier.weight(1.4f),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = fluent.accent,
-                        contentColor = fluent.onAccent
-                    )
-                ) {
-                    Text(
-                        text = "Download (${endPage - startPage + 1} pages)",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            val downloadLabel = "Download (${endPage - startPage + 1} pages)"
+            val downloadButtonColors = ButtonDefaults.buttonColors(
+                containerColor = fluent.accent,
+                contentColor = fluent.onAccent
+            )
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val stackButtons = LocalDensity.current.fontScale >= 1.15f && maxWidth < 420.dp
+                if (stackButtons) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                onConfirmRange(startPage, endPage)
+                                onDismiss()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = downloadButtonColors
+                        ) {
+                            Text(
+                                text = downloadLabel,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                text = "Cancel",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                text = "Cancel",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                onConfirmRange(startPage, endPage)
+                                onDismiss()
+                            },
+                            modifier = Modifier.weight(1.4f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = downloadButtonColors
+                        ) {
+                            Text(
+                                text = downloadLabel,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
             if (onVerifyAndRepair != null) {
