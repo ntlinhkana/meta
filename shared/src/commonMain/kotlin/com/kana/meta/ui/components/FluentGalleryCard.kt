@@ -73,7 +73,8 @@ fun FluentGalleryCard(
     selectionMode: Boolean = false,
     selected: Boolean = false,
     isDownloaded: Boolean = false,
-    localCoverPath: String? = null
+    localCoverPath: String? = null,
+    relationBadge: String? = null
 ) {
     val fluent = LocalFluentColors.current
     val borderColor = if (selected) fluent.accent else fluent.border
@@ -134,6 +135,39 @@ fun FluentGalleryCard(
                         .align(Alignment.TopCenter)
                         .background(Color(gallery.statusColorArgb))
                 )
+            }
+
+            if (!selectionMode && !relationBadge.isNullOrBlank() && !maskedByAvoid) {
+                val isPartBadge = relationBadge.startsWith("Part ") || relationBadge == "Prologue"
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .background(
+                            color = if (isPartBadge) fluent.accent else PageBadgeBg,
+                            shape = PageBadgeShape
+                        )
+                        .then(
+                            if (isPartBadge) {
+                                Modifier
+                            } else {
+                                Modifier.border(
+                                    width = 0.75.dp,
+                                    color = fluent.accent.copy(alpha = 0.65f),
+                                    shape = PageBadgeShape
+                                )
+                            }
+                        )
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = relationBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (isPartBadge) FontWeight.Bold else FontWeight.SemiBold,
+                        color = if (isPartBadge) fluent.onAccent else fluent.accent,
+                        maxLines = 1
+                    )
+                }
             }
 
             if (gallery.pageCount > 0 || isDownloaded) {

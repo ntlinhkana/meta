@@ -1,10 +1,15 @@
 package com.kana.meta.ui.screens.gallery
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -15,11 +20,13 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -31,12 +38,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.TagStatus
+import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.CacheFreshness
+import com.kana.meta.core.policy.RelatedQueryPlanner
+import com.kana.meta.core.policy.SeriesStemPolicy
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
+import com.kana.meta.data.sync.BlendedRelatedEntry
+import com.kana.meta.data.sync.BlendedRelatedSnapshot
 import com.kana.meta.data.sync.RelatedGalleryPager
+import com.kana.meta.ui.components.FloatingBookLoader
+import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
@@ -44,147 +63,357 @@ import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.rememberIsLandscape
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun RelatedGalleriesScreen(
     container: MetaContainer,
     seedGalleryId: Int,
     seedTitle: String,
     onBack: () -> Unit,
-    onOpenGallery: (GallerySummary) -> Unit
+    onOpenGallery: (GallerySummary) -> Unit,
+    onSearchOnlineQuery: ((String) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val settings by container.settingsStore.state.collectAsState()
+    val tagFilterRevision by container.tagFilterRevision.collectAsState()
+    val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
+    val offlineItems by container.localLibraryIndex.items.collectAsState()
     val offlineRecords by container.localLibraryIndex.records.collectAsState()
+    val isVpnActive by container.networkMonitor.isVpnActive.collectAsState()
+    val canOfferIspBypassRescue = !settings.ispBypassEnabled && !isVpnActive
     val scope = rememberCoroutineScope()
     val isLandscape = rememberIsLandscape()
     val columns = (if (isLandscape) settings.colLandMain else settings.colPortMain).coerceIn(1, 6)
 
+    var filterMode by remember(seedGalleryId) { mutableIntStateOf(0) }
+    var resolvedSeedDetail by remember(seedGalleryId) { mutableStateOf<GalleryDetail?>(null) }
+    var onlinePool by remember(seedGalleryId) { mutableStateOf<List<GallerySummary>>(emptyList()) }
+    var blendedSnapshot by remember(seedGalleryId) { mutableStateOf(BlendedRelatedSnapshot(anchorId = seedGalleryId)) }
     var pager by remember(seedGalleryId) { mutableStateOf<RelatedGalleryPager?>(null) }
-    var items by remember(seedGalleryId) { mutableStateOf<List<GallerySummary>>(emptyList()) }
+    var activeTagSig by remember(seedGalleryId) { mutableStateOf("") }
     var loading by remember(seedGalleryId) { mutableStateOf(true) }
     var loadingMore by remember(seedGalleryId) { mutableStateOf(false) }
+    var computingBlended by remember(seedGalleryId) { mutableStateOf(false) }
+    var lastComputedSignature by remember(seedGalleryId) { mutableStateOf<Any?>(null) }
+    var loadMoreJob by remember(seedGalleryId) { mutableStateOf<Job?>(null) }
+    var didAutoFallbackOffline by remember(seedGalleryId) { mutableStateOf(false) }
     var hasMore by remember(seedGalleryId) { mutableStateOf(true) }
     var errorMessage by remember(seedGalleryId) { mutableStateOf<String?>(null) }
     var retryNonce by remember(seedGalleryId) { mutableIntStateOf(0) }
-    var avoidedIds by remember(seedGalleryId) { mutableStateOf<Set<Int>>(emptySet()) }
     var revealedIds by remember(seedGalleryId) { mutableStateOf<Set<Int>>(emptySet()) }
     val gridState = rememberLazyGridState()
 
+    val offlineSeriesEntries = remember(blendedSnapshot.offlineOnlyItems) {
+        blendedSnapshot.offlineOnlyItems.filter { it.isSeries }
+    }
+    val offlineSimilarEntries = remember(blendedSnapshot.offlineOnlyItems) {
+        blendedSnapshot.offlineOnlyItems.filter { !it.isSeries }
+    }
+    val totalOfflineMatches = blendedSnapshot.offlineOnlyItems.size
+    val activeGridEntries: List<BlendedRelatedEntry> = remember(blendedSnapshot, filterMode) {
+        when (filterMode) {
+            1 -> blendedSnapshot.offlineOnlyItems
+            2 -> blendedSnapshot.onlineOnlyItems
+            else -> blendedSnapshot.allBlendedItems
+        }
+    }
+
+    LaunchedEffect(filterMode) {
+        gridState.scrollToItem(0)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            container.feedThumbnailPrefetcher.cancelScope("related")
+        }
+    }
+
+    LaunchedEffect(
+        resolvedSeedDetail,
+        onlinePool,
+        offlineItems,
+        settings.titleType,
+        settings.feedLanguage,
+        settings.useAccountTags,
+        settings.removeAvoidedGalleries,
+        tagFilterRevision
+    ) {
+        val anchor = resolvedSeedDetail ?: run {
+            computingBlended = false
+            return@LaunchedEffect
+        }
+        val effectivePool = onlinePool.takeIf { it.isNotEmpty() }
+        val sig = listOf(
+            anchor,
+            effectivePool,
+            offlineItems,
+            settings.titleType,
+            settings.feedLanguage,
+            settings.useAccountTags,
+            settings.removeAvoidedGalleries,
+            tagFilterRevision
+        )
+        if (sig == lastComputedSignature) {
+            computingBlended = false
+            return@LaunchedEffect
+        }
+        computingBlended = true
+        try {
+            blendedSnapshot = container.relatedBlendedRepository.computeBlended(
+                anchor = anchor,
+                rawSeeds = anchor.related,
+                offlineLibrary = offlineItems,
+                feedLanguage = settings.feedLanguage,
+                titleType = settings.titleType,
+                useAccountTags = settings.useAccountTags,
+                removeAvoided = settings.removeAvoidedGalleries,
+                maxSeries = 16,
+                maxSimilar = 32,
+                explicitOnlinePool = effectivePool
+            )
+            lastComputedSignature = sig
+        } finally {
+            computingBlended = false
+        }
+    }
+
+    LaunchedEffect(errorMessage, totalOfflineMatches, activeGridEntries.size, loading, didAutoFallbackOffline) {
+        if (!didAutoFallbackOffline &&
+            !loading &&
+            errorMessage != null &&
+            activeGridEntries.isEmpty() &&
+            totalOfflineMatches > 0 &&
+            filterMode != 1
+        ) {
+            didAutoFallbackOffline = true
+            filterMode = 1
+        }
+    }
+
     fun loadMore(initial: Boolean = false) {
         val activePager = pager ?: return
-        if (!initial && (loadingMore || !hasMore)) return
-        scope.launch {
-            if (initial) loading = true else loadingMore = true
-            runCatching { activePager.loadNextPage() }
+        if (!initial && (loading || loadingMore || !hasMore)) return
+        loadMoreJob?.cancel()
+        if (initial) loading = true else loadingMore = true
+        errorMessage = null
+        val capturedTagSig = activeTagSig
+        val capturedFeedLang = settings.feedLanguage
+        loadMoreJob = scope.launch {
+            val res = try {
+                Result.success(activePager.loadNextPage(maxRequests = 2))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                container.relatedBlendedRepository.recordRateLimitIfApplicable(t)
+                Result.failure(t)
+            }
+            if (pager !== activePager) return@launch
+            res
                 .onSuccess { batch ->
+                    hasMore = activePager.hasMore
                     if (batch.isNotEmpty()) {
-                        val merged = (items + batch).distinctBy { it.id }
-                        items = merged
-                        withContext(Dispatchers.IO) {
-                            container.apiCache.putRelated(seedGalleryId, merged)
+                        val merged = (onlinePool + batch).distinctBy { it.id }
+                        if (merged != onlinePool) {
+                            computingBlended = true
+                            onlinePool = merged
                         }
-                        container.feedThumbnailPrefetcher.prefetchCovers("related", batch)
+                        container.relatedBlendedRepository.persistExpandedPool(
+                            galleryId = seedGalleryId,
+                            feedLanguage = capturedFeedLang,
+                            tagSignature = capturedTagSig,
+                            onlineItems = merged
+                        )
+                        container.feedThumbnailPrefetcher.prefetchCovers(
+                            scopeKey = "related",
+                            summaries = batch,
+                            retainExisting = true
+                        )
                     }
-                    hasMore = activePager.hasMore && batch.isNotEmpty()
                     loading = false
                     loadingMore = false
                 }
                 .onFailure { err ->
-                    errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to load related galleries")
+                    val friendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network or VPN.")
+                    errorMessage = friendly
+                    if (activeGridEntries.isNotEmpty()) {
+                        container.statusFeedback.show(friendly, 2200L)
+                    }
                     loading = false
                     loadingMore = false
                 }
         }
     }
 
-    LaunchedEffect(seedGalleryId, retryNonce) {
-        loading = true
-        errorMessage = null
-        val cachedRelated = withContext(Dispatchers.IO) {
-            container.apiCache.getRelated(seedGalleryId)
+    LaunchedEffect(
+        seedGalleryId,
+        retryNonce,
+        tagFilterRevision,
+        settings.feedLanguage,
+        settings.useAccountTags,
+        settings.removeAvoidedGalleries
+    ) {
+        loadMoreJob?.cancel()
+        loadMoreJob = null
+        loadingMore = false
+        if (seedGalleryId <= 0) {
+            loading = false
+            errorMessage = "External archives do not have an online gallery ID."
+            return@LaunchedEffect
         }
+        loading = true
+        hasMore = true
+        errorMessage = null
         val cachedDetail = withContext(Dispatchers.IO) {
             container.apiCache.getDetail(seedGalleryId)
         }
+        val localDetail = container.localLibraryIndex.getRecord(seedGalleryId)?.localGalleryItem?.detail
         val seedDetail = if (cachedDetail.freshness == CacheFreshness.FRESH && cachedDetail.value != null) {
             cachedDetail.value
         } else {
-            runCatching {
+            runSuspendCatching {
                 container.api.fetchGalleryDetail(seedGalleryId, includeRelatedAndFav = true).also { loaded ->
                     withContext(Dispatchers.IO) { container.apiCache.putDetail(loaded) }
                 }
-            }.getOrNull() ?: cachedDetail.value ?: container.database.getGalleryById(seedGalleryId)
+            }.getOrNull() ?: cachedDetail.value ?: container.database.getGalleryById(seedGalleryId) ?: localDetail
         }
-
         if (seedDetail == null) {
+            resolvedSeedDetail = null
             loading = false
             errorMessage = "Could not resolve seed gallery #$seedGalleryId"
             return@LaunchedEffect
         }
-        val initialRelated = (if (cachedRelated.freshness == CacheFreshness.FRESH && !cachedRelated.value.isNullOrEmpty()) {
-            cachedRelated.value
-        } else {
-            seedDetail.related
-        }).distinctBy { it.id }
-        val avoided = container.database.getAvoidedTags(settings.useAccountTags)
-        avoidedIds = avoided.map { it.id }.toSet()
-        val created = RelatedGalleryPager(
-            api = container.api,
-            sourceGalleryId = seedDetail.id,
-            initialSeeds = initialRelated,
-            initialSourceTags = seedDetail.tags.allTags,
-            sourceLanguage = seedDetail.language,
-            userOnlyLanguage = settings.feedLanguage,
-            globalAvoidedTags = avoided,
+
+        val immediate = container.relatedBlendedRepository.computeBlended(
+            anchor = seedDetail,
+            rawSeeds = seedDetail.related,
+            offlineLibrary = offlineItems,
+            feedLanguage = settings.feedLanguage,
+            titleType = settings.titleType,
+            useAccountTags = settings.useAccountTags,
             removeAvoided = settings.removeAvoidedGalleries,
-            titleType = settings.titleType
+            maxSeries = 16,
+            maxSimilar = 32
         )
+        blendedSnapshot = immediate
+        onlinePool = immediate.rawOnlinePool
+        lastComputedSignature = listOf(
+            seedDetail,
+            immediate.rawOnlinePool.takeIf { it.isNotEmpty() },
+            offlineItems,
+            settings.titleType,
+            settings.feedLanguage,
+            settings.useAccountTags,
+            settings.removeAvoidedGalleries,
+            tagFilterRevision
+        )
+        resolvedSeedDetail = seedDetail
+        if (immediate.rawOnlinePool.isNotEmpty()) {
+            container.feedThumbnailPrefetcher.prefetchCovers(
+                scopeKey = "related",
+                summaries = immediate.rawOnlinePool,
+                retainExisting = true
+            )
+        }
+
+        val (created, tagSig) = container.relatedBlendedRepository.createFullPager(
+            anchor = seedDetail,
+            initialSeeds = if (immediate.hasExpandedOnline) emptyList() else seedDetail.related,
+            feedLanguage = settings.feedLanguage,
+            titleType = settings.titleType,
+            useAccountTags = settings.useAccountTags,
+            removeAvoided = settings.removeAvoidedGalleries
+        )
+        if (immediate.rawOnlinePool.isNotEmpty()) {
+            created.seedAlreadyShown(immediate.rawOnlinePool.map { it.id })
+        }
         pager = created
-        items = initialRelated
-        container.feedThumbnailPrefetcher.prefetchCovers("related", initialRelated)
-        if (cachedRelated.freshness == CacheFreshness.FRESH && !cachedRelated.value.isNullOrEmpty()) {
-            hasMore = created.hasMore
+        activeTagSig = tagSig
+        hasMore = created.hasMore
+
+        val distinctCrossArtists = RelatedQueryPlanner.countDistinctCrossArtists(
+            anchor = seedDetail,
+            summaries = immediate.nonSeriesBlendedItems.map { it.summary }
+        )
+        if (immediate.hasExpandedOnline &&
+            immediate.nonSeriesBlendedItems.size >= 16 &&
+            distinctCrossArtists >= 8
+        ) {
             loading = false
+            loadingMore = false
             return@LaunchedEffect
         }
-        runCatching { created.loadNextPage() }
-            .onSuccess { firstBatch ->
-                hasMore = created.hasMore
-                if (firstBatch.isNotEmpty()) {
-                    container.feedThumbnailPrefetcher.prefetchCovers("related", firstBatch)
-                    val merged = (items + firstBatch).distinctBy { it.id }
-                    items = merged
-                    withContext(Dispatchers.IO) {
-                        container.apiCache.putRelated(seedGalleryId, merged)
-                    }
-                } else if (initialRelated.isNotEmpty()) {
-                    withContext(Dispatchers.IO) {
-                        container.apiCache.putRelated(seedGalleryId, initialRelated)
-                    }
-                }
+
+        if (immediate.allBlendedItems.isNotEmpty()) {
+            loading = false
+            loadingMore = true
+        }
+
+        val firstBatchResult = runSuspendCatching { created.loadNextPage(maxRequests = 2) }
+        hasMore = created.hasMore
+        val firstBatch = firstBatchResult.getOrDefault(emptyList())
+        if (firstBatch.isNotEmpty()) {
+            container.feedThumbnailPrefetcher.prefetchCovers(
+                scopeKey = "related",
+                summaries = firstBatch,
+                retainExisting = true
+            )
+            val merged = (onlinePool + firstBatch).distinctBy { it.id }
+            if (merged != onlinePool) {
+                computingBlended = true
+                onlinePool = merged
             }
-            .onFailure { err ->
-                if (items.isEmpty()) {
-                    errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to load related galleries")
-                }
-                hasMore = created.hasMore
-            }
+            container.relatedBlendedRepository.persistExpandedPool(
+                galleryId = seedGalleryId,
+                feedLanguage = settings.feedLanguage,
+                tagSignature = tagSig,
+                onlineItems = merged
+            )
+        } else if (firstBatchResult.isFailure) {
+            val err = firstBatchResult.exceptionOrNull()
+            container.relatedBlendedRepository.recordRateLimitIfApplicable(err)
+            errorMessage = NhentaiApi.friendlyErrorMessage(
+                err ?: Exception(),
+                "Unable to load online related galleries"
+            )
+        }
         loading = false
+        loadingMore = false
     }
 
-    LaunchedEffect(gridState, hasMore, loadingMore) {
+    val lookaheadCount = maxOf(8, columns * 3)
+    LaunchedEffect(
+        gridState,
+        lookaheadCount,
+        hasMore,
+        loading,
+        loadingMore,
+        activeGridEntries.size,
+        errorMessage,
+        filterMode
+    ) {
+        if (filterMode == 1 || !hasMore || loading || loadingMore || errorMessage != null) return@LaunchedEffect
         snapshotFlow {
             val info = gridState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            last to info.totalItemsCount
-        }.distinctUntilChanged().collect { (last, total) ->
-            if (total > 0 && last >= total - 4 && hasMore && !loadingMore && !loading) {
+            (last.toLong() shl 32) or (info.totalItemsCount.toLong() and 0xFFFFFFFFL)
+        }.distinctUntilChanged().collect { packed ->
+            val last = (packed ushr 32).toInt()
+            val total = packed.toInt()
+            if (total > 0 &&
+                last >= (total - lookaheadCount).coerceAtLeast(0) &&
+                hasMore &&
+                !loadingMore &&
+                !loading &&
+                errorMessage == null
+            ) {
                 loadMore(initial = false)
             }
         }
@@ -202,84 +431,422 @@ fun RelatedGalleriesScreen(
             onBack = onBack
         )
 
-        when {
-            loading && items.isEmpty() -> {
-                FluentGalleryGridShimmer(columns = columns, modifier = Modifier.weight(1f))
-            }
-            errorMessage != null && items.isEmpty() -> {
-                FluentEmptyState(
-                    title = "Unable to load related galleries",
-                    subtitle = errorMessage ?: "Try again later.",
-                    actionLabel = "Retry",
-                    emptyKind = FluentEmptyKind.HOME_OFFLINE,
-                    onAction = {
-                        if (pager == null) {
-                            retryNonce += 1
-                        } else {
-                            loadMore(initial = true)
-                        }
-                    }
+        if (offlineItems.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FluentChip(
+                    label = "All Blended",
+                    selected = filterMode == 0,
+                    onClick = { filterMode = 0 }
+                )
+                FluentChip(
+                    label = "In Library ($totalOfflineMatches)",
+                    selected = filterMode == 1,
+                    onClick = { filterMode = 1 }
+                )
+                FluentChip(
+                    label = "Online Only",
+                    selected = filterMode == 2,
+                    onClick = { filterMode = 2 }
                 )
             }
-            items.isEmpty() -> {
-                FluentEmptyState(
-                    title = "No related galleries",
-                    subtitle = "No matching tags or related recommendations were found.",
-                    emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY
-                )
-            }
-            else -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
-                    state = gridState,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(items, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
-                        val hasAvoided = avoidedIds.isNotEmpty() &&
-                            gallery.tags.allTags.any { it.id in avoidedIds }
-                        val offlineRec = offlineRecords[gallery.id]
-                        FluentGalleryCard(
-                            gallery = gallery,
-                            showTitles = settings.showTitles,
-                            isAvoided = hasAvoided,
-                            avoidedRevealed = gallery.id in revealedIds,
-                            onRevealAvoided = { revealedIds = revealedIds + gallery.id },
-                            isDownloaded = offlineRec != null,
-                            localCoverPath = offlineRec?.coverFile?.toString(),
-                            onClick = { onOpenGallery(gallery) }
+        }
+
+        PullToRefreshBox(
+            isRefreshing = loading && activeGridEntries.isNotEmpty(),
+            onRefresh = { retryNonce += 1 },
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (filterMode == 1) {
+                    if (totalOfflineMatches == 0) {
+                        FluentEmptyState(
+                            title = "No similar offline galleries",
+                            subtitle = "No matching series or similar creators/tags were found in your offline library.",
+                            emptyKind = FluentEmptyKind.DOWNLOADED,
+                            actionLabel = "View Blended Related",
+                            onAction = { filterMode = 0 }
                         )
-                    }
-                    if (loadingMore) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "rel_loading", contentType = "loading") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(color = fluent.accent)
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(columns),
+                            state = gridState,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (offlineSeriesEntries.isNotEmpty()) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "off_series_hdr") {
+                                    val currentPartNum = remember(resolvedSeedDetail) {
+                                        resolvedSeedDetail?.let {
+                                            SeriesStemPolicy.extractBestPartNumber(
+                                                titleJapanese = it.titleJapanese,
+                                                titlePretty = it.titlePretty,
+                                                titleEnglish = it.titleEnglish
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = if (currentPartNum != null) {
+                                            "Series in Library (Parts · ${offlineSeriesEntries.size} · Current: Part $currentPartNum)"
+                                        } else {
+                                            "Series in Library (Parts · ${offlineSeriesEntries.size})"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.textPrimary,
+                                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                                    )
+                                }
+                                items(
+                                    items = offlineSeriesEntries,
+                                    key = { "off_ser_${it.summary.localFolderPath?.takeIf { p -> p.isNotBlank() } ?: it.summary.id}" },
+                                    contentType = { "gallery_card" }
+                                ) { entry ->
+                                    val gallery = entry.summary
+                                    val resolvedCover = localCovers[gallery.id]?.takeIf { it.isNotBlank() }
+                                        ?: offlineRecords[gallery.id]?.coverFile?.toString()
+                                        ?: gallery.thumbnailUrl.takeIf { it.isNotBlank() }
+                                    val isAvoidedCard = entry.isAvoided && !settings.removeAvoidedGalleries
+                                    FluentGalleryCard(
+                                        gallery = gallery,
+                                        showTitles = settings.showTitles,
+                                        isAvoided = isAvoidedCard,
+                                        avoidedRevealed = gallery.id in revealedIds,
+                                        onRevealAvoided = { revealedIds = revealedIds + gallery.id },
+                                        isDownloaded = true,
+                                        localCoverPath = resolvedCover,
+                                        relationBadge = entry.relationBadge ?: "Series",
+                                        onClick = { onOpenGallery(gallery) }
+                                    )
+                                }
+                            }
+
+                            if (offlineSimilarEntries.isNotEmpty()) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "off_sim_hdr") {
+                                    Text(
+                                        text = "Similar in Your Library (${offlineSimilarEntries.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.textPrimary,
+                                        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                                    )
+                                }
+                                items(
+                                    items = offlineSimilarEntries,
+                                    key = { "off_sim_${it.summary.localFolderPath?.takeIf { p -> p.isNotBlank() } ?: it.summary.id}" },
+                                    contentType = { "gallery_card" }
+                                ) { entry ->
+                                    val gallery = entry.summary
+                                    val resolvedCover = localCovers[gallery.id]?.takeIf { it.isNotBlank() }
+                                        ?: offlineRecords[gallery.id]?.coverFile?.toString()
+                                        ?: gallery.thumbnailUrl.takeIf { it.isNotBlank() }
+                                    val isAvoidedCard = entry.isAvoided && !settings.removeAvoidedGalleries
+                                    FluentGalleryCard(
+                                        gallery = gallery,
+                                        showTitles = settings.showTitles,
+                                        isAvoided = isAvoidedCard,
+                                        avoidedRevealed = gallery.id in revealedIds,
+                                        onRevealAvoided = { revealedIds = revealedIds + gallery.id },
+                                        isDownloaded = true,
+                                        localCoverPath = resolvedCover,
+                                        relationBadge = entry.relationBadge,
+                                        onClick = { onOpenGallery(gallery) }
+                                    )
+                                }
                             }
                         }
-                    } else if (hasMore) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "rel_more_btn", contentType = "load_more") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Button(
-                                    onClick = { loadMore(initial = false) },
+                    }
+                } else {
+                    when {
+                        (loading || loadingMore || computingBlended) && activeGridEntries.isEmpty() -> {
+                            FluentGalleryGridShimmer(columns = columns, modifier = Modifier.weight(1f))
+                        }
+                        errorMessage != null && activeGridEntries.isEmpty() -> {
+                            FluentEmptyState(
+                                title = "Unable to load related galleries",
+                                subtitle = errorMessage ?: "Try again later.",
+                                actionLabel = "Retry",
+                                emptyKind = FluentEmptyKind.HOME_OFFLINE,
+                                onAction = {
+                                    if (pager == null) {
+                                        retryNonce += 1
+                                    } else {
+                                        loadMore(initial = true)
+                                    }
+                                },
+                                secondaryActionLabel = if (canOfferIspBypassRescue) "Enable ISP Bypass" else null,
+                                onSecondaryAction = if (canOfferIspBypassRescue) {
+                                    {
+                                        container.enableIspBypassAndRetry {
+                                            if (pager == null) {
+                                                retryNonce += 1
+                                            } else {
+                                                loadMore(initial = true)
+                                            }
+                                        }
+                                    }
+                                } else null,
+                                tertiaryActionLabel = if (totalOfflineMatches > 0) {
+                                    "Show Similar in Offline Library ($totalOfflineMatches)"
+                                } else null,
+                                onTertiaryAction = if (totalOfflineMatches > 0) {
+                                    { filterMode = 1 }
+                                } else null
+                            )
+                        }
+                        activeGridEntries.isEmpty() -> {
+                            FluentEmptyState(
+                                title = "No related galleries",
+                                subtitle = "No matching tags or related recommendations were found.",
+                                emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY,
+                                actionLabel = if (totalOfflineMatches > 0) {
+                                    "Show Similar in Offline Library ($totalOfflineMatches)"
+                                } else null,
+                                onAction = if (totalOfflineMatches > 0) {
+                                    { filterMode = 1 }
+                                } else null
+                            )
+                        }
+                        else -> {
+                            if (errorMessage != null) {
+                                Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = fluent.accent,
-                                        contentColor = fluent.onAccent
-                                    )
+                                    color = fluent.surfaceElevated,
+                                    border = BorderStroke(1.dp, fluent.borderStrong),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
                                 ) {
-                                    Text("Load More Related")
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = errorMessage.orEmpty(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = fluent.textSecondary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = fluent.accentContainer,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { loadMore(initial = false) }
+                                        ) {
+                                            Text(
+                                                text = "Retry",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = fluent.accent,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                        if (canOfferIspBypassRescue) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = fluent.sunken,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable {
+                                                        container.enableIspBypassAndRetry {
+                                                            loadMore(initial = false)
+                                                        }
+                                                    }
+                                            ) {
+                                                Text(
+                                                    text = "ISP Bypass",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = fluent.textPrimary,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            val activeSeriesEntries = remember(activeGridEntries) {
+                                activeGridEntries.filter { it.isSeries }
+                            }
+                            val activeNonSeriesEntries = remember(activeGridEntries) {
+                                activeGridEntries.filter { !it.isSeries }
+                            }
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(columns),
+                                state = gridState,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (activeSeriesEntries.isNotEmpty()) {
+                                    item(span = { GridItemSpan(maxLineSpan) }, key = "blend_ser_hdr", contentType = "section_header") {
+                                        val currentPartNum = remember(resolvedSeedDetail) {
+                                            resolvedSeedDetail?.let {
+                                                SeriesStemPolicy.extractBestPartNumber(
+                                                    titleJapanese = it.titleJapanese,
+                                                    titlePretty = it.titlePretty,
+                                                    titleEnglish = it.titleEnglish
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = if (currentPartNum != null) {
+                                                "Series (Parts · ${activeSeriesEntries.size} · Current: Part $currentPartNum)"
+                                            } else {
+                                                "Series (Parts · ${activeSeriesEntries.size})"
+                                            },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = fluent.textPrimary,
+                                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                                        )
+                                    }
+                                    items(
+                                        items = activeSeriesEntries,
+                                        key = { entry ->
+                                            val g = entry.summary
+                                            "blend_ser_${g.localFolderPath?.takeIf { it.isNotBlank() } ?: g.id}"
+                                        },
+                                        contentType = { "gallery_card" }
+                                    ) { entry ->
+                                        val gallery = entry.summary
+                                        val localCover = localCovers[gallery.id]?.takeIf { it.isNotBlank() }
+                                            ?: offlineRecords[gallery.id]?.coverFile?.toString()
+                                            ?: gallery.thumbnailUrl.takeIf { entry.isOffline && it.isNotBlank() }
+                                        val isSavedLocal = entry.isOffline || localCover != null
+                                        val isAvoidedCard = entry.isAvoided && !settings.removeAvoidedGalleries
+                                        FluentGalleryCard(
+                                            gallery = gallery,
+                                            showTitles = settings.showTitles,
+                                            isAvoided = isAvoidedCard,
+                                            avoidedRevealed = gallery.id in revealedIds,
+                                            onRevealAvoided = { revealedIds = revealedIds + gallery.id },
+                                            isDownloaded = isSavedLocal,
+                                            localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                            relationBadge = entry.relationBadge ?: "Series",
+                                            onClick = { onOpenGallery(gallery) }
+                                        )
+                                    }
+                                    if (activeNonSeriesEntries.isNotEmpty()) {
+                                        item(span = { GridItemSpan(maxLineSpan) }, key = "blend_rel_hdr", contentType = "section_header") {
+                                            Text(
+                                                text = "More Related (${activeNonSeriesEntries.size})",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = fluent.textPrimary,
+                                                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                items(
+                                    items = activeNonSeriesEntries,
+                                    key = { entry ->
+                                        val g = entry.summary
+                                        if (entry.isOffline) {
+                                            "blend_off_${g.localFolderPath?.takeIf { it.isNotBlank() } ?: g.id}"
+                                        } else {
+                                            "blend_on_${g.id}"
+                                        }
+                                    },
+                                    contentType = { "gallery_card" }
+                                ) { entry ->
+                                    val gallery = entry.summary
+                                    val localCover = localCovers[gallery.id]?.takeIf { it.isNotBlank() }
+                                        ?: offlineRecords[gallery.id]?.coverFile?.toString()
+                                        ?: gallery.thumbnailUrl.takeIf { entry.isOffline && it.isNotBlank() }
+                                    val isSavedLocal = entry.isOffline || localCover != null
+                                    val isAvoidedCard = entry.isAvoided && !settings.removeAvoidedGalleries
+                                    FluentGalleryCard(
+                                        gallery = gallery,
+                                        showTitles = settings.showTitles,
+                                        isAvoided = isAvoidedCard,
+                                        avoidedRevealed = gallery.id in revealedIds,
+                                        onRevealAvoided = { revealedIds = revealedIds + gallery.id },
+                                        isDownloaded = isSavedLocal,
+                                        localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                        relationBadge = entry.relationBadge,
+                                        onClick = { onOpenGallery(gallery) }
+                                    )
+                                }
+                                if (loading || loadingMore) {
+                                    item(span = { GridItemSpan(maxLineSpan) }, key = "rel_loading", contentType = "loading") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 18.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            FloatingBookLoader(label = "Loading more related...")
+                                        }
+                                    }
+                                }
+                                val seedForExplore = resolvedSeedDetail
+                                if (!loading && !loadingMore && onSearchOnlineQuery != null && seedForExplore != null) {
+                                    val primaryCreator = seedForExplore.tags.forType(TagType.ARTIST).firstOrNull()
+                                        ?: seedForExplore.tags.forType(TagType.GROUP).firstOrNull()
+                                    val exploreTag = seedForExplore.tags.forType(TagType.PARODY)
+                                        .firstOrNull { !it.name.equals("original", ignoreCase = true) }
+                                        ?: seedForExplore.tags.forType(TagType.CHARACTER).firstOrNull()
+                                        ?: seedForExplore.tags.forType(TagType.TAG)
+                                            .firstOrNull { it.name.lowercase() !in setOf("translated", "english", "chinese", "japanese", "sole female", "sole male") }
+                                    if (primaryCreator != null || exploreTag != null) {
+                                        item(span = { GridItemSpan(maxLineSpan) }, key = "rel_explore_further", contentType = "explore_footer") {
+                                            Surface(
+                                                shape = RoundedCornerShape(16.dp),
+                                                color = fluent.surfaceElevated,
+                                                border = BorderStroke(1.dp, fluent.border),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 6.dp, bottom = 12.dp)
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Explore Further",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = fluent.textPrimary
+                                                    )
+                                                    FlowRow(
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        if (primaryCreator != null) {
+                                                            FluentChip(
+                                                                label = "More by ${primaryCreator.name}",
+                                                                selected = false,
+                                                                onClick = { onSearchOnlineQuery(primaryCreator.toQueryTag(TagStatus.ACCEPTED)) }
+                                                            )
+                                                        }
+                                                        if (exploreTag != null) {
+                                                            FluentChip(
+                                                                label = "Explore ${exploreTag.name}",
+                                                                selected = false,
+                                                                onClick = { onSearchOnlineQuery(exploreTag.toQueryTag(TagStatus.ACCEPTED)) }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -46,7 +46,7 @@ class RelatedQueryPlannerTest {
         assertEquals(1, plan.tiers.first().tierNumber)
         assertTrue(plan.tiers.first().query.contains("-tag:\"guro\""))
         assertTrue(plan.tiers.first().query.contains("language:\"english\""))
-        assertTrue(plan.tiers.any { it.label == "All languages" })
+        assertTrue(plan.tiers.any { it.label.startsWith("All languages") })
     }
 
     @Test
@@ -62,6 +62,24 @@ class RelatedQueryPlannerTest {
         )
 
         data class Cand(val id: Int, val lang: Language, val tags: List<Tag>)
+        val gatedRanked = RelatedQueryPlanner.filterAndRankCandidates(
+            plan = plan,
+            candidates = listOf(
+                Cand(100, Language.ENGLISH, listOf(rareTag)),
+                Cand(101, Language.ENGLISH, listOf(rareTag)),
+                Cand(102, Language.ENGLISH, listOf(rareTag, avoidedTag)),
+                Cand(103, Language.JAPANESE, emptyList()),
+                Cand(104, Language.ENGLISH, listOf(rareTag))
+            ),
+            seenIds = hashSetOf(101),
+            removeAvoided = true,
+            idOf = { it.id },
+            languageOf = { it.lang },
+            tagsOf = { it.tags },
+            enforceRelevanceGate = true
+        )
+        assertEquals(listOf(104), gatedRanked.map { it.id })
+
         val seen = hashSetOf(101)
         val ranked = RelatedQueryPlanner.filterAndRankCandidates(
             plan = plan,
@@ -76,7 +94,8 @@ class RelatedQueryPlannerTest {
             removeAvoided = true,
             idOf = { it.id },
             languageOf = { it.lang },
-            tagsOf = { it.tags }
+            tagsOf = { it.tags },
+            enforceRelevanceGate = false
         )
 
         assertEquals(listOf(104, 103), ranked.map { it.id })

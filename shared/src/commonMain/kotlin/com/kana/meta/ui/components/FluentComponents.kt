@@ -51,11 +51,13 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -481,7 +483,11 @@ fun FluentEmptyState(
     modifier: Modifier = Modifier,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
-    emptyKind: FluentEmptyKind? = null
+    emptyKind: FluentEmptyKind? = null,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
+    tertiaryActionLabel: String? = null,
+    onTertiaryAction: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     Column(
@@ -527,6 +533,31 @@ fun FluentEmptyState(
                     text = actionLabel,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+        if (!secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onSecondaryAction,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.5f))
+            ) {
+                Text(
+                    text = secondaryActionLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.accent
+                )
+            }
+        }
+        if (!tertiaryActionLabel.isNullOrBlank() && onTertiaryAction != null) {
+            Spacer(Modifier.height(4.dp))
+            TextButton(onClick = onTertiaryAction) {
+                Text(
+                    text = tertiaryActionLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = fluent.textSecondary
                 )
             }
         }

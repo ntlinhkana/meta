@@ -7,6 +7,7 @@ import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.nativebridge.PascalEngine
 import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.withLock
@@ -437,6 +438,32 @@ class PascalGallerySearchIndex(
                 }
             }
             out
+        }
+    }
+
+    suspend fun recommendFromLocalLibrary(
+        anchorDetail: GalleryDetail,
+        localItems: List<LocalGalleryItem>,
+        preferredTitle: TitleType = TitleType.PRETTY,
+        maxSeries: Int = 12,
+        maxSimilar: Int = 16
+    ): OfflineSimilarityRecommendations = withContext(Dispatchers.Default) {
+        if (localItems.isEmpty()) return@withContext OfflineSimilarityRecommendations()
+        runSuspendCatching { ensureTagIndexLoaded() }
+        indexLocalGalleries(localItems)
+        val slot = slots[CORPUS_DOWNLOADED]
+        slot.lock.withLock {
+            OfflineSimilarityEngine.recommendNativeOrFallback(
+                corpusId = CORPUS_DOWNLOADED,
+                anchorDetail = anchorDetail,
+                localItems = localItems,
+                localLookup = slot.localLookup,
+                preferredTitle = preferredTitle,
+                maxSeries = maxSeries,
+                maxSimilar = maxSimilar,
+                globalCountLookup = globalCountLookup,
+                allowNative = isNativeAvailable()
+            )
         }
     }
 

@@ -98,7 +98,11 @@ class FeedThumbnailPrefetcher(
     private val lock = PlatformLock()
     private val scopeBatches = HashMap<String, List<Pair<String, Disposable>>>()
 
-    fun prefetchCovers(scopeKey: String, summaries: List<GallerySummary>) {
+    fun prefetchCovers(
+        scopeKey: String,
+        summaries: List<GallerySummary>,
+        retainExisting: Boolean = false
+    ) {
         if (networkMonitor.currentDataUsagePolicy() == DataUsageType.NONE) return
         val remoteUrls = summaries.mapNotNull { summary ->
             if (summary.isLocal || localCoverProvider(summary.id) != null) return@mapNotNull null
@@ -107,19 +111,33 @@ class FeedThumbnailPrefetcher(
         }.distinct()
 
         val activeSet = remoteUrls.toHashSet()
-        val prevBatch = lock.withLock { scopeBatches[scopeKey] }
-        prevBatch?.forEach { (url, disposable) ->
-            if (url !in activeSet) {
-                disposable.dispose()
+        val prevBatch = lock.withLock { scopeBatches[scopeKey] }.orEmpty()
+        if (!retainExisting) {
+            prevBatch.forEach { (url, disposable) ->
+                if (url !in activeSet) {
+                    disposable.dispose()
+                }
             }
-        }
-        if (remoteUrls.isEmpty()) {
-            lock.withLock { scopeBatches.remove(scopeKey) }
+            if (remoteUrls.isEmpty()) {
+                lock.withLock { scopeBatches.remove(scopeKey) }
+                return
+            }
+        } else if (remoteUrls.isEmpty()) {
             return
         }
 
-        val nextBatch = ArrayList<Pair<String, Disposable>>(remoteUrls.size)
+        val prevByUrl = HashMap<String, Disposable>(prevBatch.size)
+        for ((url, disposable) in prevBatch) {
+            prevByUrl[url] = disposable
+        }
+        val nextBatch = ArrayList<Pair<String, Disposable>>(
+            if (retainExisting) prevBatch.size + remoteUrls.size else remoteUrls.size
+        )
+        if (retainExisting) {
+            nextBatch.addAll(prevBatch)
+        }
         for (url in remoteUrls) {
+            if (retainExisting && prevByUrl.containsKey(url)) continue
             val req = CoverImageRequestFactory.build(platformContext, url) ?: continue
             nextBatch.add(url to imageLoader.enqueue(req))
         }

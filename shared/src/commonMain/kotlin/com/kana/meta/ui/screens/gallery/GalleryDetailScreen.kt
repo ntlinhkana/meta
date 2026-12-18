@@ -94,11 +94,14 @@ import com.kana.meta.core.policy.GalleryDownloadTileState
 import com.kana.meta.core.policy.GalleryTagClassifier
 import com.kana.meta.core.policy.ResumeProgressPolicy
 import com.kana.meta.core.policy.ScrollFabVisibilityController
+import com.kana.meta.core.policy.SeriesStemPolicy
 import com.kana.meta.core.policy.TagFilterPolicy
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.cache.CoverImageRequestFactory
+import com.kana.meta.data.sync.BlendedRelatedSnapshot
+import com.kana.meta.data.sync.RelatedBlendedRepository
 import com.kana.meta.platform.PlatformPhotosAndShare
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_archive
@@ -125,6 +128,7 @@ import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.LocalGalleryToolsSheet
 import com.kana.meta.ui.components.MetaIcons
+import com.kana.meta.ui.components.OtherVersionsSheet
 import com.kana.meta.ui.components.RandomHistorySheet
 import com.kana.meta.ui.components.RangeDownloadSheet
 import com.kana.meta.ui.components.ReadingStatusSheet
@@ -167,8 +171,11 @@ fun GalleryDetailScreen(
     }
     val uiState by viewModel.uiState.collectAsState()
     val settings by container.settingsStore.state.collectAsState()
+    val tagFilterRevision by container.tagFilterRevision.collectAsState()
     val randomHistory by container.randomHistoryStore.items.collectAsState()
     val offlineRecords by container.localLibraryIndex.records.collectAsState()
+    val offlineItems by container.localLibraryIndex.items.collectAsState()
+    val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
     val currentActiveId by rememberUpdatedState(uiState.activeId)
     val haptic = LocalHapticFeedback.current
 
@@ -176,8 +183,15 @@ fun GalleryDetailScreen(
     var showStatusSheet by remember { mutableStateOf(false) }
     var showRandomHistorySheet by remember { mutableStateOf(false) }
     var showLocalToolsSheet by remember { mutableStateOf(false) }
+    var showOtherVersionsSheet by remember { mutableStateOf(false) }
     var pendingJumpPage by remember { mutableStateOf<Int?>(null) }
     var shuffleFabVisible by remember { mutableStateOf(true) }
+    var leavingForReader by remember { mutableStateOf(false) }
+    var isLifecycleResumed by remember { mutableStateOf(true) }
+    var blendedRelated by remember(initialGalleryId, initialLocalPath) {
+        mutableStateOf(BlendedRelatedSnapshot(anchorId = initialGalleryId))
+    }
+    val attemptedIdleExpandKeys = remember { HashSet<String>() }
 
     val gridState = rememberLazyGridState()
     val heroCoverVisible by remember(gridState) {
@@ -189,6 +203,7 @@ fun GalleryDetailScreen(
     val isRandomSession = randomMode == "RANDOM" || randomMode == "RANDOM_FAVORITE"
 
     fun openReaderSafely(galleryId: Int, pageOneBased: Int, localPath: String?, protectedJump: Boolean) {
+        leavingForReader = true
         container.chapterPreloadManager.markOpeningReader(galleryId)
         onOpenReader(galleryId, pageOneBased, localPath, protectedJump)
     }
@@ -200,10 +215,16 @@ fun GalleryDetailScreen(
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        isLifecycleResumed = true
+        leavingForReader = false
         if (currentActiveId > 0) {
             container.chapterPreloadManager.onDetailMounted(currentActiveId)
         }
         viewModel.refreshBadgesOnResume()
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        isLifecycleResumed = false
     }
 
     DisposableEffect(Unit) {
@@ -233,6 +254,72 @@ fun GalleryDetailScreen(
 
     val currentDetail = uiState.detail
     val activeId = uiState.activeId
+
+    LaunchedEffect(
+        currentDetail?.id,
+        currentDetail?.localFolderPath,
+        currentDetail?.tags,
+        uiState.related,
+        offlineItems,
+        settings.titleType,
+        settings.feedLanguage,
+        settings.useAccountTags,
+        settings.removeAvoidedGalleries,
+        tagFilterRevision
+    ) {
+        val anchor = currentDetail
+        if (anchor == null) {
+            blendedRelated = BlendedRelatedSnapshot(anchorId = 0)
+            return@LaunchedEffect
+        }
+        blendedRelated = container.relatedBlendedRepository.computeBlended(
+            anchor = anchor,
+            rawSeeds = uiState.related,
+            offlineLibrary = offlineItems,
+            feedLanguage = settings.feedLanguage,
+            titleType = settings.titleType,
+            useAccountTags = settings.useAccountTags,
+            removeAvoided = settings.removeAvoidedGalleries,
+            maxSeries = 12,
+            maxSimilar = 14
+        )
+    }
+
+    LaunchedEffect(
+        currentDetail?.id,
+        blendedRelated.hasExpandedOnline,
+        blendedRelated.allBlendedItems.size,
+        isLifecycleResumed,
+        leavingForReader,
+        settings.feedLanguage,
+        tagFilterRevision
+    ) {
+        val anchor = currentDetail ?: return@LaunchedEffect
+        val expandKey = "${anchor.id}|${settings.feedLanguage.name}|$tagFilterRevision"
+        if (!isLifecycleResumed ||
+            leavingForReader ||
+            !RelatedBlendedRepository.shouldIdleExpandDetail(anchor, blendedRelated) ||
+            expandKey in attemptedIdleExpandKeys
+        ) {
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(RelatedBlendedRepository.DETAIL_IDLE_EXPAND_DELAY_MS)
+        if (!isLifecycleResumed || leavingForReader || !attemptedIdleExpandKeys.add(expandKey)) {
+            return@LaunchedEffect
+        }
+        val expanded = container.relatedBlendedRepository.maybeExpandDetailTierOne(
+            anchor = anchor,
+            currentSnapshot = blendedRelated,
+            offlineLibrary = offlineItems,
+            feedLanguage = settings.feedLanguage,
+            titleType = settings.titleType,
+            useAccountTags = settings.useAccountTags,
+            removeAvoided = settings.removeAvoidedGalleries
+        )
+        if (expanded != null) {
+            blendedRelated = expanded
+        }
+    }
     val isFavorite = uiState.isFavorite
     val resumePage = uiState.resumePage
     val commentCount = uiState.commentCount
@@ -409,7 +496,8 @@ fun GalleryDetailScreen(
                                         {
                                             viewModel.loadGallery(shownDetail.id, localPath = null, onlineOverride = true)
                                         }
-                                    } else null
+                                    } else null,
+                                    onFindOtherVersions = { showOtherVersionsSheet = true }
                                 )
                             }
 
@@ -433,7 +521,7 @@ fun GalleryDetailScreen(
                                     resumePage = resumePage,
                                     hasPendingDbDownload = uiState.hasPendingDbDownload,
                                     onDiskPageCount = uiState.onDiskPageCount,
-                                    relatedCount = related.size,
+                                    relatedCount = maxOf(related.size, blendedRelated.allBlendedItems.size),
                                     commentCount = commentCount,
                                     onResume = {
                                         openReaderSafely(
@@ -446,7 +534,11 @@ fun GalleryDetailScreen(
                                     onMarkDownloadPending = { viewModel.markDownloadPending() },
                                     onDownloadLongClick = { showRangeSheet = true },
                                     onRelated = {
-                                        onOpenRelated(shownDetail.id, displayTitle)
+                                        if (shownDetail.id > 0) {
+                                            onOpenRelated(shownDetail.id, displayTitle)
+                                        } else {
+                                            container.statusFeedback.show("External archive has no online gallery ID")
+                                        }
                                     },
                                     onComments = {
                                         onOpenComments(shownDetail.id, displayTitle)
@@ -566,7 +658,79 @@ fun GalleryDetailScreen(
                                 )
                             }
 
-                            if (related.isNotEmpty()) {
+                            val seriesItems = blendedRelated.seriesItems
+                            val blendedRelatedItems = blendedRelated.nonSeriesBlendedItems
+
+                            if (seriesItems.isNotEmpty()) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "offline_series_section", contentType = "offline_series") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            val currentPartNum = remember(
+                                                shownDetail.id,
+                                                shownDetail.titleJapanese,
+                                                shownDetail.titlePretty,
+                                                shownDetail.titleEnglish
+                                            ) {
+                                                SeriesStemPolicy.extractBestPartNumber(
+                                                    titleJapanese = shownDetail.titleJapanese,
+                                                    titlePretty = shownDetail.titlePretty,
+                                                    titleEnglish = shownDetail.titleEnglish
+                                                )
+                                            }
+                                            Text(
+                                                text = if (currentPartNum != null) {
+                                                    "Series (Parts · ${seriesItems.size} · Current: Part $currentPartNum)"
+                                                } else {
+                                                    "Series (Parts · ${seriesItems.size})"
+                                                },
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = fluent.textPrimary,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (shownDetail.id > 0) {
+                                                TextButton(onClick = { onOpenRelated(shownDetail.id, displayTitle) }) {
+                                                    Text("See All")
+                                                }
+                                            }
+                                        }
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            items(
+                                                items = seriesItems,
+                                                key = { "ser_${it.summary.localFolderPath?.takeIf { p -> p.isNotBlank() } ?: it.summary.id}" },
+                                                contentType = { "related_card" }
+                                            ) { entry ->
+                                                val item = entry.summary
+                                                val relCover = localCovers[item.id]?.takeIf { it.isNotBlank() }
+                                                    ?: offlineRecords[item.id]?.coverFile?.toString()
+                                                    ?: item.thumbnailUrl.takeIf { entry.isOffline && it.isNotBlank() }
+                                                val isSavedLocal = entry.isOffline || relCover != null
+                                                FluentGalleryCard(
+                                                    gallery = item,
+                                                    enableSharedCover = false,
+                                                    showTitles = true,
+                                                    isAvoided = entry.isAvoided && !settings.removeAvoidedGalleries,
+                                                    isDownloaded = isSavedLocal,
+                                                    localCoverPath = relCover?.takeIf { it.isNotEmpty() },
+                                                    relationBadge = entry.relationBadge ?: "Series",
+                                                    onClick = { onOpenGallery(item) },
+                                                    modifier = Modifier.width(148.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (blendedRelatedItems.isNotEmpty()) {
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "related_section", contentType = "related_carousel") {
                                     Column(
                                         modifier = Modifier
@@ -580,23 +744,41 @@ fun GalleryDetailScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text(
-                                                text = "Related Galleries",
+                                                text = "Related & Similar",
                                                 style = MaterialTheme.typography.titleMedium,
                                                 color = fluent.textPrimary
                                             )
-                                            TextButton(onClick = { onOpenRelated(shownDetail.id, displayTitle) }) {
-                                                Text("More Gallery")
+                                            if (shownDetail.id > 0) {
+                                                TextButton(onClick = { onOpenRelated(shownDetail.id, displayTitle) }) {
+                                                    Text("See All")
+                                                }
                                             }
                                         }
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            items(related.distinctBy { it.id }, key = { "rel_${it.id}" }, contentType = { "related_card" }) { rel ->
-                                                val offlineRec = offlineRecords[rel.id]
+                                            items(
+                                                items = blendedRelatedItems,
+                                                key = { entry ->
+                                                    if (entry.isOffline) {
+                                                        "bl_off_${entry.summary.localFolderPath?.takeIf { it.isNotBlank() } ?: entry.summary.id}"
+                                                    } else {
+                                                        "bl_on_${entry.summary.id}"
+                                                    }
+                                                },
+                                                contentType = { "related_card" }
+                                            ) { entry ->
+                                                val rel = entry.summary
+                                                val relCover = localCovers[rel.id]?.takeIf { it.isNotBlank() }
+                                                    ?: offlineRecords[rel.id]?.coverFile?.toString()
+                                                    ?: rel.thumbnailUrl.takeIf { entry.isOffline && it.isNotBlank() }
+                                                val isSavedLocal = entry.isOffline || relCover != null
                                                 FluentGalleryCard(
                                                     gallery = rel,
                                                     showTitles = true,
                                                     enableSharedCover = false,
-                                                    isDownloaded = offlineRec != null,
-                                                    localCoverPath = offlineRec?.coverFile?.toString(),
+                                                    isAvoided = entry.isAvoided && !settings.removeAvoidedGalleries,
+                                                    isDownloaded = isSavedLocal,
+                                                    localCoverPath = relCover?.takeIf { it.isNotEmpty() },
+                                                    relationBadge = entry.relationBadge,
                                                     onClick = { onOpenGallery(rel) },
                                                     modifier = Modifier.width(148.dp)
                                                 )
@@ -723,6 +905,19 @@ fun GalleryDetailScreen(
             },
             onClearHistory = {
                 container.randomHistoryStore.clearAll()
+            }
+        )
+    }
+
+    if (showOtherVersionsSheet && currentDetail != null) {
+        OtherVersionsSheet(
+            anchor = currentDetail,
+            titleType = settings.titleType,
+            repository = container.otherVersionsRepository,
+            onDismiss = { showOtherVersionsSheet = false },
+            onOpenGallery = onOpenGallery,
+            onFallbackSearch = { q, label ->
+                onOpenTagSearch(q, label)
             }
         )
     }
@@ -877,7 +1072,8 @@ private fun HeroDetailCard(
     onCopyCreator: () -> Unit,
     onCopyId: () -> Unit,
     onOpenStatusSheet: () -> Unit,
-    onGoOnline: (() -> Unit)?
+    onGoOnline: (() -> Unit)?,
+    onFindOtherVersions: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val coverRequest = remember(detail.thumbnailUrl, detail.coverUrl) {
@@ -1013,6 +1209,24 @@ private fun HeroDetailCard(
                         ) {
                             Text(
                                 text = "Go Online",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = fluent.textPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (onFindOtherVersions != null) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onFindOtherVersions),
+                            shape = RoundedCornerShape(8.dp),
+                            color = fluent.sunken,
+                            border = BorderStroke(1.dp, fluent.borderStrong)
+                        ) {
+                            Text(
+                                text = "Other versions",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = fluent.textPrimary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)

@@ -36,9 +36,12 @@ import com.kana.meta.data.storage.LocalLibraryScanner
 import com.kana.meta.data.storage.LocalLibrarySnapshotStore
 import com.kana.meta.data.storage.PageImageSaver
 import com.kana.meta.data.storage.StorageTree
+import com.kana.meta.data.sync.ArtistCatalogRepository
 import com.kana.meta.data.sync.FavoriteSyncEngine
 import com.kana.meta.data.sync.LoginManager
+import com.kana.meta.data.sync.OtherVersionsRepository
 import com.kana.meta.data.sync.RandomGalleryPool
+import com.kana.meta.data.sync.RelatedBlendedRepository
 import com.kana.meta.data.sync.TagsRefreshScheduler
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.data.tags.PascalTagSearchIndex
@@ -95,6 +98,7 @@ class MetaContainer internal constructor(
 
     fun notifyTagFiltersChanged() {
         apiCache.invalidateAllFeeds()
+        apiCache.invalidateAllRelated()
         _tagFilterRevision.update { it + 1L }
     }
 
@@ -169,7 +173,10 @@ class MetaContainer internal constructor(
         loadCorpus = { database.loadAllTagsCompact() },
         hydrateTagsByIds = { ids -> database.getTagsByIds(ids) }
     )
-    val gallerySearchIndex: PascalGallerySearchIndex = PascalGallerySearchIndex()
+    val gallerySearchIndex: PascalGallerySearchIndex = PascalGallerySearchIndex(
+        ensureTagIndexLoaded = { tagSearchIndex.ensureLoaded() },
+        globalCountLookup = { type, name -> tagSearchIndex.lookupGlobalCount(type, name) }
+    )
     val networkMonitor: NetworkMonitor = NetworkMonitor(settingsStore)
     val cloudflareBridge: CloudflareChallengeBridge = httpProviderOverride?.cloudflareBridge ?: CloudflareChallengeBridge()
     val statusFeedback: StatusFeedbackController = StatusFeedbackController()
@@ -356,6 +363,40 @@ class MetaContainer internal constructor(
     val randomGalleryPool: RandomGalleryPool by lazy { RandomGalleryPool(api) }
     val galleryDetailCache: GalleryDetailCache = GalleryDetailCache()
     val apiCache: MetaApiCache = MetaApiCache(cacheDir / "meta_api_cache")
+    private val artistCatalogRepositoryLazy = lazy {
+        ArtistCatalogRepository(
+            api = api,
+            apiCache = apiCache,
+            tagSearchIndex = tagSearchIndex,
+            networkMonitor = networkMonitor
+        )
+    }
+    val artistCatalogRepository: ArtistCatalogRepository by artistCatalogRepositoryLazy
+    private val otherVersionsRepositoryLazy = lazy {
+        OtherVersionsRepository(
+            api = api,
+            localLibraryIndex = localLibraryIndex,
+            tagSearchIndex = tagSearchIndex,
+            networkMonitor = networkMonitor,
+            artistCatalogRepository = artistCatalogRepository
+        )
+    }
+    val otherVersionsRepository: OtherVersionsRepository by otherVersionsRepositoryLazy
+    private val relatedBlendedRepositoryLazy = lazy {
+        RelatedBlendedRepository(
+            api = api,
+            apiCache = apiCache,
+            database = database,
+            tagSearchIndex = tagSearchIndex,
+            gallerySearchIndex = gallerySearchIndex,
+            networkMonitor = networkMonitor,
+            artistCatalogRepository = artistCatalogRepository,
+            onSeedOtherVersions = { anchor, items ->
+                otherVersionsRepository.seedPassiveCandidates(anchor, items)
+            }
+        )
+    }
+    val relatedBlendedRepository: RelatedBlendedRepository by relatedBlendedRepositoryLazy
     val feedThumbnailPrefetcher: FeedThumbnailPrefetcher by lazy {
         FeedThumbnailPrefetcher(
             imageLoader = imageLoader,
@@ -439,6 +480,9 @@ class MetaContainer internal constructor(
         runCatching { imageLoader.memoryCache?.clear() }
         apiCache.clearMemoryOnly()
         galleryDetailCache.clear()
+        if (artistCatalogRepositoryLazy.isInitialized()) artistCatalogRepository.clearMemory()
+        if (otherVersionsRepositoryLazy.isInitialized()) otherVersionsRepository.clearMemory()
+        if (relatedBlendedRepositoryLazy.isInitialized()) relatedBlendedRepository.clearMemory()
         ArchiveDocumentEngine.closeAllSessions()
         previewLock.withLock { gallerySummaryPreviews.clear() }
     }
@@ -571,6 +615,7 @@ class MetaContainer internal constructor(
             appUpdateManager.cleanupStalePackages()
             cacheHygieneManager.scheduleStartupHygiene()
             runCatching { backupManager.runAutoBackupIfDue() }
+            appScope.launch { runCatching { tagSearchIndex.ensureLoaded() } }
             tagsRefreshScheduler.schedule(force = false)
             loginManager.ensureIdentityLoaded(force = false)
         }
