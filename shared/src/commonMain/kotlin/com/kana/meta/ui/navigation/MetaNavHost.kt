@@ -16,7 +16,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -72,6 +74,7 @@ fun MetaNavHost(
     onDeepLinkConsumed: () -> Unit
 ) {
     val navController = rememberNavController()
+    val navScope = rememberCoroutineScope()
     val settings by container.settingsStore.state.collectAsState()
     val shellViewModel: MainShellViewModel = viewModel(key = "main_shell_vm") {
         MainShellViewModel(container)
@@ -421,7 +424,38 @@ fun MetaNavHost(
                         startPageOneBased = page,
                         localPath = localPath.ifBlank { null },
                         protectedJump = protectedJump,
-                        onBack = { safePopBack(entry) }
+                        onBack = { safePopBack(entry) },
+                        onReadGalleryNow = { targetSummary ->
+                            navScope.launch {
+                                val resumePg = if (targetSummary.id > 0) {
+                                    container.database.getResumePage(targetSummary.id).coerceAtLeast(1)
+                                } else {
+                                    container.archiveResumeStore.getResumePage(targetSummary.localFolderPath).coerceAtLeast(1)
+                                }
+                                if (targetSummary.id > 0) {
+                                    container.rememberGalleryPreview(targetSummary)
+                                }
+                                navController.navigate(
+                                    MetaRoutes.reader(
+                                        id = targetSummary.id,
+                                        page = resumePg,
+                                        localPath = targetSummary.localFolderPath
+                                    )
+                                ) {
+                                    popUpTo(MetaRoutes.READER) { inclusive = true }
+                                }
+                            }
+                        },
+                        onOpenGalleryDetail = { targetSummary ->
+                            if (targetSummary.id > 0) {
+                                container.rememberGalleryPreview(targetSummary)
+                            }
+                            navigateToDetailWithSharedCover(
+                                targetId = targetSummary.id,
+                                localPath = targetSummary.localFolderPath,
+                                enableShared = false
+                            )
+                        }
                     )
                 }
 

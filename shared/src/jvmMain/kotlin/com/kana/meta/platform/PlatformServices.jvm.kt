@@ -339,3 +339,63 @@ internal class JvmArrayImageBitmap(
 
     override fun prepareToDraw() = Unit
 }
+
+actual object PlatformProxyDecoder {
+    actual fun decodeFileProxyRgba(path: Path, maxDimPx: Int): RgbaProxyBitmap? {
+        val file = File(path.toString())
+        if (!file.isFile || file.length() <= 0L) return null
+        val img = runCatching { ImageIO.read(file) }.getOrNull() ?: return null
+        return bufferedToRgbaProxy(img, maxDimPx)
+    }
+
+    actual fun decodeBytesProxyRgba(bytes: ByteArray, maxDimPx: Int): RgbaProxyBitmap? {
+        if (bytes.isEmpty()) return null
+        val img = runCatching { ImageIO.read(ByteArrayInputStream(bytes)) }.getOrNull() ?: return null
+        return bufferedToRgbaProxy(img, maxDimPx)
+    }
+
+    private fun bufferedToRgbaProxy(src: BufferedImage, maxDimPx: Int): RgbaProxyBitmap? {
+        val sw = src.width
+        val sh = src.height
+        if (sw < 8 || sh < 8) return null
+        val safeMax = maxDimPx.coerceIn(32, 512)
+        val scale = minOf(1.0f, safeMax.toFloat() / maxOf(sw, sh).toFloat())
+        val tw = (sw * scale).roundToInt().coerceIn(8, safeMax)
+        val th = (sh * scale).roundToInt().coerceIn(8, safeMax)
+        val scaled = if (tw == sw && th == sh && src.type == BufferedImage.TYPE_INT_ARGB) {
+            src
+        } else {
+            val outImg = BufferedImage(tw, th, BufferedImage.TYPE_INT_ARGB)
+            val g = outImg.createGraphics()
+            try {
+                g.color = Color.WHITE
+                g.fillRect(0, 0, tw, th)
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+                g.drawImage(src, 0, 0, tw, th, null)
+            } finally {
+                g.dispose()
+            }
+            outImg
+        }
+        val argb = scaled.getRGB(0, 0, tw, th, null, 0, tw)
+        val rgba = ByteArray(tw * th * 4)
+        var dst = 0
+        for (i in argb.indices) {
+            val c = argb[i]
+            val a = (c ushr 24) and 0xFF
+            var r = (c ushr 16) and 0xFF
+            var g = (c ushr 8) and 0xFF
+            var b = c and 0xFF
+            if (a in 0..254) {
+                r = (r * a + 127) / 255
+                g = (g * a + 127) / 255
+                b = (b * a + 127) / 255
+            }
+            rgba[dst++] = r.toByte()
+            rgba[dst++] = g.toByte()
+            rgba[dst++] = b.toByte()
+            rgba[dst++] = a.toByte()
+        }
+        return RgbaProxyBitmap(width = tw, height = th, rgbaBytes = rgba)
+    }
+}

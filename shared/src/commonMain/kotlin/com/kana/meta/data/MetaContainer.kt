@@ -27,8 +27,10 @@ import com.kana.meta.data.network.NetworkMonitor
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.prefs.MetaAuthStore
 import com.kana.meta.data.prefs.RandomHistoryStore
+import com.kana.meta.data.prefs.ReaderOverridesStore
 import com.kana.meta.data.prefs.SearchHistoryStore
 import com.kana.meta.data.prefs.SettingsStore
+import com.kana.meta.data.reader.ReaderCropRepository
 import com.kana.meta.data.storage.BackupManager
 import com.kana.meta.data.storage.CacheHygieneManager
 import com.kana.meta.data.storage.LocalLibraryIndex
@@ -362,6 +364,14 @@ class MetaContainer internal constructor(
         )
     }
     val randomGalleryPool: RandomGalleryPool by lazy { RandomGalleryPool(api) }
+    private val readerOverridesStoreLazy = lazy {
+        ReaderOverridesStore(scope = appScope)
+    }
+    val readerOverridesStore: ReaderOverridesStore by readerOverridesStoreLazy
+    private val readerCropRepositoryLazy = lazy {
+        ReaderCropRepository(imageLoaderProvider = { imageLoader })
+    }
+    val readerCropRepository: ReaderCropRepository by readerCropRepositoryLazy
     val galleryDetailCache: GalleryDetailCache = GalleryDetailCache()
     val apiCache: MetaApiCache = MetaApiCache(cacheDir / "meta_api_cache")
     private val artistCatalogRepositoryLazy = lazy {
@@ -508,6 +518,7 @@ class MetaContainer internal constructor(
         if (artistCatalogRepositoryLazy.isInitialized()) artistCatalogRepository.clearMemory()
         if (otherVersionsRepositoryLazy.isInitialized()) otherVersionsRepository.clearMemory()
         if (relatedBlendedRepositoryLazy.isInitialized()) relatedBlendedRepository.clearMemory()
+        if (readerCropRepositoryLazy.isInitialized()) readerCropRepository.clearCache()
         ArchiveDocumentEngine.closeAllSessions()
         previewLock.withLock { gallerySummaryPreviews.clear() }
     }

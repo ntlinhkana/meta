@@ -1,11 +1,14 @@
 package com.kana.meta
 
+import com.kana.meta.data.reader.SmartBorderCropAnalyzer
 import com.kana.meta.platform.PlatformFs
+import com.kana.meta.platform.PlatformProxyDecoder
 import com.kana.meta.platform.PlatformTallStripDecoder
 import com.kana.meta.platform.TileSliceRequest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 class IosImageIoTilingNativeTest {
 
@@ -52,6 +55,68 @@ class IosImageIoTilingNativeTest {
         } finally {
             runCatching { fs.deleteRecursively(dir) }
         }
+    }
+
+    @Test
+    fun darwinProxyDecoderAndBorderCropWorkEndToEnd() {
+        val fs = PlatformFs.fileSystem
+        val dir = PlatformFs.createTempDir("meta_ios_proxy_crop")
+        try {
+            val w = 160
+            val h = 200
+            val rowLen = 1 + w * 3
+            val raw = ByteArray(rowLen * h)
+            for (y in 0 until h) {
+                val rs = y * rowLen
+                raw[rs] = 0
+                for (x in 0 until w) {
+                    val p = rs + 1 + x * 3
+                    val border = x < 16 || x >= 144 || y < 20 || y >= 180
+                    val shade = if (border) 250.toByte() else 24.toByte()
+                    raw[p] = shade
+                    raw[p + 1] = shade
+                    raw[p + 2] = shade
+                }
+            }
+            val pngBytes = encodeUncompressedRgbPng(w, h, raw)
+            val pngPath = dir / "framed_page.png"
+            fs.write(pngPath) { write(pngBytes) }
+
+            val proxy = PlatformProxyDecoder.decodeFileProxyRgba(pngPath, targetMaxEdgePx = 128)
+            assertNotNull(proxy)
+            assertTrue(proxy.width in 64..128)
+            assertTrue(proxy.height in 64..128)
+            val metrics = SmartBorderCropAnalyzer.analyzeRgba8888(proxy.rgbaPixels, proxy.width, proxy.height)
+            assertTrue(metrics.isCropped)
+            assertTrue(metrics.leftFrac in 0.06f..0.13f)
+            assertTrue(metrics.rightFrac in 0.87f..0.94f)
+        } finally {
+            runCatching { fs.deleteRecursively(dir) }
+        }
+    }
+
+    private fun encodeUncompressedRgbPng(width: Int, height: Int, raw: ByteArray): ByteArray {
+        val zlib = wrapStoredZlib(raw)
+        val ihdr = ByteArray(13).apply {
+            writeBe32(this, 0, width)
+            writeBe32(this, 4, height)
+            this[8] = 8
+            this[9] = 2
+            this[10] = 0
+            this[11] = 0
+            this[12] = 0
+        }
+        val ihdrChunk = pngChunk("IHDR", ihdr)
+        val idatChunk = pngChunk("IDAT", zlib)
+        val iendChunk = pngChunk("IEND", ByteArray(0))
+        val sig = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val out = ByteArray(sig.size + ihdrChunk.size + idatChunk.size + iendChunk.size)
+        var pos = 0
+        sig.copyInto(out, pos); pos += sig.size
+        ihdrChunk.copyInto(out, pos); pos += ihdrChunk.size
+        idatChunk.copyInto(out, pos); pos += idatChunk.size
+        iendChunk.copyInto(out, pos)
+        return out
     }
 
     private fun buildUncompressedRgbPng(width: Int, height: Int): ByteArray {

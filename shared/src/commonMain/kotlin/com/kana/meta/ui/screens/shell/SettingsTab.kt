@@ -33,6 +33,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -67,9 +68,13 @@ import com.kana.meta.core.policy.CustomUpstreamProxyConfig
 import com.kana.meta.core.policy.DohProvider
 import com.kana.meta.core.policy.IspBypassMode
 import com.kana.meta.core.policy.OtaUpdatePolicy
+import com.kana.meta.core.policy.ReaderBackgroundMode
+import com.kana.meta.core.policy.ReaderColorPreset
+import com.kana.meta.core.policy.ReaderSpreadMode
 import com.kana.meta.core.policy.ReaderTapInvertMode
 import com.kana.meta.core.policy.ReaderTapZoneLayout
 import com.kana.meta.core.policy.SavedImageConfig
+import com.kana.meta.ui.components.MiniMangaVisualPreviewCard
 import com.kana.meta.core.policy.SettingsSearchIndex
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
@@ -696,6 +701,151 @@ fun SettingsTab(
                             checked = settings.readerConfirmExitOnBack,
                             onCheckedChange = { container.settingsStore.setReaderConfirmExitOnBack(it) }
                         )
+                        SettingsDivider()
+                        SettingsSubheading("Double Spreads & Wide Gutter Split")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ReaderSpreadMode.entries.forEach { mode ->
+                                FluentChip(
+                                    label = mode.displayLabel,
+                                    selected = settings.readerSpreadMode == mode,
+                                    onClick = { container.settingsStore.setReaderSpreadMode(mode) }
+                                )
+                            }
+                        }
+                        if (settings.readerSpreadMode == ReaderSpreadMode.DOUBLE ||
+                            settings.readerSpreadMode == ReaderSpreadMode.AUTOMATIC
+                        ) {
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Keep Page 1 Solo (1 | 2-3 Cover Shift)",
+                                subtitle = "Display cover page 1 alone before pairing double spreads",
+                                checked = settings.readerSpreadCoverSingle,
+                                onCheckedChange = { container.settingsStore.setReaderSpreadCoverSingle(it) }
+                            )
+                        }
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Auto-Crop Blank Borders",
+                            subtitle = "Trim surrounding blank scan borders automatically in reader",
+                            checked = settings.readerAutoCropBorders,
+                            onCheckedChange = { container.settingsStore.setReaderAutoCropBorders(it) }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Auto-Detect Long-Strip Webtoons",
+                            subtitle = "Automatically open tall vertical strip chapters in Webtoon mode",
+                            checked = settings.readerAutoWebtoonDetect,
+                            onCheckedChange = { container.settingsStore.setReaderAutoWebtoonDetect(it) }
+                        )
+                        SettingsDivider()
+                        SettingsSubheading("Page Color Filter & Night Dimming")
+                        MiniMangaVisualPreviewCard(
+                            colorPreset = settings.readerColorPreset,
+                            customFilterArgb = settings.readerCustomFilterArgb,
+                            brightnessLevel = settings.readerBrightnessLevel,
+                            backgroundMode = settings.readerBackgroundMode,
+                            isAmoledTheme = settings.themeMode == ThemeMode.AMOLED
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ReaderColorPreset.entries.forEach { preset ->
+                                FluentChip(
+                                    label = preset.displayLabel,
+                                    selected = settings.readerColorPreset == preset,
+                                    onClick = { container.settingsStore.setReaderColorPreset(preset) }
+                                )
+                            }
+                        }
+                        if (settings.readerColorPreset == ReaderColorPreset.CUSTOM) {
+                            val curA = (settings.readerCustomFilterArgb ushr 24) and 0xFF
+                            val curR = (settings.readerCustomFilterArgb ushr 16) and 0xFF
+                            val curG = (settings.readerCustomFilterArgb ushr 8) and 0xFF
+                            val curB = settings.readerCustomFilterArgb and 0xFF
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Tint Strength ($curA)", style = MaterialTheme.typography.labelSmall, color = fluent.textSecondary)
+                                FluentSlider(
+                                    value = curA.toFloat(),
+                                    onValueChange = { next ->
+                                        val v = next.roundToInt().coerceIn(0, 220)
+                                        container.settingsStore.setReaderCustomFilterArgb((v shl 24) or (curR shl 16) or (curG shl 8) or curB)
+                                    },
+                                    valueRange = 0f..220f,
+                                    valueLabel = "$curA"
+                                )
+                                Text("Red ($curR) · Green ($curG) · Blue ($curB)", style = MaterialTheme.typography.labelSmall, color = fluent.textSecondary)
+                                FluentSlider(
+                                    value = curR.toFloat(),
+                                    onValueChange = { next ->
+                                        val v = next.roundToInt().coerceIn(0, 255)
+                                        container.settingsStore.setReaderCustomFilterArgb((curA shl 24) or (v shl 16) or (curG shl 8) or curB)
+                                    },
+                                    valueRange = 0f..255f,
+                                    valueLabel = "R $curR"
+                                )
+                                FluentSlider(
+                                    value = curG.toFloat(),
+                                    onValueChange = { next ->
+                                        val v = next.roundToInt().coerceIn(0, 255)
+                                        container.settingsStore.setReaderCustomFilterArgb((curA shl 24) or (curR shl 16) or (v shl 8) or curB)
+                                    },
+                                    valueRange = 0f..255f,
+                                    valueLabel = "G $curG"
+                                )
+                                FluentSlider(
+                                    value = curB.toFloat(),
+                                    onValueChange = { next ->
+                                        val v = next.roundToInt().coerceIn(0, 255)
+                                        container.settingsStore.setReaderCustomFilterArgb((curA shl 24) or (curR shl 16) or (curG shl 8) or v)
+                                    },
+                                    valueRange = 0f..255f,
+                                    valueLabel = "B $curB"
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = when {
+                                    settings.readerBrightnessLevel < 0 -> "Sub-Zero Night Dimming (${settings.readerBrightnessLevel}%)"
+                                    settings.readerBrightnessLevel > 0 -> "Reader Brightness (+${settings.readerBrightnessLevel}%)"
+                                    else -> "Reader Brightness & Night Dimming (System)"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fluent.textSecondary
+                            )
+                            if (settings.readerBrightnessLevel != 0) {
+                                TextButton(onClick = { container.settingsStore.setReaderBrightnessLevel(0) }) {
+                                    Text("Reset")
+                                }
+                            }
+                        }
+                        FluentSlider(
+                            value = settings.readerBrightnessLevel.toFloat(),
+                            onValueChange = { container.settingsStore.setReaderBrightnessLevel(it.roundToInt()) },
+                            valueRange = -75f..100f,
+                            valueLabel = "${settings.readerBrightnessLevel}%"
+                        )
+                        SettingsSubheading("Reader Canvas Background")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ReaderBackgroundMode.entries.forEach { bg ->
+                                FluentChip(
+                                    label = bg.displayLabel,
+                                    selected = settings.readerBackgroundMode == bg,
+                                    onClick = { container.settingsStore.setReaderBackgroundMode(bg) }
+                                )
+                            }
+                        }
                         SettingsDivider()
                         SettingsToggleRow(
                             title = "Single-Column Gallery Zoom",

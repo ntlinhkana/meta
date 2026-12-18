@@ -27,6 +27,7 @@ import platform.LocalAuthentication.LAContext
 import platform.LocalAuthentication.LAPolicyDeviceOwnerAuthentication
 import platform.UIKit.UIApplication
 import platform.UIKit.UIColor
+import platform.UIKit.UIScreen
 import platform.UIKit.UIUserInterfaceStyle
 import platform.UIKit.UIWindow
 import platform.UIKit.UIWindowScene
@@ -197,6 +198,28 @@ actual object PlatformScreenKeeper {
     actual fun setKeepScreenOn(enabled: Boolean) {
         dispatch_async(dispatch_get_main_queue()) {
             UIApplication.sharedApplication.idleTimerDisabled = enabled
+        }
+    }
+}
+
+actual object PlatformScreenBrightness {
+    private var savedSystemBrightness: Double? = null
+
+    actual fun setOverrideBrightness(levelOrNull: Float?) {
+        dispatch_async(dispatch_get_main_queue()) {
+            val screen = UIScreen.mainScreen
+            if (levelOrNull == null) {
+                val prev = savedSystemBrightness
+                if (prev != null) {
+                    screen.brightness = prev.coerceIn(0.01, 1.0)
+                    savedSystemBrightness = null
+                }
+            } else {
+                if (savedSystemBrightness == null) {
+                    savedSystemBrightness = screen.brightness
+                }
+                screen.brightness = levelOrNull.coerceIn(0.01f, 1.0f).toDouble()
+            }
         }
     }
 }

@@ -16,8 +16,12 @@ import com.kana.meta.core.policy.DohProvider
 import com.kana.meta.core.policy.IspBypassMode
 import com.kana.meta.core.policy.IspBypassPolicy
 import com.kana.meta.core.policy.OnboardingDefaults
+import com.kana.meta.core.policy.ReaderBackgroundMode
+import com.kana.meta.core.policy.ReaderColorPreset
+import com.kana.meta.core.policy.ReaderSpreadMode
 import com.kana.meta.core.policy.ReaderTapInvertMode
 import com.kana.meta.core.policy.ReaderTapZoneLayout
+import com.kana.meta.core.policy.ReaderVisualPolicy
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.policy.ThemePolicy
 import com.kana.meta.core.util.UrlUtils
@@ -112,7 +116,18 @@ data class MetaSettingsSnapshot(
     val readerTapInvertMode: ReaderTapInvertMode = ReaderTapInvertMode.NONE,
     val readerNavigateToPan: Boolean = true,
     val readerConfirmExitOnBack: Boolean = true,
-    val readerLeftHandedControls: Boolean = false
+    val readerLeftHandedControls: Boolean = false,
+    val readerAutoCropBorders: Boolean = false,
+    val readerSpreadMode: ReaderSpreadMode = ReaderSpreadMode.SINGLE,
+    val readerSpreadCoverSingle: Boolean = true,
+    val readerBackgroundMode: ReaderBackgroundMode = ReaderBackgroundMode.THEME,
+    val readerColorPreset: ReaderColorPreset = ReaderColorPreset.OFF,
+    val readerCustomFilterArgb: Int = ReaderVisualPolicy.DEFAULT_CUSTOM_FILTER_ARGB,
+    val readerBrightnessLevel: Int = 0,
+    val readerBleedCutout: Boolean = true,
+    val readerAutoWebtoonDetect: Boolean = true,
+    val readerAutoScrollSpeedDp: Int = 90,
+    val volumeYieldToPlayingMedia: Boolean = true
 ) {
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
@@ -285,7 +300,7 @@ class SettingsStore(
     }
 
     fun setReaderTapInvertMode(mode: ReaderTapInvertMode) {
-        prefs.edit { putInt(KEY_READER_TAP_INVERT_MODE, mode.storageKey) }
+        prefs.edit { putInt(KEY_READER_TAP_INVERT, mode.storageKey) }
         _state.value = _state.value.copy(readerTapInvertMode = mode)
     }
 
@@ -295,13 +310,70 @@ class SettingsStore(
     }
 
     fun setReaderConfirmExitOnBack(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_READER_CONFIRM_EXIT_ON_BACK, enabled) }
+        prefs.edit { putBoolean(KEY_READER_CONFIRM_EXIT_BACK, enabled) }
         _state.value = _state.value.copy(readerConfirmExitOnBack = enabled)
     }
 
     fun setReaderLeftHandedControls(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_READER_LEFT_HANDED_CONTROLS, enabled) }
+        prefs.edit { putBoolean(KEY_READER_LEFT_HANDED, enabled) }
         _state.value = _state.value.copy(readerLeftHandedControls = enabled)
+    }
+
+    fun setReaderAutoCropBorders(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_READER_AUTO_CROP, enabled) }
+        _state.value = _state.value.copy(readerAutoCropBorders = enabled)
+    }
+
+    fun setReaderSpreadMode(mode: ReaderSpreadMode) {
+        prefs.edit { putInt(KEY_READER_SPREAD_MODE, mode.storageKey) }
+        _state.value = _state.value.copy(readerSpreadMode = mode)
+    }
+
+    fun setReaderSpreadCoverSingle(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_READER_SPREAD_COVER_SINGLE, enabled) }
+        _state.value = _state.value.copy(readerSpreadCoverSingle = enabled)
+    }
+
+    fun setReaderBackgroundMode(mode: ReaderBackgroundMode) {
+        prefs.edit { putInt(KEY_READER_BG_MODE, mode.storageKey) }
+        _state.value = _state.value.copy(readerBackgroundMode = mode)
+    }
+
+    fun setReaderColorPreset(preset: ReaderColorPreset) {
+        prefs.edit { putInt(KEY_READER_COLOR_PRESET, preset.storageKey) }
+        _state.value = _state.value.copy(readerColorPreset = preset)
+    }
+
+    fun setReaderCustomFilterArgb(argb: Int) {
+        prefs.edit { putInt(KEY_READER_CUSTOM_FILTER_ARGB, argb) }
+        _state.value = _state.value.copy(readerCustomFilterArgb = argb)
+    }
+
+    fun setReaderBrightnessLevel(level: Int) {
+        val clamped = level.coerceIn(-75, 100)
+        prefs.edit { putInt(KEY_READER_BRIGHTNESS_LEVEL, clamped) }
+        _state.value = _state.value.copy(readerBrightnessLevel = clamped)
+    }
+
+    fun setReaderBleedCutout(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_READER_BLEED_CUTOUT, enabled) }
+        _state.value = _state.value.copy(readerBleedCutout = enabled)
+    }
+
+    fun setReaderAutoWebtoonDetect(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_READER_AUTO_WEBTOON, enabled) }
+        _state.value = _state.value.copy(readerAutoWebtoonDetect = enabled)
+    }
+
+    fun setReaderAutoScrollSpeedDp(speedDp: Int) {
+        val clamped = speedDp.coerceIn(30, 360)
+        prefs.edit { putInt(KEY_READER_AUTOSCROLL_SPEED, clamped) }
+        _state.value = _state.value.copy(readerAutoScrollSpeedDp = clamped)
+    }
+
+    fun setVolumeYieldToPlayingMedia(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_VOLUME_YIELD_MEDIA, enabled) }
+        _state.value = _state.value.copy(volumeYieldToPlayingMedia = enabled)
     }
 
     fun setShowTitles(enabled: Boolean) {
@@ -724,7 +796,20 @@ class SettingsStore(
         } else {
             ReaderTapZoneLayout.DISABLED
         }
-        val readerTapInvertMode = ReaderTapInvertMode.fromStorageKey(getIntSafe(KEY_READER_TAP_INVERT_MODE, 0))
+        val rawInvertOrdinal = getIntSafe(KEY_READER_TAP_INVERT, -1).let {
+            if (it >= 0) it else getIntSafe(KEY_READER_TAP_INVERT_MODE_LEGACY, 0)
+        }
+        val readerTapInvertMode = ReaderTapInvertMode.fromStorageKey(rawInvertOrdinal)
+        val confirmExit = if (prefs.contains(KEY_READER_CONFIRM_EXIT_BACK)) {
+            getBooleanSafe(KEY_READER_CONFIRM_EXIT_BACK, true)
+        } else {
+            getBooleanSafe(KEY_READER_CONFIRM_EXIT_ON_BACK_LEGACY, true)
+        }
+        val leftHanded = if (prefs.contains(KEY_READER_LEFT_HANDED)) {
+            getBooleanSafe(KEY_READER_LEFT_HANDED, false)
+        } else {
+            getBooleanSafe(KEY_READER_LEFT_HANDED_CONTROLS_LEGACY, false)
+        }
 
         return MetaSettingsSnapshot(
             themeMode = themeMode,
@@ -808,8 +893,25 @@ class SettingsStore(
             readerTapZoneLayout = readerTapZoneLayout,
             readerTapInvertMode = readerTapInvertMode,
             readerNavigateToPan = getBooleanSafe(KEY_READER_NAVIGATE_TO_PAN, true),
-            readerConfirmExitOnBack = getBooleanSafe(KEY_READER_CONFIRM_EXIT_ON_BACK, true),
-            readerLeftHandedControls = getBooleanSafe(KEY_READER_LEFT_HANDED_CONTROLS, false)
+            readerConfirmExitOnBack = confirmExit,
+            readerLeftHandedControls = leftHanded,
+            readerAutoCropBorders = getBooleanSafe(KEY_READER_AUTO_CROP, false),
+            readerSpreadMode = ReaderSpreadMode.fromStorageKey(
+                getIntSafe(KEY_READER_SPREAD_MODE, ReaderSpreadMode.SINGLE.storageKey)
+            ),
+            readerSpreadCoverSingle = getBooleanSafe(KEY_READER_SPREAD_COVER_SINGLE, true),
+            readerBackgroundMode = ReaderBackgroundMode.fromStorageKey(
+                getIntSafe(KEY_READER_BG_MODE, ReaderBackgroundMode.THEME.storageKey)
+            ),
+            readerColorPreset = ReaderColorPreset.fromStorageKey(
+                getIntSafe(KEY_READER_COLOR_PRESET, ReaderColorPreset.OFF.storageKey)
+            ),
+            readerCustomFilterArgb = getIntSafe(KEY_READER_CUSTOM_FILTER_ARGB, ReaderVisualPolicy.DEFAULT_CUSTOM_FILTER_ARGB),
+            readerBrightnessLevel = getIntSafe(KEY_READER_BRIGHTNESS_LEVEL, 0).coerceIn(-75, 100),
+            readerBleedCutout = getBooleanSafe(KEY_READER_BLEED_CUTOUT, true),
+            readerAutoWebtoonDetect = getBooleanSafe(KEY_READER_AUTO_WEBTOON, true),
+            readerAutoScrollSpeedDp = getIntSafe(KEY_READER_AUTOSCROLL_SPEED, 90).coerceIn(30, 360),
+            volumeYieldToPlayingMedia = getBooleanSafe(KEY_VOLUME_YIELD_MEDIA, true)
         )
     }
 
@@ -899,9 +1001,23 @@ class SettingsStore(
         const val KEY_CUSTOM_PROXY_USERNAME: String = "meta_custom_proxy_username"
         const val KEY_CUSTOM_PROXY_PASSWORD: String = "meta_custom_proxy_password"
         const val KEY_READER_TAP_ZONE_LAYOUT: String = "meta_reader_tap_zone_layout"
-        const val KEY_READER_TAP_INVERT_MODE: String = "meta_reader_tap_invert_mode"
+        const val KEY_READER_TAP_INVERT: String = "meta_reader_tap_invert"
+        const val KEY_READER_TAP_INVERT_MODE_LEGACY: String = "meta_reader_tap_invert_mode"
         const val KEY_READER_NAVIGATE_TO_PAN: String = "meta_reader_navigate_to_pan"
-        const val KEY_READER_CONFIRM_EXIT_ON_BACK: String = "meta_reader_confirm_exit_on_back"
-        const val KEY_READER_LEFT_HANDED_CONTROLS: String = "meta_reader_left_handed_controls"
+        const val KEY_READER_CONFIRM_EXIT_BACK: String = "meta_reader_confirm_exit_back"
+        const val KEY_READER_CONFIRM_EXIT_ON_BACK_LEGACY: String = "meta_reader_confirm_exit_on_back"
+        const val KEY_READER_LEFT_HANDED: String = "meta_reader_left_handed"
+        const val KEY_READER_LEFT_HANDED_CONTROLS_LEGACY: String = "meta_reader_left_handed_controls"
+        const val KEY_READER_AUTO_CROP: String = "meta_reader_auto_crop"
+        const val KEY_READER_SPREAD_MODE: String = "meta_reader_spread_mode"
+        const val KEY_READER_SPREAD_COVER_SINGLE: String = "meta_reader_spread_cover_single"
+        const val KEY_READER_BG_MODE: String = "meta_reader_bg_mode"
+        const val KEY_READER_COLOR_PRESET: String = "meta_reader_color_preset"
+        const val KEY_READER_CUSTOM_FILTER_ARGB: String = "meta_reader_custom_filter_argb"
+        const val KEY_READER_BRIGHTNESS_LEVEL: String = "meta_reader_brightness_level"
+        const val KEY_READER_BLEED_CUTOUT: String = "meta_reader_bleed_cutout"
+        const val KEY_READER_AUTO_WEBTOON: String = "meta_reader_auto_webtoon"
+        const val KEY_READER_AUTOSCROLL_SPEED: String = "meta_reader_autoscroll_speed"
+        const val KEY_VOLUME_YIELD_MEDIA: String = "meta_volume_yield_media"
     }
 }

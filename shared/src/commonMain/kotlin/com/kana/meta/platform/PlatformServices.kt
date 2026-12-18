@@ -207,3 +207,14 @@ object ImageHeaderVerifier {
         return total
     }
 }
+
+class RgbaProxyBitmap(
+    val width: Int,
+    val height: Int,
+    val rgbaBytes: ByteArray
+)
+
+expect object PlatformProxyDecoder {
+    fun decodeFileProxyRgba(path: Path, maxDimPx: Int = 256): RgbaProxyBitmap?
+    fun decodeBytesProxyRgba(bytes: ByteArray, maxDimPx: Int = 256): RgbaProxyBitmap?
+}

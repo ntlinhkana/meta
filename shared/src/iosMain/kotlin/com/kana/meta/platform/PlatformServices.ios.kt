@@ -1083,3 +1083,107 @@ actual object PlatformTallStripDecoder {
         return out[0]
     }
 }
+
+@OptIn(ExperimentalForeignApi::class)
+actual object PlatformProxyDecoder {
+    actual fun decodeFileProxyRgba(path: Path, maxDimPx: Int): RgbaProxyBitmap? {
+        val rawPath = path.toString()
+        if (rawPath.isBlank()) return null
+        val nsUrl = NSURL.fileURLWithPath(rawPath)
+        var result: RgbaProxyBitmap? = null
+        autoreleasepool {
+            val cfUrl = CFBridgingRetain(nsUrl) ?: return@autoreleasepool
+            val src = try {
+                CGImageSourceCreateWithURL(cfUrl as platform.CoreFoundation.CFURLRef, null)
+            } finally {
+                CFRelease(cfUrl)
+            } ?: return@autoreleasepool
+            try {
+                result = decodeCgSourceProxy(src, maxDimPx)
+            } finally {
+                CFRelease(src)
+            }
+        }
+        return result
+    }
+
+    actual fun decodeBytesProxyRgba(bytes: ByteArray, maxDimPx: Int): RgbaProxyBitmap? {
+        if (bytes.isEmpty()) return null
+        var result: RgbaProxyBitmap? = null
+        autoreleasepool {
+            val nsData = bytes.usePinned { pinned ->
+                NSData.create(bytes = pinned.addressOf(0), length = bytes.size.toULong())
+            }
+            val cfData = CFBridgingRetain(nsData) ?: return@autoreleasepool
+            try {
+                val src = CGImageSourceCreateWithData(cfData as platform.CoreFoundation.CFDataRef, null)
+                    ?: return@autoreleasepool
+                try {
+                    result = decodeCgSourceProxy(src, maxDimPx)
+                } finally {
+                    CFRelease(src)
+                }
+            } finally {
+                CFRelease(cfData)
+            }
+        }
+        return result
+    }
+
+    private fun decodeCgSourceProxy(src: CGImageSourceRef, maxDimPx: Int): RgbaProxyBitmap? {
+        val safeMax = maxDimPx.coerceIn(32, 512)
+        val opts = CFDictionaryCreateMutable(
+            null,
+            4,
+            kCFTypeDictionaryKeyCallBacks.ptr,
+            kCFTypeDictionaryValueCallBacks.ptr
+        ) ?: return null
+        val cfMaxPx = CFBridgingRetain(NSNumber(int = safeMax)) ?: run {
+            CFRelease(opts)
+            return null
+        }
+        val cgImg = try {
+            CFDictionaryAddValue(opts, kCFImageSourceShouldCache, kCFBooleanFalse)
+            CFDictionaryAddValue(opts, kCGImageSourceCreateThumbnailFromImageAlways, kCFBooleanTrue)
+            CFDictionaryAddValue(opts, kCGImageSourceCreateThumbnailWithTransform, kCFBooleanTrue)
+            CFDictionaryAddValue(opts, kCGImageSourceThumbnailMaxPixelSize, cfMaxPx)
+            CGImageSourceCreateThumbnailAtIndex(src, 0uL, opts as CFDictionaryRef)
+        } finally {
+            CFRelease(opts)
+            CFRelease(cfMaxPx)
+        } ?: return null
+
+        return try {
+            val w = CGImageGetWidth(cgImg).toInt()
+            val h = CGImageGetHeight(cgImg).toInt()
+            if (w < 8 || h < 8) return null
+            val bytesPerRow = w * 4
+            val pixels = ByteArray(bytesPerRow * h)
+            val colorSpace = CGColorSpaceCreateDeviceRGB() ?: return null
+            try {
+                val bitmapInfo = CGImageAlphaInfo.kCGImageAlphaPremultipliedLast.value or kCGBitmapByteOrder32Big
+                pixels.usePinned { pinned ->
+                    val ctx = CGBitmapContextCreate(
+                        data = pinned.addressOf(0),
+                        width = w.toULong(),
+                        height = h.toULong(),
+                        bitsPerComponent = 8uL,
+                        bytesPerRow = bytesPerRow.toULong(),
+                        space = colorSpace,
+                        bitmapInfo = bitmapInfo
+                    ) ?: return@usePinned
+                    try {
+                        CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, w.toDouble(), h.toDouble()), cgImg)
+                    } finally {
+                        CGContextRelease(ctx)
+                    }
+                }
+            } finally {
+                CGColorSpaceRelease(colorSpace)
+            }
+            RgbaProxyBitmap(width = w, height = h, rgbaBytes = pixels)
+        } finally {
+            CGImageRelease(cgImg)
+        }
+    }
+}

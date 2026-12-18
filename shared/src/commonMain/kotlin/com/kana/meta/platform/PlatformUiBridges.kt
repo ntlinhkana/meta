@@ -73,6 +73,10 @@ expect object PlatformScreenKeeper {
     fun setKeepScreenOn(enabled: Boolean)
 }
 
+expect object PlatformScreenBrightness {
+    fun setOverrideBrightness(levelOrNull: Float?)
+}
+
 @Composable
 expect fun PlatformBackHandler(
     enabled: Boolean = true,

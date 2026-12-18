@@ -56,6 +56,11 @@ actual object PlatformScreenKeeper {
     }
 }
 
+actual object PlatformScreenBrightness {
+    actual fun setOverrideBrightness(levelOrNull: Float?) {
+    }
+}
+
 @Composable
 actual fun PlatformBackHandler(
     enabled: Boolean,
