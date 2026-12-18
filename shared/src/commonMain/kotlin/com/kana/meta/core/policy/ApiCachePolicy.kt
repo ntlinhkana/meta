@@ -22,7 +22,8 @@ data class CacheLookup<T>(
 data class DiskEntryMeta(
     val fileName: String,
     val sizeBytes: Long,
-    val lastAccessedMs: Long
+    val lastAccessedMs: Long,
+    val writtenSeq: Long = 0L
 )
 
 object ApiCachePolicy {

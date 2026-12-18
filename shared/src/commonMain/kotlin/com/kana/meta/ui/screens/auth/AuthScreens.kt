@@ -231,7 +231,7 @@ fun LoginScreen(
                 }
                 turnstileToken = null
                 turnstileResetNonce += 1
-                runCatching { container.api.fetchPowChallenge(mode.powAction) }.onSuccess {
+                runSuspendCatching { container.api.fetchPowChallenge(mode.powAction) }.onSuccess {
                     powChallenge = it
                 }
                 submitting = false

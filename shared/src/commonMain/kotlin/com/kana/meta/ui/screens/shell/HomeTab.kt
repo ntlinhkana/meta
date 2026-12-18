@@ -24,12 +24,10 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -64,6 +62,7 @@ import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInfiniteScrollFooter
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
+import com.kana.meta.ui.components.FluentPullToRefreshBox
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.LocalShellOverlayBridge
@@ -83,7 +82,6 @@ import com.kana.meta.ui.theme.collectAsStateWhenActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.jetbrains.compose.resources.painterResource
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeTab(
     viewModel: MainShellViewModel,
@@ -379,7 +377,7 @@ fun HomeTab(
                     onDismiss = { dismissedBannerMessage = state.errorMessage }
                 )
 
-                PullToRefreshBox(
+                FluentPullToRefreshBox(
                     isRefreshing = state.refreshing,
                     onRefresh = {
                         val refreshPage = if (settings.infiniteScrollHome) 1 else state.page
@@ -420,7 +418,9 @@ fun HomeTab(
                                     } else {
                                         "Open Offline Library"
                                     },
-                                    onTertiaryAction = { viewModel.selectTab(MainShellTab.DOWNLOADED) }
+                                    onTertiaryAction = { viewModel.selectTab(MainShellTab.DOWNLOADED) },
+                                    bottomPadding = rememberMainShellBottomPadding(extra = 12.dp),
+                                    modifier = Modifier.fillMaxSize()
                                 )
                             }
                             state.galleries.isEmpty() -> {
@@ -430,7 +430,9 @@ fun HomeTab(
                                         subtitle = "Adjust your language or tag filters in Settings to see more results.",
                                         actionLabel = "Refresh",
                                         emptyKind = FluentEmptyKind.HOME_OFFLINE,
-                                        onAction = { viewModel.loadHome(page = 1, forceNetwork = true) }
+                                        onAction = { viewModel.loadHome(page = 1, forceNetwork = true) },
+                                        bottomPadding = rememberMainShellBottomPadding(extra = 12.dp),
+                                        modifier = Modifier.fillMaxSize()
                                     )
                                 } else {
                                     Box(modifier = Modifier.fillMaxSize())

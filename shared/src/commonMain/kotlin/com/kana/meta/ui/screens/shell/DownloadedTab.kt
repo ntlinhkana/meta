@@ -426,7 +426,9 @@ fun DownloadedTab(
                             subtitle = "None of your ${state.totalUnfilteredCount} offline items match the active Library Shelf filter.",
                             actionLabel = "Clear Filters",
                             emptyKind = FluentEmptyKind.DOWNLOADED,
-                            onAction = { viewModel.updateDownloadedFilter(LibraryFilterState.EMPTY) }
+                            onAction = { viewModel.updateDownloadedFilter(LibraryFilterState.EMPTY) },
+                            bottomPadding = rememberMainShellBottomPadding(extra = 12.dp),
+                            modifier = Modifier.fillMaxSize()
                         )
                     } else {
                         FluentEmptyState(
@@ -434,7 +436,9 @@ fun DownloadedTab(
                             subtitle = "Downloaded galleries and copied NClientV3/Download folders in Files (On My iPhone → Meta) appear here automatically.",
                             actionLabel = "Rescan Storage",
                             emptyKind = FluentEmptyKind.DOWNLOADED,
-                            onAction = { viewModel.loadDownloaded(forceRescan = true, userInitiated = true) }
+                            onAction = { viewModel.loadDownloaded(forceRescan = true, userInitiated = true) },
+                            bottomPadding = rememberMainShellBottomPadding(extra = 12.dp),
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }

@@ -71,7 +71,10 @@ import com.kana.meta.core.policy.OnlineQueryCompiler
 import com.kana.meta.core.policy.TagFilterPolicy
 import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.platform.PlatformIme
+import com.kana.meta.platform.PlatformLock
+import com.kana.meta.platform.withLock
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_close
 import com.kana.meta.resources.ic_delete
@@ -103,6 +106,10 @@ import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -110,6 +117,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.concurrent.Volatile
 import kotlin.math.roundToInt
 
 private val TagCardShape = RoundedCornerShape(12.dp)
@@ -140,8 +151,21 @@ class ManageTagsViewModel(
     private val _counts = MutableStateFlow(0 to 0)
     val counts: StateFlow<Pair<Int, Int>> = _counts.asStateFlow()
 
+    private val stateLock = PlatformLock()
     private val loadJobs = HashMap<Int, Job>()
-    private var scopeInvalidateCounter: Int = 0
+    private val loadMoreJobs = HashMap<Int, Job>()
+    private val inFlightSignatures = HashMap<Int, TagFilterPolicy.QuerySignature>()
+    private val mutationMutex = Mutex()
+    private var pendingLocalMutations: Int = 0
+    private var resetGeneration: Int = 0
+    @Volatile
+    private var latestQuery: String = ""
+    @Volatile
+    private var latestSortByName: Boolean = false
+    @Volatile
+    private var latestMinCount: Int = 2
+    @Volatile
+    private var latestExactTagMatch: Boolean = false
 
     init {
         refreshCounts()
@@ -162,6 +186,10 @@ class ManageTagsViewModel(
         exactTagMatch: Boolean,
         debounce: Boolean
     ) {
+        latestQuery = query
+        latestSortByName = sortByName
+        latestMinCount = minCount
+        latestExactTagMatch = exactTagMatch
         val signature = TagFilterPolicy.QuerySignature.create(
             rawQuery = query,
             scopeId = tab.scopeId,
@@ -171,30 +199,50 @@ class ManageTagsViewModel(
             exactMatch = exactTagMatch
         )
         val existing = _tabStates.value[tab.scopeId]
-        if (!TagFilterPolicy.shouldReload(existing?.signature, signature)) {
+        val shouldSkip = stateLock.withLock {
+            val activeLoad = loadJobs[tab.scopeId]
+            !TagFilterPolicy.shouldReload(existing?.signature, signature) ||
+                (activeLoad?.isActive == true && inFlightSignatures[tab.scopeId] == signature)
+        }
+        if (shouldSkip) {
             return
         }
-        loadJobs[tab.scopeId]?.cancel()
-        loadJobs[tab.scopeId] = viewModelScope.launch {
-            if (debounce) {
-                val waitMs = TagFilterPolicy.resolveDebounceDelayMs(userTyping = query.isNotBlank())
-                if (waitMs > 0L) delay(waitMs)
+        stateLock.withLock {
+            loadJobs.remove(tab.scopeId)?.cancel()
+            loadMoreJobs.remove(tab.scopeId)?.cancel()
+            inFlightSignatures[tab.scopeId] = signature
+        }
+        val launched = viewModelScope.launch {
+            try {
+                if (debounce) {
+                    val waitMs = TagFilterPolicy.resolveDebounceDelayMs(userTyping = query.isNotBlank())
+                    if (waitMs > 0L) delay(waitMs)
+                }
+                _tabStates.update { map ->
+                    val prev = map[tab.scopeId] ?: TagTabChunkState()
+                    map + (tab.scopeId to prev.copy(loading = true, loadingMore = false))
+                }
+                val chunk = queryChunk(tab, query, sortByName, minCount, exactTagMatch, offset = 0)
+                    .distinctBy { it.type.id to it.id }
+                _tabStates.update { map ->
+                    map + (tab.scopeId to TagTabChunkState(
+                        items = chunk.toImmutableList(),
+                        loading = false,
+                        loadingMore = false,
+                        hasMore = chunk.size >= TagFilterPolicy.PAGE_SIZE,
+                        signature = signature
+                    ))
+                }
+            } finally {
+                stateLock.withLock {
+                    if (inFlightSignatures[tab.scopeId] == signature) {
+                        inFlightSignatures.remove(tab.scopeId)
+                    }
+                }
             }
-            _tabStates.update { map ->
-                val prev = map[tab.scopeId] ?: TagTabChunkState()
-                map + (tab.scopeId to prev.copy(loading = true, loadingMore = false))
-            }
-            val chunk = queryChunk(tab, query, sortByName, minCount, exactTagMatch, offset = 0)
-                .distinctBy { it.type.id to it.id }
-            _tabStates.update { map ->
-                map + (tab.scopeId to TagTabChunkState(
-                    items = chunk.toImmutableList(),
-                    loading = false,
-                    loadingMore = false,
-                    hasMore = chunk.size >= TagFilterPolicy.PAGE_SIZE,
-                    signature = signature
-                ))
-            }
+        }
+        stateLock.withLock {
+            loadJobs[tab.scopeId] = launched
         }
     }
 
@@ -207,19 +255,89 @@ class ManageTagsViewModel(
     ) {
         val cur = _tabStates.value[tab.scopeId] ?: return
         if (cur.loading || cur.loadingMore || !cur.hasMore) return
+        val expectedSignature = cur.signature ?: return
         val offset = cur.items.size
         _tabStates.update { map ->
             map + (tab.scopeId to cur.copy(loadingMore = true))
         }
-        viewModelScope.launch {
-            val extra = queryChunk(tab, query, sortByName, minCount, exactTagMatch, offset = offset)
+        stateLock.withLock {
+            loadMoreJobs.remove(tab.scopeId)?.cancel()
+        }
+        val launched = viewModelScope.launch {
+            val extra = try {
+                queryChunk(tab, query, sortByName, minCount, exactTagMatch, offset = offset)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                _tabStates.update { map ->
+                    val latest = map[tab.scopeId] ?: return@update map
+                    if (latest.signature != expectedSignature) map else map + (tab.scopeId to latest.copy(loadingMore = false))
+                }
+                return@launch
+            }
             _tabStates.update { map ->
                 val latest = map[tab.scopeId] ?: return@update map
+                if (latest.signature != expectedSignature) {
+                    return@update map
+                }
                 val merged = (latest.items + extra).distinctBy { it.type.id to it.id }.toImmutableList()
                 map + (tab.scopeId to latest.copy(
                     items = merged,
                     loadingMore = false,
                     hasMore = extra.size >= TagFilterPolicy.PAGE_SIZE
+                ))
+            }
+        }
+        stateLock.withLock {
+            loadMoreJobs[tab.scopeId] = launched
+        }
+    }
+
+    private fun resolveLatestTagStatus(tab: TagScopeTab, tag: Tag): TagStatus {
+        val snapshot = _tabStates.value
+        val activeItems = snapshot[tab.scopeId]?.items
+        if (activeItems != null) {
+            val match = activeItems.firstOrNull { it.id == tag.id && it.type == tag.type }
+            if (match != null) return match.status
+        }
+        for ((scopeId, state) in snapshot) {
+            if (scopeId == TagFilterPolicy.SCOPE_ONLINE) continue
+            val match = state.items.firstOrNull { it.id == tag.id && it.type == tag.type }
+            if (match != null) return match.status
+        }
+        return tag.status
+    }
+
+    private fun advanceCategorySignatures(settledRev: Int) {
+        val snapshot = _tabStates.value
+        for ((scopeId, curState) in snapshot) {
+            if (scopeId == TagFilterPolicy.SCOPE_APPLIED || scopeId == TagFilterPolicy.SCOPE_ONLINE) {
+                continue
+            }
+            val curSig = curState.signature ?: continue
+            val updatedSig = curSig.copy(dataRevision = settledRev)
+            var canceledInFlight = false
+            var hadActiveLoadMore = false
+            stateLock.withLock {
+                val inFlight = inFlightSignatures[scopeId]
+                if (inFlight != null && inFlight == updatedSig) {
+                    loadJobs.remove(scopeId)?.cancel()
+                    inFlightSignatures.remove(scopeId)
+                    canceledInFlight = true
+                }
+                loadMoreJobs.remove(scopeId)?.let { job ->
+                    hadActiveLoadMore = job.isActive
+                    job.cancel()
+                }
+            }
+            _tabStates.update { map ->
+                val cur = map[scopeId] ?: return@update map
+                val sig = cur.signature ?: return@update map
+                val nextSig = sig.copy(dataRevision = settledRev)
+                map + (scopeId to cur.copy(
+                    loading = if (canceledInFlight) false else cur.loading,
+                    loadingMore = if (hadActiveLoadMore) false else cur.loadingMore,
+                    signature = nextSig
                 ))
             }
         }
@@ -231,53 +349,109 @@ class ManageTagsViewModel(
         query: String,
         sortByName: Boolean,
         minCount: Int,
-        exactTagMatch: Boolean
+        exactTagMatch: Boolean,
+        localRevision: Int = 0
     ) {
-        viewModelScope.launch {
-            if (tab.scopeId == TagFilterPolicy.SCOPE_ONLINE) {
-                val ok = runSuspendCatching { container.api.updateOnlineBlacklist(tag.id, add = false) }.getOrDefault(false)
-                if (!ok) return@launch
-                container.database.setOnlineTagBlacklisted(tag.id, false)
-                container.notifyTagFiltersChanged()
-                refreshCounts()
-                scopeInvalidateCounter++
-                invalidateAndReloadScope(
-                    TagScopeTab(TagFilterPolicy.SCOPE_ONLINE, "Online", null),
-                    query,
-                    sortByName,
-                    minCount,
-                    exactTagMatch,
-                    scopeInvalidateCounter
-                )
-            } else {
-                val nextStatus = tag.status.nextCycle()
-                container.database.updateTagStatus(tag, nextStatus)
-                container.notifyTagFiltersChanged()
-                refreshCounts()
-                _tabStates.update { map ->
-                    val updatedMap = map.toMutableMap()
-                    for ((scopeId, state) in map) {
-                        if (scopeId == TagFilterPolicy.SCOPE_APPLIED || scopeId == TagFilterPolicy.SCOPE_ONLINE) {
-                            continue
-                        }
-                        val idx = state.items.indexOfFirst { it.id == tag.id && it.type == tag.type }
-                        if (idx >= 0) {
-                            val copied = state.items.toMutableList()
-                            copied[idx] = copied[idx].copy(status = nextStatus)
-                            updatedMap[scopeId] = state.copy(items = copied.toImmutableList())
+        latestQuery = query
+        latestSortByName = sortByName
+        latestMinCount = minCount
+        latestExactTagMatch = exactTagMatch
+        if (tab.scopeId == TagFilterPolicy.SCOPE_ONLINE) {
+            val myResetGen = stateLock.withLock { resetGeneration }
+            viewModelScope.launch {
+                val res = try {
+                    Result.success(container.api.updateOnlineBlacklist(tag.id, add = false))
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Result.failure(t)
+                }
+                val ok = res.getOrDefault(false)
+                if (!ok) {
+                    val err = res.exceptionOrNull()
+                    val msg = if (err != null) {
+                        NhentaiApi.friendlyErrorMessage(err, "Cannot update online blacklist. Check network or VPN.")
+                    } else {
+                        "Could not update online blacklist. Verify your nhentai session."
+                    }
+                    container.statusFeedback.show(msg, 2400L)
+                    return@launch
+                }
+                var settledRev = container.tagFilterRevision.value.toInt() + localRevision
+                val writeJob = container.appScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    mutationMutex.withLock {
+                        withContext(Dispatchers.IO) {
+                            runSuspendCatching { container.database.setOnlineTagBlacklisted(tag.id, false) }
+                            container.notifyTagFiltersChangedSuspend()
+                            settledRev = container.tagFilterRevision.value.toInt() + localRevision
+                            advanceCategorySignatures(settledRev)
                         }
                     }
-                    updatedMap
                 }
-                scopeInvalidateCounter++
-                invalidateAndReloadScope(
-                    TagScopeTab(TagFilterPolicy.SCOPE_APPLIED, "Applied", null),
-                    query,
-                    sortByName,
-                    minCount,
-                    exactTagMatch,
-                    scopeInvalidateCounter
-                )
+                writeJob.join()
+                refreshCounts()
+                container.statusFeedback.show("Removed \"${tag.name}\" from online blacklist")
+                if (stateLock.withLock { resetGeneration } == myResetGen) {
+                    ensureLoaded(
+                        TagScopeTab(TagFilterPolicy.SCOPE_ONLINE, "Online", null),
+                        latestQuery,
+                        latestSortByName,
+                        latestMinCount,
+                        settledRev,
+                        latestExactTagMatch,
+                        debounce = false
+                    )
+                }
+            }
+            return
+        }
+
+        val myResetGen = stateLock.withLock { resetGeneration }
+        val nextStatus = resolveLatestTagStatus(tab, tag).nextCycle()
+        _tabStates.update { map ->
+            val updatedMap = map.toMutableMap()
+            for ((scopeId, state) in map) {
+                if (scopeId == TagFilterPolicy.SCOPE_ONLINE) continue
+                val idx = state.items.indexOfFirst { it.id == tag.id && it.type == tag.type }
+                if (idx >= 0) {
+                    val copied = state.items.toMutableList()
+                    copied[idx] = copied[idx].copy(status = nextStatus)
+                    updatedMap[scopeId] = state.copy(items = copied.toImmutableList())
+                }
+            }
+            updatedMap
+        }
+        stateLock.withLock { pendingLocalMutations += 1 }
+        container.appScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            mutationMutex.withLock {
+                var settledRev = container.tagFilterRevision.value.toInt() + localRevision
+                try {
+                    withContext(Dispatchers.IO) {
+                        runSuspendCatching { container.database.updateTagStatus(tag, nextStatus) }
+                        container.notifyTagFiltersChangedSuspend()
+                        settledRev = container.tagFilterRevision.value.toInt() + localRevision
+                        advanceCategorySignatures(settledRev)
+                    }
+                } finally {
+                    val shouldRefresh = stateLock.withLock {
+                        pendingLocalMutations -= 1
+                        pendingLocalMutations == 0 && resetGeneration == myResetGen
+                    }
+                    if (shouldRefresh) {
+                        viewModelScope.launch {
+                            refreshCounts()
+                            ensureLoaded(
+                                TagScopeTab(TagFilterPolicy.SCOPE_APPLIED, "Applied", null),
+                                latestQuery,
+                                latestSortByName,
+                                latestMinCount,
+                                settledRev,
+                                latestExactTagMatch,
+                                debounce = false
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -291,33 +465,35 @@ class ManageTagsViewModel(
         nextRevision: Int,
         onDone: () -> Unit
     ) {
+        stateLock.withLock { resetGeneration += 1 }
         viewModelScope.launch {
-            container.database.resetAllTagStatuses()
-            container.notifyTagFiltersChanged()
+            var settledRev = container.tagFilterRevision.value.toInt() + nextRevision
+            val writeJob = container.appScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                mutationMutex.withLock {
+                    withContext(Dispatchers.IO) {
+                        runSuspendCatching { container.database.resetAllTagStatuses() }
+                        container.notifyTagFiltersChangedSuspend()
+                        settledRev = container.tagFilterRevision.value.toInt() + nextRevision
+                    }
+                }
+            }
+            writeJob.join()
             refreshCounts()
+            stateLock.withLock {
+                for (job in loadJobs.values) {
+                    job.cancel()
+                }
+                loadJobs.clear()
+                for (job in loadMoreJobs.values) {
+                    job.cancel()
+                }
+                loadMoreJobs.clear()
+                inFlightSignatures.clear()
+            }
             _tabStates.value = emptyMap()
-            ensureLoaded(activeTab, query, sortByName, minCount, nextRevision, exactTagMatch, debounce = false)
+            ensureLoaded(activeTab, query, sortByName, minCount, settledRev, exactTagMatch, debounce = false)
             onDone()
         }
-    }
-
-    private fun invalidateAndReloadScope(
-        targetTab: TagScopeTab,
-        query: String,
-        sortByName: Boolean,
-        minCount: Int,
-        exactTagMatch: Boolean,
-        nextRevision: Int
-    ) {
-        _tabStates.update { map ->
-            val prev = map[targetTab.scopeId]
-            if (prev != null) {
-                map + (targetTab.scopeId to prev.copy(signature = null))
-            } else {
-                map
-            }
-        }
-        ensureLoaded(targetTab, query, sortByName, minCount, nextRevision, exactTagMatch, debounce = false)
     }
 
     private suspend fun queryChunk(
@@ -598,7 +774,8 @@ fun ManageTagsScreen(
                             query = searchQuery,
                             sortByName = sortByName,
                             minCount = minCount,
-                            exactTagMatch = exactTagMatch
+                            exactTagMatch = exactTagMatch,
+                            localRevision = resetRevision
                         )
                     },
                     onTagLongClick = { tag ->

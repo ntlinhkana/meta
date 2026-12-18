@@ -9,6 +9,7 @@ import com.kana.meta.core.policy.PageSourceResolution
 import com.kana.meta.core.policy.ReaderLongPressPolicy
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.util.MetaLog
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.archive.ArchivePageUri
 import com.kana.meta.data.cache.DISK_ONLY_PRELOAD_EXTRA
@@ -188,7 +189,7 @@ class PageImageSaver(
                 extras[DISK_ONLY_PRELOAD_EXTRA] = true
             }
             .build()
-        runCatching { imageLoader.execute(req) }
+        runSuspendCatching { imageLoader.execute(req) }
 
         if (diskCache != null) {
             diskCache.openSnapshot(url)?.use { snapshot ->
@@ -200,7 +201,7 @@ class PageImageSaver(
             }
         }
 
-        return runCatching {
+        return runSuspendCatching {
             val resp = imageHttpClientProvider().get(url)
             if (!resp.status.isSuccess()) null else resp.readRawBytes()
         }.onFailure { MetaLog.w("Direct byte fetch failed for $url", it) }.getOrNull()
@@ -221,7 +222,7 @@ class PageImageSaver(
     }
 
     private suspend fun writeToPhotosOrFiles(fileName: String, bytes: ByteArray): SaveImageResult {
-        val (ok, label) = runCatching {
+        val (ok, label) = runSuspendCatching {
             PlatformPhotosAndShare.saveImageToPhotos(bytes, fileName)
         }.getOrDefault(false to "Photos permission denied")
         if (ok) {

@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,6 +84,7 @@ data class FavoriteTabUiState(
     val totalCount: Int = 0,
     val query: String = "",
     val loading: Boolean = false,
+    val refreshing: Boolean = false,
     val appendingNextPage: Boolean = false,
     val appendErrorMessage: String? = null,
     val loadedOnce: Boolean = false,
@@ -201,6 +203,7 @@ class MainShellViewModel(
     private var lastAppliedFavoritesRevision: Long = container.favoritesRevision.value
     private var lastAppliedStatusRevision: Long = container.statusRevision.value
     private var userManuallySelectedSort: Boolean = false
+    private var isShellResumed: Boolean = true
     private var lastAppliedIndexItems: List<LocalGalleryItem>? = null
 
     init {
@@ -269,15 +272,25 @@ class MainShellViewModel(
             }
         }
         viewModelScope.launch {
+            container.tagFilterRevision.drop(1).collect {
+                refreshAvoidedTagCache()
+                if (isShellResumed && _activeTab.value == MainShellTab.HOME) {
+                    syncHomeWithTagFilterRevisionIfNeeded()
+                }
+            }
+        }
+        viewModelScope.launch {
             var lastLang = container.settingsStore.current.feedLanguage
             var lastDefaultSort = container.settingsStore.current.defaultSortType
             var lastTitleType = container.settingsStore.current.titleType
             var lastRemoveAvoided = container.settingsStore.current.removeAvoidedGalleries
+            var lastUseAccountTags = container.settingsStore.current.useAccountTags
             container.settingsStore.state.collect { snap ->
                 val langChanged = snap.feedLanguage != lastLang
                 val defaultSortChanged = snap.defaultSortType != lastDefaultSort
                 val titleTypeChanged = snap.titleType != lastTitleType
                 val removeAvoidedChanged = snap.removeAvoidedGalleries != lastRemoveAvoided
+                val useAccountTagsChanged = snap.useAccountTags != lastUseAccountTags
                 if (langChanged) {
                     lastLang = snap.feedLanguage
                 }
@@ -313,14 +326,24 @@ class MainShellViewModel(
                 }
                 if (removeAvoidedChanged) {
                     lastRemoveAvoided = snap.removeAvoidedGalleries
+                }
+                if (useAccountTagsChanged) {
+                    lastUseAccountTags = snap.useAccountTags
+                }
+                val avoidedSettingChanged = removeAvoidedChanged || useAccountTagsChanged
+                if (avoidedSettingChanged) {
                     refreshAvoidedTagCache()
+                    container.notifyTagFiltersChangedSuspend()
+                    lastAppliedTagRevision = container.tagFilterRevision.value
                 }
                 if (defaultSortChanged && (!userManuallySelectedSort || !_homeState.value.loadedOnce)) {
                     _homeState.update { it.copy(sort = snap.defaultSortType, page = 1) }
                     if (_homeState.value.loadedOnce) {
-                        loadHome(page = 1, forceNetwork = false)
+                        loadHome(page = 1, forceNetwork = avoidedSettingChanged)
                     }
-                } else if ((langChanged || removeAvoidedChanged) && _homeState.value.loadedOnce) {
+                } else if (avoidedSettingChanged && _homeState.value.loadedOnce) {
+                    loadHome(page = 1, forceNetwork = true)
+                } else if (langChanged && _homeState.value.loadedOnce) {
                     loadHome(page = 1, forceNetwork = false)
                 }
             }
@@ -380,8 +403,8 @@ class MainShellViewModel(
                 page = 1
             )
         }
-        requestHomeScrollToTop()
-        loadHome(page = 1, forceNetwork = false)
+        requestHomeScrollToTop(ScrollTopDispatchMode.SNAP)
+        loadHome(page = 1, forceNetwork = true)
     }
 
     fun requestHomeScrollToTop(mode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP) {
@@ -428,7 +451,12 @@ class MainShellViewModel(
                     } else {
                         _favoriteState.value.page
                     }
-                    loadFavorites(page = targetPage, query = _favoriteState.value.query, scrollToTop = false)
+                    loadFavorites(
+                        page = targetPage,
+                        query = _favoriteState.value.query,
+                        scrollToTop = false,
+                        isPullRefresh = true
+                    )
                 }
             }
             MainShellTab.DOWNLOADED -> {
@@ -452,24 +480,52 @@ class MainShellViewModel(
         _searchFabVisible.value = true
         when (tab) {
             MainShellTab.HOME -> {
-                if (!_homeState.value.loadedOnce) loadHome(page = 1, forceNetwork = false)
+                requestHomeScrollToTop(ScrollTopDispatchMode.SNAP)
+                val currentTagRev = container.tagFilterRevision.value
+                val homeSnap = _homeState.value
+                if (currentTagRev != lastAppliedTagRevision) {
+                    syncHomeWithTagFilterRevisionIfNeeded()
+                } else if (homeSnap.loadedOnce &&
+                    homeSnap.loadedTagRevision != currentTagRev &&
+                    homeLoadJob?.isActive != true
+                ) {
+                    loadHome(page = 1, forceNetwork = true)
+                } else if (!homeSnap.loadedOnce) {
+                    loadHome(page = 1, forceNetwork = false)
+                }
             }
-            MainShellTab.FAVORITE -> loadFavorites(
-                page = _favoriteState.value.page,
-                scrollToTop = !_favoriteState.value.loadedOnce
-            )
-            MainShellTab.DOWNLOADED -> loadDownloaded(forceRescan = !_downloadedState.value.loadedOnce)
-            MainShellTab.SETTINGS -> Unit
+            MainShellTab.FAVORITE -> {
+                requestFavoriteScrollToTop(ScrollTopDispatchMode.SNAP)
+                val targetPage = if (container.settingsStore.current.infiniteScrollFavorite) {
+                    1
+                } else {
+                    _favoriteState.value.page
+                }
+                loadFavorites(page = targetPage, scrollToTop = true)
+            }
+            MainShellTab.DOWNLOADED -> {
+                requestDownloadedScrollToTop(ScrollTopDispatchMode.SNAP)
+                loadDownloaded(forceRescan = !_downloadedState.value.loadedOnce)
+            }
+            MainShellTab.SETTINGS -> {
+                requestSettingsScrollToTop(ScrollTopDispatchMode.SNAP)
+            }
         }
     }
 
     fun onShellResumed() {
+        isShellResumed = true
         viewModelScope.launch { container.refreshResumePagesCache() }
         refreshFavoriteIdsSet()
+        refreshAvoidedTagCache()
         syncRevisionsOnResume(_activeTab.value)
         if (_downloadedState.value.filterState.isActive) {
             reapplyDownloadedFilterAndSortAsync()
         }
+    }
+
+    fun onShellPaused() {
+        isShellResumed = false
     }
 
     fun refreshFavoriteIdsSet() {
@@ -523,8 +579,8 @@ class MainShellViewModel(
         if (rev != lastAppliedTagRevision) {
             lastAppliedTagRevision = rev
             _homeState.update { it.copy(page = 1) }
-            requestHomeScrollToTop()
-            loadHome(page = 1, forceNetwork = false)
+            requestHomeScrollToTop(ScrollTopDispatchMode.SNAP)
+            loadHome(page = 1, forceNetwork = true)
         }
     }
 
@@ -586,8 +642,8 @@ class MainShellViewModel(
         userManuallySelectedSort = true
         if (_homeState.value.sort == sort && _homeState.value.loadedOnce) return
         _homeState.update { it.copy(sort = sort, page = 1) }
-        requestHomeScrollToTop()
-        loadHome(page = 1, forceNetwork = false)
+        requestHomeScrollToTop(ScrollTopDispatchMode.SNAP)
+        loadHome(page = 1, forceNetwork = true)
     }
 
     fun loadHome(
@@ -672,14 +728,14 @@ class MainShellViewModel(
                 return@launch
             }
 
-            val showInlineRefresh = (isPullRefresh || (forceNetwork && isSameContextRefresh)) &&
+            val showInlineRefresh = (isPullRefresh || (forceNetwork && (isSameContextRefresh || filtersChanged))) &&
                 prevState.galleries.isNotEmpty()
             _homeState.update {
                 it.copy(
                     page = if (isPageTurn) page else it.page,
                     requestedPage = page,
                     pageDirection = direction,
-                    turningPage = isPageTurn,
+                    turningPage = isPageTurn && !showInlineRefresh,
                     loading = !showInlineRefresh && !append,
                     appendingNextPage = append,
                     appendErrorMessage = null,
@@ -860,12 +916,14 @@ class MainShellViewModel(
         page: Int = _favoriteState.value.page,
         query: String = _favoriteState.value.query,
         append: Boolean = false,
-        scrollToTop: Boolean = true
+        scrollToTop: Boolean = true,
+        isPullRefresh: Boolean = false
     ) {
         val current = _favoriteState.value
-        if (append && (current.appendingNextPage || current.loading || page <= current.page || page > current.totalPages)) {
+        if (append && (current.appendingNextPage || current.loading || current.refreshing || page <= current.page || page > current.totalPages)) {
             return
         }
+        val showPullRefresh = isPullRefresh && !append
         val direction = if (page >= current.page) 1 else -1
         if (!append) {
             favLoadJob?.cancel()
@@ -873,7 +931,8 @@ class MainShellViewModel(
         favLoadJob = viewModelScope.launch {
             _favoriteState.update {
                 it.copy(
-                    loading = !append,
+                    loading = !showPullRefresh && !append,
+                    refreshing = showPullRefresh,
                     appendingNextPage = append,
                     appendErrorMessage = null,
                     query = query,
@@ -969,6 +1028,7 @@ class MainShellViewModel(
                     totalCount = totalCount,
                     query = query,
                     loading = false,
+                    refreshing = false,
                     appendingNextPage = false,
                     appendErrorMessage = null,
                     loadedOnce = true

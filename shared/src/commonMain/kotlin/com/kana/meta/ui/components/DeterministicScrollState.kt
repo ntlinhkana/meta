@@ -52,14 +52,16 @@ fun rememberDeterministicGridState(
         val total = gridState.layoutInfo.totalItemsCount
         if (command.mode == ScrollTopDispatchMode.SNAP || total == 0) {
             gridState.scrollToItem(0, 0)
+            tracker.updatePosition(0, 0)
+            tracker.markConsumed(command.nonce)
         } else {
+            tracker.markConsumed(command.nonce)
             if (gridState.firstVisibleItemIndex > 18) {
                 gridState.scrollToItem(12, 0)
             }
             gridState.animateScrollToItem(0, 0)
+            tracker.updatePosition(0, 0)
         }
-        tracker.updatePosition(0, 0)
-        tracker.markConsumed(command.nonce)
     }
 
     return gridState
@@ -102,14 +104,16 @@ fun rememberDeterministicListState(
         val total = listState.layoutInfo.totalItemsCount
         if (command.mode == ScrollTopDispatchMode.SNAP || total == 0) {
             listState.scrollToItem(0, 0)
+            tracker.updatePosition(0, 0)
+            tracker.markConsumed(command.nonce)
         } else {
+            tracker.markConsumed(command.nonce)
             if (listState.firstVisibleItemIndex > 18) {
                 listState.scrollToItem(12, 0)
             }
             listState.animateScrollToItem(0, 0)
+            tracker.updatePosition(0, 0)
         }
-        tracker.updatePosition(0, 0)
-        tracker.markConsumed(command.nonce)
     }
 
     return listState

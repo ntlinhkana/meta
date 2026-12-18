@@ -36,7 +36,8 @@ class LoginManager(
     private val settingsStore: SettingsStore,
     private val httpProvider: HttpClientProvider,
     private val api: NhentaiApi,
-    private val database: MetaDatabase
+    private val database: MetaDatabase,
+    private val onOnlineBlacklistChanged: (suspend () -> Unit)? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val fetchLock = PlatformLock()
@@ -153,6 +154,7 @@ class LoginManager(
         runSuspendCatching {
             val ids = api.fetchOnlineBlacklistIds()
             database.setOnlineBlacklistedTags(ids)
+            onOnlineBlacklistChanged?.invoke()
         }.onFailure { MetaLog.w("Failed syncing online blacklist", it) }
     }
 
@@ -170,6 +172,7 @@ class LoginManager(
         authStore.clearUserToken()
         database.setOnlineBlacklistedTags(emptySet())
         database.clearSyncBaseline()
+        onOnlineBlacklistChanged?.invoke()
         settingsStore.setFavoriteSyncBaselineReady(false)
         lastFetchAttemptMs = 0L
         _accountState.value = AccountState(

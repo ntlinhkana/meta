@@ -16,22 +16,28 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -97,6 +103,7 @@ import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -126,6 +133,7 @@ fun MainShellScreen(
     onOpenOnboarding: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -142,6 +150,10 @@ fun MainShellScreen(
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.onShellResumed()
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        viewModel.onShellPaused()
     }
 
     var favSearchOpen by rememberSaveable { mutableStateOf(false) }
@@ -183,8 +195,12 @@ fun MainShellScreen(
             previousTabIndex = lastSelectedTabIndex
             lastSelectedTabIndex = activeTab.ordinal
         }
-        if (activeTab != MainShellTab.FAVORITE && favSearchOpen) favSearchOpen = false
-        if (activeTab != MainShellTab.DOWNLOADED && downSearchOpen) downSearchOpen = false
+        if (activeTab != MainShellTab.FAVORITE && favSearchOpen && viewModel.favoriteState.value.query.isBlank()) {
+            favSearchOpen = false
+        }
+        if (activeTab != MainShellTab.DOWNLOADED && downSearchOpen && viewModel.downloadedState.value.query.isBlank()) {
+            downSearchOpen = false
+        }
         if (activeTab != MainShellTab.SETTINGS && settingsSearchOpen) settingsSearchOpen = false
         showQuickSearchMenu = false
         cardPeekActive = false
@@ -242,9 +258,19 @@ fun MainShellScreen(
         favoriteState.totalPages > 1 &&
         favoriteState.galleries.isNotEmpty() &&
         searchFabVisible
+    var lastPagerFavContext by remember { mutableStateOf(activeTab == MainShellTab.FAVORITE) }
+    SideEffect {
+        if (activeTab == MainShellTab.HOME || activeTab == MainShellTab.FAVORITE) {
+            lastPagerFavContext = activeTab == MainShellTab.FAVORITE
+        }
+    }
     val showHostPager = (showHomePager || showFavPager) && !cardPeekActive && !showQuickSearchMenu
     val showCompactInfinitePill = !showHostPager && (showInfiniteHomePill || showInfiniteFavPill) && !cardPeekActive && !showQuickSearchMenu
-    val isFavContext = showFavPager || showInfiniteFavPill
+    val isFavContext = when (activeTab) {
+        MainShellTab.HOME -> false
+        MainShellTab.FAVORITE -> true
+        else -> lastPagerFavContext
+    }
     val hostPagerPage = if (isFavContext) favoriteState.page else homeState.page
     val hostPagerTotal = if (isFavContext) favoriteState.totalPages else homeState.totalPages
     val anySelectionMode = downloadedState.selectionMode || favoriteState.selectionMode
@@ -260,7 +286,11 @@ fun MainShellScreen(
             .fillMaxSize()
             .background(fluent.canvas)
     ) {
-        val reduceMotion = com.kana.meta.ui.theme.LocalReduceMotion.current
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+        ) {
         val slideDistancePx = with(density) { 28.dp.toPx() }
         val moveDirection = if (activeTab.ordinal >= previousTabIndex) 1f else -1f
         MainShellTab.entries.forEach { tab ->
@@ -365,8 +395,12 @@ fun MainShellScreen(
                 }
             }
         }
+        }
 
         val stableNavBarInset = rememberMainShellNavBarInset()
+        val horizontalNavPadding = WindowInsets.navigationBars
+            .only(WindowInsetsSides.Horizontal)
+            .asPaddingValues()
 
         Row(
             modifier = Modifier
@@ -374,6 +408,7 @@ fun MainShellScreen(
                 .fillMaxWidth()
                 .zIndex(2f)
                 .renderAboveSharedCoverOverlay(zIndex = 2f)
+                .padding(horizontalNavPadding)
                 .padding(
                     start = FloatingOverlayHorizontalMargin,
                     end = FloatingOverlayHorizontalMargin,
@@ -391,32 +426,54 @@ fun MainShellScreen(
             ) {
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showHostPager,
-                    enter = fadeIn(tween(240, easing = SmoothOutEasing)) +
-                        slideInVertically(tween(320, easing = SmoothOutEasing)) { it },
-                    exit = fadeOut(tween(200, easing = SmoothOutEasing)) +
-                        slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
+                    enter = if (reduceMotion) {
+                        fadeIn(tween(120, easing = SmoothOutEasing))
+                    } else {
+                        fadeIn(tween(240, easing = SmoothOutEasing)) +
+                            slideInVertically(tween(320, easing = SmoothOutEasing)) { it }
+                    },
+                    exit = if (reduceMotion) {
+                        fadeOut(tween(100, easing = SmoothOutEasing))
+                    } else {
+                        fadeOut(tween(200, easing = SmoothOutEasing)) +
+                            slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
+                    }
                 ) {
-                    ErgonomicPageSwitcher(
-                        currentPage = hostPagerPage,
-                        totalPages = hostPagerTotal,
-                        onSelectPage = { p ->
-                            if (activeTab == MainShellTab.FAVORITE) {
-                                viewModel.loadFavorites(page = p)
-                            } else {
-                                viewModel.loadHome(page = p, forceNetwork = false)
-                            }
-                        },
-                        onOpenJumpSheet = { showHostJumpSheet = true },
-                        compactForHostFab = true,
-                        fillCapsuleWidth = true
-                    )
+                    key(isFavContext) {
+                        ErgonomicPageSwitcher(
+                            currentPage = hostPagerPage,
+                            totalPages = hostPagerTotal,
+                            onSelectPage = { p ->
+                                if (isFavContext) {
+                                    if (activeTab == MainShellTab.FAVORITE) {
+                                        viewModel.loadFavorites(page = p)
+                                    }
+                                } else {
+                                    if (activeTab == MainShellTab.HOME) {
+                                        viewModel.loadHome(page = p, forceNetwork = false)
+                                    }
+                                }
+                            },
+                            onOpenJumpSheet = { showHostJumpSheet = true },
+                            compactForHostFab = true,
+                            fillCapsuleWidth = true
+                        )
+                    }
                 }
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showCompactInfinitePill,
-                    enter = fadeIn(tween(200, easing = SmoothOutEasing)) +
-                        slideInVertically(tween(240, easing = SmoothOutEasing)) { it },
-                    exit = fadeOut(tween(160, easing = SmoothOutEasing)) +
-                        slideOutVertically(tween(200, easing = SmoothOutEasing)) { it }
+                    enter = if (reduceMotion) {
+                        fadeIn(tween(120, easing = SmoothOutEasing))
+                    } else {
+                        fadeIn(tween(200, easing = SmoothOutEasing)) +
+                            slideInVertically(tween(240, easing = SmoothOutEasing)) { it }
+                    },
+                    exit = if (reduceMotion) {
+                        fadeOut(tween(100, easing = SmoothOutEasing))
+                    } else {
+                        fadeOut(tween(160, easing = SmoothOutEasing)) +
+                            slideOutVertically(tween(200, easing = SmoothOutEasing)) { it }
+                    }
                 ) {
                     CompactInfinitePageIndicatorPill(
                         currentPage = hostPagerPage,
@@ -433,8 +490,16 @@ fun MainShellScreen(
             ) {
                 AnimatedVisibility(
                     visible = showDownloadedRefreshFab,
-                    enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
-                    exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 }
+                    enter = if (reduceMotion) {
+                        fadeIn(tween(120))
+                    } else {
+                        fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 }
+                    },
+                    exit = if (reduceMotion) {
+                        fadeOut(tween(100))
+                    } else {
+                        fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 }
+                    }
                 ) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),

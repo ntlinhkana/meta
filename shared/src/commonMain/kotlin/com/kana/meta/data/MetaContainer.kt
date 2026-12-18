@@ -71,6 +71,7 @@ import com.kana.meta.ui.components.StatusFeedbackController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,6 +79,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okio.Path
 import okio.Path.Companion.toPath
 import kotlin.concurrent.Volatile
@@ -91,7 +93,7 @@ class MetaContainer internal constructor(
     val authStore: MetaAuthStore = MetaAuthStore(),
     httpProviderOverride: HttpClientProvider? = null
 ) {
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val searchHistoryStore: SearchHistoryStore = SearchHistoryStore()
     val randomHistoryStore: RandomHistoryStore = RandomHistoryStore()
@@ -204,10 +206,35 @@ class MetaContainer internal constructor(
     private val _incomingDeepLink = MutableStateFlow<String?>(null)
     val incomingDeepLink: StateFlow<String?> = _incomingDeepLink.asStateFlow()
 
+    private fun clearTagSensitiveMemoryCaches() {
+        apiCache.clearFeedAndRelatedMemoryOnly()
+        if (relatedBlendedRepositoryLazy.isInitialized()) {
+            relatedBlendedRepositoryLazy.value.clearMemory()
+        }
+        if (otherVersionsRepositoryLazy.isInitialized()) {
+            otherVersionsRepositoryLazy.value.clearMemory()
+        }
+        if (artistCatalogRepositoryLazy.isInitialized()) {
+            artistCatalogRepositoryLazy.value.clearMemory()
+        }
+    }
+
     fun notifyTagFiltersChanged() {
-        apiCache.invalidateAllFeeds()
-        apiCache.invalidateAllRelated()
+        clearTagSensitiveMemoryCaches()
+        appScope.launch {
+            runSuspendCatching { apiCache.invalidateAllFeeds() }
+            runSuspendCatching { apiCache.invalidateAllRelated() }
+        }
         _tagFilterRevision.update { it + 1L }
+    }
+
+    suspend fun notifyTagFiltersChangedSuspend() {
+        clearTagSensitiveMemoryCaches()
+        withContext(NonCancellable + Dispatchers.IO) {
+            runSuspendCatching { apiCache.invalidateAllFeeds() }
+            runSuspendCatching { apiCache.invalidateAllRelated() }
+            _tagFilterRevision.update { it + 1L }
+        }
     }
 
     fun notifyFavoritesChanged() {
@@ -803,7 +830,14 @@ class MetaContainer internal constructor(
     }
 
     init {
-        loginManager = LoginManager(authStore, settingsStore, httpProvider, api, database)
+        loginManager = LoginManager(
+            authStore = authStore,
+            settingsStore = settingsStore,
+            httpProvider = httpProvider,
+            api = api,
+            database = database,
+            onOnlineBlacklistChanged = { notifyTagFiltersChangedSuspend() }
+        )
         httpProvider.onSessionExpired = {
             loginManager.onSessionExpiredFromInterceptor()
         }

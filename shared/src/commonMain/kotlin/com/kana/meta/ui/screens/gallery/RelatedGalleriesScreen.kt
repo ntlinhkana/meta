@@ -3,6 +3,7 @@ package com.kana.meta.ui.screens.gallery
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,12 +20,11 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -63,6 +63,7 @@ import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
+import com.kana.meta.ui.components.FluentPullToRefreshBox
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
@@ -83,7 +84,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RelatedGalleriesScreen(
     container: MetaContainer,
@@ -485,6 +486,7 @@ fun RelatedGalleriesScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 14.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -508,7 +510,7 @@ fun RelatedGalleriesScreen(
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            PullToRefreshBox(
+            FluentPullToRefreshBox(
                 isRefreshing = loading && activeGridEntries.isNotEmpty(),
                 onRefresh = { retryNonce += 1 },
                 modifier = Modifier
@@ -528,7 +530,8 @@ fun RelatedGalleriesScreen(
                             subtitle = "No matching series or similar creators/tags were found in your offline library.",
                             emptyKind = FluentEmptyKind.DOWNLOADED,
                             actionLabel = "View Blended Related",
-                            onAction = { filterMode = 0 }
+                            onAction = { filterMode = 0 },
+                            modifier = Modifier.fillMaxSize()
                         )
                     } else {
                         LazyVerticalGrid(
@@ -712,7 +715,8 @@ fun RelatedGalleriesScreen(
                                 } else null,
                                 onTertiaryAction = if (totalOfflineMatches > 0) {
                                     { filterMode = 1 }
-                                } else null
+                                } else null,
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
                         activeGridEntries.isEmpty() -> {
@@ -725,7 +729,8 @@ fun RelatedGalleriesScreen(
                                 } else null,
                                 onAction = if (totalOfflineMatches > 0) {
                                     { filterMode = 1 }
-                                } else null
+                                } else null,
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
                         else -> {

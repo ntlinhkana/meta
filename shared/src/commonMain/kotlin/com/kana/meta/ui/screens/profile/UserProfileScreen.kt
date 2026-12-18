@@ -27,12 +27,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -68,6 +67,7 @@ import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
+import com.kana.meta.ui.components.FluentPullToRefreshBox
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
@@ -78,7 +78,7 @@ import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun UserProfileScreen(
     container: MetaContainer,
@@ -105,6 +105,7 @@ fun UserProfileScreen(
 
     var profile by remember(userId, slug) { mutableStateOf<UserProfileData?>(null) }
     var loading by remember(userId, slug) { mutableStateOf(true) }
+    var refreshing by remember(userId, slug) { mutableStateOf(false) }
     var errorMessage by remember(userId, slug) { mutableStateOf<String?>(null) }
     var loadJob by remember(userId, slug) { mutableStateOf<Job?>(null) }
     var activeMenuTagKey by remember(userId, slug) { mutableStateOf("") }
@@ -121,24 +122,38 @@ fun UserProfileScreen(
         contextMenuTarget = null
     }
 
-    fun load() {
+    fun load(isRefresh: Boolean = false) {
         loadJob?.cancel()
         loadJob = scope.launch {
-            loading = true
+            if (isRefresh && profile != null) {
+                refreshing = true
+            } else {
+                loading = true
+            }
             errorMessage = null
             runSuspendCatching { container.api.fetchUserProfile(userId, slug) }
                 .onSuccess {
                     profile = it
                     loading = false
+                    refreshing = false
                 }
                 .onFailure { err ->
-                    errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to load profile")
+                    val msg = NhentaiApi.friendlyErrorMessage(err, "Unable to load profile")
+                    if (isRefresh && profile != null) {
+                        container.statusFeedback.show(msg)
+                    } else {
+                        errorMessage = msg
+                    }
                     loading = false
+                    refreshing = false
                 }
         }
     }
 
     LaunchedEffect(userId, slug) { load() }
+    DisposableEffect(userId, slug) {
+        onDispose { loadJob?.cancel() }
+    }
 
     Column(
         modifier = Modifier
@@ -168,7 +183,9 @@ fun UserProfileScreen(
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            Box(
+            FluentPullToRefreshBox(
+                isRefreshing = refreshing || (loading && profile != null),
+                onRefresh = { load(isRefresh = true) },
                 modifier = Modifier
                     .fillMaxSize()
                     .recordAndSoftenContentBackdrop(
@@ -190,16 +207,12 @@ fun UserProfileScreen(
                             subtitle = errorMessage ?: "This profile may be private or unavailable.",
                             emptyKind = FluentEmptyKind.HOME_OFFLINE,
                             actionLabel = "Retry",
-                            onAction = { load() }
+                            onAction = { load() },
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                     profile != null -> {
                         val p = profile!!
-                        PullToRefreshBox(
-                            isRefreshing = loading && profile != null,
-                            onRefresh = { load() },
-                            modifier = Modifier.fillMaxSize()
-                        ) {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(14.dp),
@@ -481,7 +494,6 @@ fun UserProfileScreen(
                     }
                 }
                 }
-            }
             }
             }
 

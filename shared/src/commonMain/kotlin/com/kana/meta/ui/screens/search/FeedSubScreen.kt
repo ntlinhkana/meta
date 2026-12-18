@@ -19,13 +19,17 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -35,12 +39,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -104,6 +106,7 @@ import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInfiniteScrollFooter
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
+import com.kana.meta.ui.components.FluentPullToRefreshBox
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
@@ -122,6 +125,7 @@ import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -596,7 +600,7 @@ class FeedSubViewModel(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun FeedSubScreen(
     container: MetaContainer,
@@ -966,7 +970,7 @@ fun FeedSubScreen(
                     onDismiss = { dismissedBannerMessage = errorMessage }
                 )
 
-                PullToRefreshBox(
+                FluentPullToRefreshBox(
                     isRefreshing = refreshing,
                     onRefresh = {
                         val refreshPage = if (settings.infiniteScrollHome) 1 else page
@@ -1272,7 +1276,8 @@ fun FeedSubScreen(
                                 secondaryActionLabel = if (offlineCount > 0 && onOpenOfflineLibrary != null) {
                                     "Open Offline Library ($offlineCount)"
                                 } else null,
-                                onSecondaryAction = onOpenOfflineLibrary
+                                onSecondaryAction = onOpenOfflineLibrary,
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
                         galleries.isEmpty() -> {
@@ -1282,7 +1287,8 @@ fun FeedSubScreen(
                                     subtitle = "Try refining your query or removing restrictive tag filters.",
                                     actionLabel = "Refine Search",
                                     emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY,
-                                    onAction = { onRefineSearch(activeQuery, sort) }
+                                    onAction = { onRefineSearch(activeQuery, sort) },
+                                    modifier = Modifier.fillMaxSize()
                                 )
                             } else {
                                 Box(modifier = Modifier.fillMaxSize())
@@ -1405,6 +1411,7 @@ fun FeedSubScreen(
             }
         }
 
+        val reduceMotion = LocalReduceMotion.current
         val showFullPager = !settings.infiniteScrollHome && totalPages > 1 && (galleries.isNotEmpty() || turningPage) && contextMenuTarget == null
         val showCompactInfinitePill = settings.infiniteScrollHome && totalPages > 1 && galleries.isNotEmpty() && fabVisible && !anyOverlayActive
         Row(
@@ -1412,7 +1419,7 @@ fun FeedSubScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .renderAboveSharedCoverOverlay(zIndex = 2f)
-                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
                 .padding(
                     start = FloatingOverlayHorizontalMargin,
                     end = FloatingOverlayHorizontalMargin,
@@ -1429,10 +1436,14 @@ fun FeedSubScreen(
             ) {
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showFullPager,
-                    enter = fadeIn(tween(240, easing = SmoothOutEasing)) +
-                        slideInVertically(tween(320, easing = SmoothOutEasing)) { it },
-                    exit = fadeOut(tween(200, easing = SmoothOutEasing)) +
-                        slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
+                    enter = if (reduceMotion) fadeIn(tween(120)) else {
+                        fadeIn(tween(240, easing = SmoothOutEasing)) +
+                            slideInVertically(tween(320, easing = SmoothOutEasing)) { it }
+                    },
+                    exit = if (reduceMotion) fadeOut(tween(100)) else {
+                        fadeOut(tween(200, easing = SmoothOutEasing)) +
+                            slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
+                    }
                 ) {
                     ErgonomicPageSwitcher(
                         currentPage = page,
@@ -1445,10 +1456,14 @@ fun FeedSubScreen(
                 }
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showCompactInfinitePill,
-                    enter = fadeIn(tween(200, easing = SmoothOutEasing)) +
-                        slideInVertically(tween(240, easing = SmoothOutEasing)) { it },
-                    exit = fadeOut(tween(160, easing = SmoothOutEasing)) +
-                        slideOutVertically(tween(200, easing = SmoothOutEasing)) { it }
+                    enter = if (reduceMotion) fadeIn(tween(120)) else {
+                        fadeIn(tween(200, easing = SmoothOutEasing)) +
+                            slideInVertically(tween(240, easing = SmoothOutEasing)) { it }
+                    },
+                    exit = if (reduceMotion) fadeOut(tween(100)) else {
+                        fadeOut(tween(160, easing = SmoothOutEasing)) +
+                            slideOutVertically(tween(200, easing = SmoothOutEasing)) { it }
+                    }
                 ) {
                     CompactInfinitePageIndicatorPill(
                         currentPage = page,

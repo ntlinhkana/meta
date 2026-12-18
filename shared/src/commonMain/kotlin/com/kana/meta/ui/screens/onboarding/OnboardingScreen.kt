@@ -87,10 +87,18 @@ import com.kana.meta.ui.components.VectorLanguageFlag
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.resolveRawFluentTokens
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.painterResource
 
+private val OnboardingTagWriteMutex = Mutex()
 private val StarterOnboardingTags = listOf(
     Tag(33172, "doujinshi", 0, TagType.CATEGORY),
     Tag(33173, "manga", 0, TagType.CATEGORY),
@@ -541,9 +549,13 @@ private fun StepFavoriteAvoidedTags(
                             .clickable {
                                 val next = status.nextCycle()
                                 statusOverrides[tag.id] = next
-                                scope.launch {
-                                    container.database.updateTagStatus(tag, next)
-                                    container.notifyTagFiltersChanged()
+                                container.appScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    OnboardingTagWriteMutex.withLock {
+                                        withContext(NonCancellable + Dispatchers.IO) {
+                                            container.database.updateTagStatus(tag, next)
+                                            container.notifyTagFiltersChangedSuspend()
+                                        }
+                                    }
                                 }
                             },
                         shape = RoundedCornerShape(10.dp),

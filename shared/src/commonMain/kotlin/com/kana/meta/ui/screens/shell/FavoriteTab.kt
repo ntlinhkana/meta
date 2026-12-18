@@ -69,6 +69,7 @@ import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInfiniteScrollFooter
 import com.kana.meta.ui.components.FluentInlineSearchBar
+import com.kana.meta.ui.components.FluentPullToRefreshBox
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
@@ -412,6 +413,19 @@ fun FavoriteTab(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
+        FluentPullToRefreshBox(
+            isRefreshing = state.refreshing,
+            onRefresh = {
+                val targetPage = if (settings.infiniteScrollFavorite) 1 else state.page
+                viewModel.loadFavorites(
+                    page = targetPage,
+                    query = state.query,
+                    scrollToTop = false,
+                    isPullRefresh = true
+                )
+            },
+            modifier = Modifier.fillMaxSize()
+        ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -448,19 +462,37 @@ fun FavoriteTab(
                     Box(modifier = Modifier.fillMaxSize())
                 }
                 state.galleries.isEmpty() -> {
-                    FluentEmptyState(
-                        title = if (state.query.isNotBlank()) "No matching favorites" else "No favorites yet",
-                        subtitle = if (state.query.isNotBlank()) {
-                            "Try a different keyword or clear the filter."
-                        } else {
-                            "Tap the heart icon on any gallery, or sync your nhentai account favorites."
-                        },
-                        emptyKind = FluentEmptyKind.FAVORITES,
-                        actionLabel = if (account.canSyncFavorites && state.query.isBlank()) "Sync Account Favorites" else null,
-                        onAction = if (account.canSyncFavorites && state.query.isBlank()) {
-                            { viewModel.triggerFavoriteTwoWaySync() }
-                        } else null
-                    )
+                    val activeQuery = state.query.trim()
+                    if (activeQuery.isNotEmpty()) {
+                        FluentEmptyState(
+                            title = "No matching favorites",
+                            subtitle = "No saved favorite matched \"$activeQuery\". Clear the filter or run an online search.",
+                            modifier = Modifier.fillMaxSize(),
+                            emptyKind = FluentEmptyKind.FAVORITES,
+                            actionLabel = "Clear Filter",
+                            onAction = {
+                                filterText = ""
+                                viewModel.loadFavorites(page = 1, query = "")
+                            },
+                            secondaryActionLabel = if (onSearchOnlineQuery != null) "Search Online for \"$activeQuery\"" else null,
+                            onSecondaryAction = if (onSearchOnlineQuery != null) {
+                                { onSearchOnlineQuery(activeQuery) }
+                            } else null,
+                            bottomPadding = rememberMainShellBottomPadding(extra = 12.dp)
+                        )
+                    } else {
+                        FluentEmptyState(
+                            title = "No favorites yet",
+                            subtitle = "Tap the heart icon on any gallery, or sync your nhentai account favorites.",
+                            modifier = Modifier.fillMaxSize(),
+                            emptyKind = FluentEmptyKind.FAVORITES,
+                            actionLabel = if (account.canSyncFavorites) "Sync Account Favorites" else null,
+                            onAction = if (account.canSyncFavorites) {
+                                { viewModel.triggerFavoriteTwoWaySync() }
+                            } else null,
+                            bottomPadding = rememberMainShellBottomPadding(extra = 12.dp)
+                        )
+                    }
                 }
                 else -> {
                     val bottomPadding = rememberMainShellBottomPadding(
@@ -585,6 +617,7 @@ fun FavoriteTab(
                     }
                 }
             }
+        }
         }
         GalleryContextMenuOverlay(
             target = contextMenuTarget,

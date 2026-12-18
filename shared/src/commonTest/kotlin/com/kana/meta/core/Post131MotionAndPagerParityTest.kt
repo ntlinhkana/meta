@@ -1,6 +1,10 @@
 package com.kana.meta.core
 
+import com.kana.meta.core.policy.OneShotScrollNonceTracker
+import com.kana.meta.core.policy.ScrollTopDispatchMode
+import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.ui.components.PagerArrowContrastPolicy
+import com.kana.meta.ui.components.inverseRubberBand
 import com.kana.meta.ui.theme.DesignBookmarkMotionTokens
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -59,5 +63,22 @@ class Post131MotionAndPagerParityTest {
         assertTrue(high > mid && high < 159f)
         assertEquals(1f, DesignBookmarkMotionTokens.PullRefresh.velocityStretch(0f))
         assertEquals(1.35f, DesignBookmarkMotionTokens.PullRefresh.velocityStretch(9999f))
+    }
+
+    @Test
+    fun pullRefreshInverseRubberBandRoundTripsAndTrackerConsumesCommands() {
+        val linearPull = 99f
+        assertEquals(180f, inverseRubberBand(linearPull))
+        val nonlinearPull = DesignBookmarkMotionTokens.PullRefresh.rubberBand(280f)
+        val restored = inverseRubberBand(nonlinearPull)
+        assertTrue(abs(restored - 280f) < 0.01f, "Expected inverseRubberBand round-trip ~280, got $restored")
+
+        val viewport = ScrollViewportTracker()
+        val snapCmd = viewport.nextCommand(ScrollTopDispatchMode.SNAP)
+        val animCmd = viewport.nextCommand(ScrollTopDispatchMode.ANIMATE)
+        val tracker = OneShotScrollNonceTracker()
+        assertTrue(tracker.consumeIfPending(snapCmd.nonce))
+        assertTrue(tracker.consumeIfPending(animCmd.nonce))
+        assertEquals(false, tracker.consumeIfPending(animCmd.nonce))
     }
 }

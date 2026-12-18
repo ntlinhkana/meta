@@ -13,6 +13,7 @@ import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.ApiCachePolicy
+import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.GalleryPagesCodec
 import com.kana.meta.core.policy.HistoryPruningPolicy
 import com.kana.meta.core.util.UrlUtils
@@ -442,6 +443,50 @@ class Milestone2StorageCacheParityTest {
             assertEquals(1, index.items.value.size)
             assertTrue(index.diagnostics.value.snapshotWipePrevented)
             assertEquals(DownloadRootStatus.MISSING, index.diagnostics.value.roots.firstOrNull()?.status)
+        } finally {
+            PlatformFs.deleteRecursively(root)
+        }
+    }
+
+    @Test
+    fun metaApiCacheWrittenSeqBarrierSurvivesColdRestartAndBlocksSupersededReads() = runTest {
+        val fs = PlatformFs.fileSystem
+        val root = PlatformFs.createTempDir("m2_api_cache_seq_barrier")
+        try {
+            var nowMs = 1_700_000_000_000L
+            val summary = GallerySummary(
+                id = 90909,
+                mediaId = 55501,
+                title = "Seq Barrier Gallery",
+                thumbnailUrl = "https://t3.nhentai.net/galleries/55501/thumb.jpg",
+                pageCount = 8,
+                language = Language.ENGLISH
+            )
+            val feedKey = ApiCachePolicy.buildFeedCacheKey("home", "", SortType.POPULAR_WEEKLY, Language.ALL, "|ra=0", TitleType.PRETTY, 1)
+            val feed = FeedPage(galleries = listOf(summary), page = 1, totalPages = 3)
+
+            val writerCache = MetaApiCache(diskDir = root, clockMs = { nowMs }, fs = fs)
+            writerCache.putFeed(feedKey, feed)
+            writerCache.putExpandedRelated(90909, Language.ENGLISH, "|ra=0", listOf(summary))
+            writerCache.flushDiskForTest()
+
+            val coldCache = MetaApiCache(diskDir = root, clockMs = { nowMs }, fs = fs)
+            val warmHit = coldCache.getFeed(feedKey)
+            assertEquals(CacheFreshness.FRESH, warmHit.freshness, "Cold-hydrated disk entry with writtenSeq == 0 must not be falsely treated as superseded")
+            assertNotNull(warmHit.value)
+
+            coldCache.invalidateAllFeeds()
+            val afterFeedInv = coldCache.getFeed(feedKey)
+            assertEquals(CacheFreshness.MISS, afterFeedInv.freshness, "invalidateAllFeeds must immediately return MISS even before disk delete completes")
+            assertNull(afterFeedInv.value)
+            assertEquals(CacheFreshness.FRESH, coldCache.getExpandedRelated(90909, Language.ENGLISH, "|ra=0").freshness)
+
+            coldCache.flushDiskForTest()
+            coldCache.putFeed(feedKey, feed)
+            coldCache.clearAllMemoryAndMarkInvalidated()
+            val afterGlobalMark = coldCache.getFeed(feedKey)
+            assertEquals(CacheFreshness.MISS, afterGlobalMark.freshness)
+            assertNull(afterGlobalMark.value)
         } finally {
             PlatformFs.deleteRecursively(root)
         }

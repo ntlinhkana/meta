@@ -1,6 +1,7 @@
 package com.kana.meta.data.storage
 
 import androidx.compose.runtime.Immutable
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformPaths
@@ -57,7 +58,7 @@ class CacheHygieneManager(
         if (startupSweepJob?.isActive == true) return
         startupSweepJob = scope.launch {
             if (delayMs > 0L) delay(delayMs)
-            runCatching { runStartupSweep() }
+            runSuspendCatching { runStartupSweep() }
         }
     }
 
@@ -94,7 +95,7 @@ class CacheHygieneManager(
             }
         }
 
-        val protectedIds = runCatching { protectedDownloadIdsProvider() }.getOrDefault(emptySet())
+        val protectedIds = runSuspendCatching { protectedDownloadIdsProvider() }.getOrDefault(emptySet())
         val stagedBackupBytes = measureStagedBackupBytes(cacheDir, minAgeMillis = 0L)
         val tempBytes = storageTree.recursiveSize(cacheDir / "shared_pages") +
             storageTree.recursiveSize(storageTree.updateFolder) +
@@ -215,7 +216,7 @@ class CacheHygieneManager(
             }
         }
 
-        val protectedIds = runCatching { protectedDownloadIdsProvider() }.getOrDefault(emptySet())
+        val protectedIds = runSuspendCatching { protectedDownloadIdsProvider() }.getOrDefault(emptySet())
         val dlDir = storageTree.downloadFolder
         if (runCatching { fs.metadataOrNull(dlDir)?.isDirectory == true }.getOrDefault(false)) {
             for (child in runCatching { fs.list(dlDir) }.getOrDefault(emptyList())) {

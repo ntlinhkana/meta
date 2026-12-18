@@ -34,6 +34,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -42,6 +43,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -49,9 +51,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -590,6 +594,7 @@ fun MonetLottieAnimation(
     iterations: Int = Compottie.IterateForever,
     isPlaying: Boolean = LocalTabActive.current
 ) {
+    val reduceMotion = LocalReduceMotion.current
     val composition by rememberLottieComposition(assetPath) {
         LottieCompositionSpec.JsonString(
             Res.readBytes(assetPath).decodeToString()
@@ -599,7 +604,7 @@ fun MonetLottieAnimation(
         painter = rememberLottiePainter(
             composition = composition,
             iterations = iterations,
-            isPlaying = isPlaying
+            isPlaying = isPlaying && !reduceMotion
         ),
         contentDescription = null,
         modifier = modifier
@@ -617,79 +622,120 @@ fun FluentEmptyState(
     secondaryActionLabel: String? = null,
     onSecondaryAction: (() -> Unit)? = null,
     tertiaryActionLabel: String? = null,
-    onTertiaryAction: (() -> Unit)? = null
+    onTertiaryAction: (() -> Unit)? = null,
+    bottomPadding: Dp = 0.dp
 ) {
     val fluent = LocalFluentColors.current
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 32.dp, vertical = 40.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        if (emptyKind != null) {
-            BespokeEmptyEmblem(kind = emptyKind)
-        } else {
-            MonetLottieAnimation(
-                assetPath = MetaLottieFiles.EMPTY_STATE,
-                modifier = Modifier.size(132.dp)
+    val emptyBody: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = 32.dp,
+                    top = 40.dp,
+                    end = 32.dp,
+                    bottom = 40.dp + bottomPadding
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            if (emptyKind != null) {
+                BespokeEmptyEmblem(kind = emptyKind)
+            } else {
+                MonetLottieAnimation(
+                    assetPath = MetaLottieFiles.EMPTY_STATE,
+                    modifier = Modifier.size(132.dp)
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = fluent.textPrimary,
+                textAlign = TextAlign.Center
             )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = fluent.textSecondary,
+                textAlign = TextAlign.Center
+            )
+            val hasPrimary = !actionLabel.isNullOrBlank() && onAction != null
+            val hasSecondary = !secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null
+            val hasTertiary = !tertiaryActionLabel.isNullOrBlank() && onTertiaryAction != null
+            if (hasPrimary || hasSecondary || hasTertiary) {
+                Spacer(Modifier.height(16.dp))
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (hasPrimary) {
+                        Button(
+                            onClick = onAction!!,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = fluent.accent,
+                                contentColor = fluent.onAccent
+                            )
+                        ) {
+                            Text(
+                                text = actionLabel!!,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (hasSecondary) {
+                        OutlinedButton(
+                            onClick = onSecondaryAction!!,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, fluent.accent)
+                        ) {
+                            Text(
+                                text = secondaryActionLabel!!,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.accent,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (hasTertiary) {
+                        OutlinedButton(
+                            onClick = onTertiaryAction!!,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, fluent.borderStrong)
+                        ) {
+                            Text(
+                                text = tertiaryActionLabel!!,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
         }
-        Spacer(Modifier.height(10.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleLarge,
-            color = fluent.textPrimary,
-            textAlign = TextAlign.Center
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = fluent.textSecondary,
-            textAlign = TextAlign.Center
-        )
-        if (!actionLabel.isNullOrBlank() && onAction != null) {
-            Spacer(Modifier.height(16.dp))
-            Button(
-                onClick = onAction,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = fluent.accent,
-                    contentColor = fluent.onAccent
-                )
+    }
+    BoxWithConstraints(modifier = modifier) {
+        if (constraints.hasBoundedHeight) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = actionLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
+                emptyBody()
             }
-        }
-        if (!secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null) {
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = onSecondaryAction,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.5f))
-            ) {
-                Text(
-                    text = secondaryActionLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = fluent.accent
-                )
-            }
-        }
-        if (!tertiaryActionLabel.isNullOrBlank() && onTertiaryAction != null) {
-            Spacer(Modifier.height(4.dp))
-            TextButton(onClick = onTertiaryAction) {
-                Text(
-                    text = tertiaryActionLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = fluent.textSecondary
-                )
-            }
+        } else {
+            emptyBody()
         }
     }
 }

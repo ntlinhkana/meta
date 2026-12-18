@@ -34,6 +34,7 @@ import com.kana.meta.core.util.MetaJson
 import com.kana.meta.core.util.UriParser
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.core.util.hasKey
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.core.util.optArray
 import com.kana.meta.core.util.optBoolean
 import com.kana.meta.core.util.optInt
@@ -741,7 +742,7 @@ class NhentaiApi(
         }
         val resolver = tagResolver
         val dbResolved = if (neededTagIds.isNotEmpty() && resolver != null) {
-            runCatching { resolver.invoke(neededTagIds) }.getOrDefault(emptyMap())
+            runSuspendCatching { resolver.invoke(neededTagIds) }.getOrDefault(emptyMap())
         } else {
             emptyMap()
         }
