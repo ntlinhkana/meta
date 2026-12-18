@@ -1,5 +1,6 @@
 package com.kana.meta.data.prefs
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
@@ -22,13 +23,14 @@ class MetaAuthStore(appContext: Context) {
         }
     }
 
+    @SuppressLint("ApplySharedPref")
     fun saveUserSession(
         accessToken: String,
         refreshToken: String?,
         expiresAtMillis: Long = System.currentTimeMillis() + DEFAULT_SESSION_TTL_MS
     ) {
         val trimmedRefresh = refreshToken?.trim().orEmpty()
-        tokenPrefs.edit {
+        tokenPrefs.edit(commit = true) {
             putString("token", accessToken.trim())
             putLong("expires_at", expiresAtMillis)
             if (trimmedRefresh.isNotEmpty()) {
@@ -39,8 +41,9 @@ class MetaAuthStore(appContext: Context) {
         }
     }
 
+    @SuppressLint("ApplySharedPref")
     fun clearUserToken() {
-        tokenPrefs.edit { clear() }
+        tokenPrefs.edit(commit = true) { clear() }
     }
 
     fun getUserToken(): String? {
@@ -214,6 +217,21 @@ class SearchHistoryStore(appContext: Context) {
     }
 
     fun scrapedTagsPrefs(): SharedPreferences = scrapedTagsPrefs
+
+    fun refreshScrapedTagsPrefs() {
+        val rawMin = try {
+            scrapedTagsPrefs.getInt("min_count", 25)
+        } catch (_: ClassCastException) {
+            25
+        }
+        val rawSort = try {
+            scrapedTagsPrefs.getBoolean("sort_by_name", false)
+        } catch (_: ClassCastException) {
+            false
+        }
+        _tagMinCount.value = rawMin.coerceIn(2, 100)
+        _tagSortByName.value = rawSort
+    }
 
     private class ParsedRawEntry(
         val rawEntry: String,

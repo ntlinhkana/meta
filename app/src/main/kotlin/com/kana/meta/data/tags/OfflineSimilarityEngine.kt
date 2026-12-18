@@ -79,14 +79,18 @@ object OfflineSimilarityEngine {
         return out.toByteArray() to offsets
     }
 
+    private fun readLittleEndianInt(raw: ByteArray, offset: Int): Int {
+        return (raw[offset].toInt() and 0xFF) or
+            ((raw[offset + 1].toInt() and 0xFF) shl 8) or
+            ((raw[offset + 2].toInt() and 0xFF) shl 16) or
+            ((raw[offset + 3].toInt() and 0xFF) shl 24)
+    }
+
     fun decodeHistogramBuffer(raw: ByteArray?): List<EntityHistogramEntry> {
         if (raw == null || raw.size < 4) return emptyList()
         var pos = 0
         fun readI32(): Int {
-            val v = (raw[pos].toInt() and 0xFF) or
-                ((raw[pos + 1].toInt() and 0xFF) shl 8) or
-                ((raw[pos + 2].toInt() and 0xFF) shl 16) or
-                ((raw[pos + 3].toInt() and 0xFF) shl 24)
+            val v = readLittleEndianInt(raw, pos)
             pos += 4
             return v
         }
@@ -126,10 +130,23 @@ object OfflineSimilarityEngine {
             return OfflineSimilarityRecommendations()
         }
         if (PascalEngine.isAvailable && localLookup.isNotEmpty()) {
+            val anchorPath = anchorDetail.localFolderPath?.takeIf { it.isNotBlank() }
+            val resolvedAnchorKey = if (anchorDetail.id > 0) {
+                val directHit = localLookup[anchorDetail.id]
+                if (anchorPath != null && directHit != null && directHit.folderPath != anchorPath) {
+                    localLookup.entries.firstOrNull { it.value.folderPath == anchorPath }?.key ?: anchorDetail.id
+                } else {
+                    anchorDetail.id
+                }
+            } else if (anchorPath != null) {
+                localLookup.entries.firstOrNull { it.value.folderPath == anchorPath }?.key ?: 0
+            } else {
+                0
+            }
             val (fieldBytes, fieldOffsets) = encodeExternalFields(anchorDetail, preferredTitle)
             val packed = PascalEngine.recommendSimilarInCorpus(
                 corpusId = corpusId,
-                anchorGalleryId = anchorDetail.id,
+                anchorGalleryId = resolvedAnchorKey,
                 fieldsConcatUtf8 = fieldBytes,
                 fieldOffsets = fieldOffsets,
                 maxSeries = maxSeries,
@@ -224,8 +241,11 @@ object OfflineSimilarityEngine {
         if (localItems.isEmpty() || topK <= 0) return emptyList()
         if (PascalEngine.isAvailable) {
             val raw = PascalEngine.computeEntityHistogram(corpusId, fieldIdx, topK, mergeNameSwaps)
-            if (raw != null && raw.size >= 4) {
-                return decodeHistogramBuffer(raw)
+            if (raw != null && raw.size >= 4 && readLittleEndianInt(raw, 0) > 0) {
+                val decoded = decodeHistogramBuffer(raw)
+                if (decoded.isNotEmpty()) {
+                    return decoded
+                }
             }
         }
         return computeHistogramJvmFallback(fieldIdx, localItems, topK, mergeNameSwaps)
@@ -492,19 +512,27 @@ object OfflineSimilarityEngine {
                 continue
             }
 
-            if (anchorNorm > 1e-6f && itemNorms[i] > 1e-6f) {
+            val sparseSameCreator = sameCreator && !anchorHasParodyOrChar && anchorNonMegaCount == 0
+            val hasPositiveNorms = anchorNorm > 1e-6f && itemNorms[i] > 1e-6f
+            if (hasPositiveNorms || sparseSameCreator) {
                 var dot = 0f
                 var nonMegaShared = 0
-                for (k in itemEntitySets[i]) {
-                    if (k in anchorKeys) {
-                        dot += weightSqByKey[k] ?: 1.5f
-                        if (k in nonMegaContentKeys) nonMegaShared++
+                if (hasPositiveNorms) {
+                    for (k in itemEntitySets[i]) {
+                        if (k in anchorKeys) {
+                            dot += weightSqByKey[k] ?: 1.5f
+                            if (k in nonMegaContentKeys) nonMegaShared++
+                        }
                     }
                 }
-                if (dot > 0f || (sameCreator && !anchorHasParodyOrChar && anchorNonMegaCount == 0)) {
-                    val cosine = if (dot > 0f) (dot / (anchorNorm * itemNorms[i])).coerceIn(0f, 1f) else 0f
+                if (dot > 0f || sparseSameCreator) {
+                    val cosine = if (hasPositiveNorms && dot > 0f) {
+                        (dot / (anchorNorm * itemNorms[i])).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
                     val passesSameCreator = sameCreator && (
-                        (!anchorHasParodyOrChar && anchorNonMegaCount == 0) ||
+                        sparseSameCreator ||
                             sameParody ||
                             sameChar ||
                             nonMegaShared >= 1 ||
@@ -519,7 +547,13 @@ object OfflineSimilarityEngine {
                         var rel = cosine
                         if (sameChar) rel += 0.08f
                         if (sameParody) rel += 0.06f
-                        if (sameCreator) rel += if (cosine > 0.02f || sameParody || sameChar) 0.10f else 0.04f
+                        if (sameCreator) {
+                            rel += when {
+                                cosine > 0.02f || sameParody || sameChar -> 0.10f
+                                sparseSameCreator -> 0.085f
+                                else -> 0.04f
+                            }
+                        }
                         if (rel >= MIN_REL_SCORE) {
                             simPool.add(
                                 SimCand(

@@ -438,8 +438,17 @@ object ImageHeaderProber {
                 if (n < 4) break
                 var mOff = 0
                 while (mOff < n && (chunk[mOff].toInt() and 0xFF) != 0xFF) mOff++
+                if (mOff >= n) {
+                    pos += n.toLong()
+                    steps++
+                    continue
+                }
                 while (mOff < n && (chunk[mOff].toInt() and 0xFF) == 0xFF) mOff++
-                if (mOff >= n) break
+                if (mOff >= n) {
+                    pos += (n - 1).toLong()
+                    steps++
+                    continue
+                }
                 val marker = chunk[mOff].toInt() and 0xFF
                 val afterMarker = pos + mOff + 1L
                 if (marker == 0xD9 || marker == 0xDA) break
@@ -449,11 +458,15 @@ object ImageHeaderProber {
                     continue
                 }
                 if (mOff + 3 >= n) {
+                    val avail = min(9L, fileSize - afterMarker).toInt()
+                    if (avail < 2) break
                     raf.seek(afterMarker)
-                    if (raf.read(chunk, 0, min(9L, fileSize - afterMarker).toInt()) < 2) break
+                    val segRead = raf.read(chunk, 0, avail)
+                    if (segRead < 2) break
                     val segLen = readBe16(chunk, 0)
                     if (segLen < 2) break
-                    if (isJpegSofMarker(marker) && fileSize - afterMarker >= 7L) {
+                    if (isJpegSofMarker(marker)) {
+                        if (segRead < 7) break
                         h = readBe16(chunk, 3)
                         w = readBe16(chunk, 5)
                         break
@@ -463,7 +476,7 @@ object ImageHeaderProber {
                     val segLen = readBe16(chunk, mOff + 1)
                     if (segLen < 2) break
                     if (isJpegSofMarker(marker)) {
-                        if (mOff + 8 < n) {
+                        if (mOff + 8 <= n) {
                             h = readBe16(chunk, mOff + 4)
                             w = readBe16(chunk, mOff + 6)
                         } else if (fileSize - afterMarker >= 7L) {

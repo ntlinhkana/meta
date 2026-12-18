@@ -126,6 +126,11 @@ object OtaUpdatePolicy {
         }
     }
 
+    fun isAllowedOtaHost(rawHost: String?): Boolean {
+        val host = rawHost?.trim()?.lowercase().orEmpty()
+        return host.isNotEmpty() && host in ALLOWED_OTA_HOSTS
+    }
+
     fun isSafeApkDownloadUrl(rawUrl: String?): Boolean {
         val trimmed = rawUrl?.trim().orEmpty()
         if (!trimmed.startsWith("https://")) return false
@@ -138,7 +143,7 @@ object OtaUpdatePolicy {
         if (slashIdx <= 0 || slashIdx >= afterScheme.length - 1) return false
         val host = afterScheme.substring(0, slashIdx).lowercase()
         val path = afterScheme.substring(slashIdx)
-        if (host !in ALLOWED_OTA_HOSTS) return false
+        if (!isAllowedOtaHost(host)) return false
         val cleanPath = path.substringBefore('?').substringBefore('#')
         return cleanPath.endsWith(".apk", ignoreCase = true)
     }
@@ -178,7 +183,10 @@ object OtaUpdatePolicy {
     ): Boolean {
         val match = APK_VERSION_AND_SHA_REGEX.find(fileName) ?: return false
         val versionPart = match.groupValues.getOrNull(1).orEmpty()
-        val buildPart = match.groupValues.getOrNull(2).orEmpty().toIntOrNull() ?: 0
+        val rawGroup2 = match.groupValues.getOrNull(2).orEmpty().trim()
+        val rawGroup3 = match.groupValues.getOrNull(3).orEmpty().trim()
+        val group2IsCommitSha = rawGroup2.length >= 6 && rawGroup3.isEmpty()
+        val buildPart = if (group2IsCommitSha) 0 else (rawGroup2.toIntOrNull() ?: 0)
         val fileVersionCode = if (versionPart.equals("beta", ignoreCase = true)) {
             versionCodeForBuild(buildPart, "1.0")
         } else {
@@ -186,7 +194,7 @@ object OtaUpdatePolicy {
         }
         if (fileVersionCode < currentVersionCode) return true
         if (fileVersionCode > currentVersionCode) return false
-        val fileSha = match.groupValues.getOrNull(3).orEmpty().trim()
+        val fileSha = if (group2IsCommitSha) rawGroup2 else rawGroup3
         if (fileSha.isEmpty()) return true
         val installedShort = shortCommitSha(currentCommitSha)
         if (installedShort.isEmpty()) return true
@@ -250,8 +258,26 @@ object OtaUpdatePolicy {
 
     fun isSha256Valid(expectedHex: String, actualHex: String): Boolean {
         val expected = expectedHex.trim()
-        if (expected.isEmpty()) return true
-        return expected.equals(actualHex.trim(), ignoreCase = true)
+        val actual = actualHex.trim()
+        if (expected.length != 64 || actual.length != 64) return false
+        var invalid = 0
+        var diff = 0
+        for (i in 0 until 64) {
+            val e = asciiHexDigitLower(expected[i])
+            val a = asciiHexDigitLower(actual[i])
+            if (e < 0 || a < 0) invalid = 1
+            diff = diff or (e xor a)
+        }
+        return invalid == 0 && diff == 0
+    }
+
+    private fun asciiHexDigitLower(ch: Char): Int {
+        return when (ch) {
+            in '0'..'9' -> ch.code - '0'.code
+            in 'a'..'f' -> ch.code - 'a'.code + 10
+            in 'A'..'F' -> ch.code - 'A'.code + 10
+            else -> -1
+        }
     }
 
     fun parseManifestJson(rawJson: String): OtaManifest {

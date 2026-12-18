@@ -164,7 +164,7 @@ class CacheHygieneManager(
                     if (stagingId !in protectedIds && age >= orphanPartMaxAgeMs) {
                         deleteTracked(child)
                     }
-                } else if (child.isFile && (name.endsWith(".part") || name.endsWith(".tmp"))) {
+                } else if (child.isFile && (name.endsWith(".part") || name.endsWith(".part.meta") || name.endsWith(".tmp"))) {
                     val age = now - child.lastModified()
                     val matchesProtected = protectedIds.any { id -> name.contains("[$id]") }
                     if (!matchesProtected && age >= orphanPartMaxAgeMs) {
@@ -228,7 +228,7 @@ class CacheHygieneManager(
             if (child.isDirectory && name.startsWith(".staging_")) {
                 val id = name.removePrefix(".staging_").toIntOrNull() ?: -1
                 if (id !in protectedIds) sum += storageTree.recursiveSize(child)
-            } else if (child.isFile && (name.endsWith(".part") || name.endsWith(".tmp"))) {
+            } else if (child.isFile && (name.endsWith(".part") || name.endsWith(".part.meta") || name.endsWith(".tmp"))) {
                 val matchesProtected = protectedIds.any { id -> name.contains("[$id]") }
                 if (!matchesProtected) sum += child.length()
             }

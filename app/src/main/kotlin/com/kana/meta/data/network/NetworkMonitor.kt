@@ -26,10 +26,14 @@ class NetworkMonitor(
 ) {
     private val started = AtomicBoolean(false)
     private val activeVpnNetworks = ConcurrentHashMap.newKeySet<Network>()
-    private val _transport = MutableStateFlow(TransportKind.WIFI)
+    private val _transport = MutableStateFlow(
+        runCatching { readCurrentTransport() }.getOrDefault(TransportKind.WIFI)
+    )
     val transport: StateFlow<TransportKind> = _transport.asStateFlow()
 
-    private val _isVpnActive = MutableStateFlow(false)
+    private val _isVpnActive = MutableStateFlow(
+        runCatching { readCurrentVpnActive() }.getOrDefault(false)
+    )
     val isVpnActive: StateFlow<Boolean> = _isVpnActive.asStateFlow()
 
     val isOnline: Boolean

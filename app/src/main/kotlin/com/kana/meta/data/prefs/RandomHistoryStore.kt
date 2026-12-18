@@ -13,17 +13,20 @@ import com.kana.meta.core.policy.HistoryPruningPolicy
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicLong
 
 @Immutable
 data class RandomHistoryItem(
@@ -177,38 +180,27 @@ class RandomHistoryStore(
     constructor(appContext: Context, asyncScope: CoroutineScope? = null) :
         this(File(appContext.filesDir, FILE_NAME), asyncScope)
 
-    private val lock = Any()
-    private val diskLock = Any()
-    private val pendingWrite = AtomicReference<List<RandomHistoryItem>?>(null)
-    private val writerRunning = AtomicBoolean(false)
-    private var mutatedBeforeInitialLoad: Boolean = false
+    private val stateLock = Any()
+    private val writeMutex = Mutex()
+    private val saveGeneration = AtomicLong(0L)
+    private var mutatedOrReloaded: Boolean = asyncScope == null
 
     private val _items = MutableStateFlow<ImmutableList<RandomHistoryItem>>(
-        if (asyncScope == null) loadFromDisk().toImmutableList() else persistentListOf()
+        if (asyncScope == null) loadSync().toImmutableList() else persistentListOf()
     )
     val items: StateFlow<ImmutableList<RandomHistoryItem>> = _items.asStateFlow()
 
     init {
         if (asyncScope != null) {
             asyncScope.launch(Dispatchers.IO) {
-                val loaded = loadFromDisk()
-                if (loaded.isEmpty()) return@launch
-                synchronized(lock) {
-                    if (!mutatedBeforeInitialLoad) {
-                        _items.value = loaded.toImmutableList()
-                    } else {
-                        val merged = ArrayList<RandomHistoryItem>(RandomHistoryCodec.MAX_ITEMS)
-                        val seen = HashSet<Int>()
-                        for (item in _items.value) {
-                            if (seen.add(item.id)) merged.add(item)
+                writeMutex.withLock {
+                    val alreadyChanged = synchronized(stateLock) { mutatedOrReloaded }
+                    if (alreadyChanged) return@withLock
+                    val loaded = loadSync()
+                    synchronized(stateLock) {
+                        if (!mutatedOrReloaded) {
+                            _items.value = loaded.toImmutableList()
                         }
-                        for (item in loaded) {
-                            if (merged.size >= RandomHistoryCodec.MAX_ITEMS) break
-                            if (seen.add(item.id)) merged.add(item)
-                        }
-                        val next = merged.toImmutableList()
-                        _items.value = next
-                        schedulePersist(next)
                     }
                 }
             }
@@ -216,10 +208,24 @@ class RandomHistoryStore(
     }
 
     fun reloadFromDisk() {
-        val loaded = loadFromDisk()
-        synchronized(lock) {
-            mutatedBeforeInitialLoad = true
-            _items.value = loaded.toImmutableList()
+        saveGeneration.incrementAndGet()
+        runBlocking {
+            writeMutex.withLock {
+                val loaded = loadSync()
+                synchronized(stateLock) {
+                    mutatedOrReloaded = true
+                    saveGeneration.incrementAndGet()
+                    _items.value = loaded.toImmutableList()
+                }
+            }
+        }
+    }
+
+    fun <T> withWriteLock(block: () -> T): T = runBlocking {
+        saveGeneration.incrementAndGet()
+        writeMutex.withLock {
+            saveGeneration.incrementAndGet()
+            block()
         }
     }
 
@@ -242,41 +248,44 @@ class RandomHistoryStore(
     }
 
     fun recordItem(item: RandomHistoryItem) {
-        synchronized(lock) {
-            mutatedBeforeInitialLoad = true
+        val gen = synchronized(stateLock) {
+            mutatedOrReloaded = true
             val next = RandomHistoryCodec.record(_items.value, item).toImmutableList()
             _items.value = next
-            schedulePersist(next)
+            saveGeneration.incrementAndGet()
         }
+        persistAsync(gen)
     }
 
     fun remove(id: Int) {
-        synchronized(lock) {
-            mutatedBeforeInitialLoad = true
+        val gen = synchronized(stateLock) {
+            mutatedOrReloaded = true
             val next = RandomHistoryCodec.removeById(_items.value, id).toImmutableList()
             _items.value = next
-            schedulePersist(next)
+            saveGeneration.incrementAndGet()
         }
+        persistAsync(gen)
     }
 
     fun removeBatch(ids: Set<Int>) {
         if (ids.isEmpty()) return
-        synchronized(lock) {
-            mutatedBeforeInitialLoad = true
+        val gen = synchronized(stateLock) {
+            mutatedOrReloaded = true
             val next = _items.value.filterNot { it.id in ids }.toImmutableList()
             _items.value = next
-            schedulePersist(next)
+            saveGeneration.incrementAndGet()
         }
+        persistAsync(gen)
     }
 
     fun exportRawJson(): String {
-        return synchronized(lock) { RandomHistoryCodec.encodeJson(_items.value) }
+        return synchronized(stateLock) { RandomHistoryCodec.encodeJson(_items.value) }
     }
 
     fun importRawJson(rawJson: String, merge: Boolean) {
         val incoming = RandomHistoryCodec.decodeJson(rawJson)
-        synchronized(lock) {
-            mutatedBeforeInitialLoad = true
+        val gen = synchronized(stateLock) {
+            mutatedOrReloaded = true
             val next = if (merge) {
                 val combined = ArrayList<RandomHistoryItem>(RandomHistoryCodec.MAX_ITEMS)
                 val seen = HashSet<Int>()
@@ -291,74 +300,69 @@ class RandomHistoryStore(
                 incoming.toImmutableList()
             }
             _items.value = next
-            schedulePersist(next)
+            saveGeneration.incrementAndGet()
         }
+        persistAsync(gen)
     }
 
     fun clearAll() {
-        synchronized(lock) {
-            mutatedBeforeInitialLoad = true
+        val gen = synchronized(stateLock) {
+            mutatedOrReloaded = true
             _items.value = persistentListOf()
-            schedulePersist(emptyList())
+            saveGeneration.incrementAndGet()
         }
+        persistAsync(gen)
     }
 
-    private fun schedulePersist(list: List<RandomHistoryItem>) {
+    private fun persistAsync(gen: Long) {
         val scope = asyncScope
         if (scope == null) {
-            persistToDisk(list)
+            runBlocking {
+                writeMutex.withLock {
+                    if (gen < saveGeneration.get()) return@withLock
+                    val latest = synchronized(stateLock) { _items.value }
+                    saveSync(latest)
+                }
+            }
             return
         }
-        pendingWrite.set(list)
-        if (writerRunning.compareAndSet(false, true)) {
-            scope.launch(Dispatchers.IO) {
-                try {
-                    while (true) {
-                        val batch = pendingWrite.getAndSet(null) ?: break
-                        persistToDisk(batch)
-                    }
-                } finally {
-                    writerRunning.set(false)
-                    if (pendingWrite.get() != null && writerRunning.compareAndSet(false, true)) {
-                        scope.launch(Dispatchers.IO) {
-                            try {
-                                while (true) {
-                                    val batch = pendingWrite.getAndSet(null) ?: break
-                                    persistToDisk(batch)
-                                }
-                            } finally {
-                                writerRunning.set(false)
-                            }
-                        }
-                    }
-                }
+        scope.launch(Dispatchers.IO) {
+            writeMutex.withLock {
+                if (gen < saveGeneration.get()) return@withLock
+                val latest = synchronized(stateLock) { _items.value }
+                saveSync(latest)
             }
         }
     }
 
-    private fun loadFromDisk(): List<RandomHistoryItem> {
-        synchronized(diskLock) {
-            if (!storageFile.isFile) return emptyList()
-            val raw = runCatching { storageFile.readText(Charsets.UTF_8) }.getOrDefault("")
-            return RandomHistoryCodec.decodeJson(raw)
+    private fun loadSync(): List<RandomHistoryItem> {
+        if (!storageFile.isFile) return emptyList()
+        val raw = try {
+            storageFile.readText(Charsets.UTF_8)
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            ""
         }
+        return RandomHistoryCodec.decodeJson(raw)
     }
 
-    private fun persistToDisk(list: List<RandomHistoryItem>) {
+    private fun saveSync(list: List<RandomHistoryItem>) {
         val encoded = RandomHistoryCodec.encodeJson(list)
-        synchronized(diskLock) {
-            runCatching {
-                storageFile.parentFile?.mkdirs()
-                val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
-                tmp.writeText(encoded, Charsets.UTF_8)
+        val parent = storageFile.parentFile
+        if (parent != null && !parent.exists()) parent.mkdirs()
+        val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
+        try {
+            tmp.writeText(encoded, Charsets.UTF_8)
+            if (!tmp.renameTo(storageFile)) {
+                if (storageFile.exists()) storageFile.delete()
                 if (!tmp.renameTo(storageFile)) {
-                    if (storageFile.exists()) storageFile.delete()
-                    if (!tmp.renameTo(storageFile)) {
-                        storageFile.writeText(encoded, Charsets.UTF_8)
-                        tmp.delete()
-                    }
+                    tmp.copyTo(storageFile, overwrite = true)
+                    tmp.delete()
                 }
             }
+        } catch (t: Throwable) {
+            runCatching { tmp.delete() }
+            if (t is CancellationException) throw t
         }
     }
 

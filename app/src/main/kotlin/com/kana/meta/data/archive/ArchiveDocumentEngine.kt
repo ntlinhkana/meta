@@ -14,6 +14,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Xml
 import androidx.compose.runtime.Immutable
 import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
 import coil3.ImageLoader
 import coil3.asImage
 import coil3.decode.DataSource
@@ -36,6 +37,7 @@ import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.core.util.WyHash
 import com.kana.meta.data.storage.LocalLibrarySnapshotEntry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -388,6 +390,7 @@ object ComicInfoXmlCodec {
 object ArchiveDocumentEngine {
     private const val MAX_OPEN_PDF_SESSIONS = 3
     private const val MAX_OPEN_ZIP_SESSIONS = 3
+    private const val MAX_ARCHIVE_PAGES = 32_768
     private const val MAX_PDF_EAGER_DIM_PROBE_PAGES = 120
     private const val MAX_ZOOM_RENDER_WIDTH_PX = 1600
     private const val MAX_ZOOM_RENDER_HEIGHT_PX = 2200
@@ -939,9 +942,10 @@ object ArchiveDocumentEngine {
                     withPooledZip(archive) { zf ->
                         val entry = zf.getEntry(parsed.entryName) ?: return@withPooledZip null
                         if (entry.size > MAX_IN_MEMORY_ENTRY_BYTES) return@withPooledZip null
-                        zf.getInputStream(entry).use { readStreamBounded(it, MAX_IN_MEMORY_ENTRY_BYTES) }
+                        zf.getInputStream(entry)?.use { readStreamBounded(it, MAX_IN_MEMORY_ENTRY_BYTES) }
                     }
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
                     null
                 } ?: return null
                 if (bytes.isEmpty()) null else ByteArrayInputStream(bytes) to ext
@@ -979,7 +983,7 @@ object ArchiveDocumentEngine {
                 val ok = try {
                     withPooledZip(archive) { zf ->
                         val entry = zf.getEntry(parsed.entryName) ?: return@withPooledZip false
-                        zf.getInputStream(entry).use { input ->
+                        zf.getInputStream(entry)?.use { input ->
                             BufferedOutputStream(FileOutputStream(tmp), 64 * 1024).use { out ->
                                 val buf = ByteArray(64 * 1024)
                                 var total = 0L
@@ -995,22 +999,38 @@ object ArchiveDocumentEngine {
                                 out.flush()
                                 total > 0L
                             }
-                        }
+                        } ?: false
                     } ?: false
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    if (t is CancellationException) {
+                        runCatching { tmp.delete() }
+                        throw t
+                    }
                     false
                 }
                 if (!ok) {
                     runCatching { tmp.delete() }
                     return null
                 }
+                var published = false
                 synchronized(tempFileLock) {
-                    if (!tmp.renameTo(outFile)) {
-                        runCatching { tmp.copyTo(outFile, overwrite = true); tmp.delete() }
+                    published = if (tmp.renameTo(outFile)) {
+                        true
+                    } else {
+                        try {
+                            tmp.copyTo(outFile, overwrite = true)
+                            true
+                        } catch (t: Throwable) {
+                            runCatching { outFile.delete() }
+                            if (t is CancellationException) throw t
+                            false
+                        } finally {
+                            runCatching { tmp.delete() }
+                        }
                     }
                     pruneDirectoryLru(tempDir, MAX_TEMP_ARCHIVE_PAGES)
                 }
-                if (outFile.isFile && outFile.length() > 0L) outFile else null
+                if (published && outFile.isFile && outFile.length() > 0L) outFile else null
             }
             is ParsedArchiveUri.PdfPageRef -> {
                 val outFile = File(tempDir, "$hash.png")
@@ -1024,7 +1044,11 @@ object ArchiveDocumentEngine {
                     BufferedOutputStream(FileOutputStream(tmp), 32 * 1024).use { out ->
                         bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
                     }
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    if (t is CancellationException) {
+                        runCatching { tmp.delete() }
+                        throw t
+                    }
                     false
                 } finally {
                     if (!bmp.isRecycled) bmp.recycle()
@@ -1033,13 +1057,25 @@ object ArchiveDocumentEngine {
                     runCatching { tmp.delete() }
                     return null
                 }
+                var published = false
                 synchronized(tempFileLock) {
-                    if (!tmp.renameTo(outFile)) {
-                        runCatching { tmp.copyTo(outFile, overwrite = true); tmp.delete() }
+                    published = if (tmp.renameTo(outFile)) {
+                        true
+                    } else {
+                        try {
+                            tmp.copyTo(outFile, overwrite = true)
+                            true
+                        } catch (t: Throwable) {
+                            runCatching { outFile.delete() }
+                            if (t is CancellationException) throw t
+                            false
+                        } finally {
+                            runCatching { tmp.delete() }
+                        }
                     }
                     pruneDirectoryLru(tempDir, MAX_TEMP_ARCHIVE_PAGES)
                 }
-                if (outFile.isFile && outFile.length() > 0L) outFile else null
+                if (published && outFile.isFile && outFile.length() > 0L) outFile else null
             }
         }
     }
@@ -1082,11 +1118,13 @@ object ArchiveDocumentEngine {
                 overLimit = true
                 return@withPooledZip null
             }
-            val read = zf.getInputStream(entry).use { readStreamBounded(it, maxInMemoryBytes) }
-            if (read == null) {
-                overLimit = true
+            zf.getInputStream(entry)?.use { input ->
+                val read = readStreamBounded(input, maxInMemoryBytes)
+                if (read == null) {
+                    overLimit = true
+                }
+                read
             }
-            read
         }
         return if (!found) {
             null to false
@@ -1138,7 +1176,7 @@ object ArchiveDocumentEngine {
                         }
                         continue
                     }
-                    if (entry.size != 0L && isSupportedImageEntryName(name)) {
+                    if (imageEntries.size < MAX_ARCHIVE_PAGES && entry.size != 0L && isSupportedImageEntryName(name)) {
                         imageEntries.add(name)
                     }
                 }
@@ -1164,25 +1202,47 @@ object ArchiveDocumentEngine {
                     val rawJson = runCatching {
                         val nomEntry = zf.getEntry(nomediaEntryName) ?: return@runCatching ""
                         if (nomEntry.size > MAX_METADATA_ENTRY_BYTES) return@runCatching ""
-                        zf.getInputStream(nomEntry).use { input ->
+                        zf.getInputStream(nomEntry)?.use { input ->
                             readStreamBounded(input, MAX_METADATA_ENTRY_BYTES)?.toString(StandardCharsets.UTF_8).orEmpty()
-                        }
+                        }.orEmpty()
                     }.getOrDefault("").trim()
                     if (rawJson.startsWith("{")) {
                         runCatching {
                             val json = JSONObject(rawJson)
+                            var parsedAnyField = false
                             val jId = json.optInt("id", -1)
-                            if (jId > 0) galleryId = jId
-                            mediaId = json.optString("media_id").toIntOrNull() ?: json.optInt("media_id", 0)
+                            if (jId > 0) {
+                                galleryId = jId
+                                parsedAnyField = true
+                            }
+                            val parsedMediaId = json.optString("media_id").toIntOrNull() ?: json.optInt("media_id", 0)
+                            if (parsedMediaId > 0) {
+                                mediaId = parsedMediaId
+                                parsedAnyField = true
+                            }
                             val rawUp = json.optLong("upload_date", 0L)
                             if (rawUp > 0L) {
                                 uploadMillis = if (rawUp < 10_000_000_000L) rawUp * 1000L else rawUp
+                                parsedAnyField = true
                             }
-                            favCount = json.optInt("num_favorites", 0)
+                            val parsedFav = json.optInt("num_favorites", 0)
+                            if (parsedFav > 0) {
+                                favCount = parsedFav
+                                parsedAnyField = true
+                            }
                             json.optJSONObject("title")?.let { tObj ->
-                                tObj.optString("pretty").trim().takeIf { it.isNotEmpty() }?.let { titlePretty = it }
-                                tObj.optString("english").trim().takeIf { it.isNotEmpty() }?.let { titleEnglish = it }
-                                tObj.optString("japanese").trim().takeIf { it.isNotEmpty() }?.let { titleJapanese = it }
+                                tObj.optString("pretty").trim().takeIf { it.isNotEmpty() }?.let {
+                                    titlePretty = it
+                                    parsedAnyField = true
+                                }
+                                tObj.optString("english").trim().takeIf { it.isNotEmpty() }?.let {
+                                    titleEnglish = it
+                                    parsedAnyField = true
+                                }
+                                tObj.optString("japanese").trim().takeIf { it.isNotEmpty() }?.let {
+                                    titleJapanese = it
+                                    parsedAnyField = true
+                                }
                             }
                             val tagArr = json.optJSONArray("tags")
                             if (tagArr != null && tagArr.length() > 0) {
@@ -1201,7 +1261,10 @@ object ArchiveDocumentEngine {
                                         )
                                     )
                                 }
-                                tags = TagList.fromFlatList(parsed)
+                                if (parsed.isNotEmpty()) {
+                                    tags = TagList.fromFlatList(parsed)
+                                    parsedAnyField = true
+                                }
                             }
                             val pagesArr = json.optJSONObject("images")?.optJSONArray("pages")
                             if (pagesArr != null) {
@@ -1213,19 +1276,23 @@ object ArchiveDocumentEngine {
                                     if (jw in 1..65535 && jh in 1..65535) {
                                         widths[p] = jw
                                         heights[p] = jh
+                                        parsedAnyField = true
                                     }
                                 }
                             }
-                            hasMetadata = true
+                            if (parsedAnyField) {
+                                hasMetadata = true
+                            }
                         }
                     }
-                } else if (comicInfoEntryName != null) {
+                }
+                if (!hasMetadata && comicInfoEntryName != null) {
                     val knownNoXml = noXmlSentinels?.get(absPath) == mtimeSec
                     if (!knownNoXml) {
                         val parsedCi = runCatching {
                             val ciEntry = zf.getEntry(comicInfoEntryName) ?: return@runCatching null
                             if (ciEntry.size > MAX_METADATA_ENTRY_BYTES) return@runCatching null
-                            val ciBytes = zf.getInputStream(ciEntry).use { readStreamBounded(it, MAX_METADATA_ENTRY_BYTES) }
+                            val ciBytes = zf.getInputStream(ciEntry)?.use { readStreamBounded(it, MAX_METADATA_ENTRY_BYTES) }
                                 ?: return@runCatching null
                             ByteArrayInputStream(ciBytes).use { ComicInfoXmlCodec.parse(it) }
                         }.getOrNull()
@@ -1239,7 +1306,7 @@ object ArchiveDocumentEngine {
                             hasMetadata = true
                         }
                     }
-                } else {
+                } else if (!hasMetadata) {
                     noXmlSentinels?.put(absPath, mtimeSec)
                 }
 
@@ -1249,7 +1316,7 @@ object ArchiveDocumentEngine {
                     runCatching {
                         val firstEntry = zf.getEntry(imageEntries[0])
                         if (firstEntry != null && firstEntry.size <= MAX_IN_MEMORY_ENTRY_BYTES) {
-                            val rawBytes = zf.getInputStream(firstEntry).use { readStreamBounded(it, MAX_IN_MEMORY_ENTRY_BYTES) }
+                            val rawBytes = zf.getInputStream(firstEntry)?.use { readStreamBounded(it, MAX_IN_MEMORY_ENTRY_BYTES) }
                             if (rawBytes != null && rawBytes.isNotEmpty()) {
                                 writeDownsampledCoverJpeg(rawBytes, coverFile)
                             }
@@ -1300,8 +1367,9 @@ object ArchiveDocumentEngine {
         return try {
             pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
             renderer = PdfRenderer(pfd)
-            val pageCount = renderer.pageCount
-            if (pageCount <= 0) return null
+            val rawPageCount = renderer.pageCount
+            if (rawPageCount <= 0) return null
+            val pageCount = minOf(rawPageCount, MAX_ARCHIVE_PAGES)
 
             val widths = IntArray(pageCount)
             val heights = IntArray(pageCount)
@@ -1329,8 +1397,14 @@ object ArchiveDocumentEngine {
                         }
                         if (compressed) {
                             if (!tmpCover.renameTo(coverFile)) {
-                                runCatching { tmpCover.copyTo(coverFile, overwrite = true) }
-                                runCatching { tmpCover.delete() }
+                                try {
+                                    tmpCover.copyTo(coverFile, overwrite = true)
+                                } catch (t: Throwable) {
+                                    runCatching { coverFile.delete() }
+                                    if (t is CancellationException) throw t
+                                } finally {
+                                    runCatching { tmpCover.delete() }
+                                }
                             }
                         } else {
                             runCatching { tmpCover.delete() }
@@ -1405,7 +1479,9 @@ object ArchiveDocumentEngine {
         BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= 380) {
+        while ((bounds.outWidth / (sample * 2) >= 380 || bounds.outHeight / (sample * 2) >= 760) &&
+            sample < (1 shl 20)
+        ) {
             sample *= 2
         }
         val opts = BitmapFactory.Options().apply {
@@ -1413,14 +1489,27 @@ object ArchiveDocumentEngine {
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts) ?: return
+        var scaled: Bitmap? = null
         try {
-            val outBmp = if (decoded.hasAlpha()) {
-                val flattened = createBitmap(decoded.width, decoded.height)
-                flattened.eraseColor(Color.WHITE)
-                android.graphics.Canvas(flattened).drawBitmap(decoded, 0f, 0f, null)
-                flattened
+            val working = if (decoded.width > 512 || decoded.height > 1024) {
+                val factor = min(512f / decoded.width.toFloat(), 1024f / decoded.height.toFloat())
+                val targetW = (decoded.width * factor).roundToInt().coerceIn(1, 512)
+                val targetH = (decoded.height * factor).roundToInt().coerceIn(1, 1024)
+                val s = decoded.scale(targetW, targetH)
+                if (s !== decoded) {
+                    scaled = s
+                }
+                s
             } else {
                 decoded
+            }
+            val outBmp = if (working.hasAlpha()) {
+                val flattened = createBitmap(working.width, working.height)
+                flattened.eraseColor(Color.WHITE)
+                Canvas(flattened).drawBitmap(working, 0f, 0f, null)
+                flattened
+            } else {
+                working
             }
             try {
                 val tmp = File(destFile.parentFile, "${destFile.name}.${tempSeq.incrementAndGet()}.tmp")
@@ -1428,21 +1517,32 @@ object ArchiveDocumentEngine {
                     BufferedOutputStream(FileOutputStream(tmp), 16 * 1024).use { out ->
                         outBmp.compress(Bitmap.CompressFormat.JPEG, 86, out)
                     }
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    if (t is CancellationException) {
+                        runCatching { tmp.delete() }
+                        throw t
+                    }
                     false
                 }
                 if (compressed) {
                     if (!tmp.renameTo(destFile)) {
-                        runCatching { tmp.copyTo(destFile, overwrite = true) }
-                        runCatching { tmp.delete() }
+                        try {
+                            tmp.copyTo(destFile, overwrite = true)
+                        } catch (t: Throwable) {
+                            runCatching { destFile.delete() }
+                            if (t is CancellationException) throw t
+                        } finally {
+                            runCatching { tmp.delete() }
+                        }
                     }
                 } else {
                     runCatching { tmp.delete() }
                 }
             } finally {
-                if (outBmp !== decoded && !outBmp.isRecycled) outBmp.recycle()
+                if (outBmp !== working && !outBmp.isRecycled) outBmp.recycle()
             }
         } finally {
+            scaled?.let { if (!it.isRecycled) it.recycle() }
             if (!decoded.isRecycled) decoded.recycle()
         }
     }

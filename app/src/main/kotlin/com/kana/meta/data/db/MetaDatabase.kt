@@ -145,15 +145,21 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             (existingFormat == GalleryPagesCodec.Format.V2_RELATIVE ||
                 existingFormat == GalleryPagesCodec.Format.LEGACY_ABSOLUTE_URL)
 
+        val hasLocalOrArchivePages = detail.pages.any { p ->
+            val u = p.imageUrl.trim()
+            u.startsWith("meta-archive://") || u.startsWith("file:") || u.startsWith("/")
+        }
         val encodedPages = if (preserveExistingRemotePages) {
             existingPages!!
+        } else if (!hasRemoteHttpPages && (detail.mediaId <= 0 || hasLocalOrArchivePages)) {
+            ""
         } else {
-            val safeCover = if (detail.isLocal || detail.coverUrl.startsWith("/") || detail.coverUrl.startsWith("file:")) {
+            val safeCover = if (detail.isLocal || detail.coverUrl.startsWith("/") || detail.coverUrl.startsWith("file:") || detail.coverUrl.startsWith("meta-archive://")) {
                 "/cover.jpg"
             } else {
                 detail.coverUrl
             }
-            val safeThumb = if (detail.isLocal || detail.thumbnailUrl.startsWith("/") || detail.thumbnailUrl.startsWith("file:")) {
+            val safeThumb = if (detail.isLocal || detail.thumbnailUrl.startsWith("/") || detail.thumbnailUrl.startsWith("file:") || detail.thumbnailUrl.startsWith("meta-archive://")) {
                 "/thumb.jpg"
             } else {
                 detail.thumbnailUrl
@@ -183,33 +189,30 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
         val tags = detail.tags.allTags
         if (tags.isNotEmpty()) {
-            val tagStmt = d.compileStatement(
+            d.compileStatement(
                 "INSERT OR IGNORE INTO Tags(idTag, name, type, count, status) VALUES(?, ?, ?, ?, ?)"
-            )
-            val bridgeStmt = d.compileStatement(
-                "INSERT OR IGNORE INTO GalleryTags(id_gallery, id_tag) VALUES(?, ?)"
-            )
-            try {
-                val galleryIdLong = detail.id.toLong()
-                for (i in tags.indices) {
-                    val tag = tags[i]
-                    if (tag.id <= 0 || tag.name.isBlank()) continue
-                    tagStmt.clearBindings()
-                    tagStmt.bindLong(1, tag.id.toLong())
-                    tagStmt.bindString(2, tag.name)
-                    tagStmt.bindLong(3, tag.type.id.toLong())
-                    tagStmt.bindLong(4, tag.count.toLong())
-                    tagStmt.bindLong(5, tag.status.ordinal.toLong())
-                    tagStmt.executeInsert()
+            ).use { tagStmt ->
+                d.compileStatement(
+                    "INSERT OR IGNORE INTO GalleryTags(id_gallery, id_tag) VALUES(?, ?)"
+                ).use { bridgeStmt ->
+                    val galleryIdLong = detail.id.toLong()
+                    for (i in tags.indices) {
+                        val tag = tags[i]
+                        if (tag.id <= 0 || tag.name.isBlank()) continue
+                        tagStmt.clearBindings()
+                        tagStmt.bindLong(1, tag.id.toLong())
+                        tagStmt.bindString(2, tag.name)
+                        tagStmt.bindLong(3, tag.type.id.toLong())
+                        tagStmt.bindLong(4, tag.count.toLong())
+                        tagStmt.bindLong(5, tag.status.ordinal.toLong())
+                        tagStmt.executeInsert()
 
-                    bridgeStmt.clearBindings()
-                    bridgeStmt.bindLong(1, galleryIdLong)
-                    bridgeStmt.bindLong(2, tag.id.toLong())
-                    bridgeStmt.executeInsert()
+                        bridgeStmt.clearBindings()
+                        bridgeStmt.bindLong(1, galleryIdLong)
+                        bridgeStmt.bindLong(2, tag.id.toLong())
+                        bridgeStmt.executeInsert()
+                    }
                 }
-            } finally {
-                tagStmt.close()
-                bridgeStmt.close()
             }
         }
     }
@@ -249,66 +252,66 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                 }
 
                 d.beginTransaction()
-                val galleryStmt = d.compileStatement(
-                    "INSERT OR REPLACE INTO Gallery(idGallery, title_eng, title_jp, title_pretty, " +
-                        "favorite_count, mediaId, pages, upload, maxW, maxH, minW, minH) " +
-                        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0)"
-                )
-                val favInsertStmt = d.compileStatement(
-                    "INSERT OR IGNORE INTO Favorite(id_gallery, time) VALUES(?, ?)"
-                )
-                val favUpdateStmt = d.compileStatement(
-                    "UPDATE Favorite SET time = ? WHERE id_gallery = ?"
-                )
                 try {
-                    val now = System.currentTimeMillis()
-                    for (i in slice.indices) {
-                        val entry = slice[i]
-                        val id = entry.id
-                        if (id <= 0) continue
-                        val itemJson = entry.itemJson
-                        if (id !in v2Existing) {
-                            val mediaId = itemJson.optString("media_id").toIntOrNull()
-                                ?: itemJson.optInt("media_id", 0)
-                            val titleObj = itemJson.optJSONObject("title")
-                            val eng = titleObj?.optString("english").orEmpty()
-                                .ifBlank { itemJson.optString("english_title") }
-                            val jp = titleObj?.optString("japanese").orEmpty()
-                                .ifBlank { itemJson.optString("japanese_title") }
-                            val pretty = titleObj?.optString("pretty").orEmpty()
-                                .ifBlank { eng.ifBlank { jp } }
-                            val favCount = itemJson.optInt("num_favorites", 0)
-                            val upload = itemJson.optLong("upload_date", 0L) * 1000L
+                    d.compileStatement(
+                        "INSERT OR REPLACE INTO Gallery(idGallery, title_eng, title_jp, title_pretty, " +
+                            "favorite_count, mediaId, pages, upload, maxW, maxH, minW, minH) " +
+                            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0)"
+                    ).use { galleryStmt ->
+                        d.compileStatement(
+                            "INSERT OR IGNORE INTO Favorite(id_gallery, time) VALUES(?, ?)"
+                        ).use { favInsertStmt ->
+                            d.compileStatement(
+                                "UPDATE Favorite SET time = ? WHERE id_gallery = ?"
+                            ).use { favUpdateStmt ->
+                                val now = System.currentTimeMillis()
+                                for (i in slice.indices) {
+                                    val entry = slice[i]
+                                    val id = entry.id
+                                    if (id <= 0) continue
+                                    val itemJson = entry.itemJson
+                                    if (id !in v2Existing) {
+                                        val mediaId = itemJson.optString("media_id").toIntOrNull()
+                                            ?: itemJson.optInt("media_id", 0)
+                                        val titleObj = itemJson.optJSONObject("title")
+                                        val eng = titleObj?.optString("english").orEmpty()
+                                            .ifBlank { itemJson.optString("english_title") }
+                                        val jp = titleObj?.optString("japanese").orEmpty()
+                                            .ifBlank { itemJson.optString("japanese_title") }
+                                        val pretty = titleObj?.optString("pretty").orEmpty()
+                                            .ifBlank { eng.ifBlank { jp } }
+                                        val favCount = itemJson.optInt("num_favorites", 0)
+                                        val upload = itemJson.optLong("upload_date", 0L) * 1000L
 
-                            galleryStmt.clearBindings()
-                            galleryStmt.bindLong(1, id.toLong())
-                            galleryStmt.bindString(2, eng)
-                            galleryStmt.bindString(3, jp)
-                            galleryStmt.bindString(4, pretty)
-                            galleryStmt.bindLong(5, favCount.toLong())
-                            galleryStmt.bindLong(6, mediaId.toLong())
-                            galleryStmt.bindString(7, GalleryPagesCodec.FAVORITE_SUMMARY_PREFIX + itemJson.toString())
-                            galleryStmt.bindLong(8, upload)
-                            galleryStmt.executeInsert()
-                        }
+                                        galleryStmt.clearBindings()
+                                        galleryStmt.bindLong(1, id.toLong())
+                                        galleryStmt.bindString(2, eng)
+                                        galleryStmt.bindString(3, jp)
+                                        galleryStmt.bindString(4, pretty)
+                                        galleryStmt.bindLong(5, favCount.toLong())
+                                        galleryStmt.bindLong(6, mediaId.toLong())
+                                        galleryStmt.bindString(7, GalleryPagesCodec.FAVORITE_SUMMARY_PREFIX + itemJson.toString())
+                                        galleryStmt.bindLong(8, upload)
+                                        galleryStmt.executeInsert()
+                                    }
 
-                        val effectiveTime = entry.sortTime ?: now
-                        favInsertStmt.clearBindings()
-                        favInsertStmt.bindLong(1, id.toLong())
-                        favInsertStmt.bindLong(2, effectiveTime)
-                        val inserted = favInsertStmt.executeInsert()
-                        if (inserted == -1L && !entry.preserveSortTime && entry.sortTime != null) {
-                            favUpdateStmt.clearBindings()
-                            favUpdateStmt.bindLong(1, entry.sortTime)
-                            favUpdateStmt.bindLong(2, id.toLong())
-                            favUpdateStmt.executeUpdateDelete()
+                                    val effectiveTime = entry.sortTime ?: now
+                                    favInsertStmt.clearBindings()
+                                    favInsertStmt.bindLong(1, id.toLong())
+                                    favInsertStmt.bindLong(2, effectiveTime)
+                                    val inserted = favInsertStmt.executeInsert()
+                                    if (inserted == -1L && !entry.preserveSortTime && entry.sortTime != null) {
+                                        favUpdateStmt.clearBindings()
+                                        favUpdateStmt.bindLong(1, entry.sortTime)
+                                        favUpdateStmt.bindLong(2, id.toLong())
+                                        favUpdateStmt.executeUpdateDelete()
+                                    }
+                                }
+                            }
                         }
                     }
                     d.setTransactionSuccessful()
                 } finally {
-                    galleryStmt.close()
-                    favInsertStmt.close()
-                    favUpdateStmt.close()
                     d.endTransaction()
                 }
             }
@@ -505,17 +508,17 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
     suspend fun replaceSyncBaseline(ids: Collection<Int>) = runWrite { d ->
         d.beginTransaction()
-        val stmt = d.compileStatement("INSERT OR IGNORE INTO FavoriteSyncBaseline(id_gallery) VALUES(?)")
         try {
-            d.delete("FavoriteSyncBaseline", null, null)
-            for (id in ids) {
-                stmt.clearBindings()
-                stmt.bindLong(1, id.toLong())
-                stmt.executeInsert()
+            d.compileStatement("INSERT OR IGNORE INTO FavoriteSyncBaseline(id_gallery) VALUES(?)").use { stmt ->
+                d.delete("FavoriteSyncBaseline", null, null)
+                for (id in ids) {
+                    stmt.clearBindings()
+                    stmt.bindLong(1, id.toLong())
+                    stmt.executeInsert()
+                }
             }
             d.setTransactionSuccessful()
         } finally {
-            stmt.close()
             d.endTransaction()
         }
     }
@@ -527,12 +530,9 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
     suspend fun updateSyncBaselineSingle(galleryId: Int, present: Boolean) = runWrite { d ->
         if (galleryId <= 0) return@runWrite
         if (present) {
-            val stmt = d.compileStatement("INSERT OR IGNORE INTO FavoriteSyncBaseline(id_gallery) VALUES(?)")
-            try {
+            d.compileStatement("INSERT OR IGNORE INTO FavoriteSyncBaseline(id_gallery) VALUES(?)").use { stmt ->
                 stmt.bindLong(1, galleryId.toLong())
                 stmt.executeInsert()
-            } finally {
-                stmt.close()
             }
         } else {
             d.delete("FavoriteSyncBaseline", "id_gallery = ?", arrayOf(galleryId.toString()))
@@ -778,18 +778,18 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
     suspend fun setOnlineBlacklistedTags(tagIds: Set<Int>) = runWrite { d ->
         d.beginTransaction()
-        val stmt = d.compileStatement("UPDATE Tags SET online = 1 WHERE idTag = ?")
         try {
             val clearCv = ContentValues(1).apply { put("online", 0) }
             d.update("Tags", clearCv, "online = 1", null)
-            for (id in tagIds) {
-                stmt.clearBindings()
-                stmt.bindLong(1, id.toLong())
-                stmt.executeUpdateDelete()
+            d.compileStatement("UPDATE Tags SET online = 1 WHERE idTag = ?").use { stmt ->
+                for (id in tagIds) {
+                    stmt.clearBindings()
+                    stmt.bindLong(1, id.toLong())
+                    stmt.executeUpdateDelete()
+                }
             }
             d.setTransactionSuccessful()
         } finally {
-            stmt.close()
             d.endTransaction()
         }
     }
@@ -813,29 +813,38 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         existing
     }
 
-    suspend fun bulkUpsertScrapedTagsChunk(tags: List<Tag>, preservedFlags: Map<Int, Long>) {
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun bulkUpsertScrapedTagsChunk(tags: List<Tag>, preservedFlags: Map<Int, Long> = emptyMap()) {
         if (tags.isEmpty()) return
         runWrite { d ->
             d.beginTransaction()
-            val stmt = d.compileStatement(
-                "INSERT OR REPLACE INTO Tags(idTag, name, type, count, status, online) VALUES(?, ?, ?, ?, ?, ?)"
-            )
             try {
-                for (i in tags.indices) {
-                    val t = tags[i]
-                    val packed = preservedFlags[t.id] ?: 0L
-                    stmt.clearBindings()
-                    stmt.bindLong(1, t.id.toLong())
-                    stmt.bindString(2, t.name)
-                    stmt.bindLong(3, t.type.id.toLong())
-                    stmt.bindLong(4, t.count.toLong())
-                    stmt.bindLong(5, packed ushr 8)
-                    stmt.bindLong(6, packed and 0xFFL)
-                    stmt.executeInsert()
+                d.compileStatement(
+                    "INSERT OR IGNORE INTO Tags(idTag, name, type, count, status, online) VALUES(?, ?, ?, ?, 0, 0)"
+                ).use { insertStmt ->
+                    d.compileStatement(
+                        "UPDATE Tags SET name = ?, type = ?, count = ? WHERE idTag = ?"
+                    ).use { updateStmt ->
+                        for (i in tags.indices) {
+                            val t = tags[i]
+                            insertStmt.clearBindings()
+                            insertStmt.bindLong(1, t.id.toLong())
+                            insertStmt.bindString(2, t.name)
+                            insertStmt.bindLong(3, t.type.id.toLong())
+                            insertStmt.bindLong(4, t.count.toLong())
+                            if (insertStmt.executeInsert() == -1L) {
+                                updateStmt.clearBindings()
+                                updateStmt.bindString(1, t.name)
+                                updateStmt.bindLong(2, t.type.id.toLong())
+                                updateStmt.bindLong(3, t.count.toLong())
+                                updateStmt.bindLong(4, t.id.toLong())
+                                updateStmt.executeUpdateDelete()
+                            }
+                        }
+                    }
                 }
                 d.setTransactionSuccessful()
             } finally {
-                stmt.close()
                 d.endTransaction()
             }
         }
@@ -843,12 +852,11 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
     suspend fun bulkUpsertScrapedTags(tags: List<Tag>) {
         if (tags.isEmpty()) return
-        val preserved = loadPreservedTagFlags()
         val chunkSize = 5000
         var idx = 0
         while (idx < tags.size) {
             val end = minOf(idx + chunkSize, tags.size)
-            bulkUpsertScrapedTagsChunk(tags.subList(idx, end), preserved)
+            bulkUpsertScrapedTagsChunk(tags.subList(idx, end), emptyMap())
             idx = end
         }
     }
@@ -896,18 +904,15 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             arrayOf(summary.id.toString()),
             0L
         ) != 0L
-        val stmt = d.compileStatement(
+        d.compileStatement(
             "INSERT OR REPLACE INTO History(id, mediaId, title, thumbType, time) VALUES(?, ?, ?, ?, ?)"
-        )
-        try {
+        ).use { stmt ->
             stmt.bindLong(1, summary.id.toLong())
             stmt.bindLong(2, summary.mediaId.toLong())
             stmt.bindString(3, summary.title)
             stmt.bindString(4, summary.thumbnailUrl)
             stmt.bindLong(5, System.currentTimeMillis())
             stmt.executeInsert()
-        } finally {
-            stmt.close()
         }
         val newCount = if (alreadyPresent) existingCount else existingCount + 1
         val effectiveCap = HistoryPruningPolicy.computeEffectiveCap(configuredCap, existingCount, userExplicitlyLowered)
@@ -1230,32 +1235,32 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         if (items.isEmpty()) return
         runWrite { d ->
             d.beginTransaction()
-            val galleryStmt = d.compileStatement(
-                "INSERT OR IGNORE INTO Gallery(idGallery, title_eng, title_jp, title_pretty, " +
-                    "favorite_count, mediaId, pages, upload, maxW, maxH, minW, minH) " +
-                    "VALUES(?, '', '', ?, 0, 0, '', 0, 0, 0, 0, 0)"
-            )
-            val dlStmt = d.compileStatement(
-                "INSERT OR REPLACE INTO Downloads(id_gallery, range_start, range_end) VALUES(?, -1, -1)"
-            )
             try {
-                for (i in items.indices) {
-                    val (id, rawTitle) = items[i]
-                    if (id <= 0) continue
-                    val safeTitle = rawTitle.ifBlank { "Gallery #$id" }
-                    galleryStmt.clearBindings()
-                    galleryStmt.bindLong(1, id.toLong())
-                    galleryStmt.bindString(2, safeTitle)
-                    galleryStmt.executeInsert()
+                d.compileStatement(
+                    "INSERT OR IGNORE INTO Gallery(idGallery, title_eng, title_jp, title_pretty, " +
+                        "favorite_count, mediaId, pages, upload, maxW, maxH, minW, minH) " +
+                        "VALUES(?, '', '', ?, 0, 0, '', 0, 0, 0, 0, 0)"
+                ).use { galleryStmt ->
+                    d.compileStatement(
+                        "INSERT OR REPLACE INTO Downloads(id_gallery, range_start, range_end) VALUES(?, -1, -1)"
+                    ).use { dlStmt ->
+                        for (i in items.indices) {
+                            val (id, rawTitle) = items[i]
+                            if (id <= 0) continue
+                            val safeTitle = rawTitle.ifBlank { "Gallery #$id" }
+                            galleryStmt.clearBindings()
+                            galleryStmt.bindLong(1, id.toLong())
+                            galleryStmt.bindString(2, safeTitle)
+                            galleryStmt.executeInsert()
 
-                    dlStmt.clearBindings()
-                    dlStmt.bindLong(1, id.toLong())
-                    dlStmt.executeInsert()
+                            dlStmt.clearBindings()
+                            dlStmt.bindLong(1, id.toLong())
+                            dlStmt.executeInsert()
+                        }
+                    }
                 }
                 d.setTransactionSuccessful()
             } finally {
-                galleryStmt.close()
-                dlStmt.close()
                 d.endTransaction()
             }
         }

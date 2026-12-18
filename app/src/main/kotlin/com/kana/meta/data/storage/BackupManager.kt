@@ -112,7 +112,8 @@ class BackupManager(
     private val searchHistoryStore: SearchHistoryStore,
     private val storageTree: StorageTree? = null,
     private val onEnsureDefaultStatuses: ((SQLiteDatabase) -> Unit)? = null,
-    private val onAfterRestoreExtensions: ((savePathChanged: Boolean) -> Unit)? = null
+    private val onAfterRestoreExtensions: ((savePathChanged: Boolean) -> Unit)? = null,
+    private val onBeforeWriteExtensions: (() -> Unit)? = null
 ) {
     private val exportedTables = listOf(
         "Gallery",
@@ -232,7 +233,12 @@ class BackupManager(
                 if (!stagingFile.renameTo(finalFile)) {
                     if (finalFile.exists()) finalFile.delete()
                     if (!stagingFile.renameTo(finalFile)) {
-                        stagingFile.copyTo(finalFile, overwrite = true)
+                        try {
+                            stagingFile.copyTo(finalFile, overwrite = true)
+                        } catch (ioe: IOException) {
+                            runCatching { finalFile.delete() }
+                            throw ioe
+                        }
                         stagingFile.delete()
                     }
                 }
@@ -697,9 +703,13 @@ class BackupManager(
         scrapedJson?.let {
             importPrefsJson(searchHistoryStore.scrapedTagsPrefs(), it, merge = mode == BackupRestoreMode.MERGE)
         }
-        importMetaExtensionsJson(extensionsJson, mode)
-        val savePathChanged = settingsStore.current.savePath != oldSavePath
-        onAfterRestoreExtensions?.invoke(savePathChanged)
+        try {
+            onBeforeWriteExtensions?.invoke()
+            importMetaExtensionsJson(extensionsJson, mode)
+        } finally {
+            val savePathChanged = settingsStore.current.savePath != oldSavePath
+            onAfterRestoreExtensions?.invoke(savePathChanged)
+        }
 
         val modeWord = if (mode == BackupRestoreMode.MERGE) "Merged" else "Restored"
         return BackupOperationResult(

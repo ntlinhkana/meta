@@ -31,7 +31,10 @@ import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.archive.ArchiveCoilFetcherFactory
 import com.kana.meta.data.cache.NoOpDiskOnlyDecoder
 import com.kana.meta.data.prefs.MetaAuthStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.ConnectionPool
 import okhttp3.Cookie
@@ -161,7 +164,8 @@ class HttpClientProvider(
     private val onProtectedTransportSuccess: ((host: String) -> Unit)? = null,
     private val onProtectedTransportFailure: ((host: String, error: IOException, userAgent: String, callCanceled: Boolean) -> Unit)? = null,
     private val onSessionRejected: () -> Unit,
-    private val onSessionRefreshed: (AuthSessionPayload) -> Unit = {}
+    private val onSessionRefreshed: (AuthSessionPayload) -> Unit = {},
+    private val onApiKeyInvalidated: (() -> Unit)? = null
 ) {
     val userAgent: String by lazy {
         runCatching {
@@ -452,8 +456,38 @@ class HttpClientProvider(
 
             val targetUrl = req.url.toString()
             response.close()
+            if (chain.call().isCanceled()) {
+                throw IOException("Canceled")
+            }
             val solved = runBlocking {
-                challengeBridge.awaitChallengeResolution(targetUrl)
+                val outcome = CompletableDeferred<Boolean>()
+                val awaitJob = launch {
+                    var result = false
+                    try {
+                        result = challengeBridge.awaitChallengeResolution(targetUrl)
+                    } finally {
+                        outcome.complete(result)
+                    }
+                }
+                val cancelWatcher = launch {
+                    while (!outcome.isCompleted) {
+                        if (chain.call().isCanceled()) {
+                            awaitJob.cancel()
+                            outcome.complete(false)
+                            break
+                        }
+                        delay(150L)
+                    }
+                }
+                try {
+                    outcome.await()
+                } finally {
+                    cancelWatcher.cancel()
+                    awaitJob.cancel()
+                }
+            }
+            if (chain.call().isCanceled()) {
+                throw IOException("Canceled")
             }
             if (!solved) {
                 throw MetaApiException(
@@ -462,6 +496,9 @@ class HttpClientProvider(
                 )
             }
             importWebViewCookies()
+            if (chain.call().isCanceled()) {
+                throw IOException("Canceled")
+            }
             return chain.proceed(req)
         }
     }
@@ -497,6 +534,7 @@ class HttpClientProvider(
             if (authHeader.startsWith("Key ")) {
                 if (explicitAuth == null) {
                     authStore.setApiKeyValid(false)
+                    onApiKeyInvalidated?.invoke()
                     if (isPublicReadGet(orig)) {
                         response.close()
                         val anonReq = orig.newBuilder().removeHeader("Authorization").build()
@@ -523,6 +561,8 @@ class HttpClientProvider(
                 },
                 onSessionExpired = {
                     MetaLog.w("Refresh failed or unavailable after 401; clearing session")
+                    authStore.clearUserToken()
+                    cookieJar.removeCookies(setOf("access_token", "refresh_token"))
                     onSessionRejected()
                 }
             )

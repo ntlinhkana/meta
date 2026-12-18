@@ -40,12 +40,22 @@ class AuthRefreshCoordinator {
             }
             when (val result = performRefreshCall(refreshToken)) {
                 is RefreshHttpResult.Success -> {
-                    onSessionRefreshed(result.session)
-                    AuthRefreshOutcome.Refreshed(result.session)
+                    val latestRefresh = currentRefreshTokenProvider()?.trim()
+                    if (latestRefresh != refreshToken) {
+                        AuthRefreshOutcome.SessionExpired("Session changed during refresh")
+                    } else {
+                        onSessionRefreshed(result.session)
+                        AuthRefreshOutcome.Refreshed(result.session)
+                    }
                 }
                 is RefreshHttpResult.Unauthorized -> {
-                    onSessionExpired()
-                    AuthRefreshOutcome.SessionExpired(result.reason)
+                    val latestRefresh = currentRefreshTokenProvider()?.trim()
+                    if (latestRefresh != refreshToken) {
+                        AuthRefreshOutcome.SessionExpired("Session changed during refresh")
+                    } else {
+                        onSessionExpired()
+                        AuthRefreshOutcome.SessionExpired(result.reason)
+                    }
                 }
                 is RefreshHttpResult.TransientError -> {
                     AuthRefreshOutcome.TransientFailure(result.reason)

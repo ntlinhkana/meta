@@ -414,7 +414,6 @@ class MetaContainer private constructor(val appContext: Context) {
             )
             if (flipped) {
                 rateLimitInterceptorRef.get()?.clearCooldownsForHostSwitch()
-                dpiBypassManager.closeActiveTunnels()
                 if (httpProviderLazy.isInitialized()) {
                     httpProviderLazy.value.evictApiConnectionsOnly()
                 }
@@ -440,11 +439,17 @@ class MetaContainer private constructor(val appContext: Context) {
             onSessionRejected = {
                 if (loginManagerLazy.isInitialized()) {
                     loginManager.onSessionExpiredFromInterceptor()
+                    loginManager.refreshLocalFlags()
                 }
             },
             onSessionRefreshed = { session ->
                 if (loginManagerLazy.isInitialized()) {
                     loginManager.onSessionRefreshedFromInterceptor(session)
+                }
+            },
+            onApiKeyInvalidated = {
+                if (loginManagerLazy.isInitialized()) {
+                    loginManagerLazy.value.refreshLocalFlags()
                 }
             }
         )
@@ -532,11 +537,17 @@ class MetaContainer private constructor(val appContext: Context) {
             searchHistoryStore = searchHistoryStore,
             storageTree = storageTree,
             onEnsureDefaultStatuses = { db -> databaseHelper.seedDefaultStatuses(db) },
-            onAfterRestoreExtensions = { savePathChanged -> reloadAllExtensionStoresFromDisk(savePathChanged) }
+            onAfterRestoreExtensions = { savePathChanged -> reloadAllExtensionStoresFromDisk(savePathChanged) },
+            onBeforeWriteExtensions = {
+                runCatching { galleryNotesStore.withWriteLock {} }
+                runCatching { readingAnalyticsStore.withWriteLock {} }
+                runCatching { randomHistoryStore.withWriteLock {} }
+            }
         )
     }
 
     fun reloadAllExtensionStoresFromDisk(savePathChanged: Boolean = false) {
+        runCatching { searchHistoryStore.refreshScrapedTagsPrefs() }
         runCatching { galleryNotesStore.reloadFromDisk() }
         runCatching { readingAnalyticsStore.reloadFromDisk() }
         runCatching { archiveResumeStore.reloadFromDisk() }

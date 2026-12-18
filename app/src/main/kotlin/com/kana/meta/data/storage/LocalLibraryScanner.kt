@@ -12,6 +12,7 @@ import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.nativebridge.PascalEngine
 import com.kana.meta.data.reader.ImageHeaderProber
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.joinAll
@@ -24,7 +25,10 @@ import java.io.File
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.AccessDeniedException
+import java.nio.file.DirectoryIteratorException
+import java.nio.file.FileSystemException
 import java.nio.file.Files
+import java.nio.file.InvalidPathException
 import java.nio.file.NoSuchFileException
 import java.nio.file.NotDirectoryException
 import java.util.concurrent.atomic.AtomicInteger
@@ -173,17 +177,18 @@ class LocalLibraryScanner(
             RootDirProbeResult(cleanRoot, DownloadRootStatus.MISSING, 2, emptyList())
         } catch (_: NotDirectoryException) {
             RootDirProbeResult(cleanRoot, DownloadRootStatus.MISSING, 20, emptyList())
-        } catch (_: AccessDeniedException) {
-            RootDirProbeResult(cleanRoot, DownloadRootStatus.ACCESS_DENIED, 13, emptyList())
-        } catch (_: SecurityException) {
-            RootDirProbeResult(cleanRoot, DownloadRootStatus.ACCESS_DENIED, 13, emptyList())
-        } catch (_: IOException) {
-            val exists = runCatching { rootDir.exists() }.getOrDefault(false)
-            if (!exists) {
-                RootDirProbeResult(cleanRoot, DownloadRootStatus.MISSING, 2, emptyList())
-            } else {
-                RootDirProbeResult(cleanRoot, DownloadRootStatus.ACCESS_DENIED, 5, emptyList())
-            }
+        } catch (ade: AccessDeniedException) {
+            RootDirProbeResult(cleanRoot, DownloadRootStatus.ACCESS_DENIED, classifyFsErrno(ade, 13), emptyList())
+        } catch (se: SecurityException) {
+            RootDirProbeResult(cleanRoot, DownloadRootStatus.ACCESS_DENIED, classifyFsErrno(se, 13), emptyList())
+        } catch (fse: FileSystemException) {
+            RootDirProbeResult(cleanRoot, DownloadRootStatus.ACCESS_DENIED, classifyFsErrno(fse, 5), emptyList())
+        } catch (die: DirectoryIteratorException) {
+            RootDirProbeResult(cleanRoot, DownloadRootStatus.ACCESS_DENIED, classifyFsErrno(die.cause ?: die, 5), emptyList())
+        } catch (ioe: IOException) {
+            RootDirProbeResult(cleanRoot, DownloadRootStatus.ACCESS_DENIED, classifyFsErrno(ioe, 5), emptyList())
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
             val children = runCatching { rootDir.listFiles() }.getOrNull()
             if (children == null) {
@@ -222,6 +227,17 @@ class LocalLibraryScanner(
         return probeRootSubdirs(rootDir).subdirs
     }
 
+    private fun classifyFsErrno(err: Throwable, defaultErrno: Int): Int {
+        val msg = err.message.orEmpty()
+        return when {
+            err is AccessDeniedException || err is SecurityException -> 13
+            msg.contains("ENOTCONN", ignoreCase = true) || msg.contains("not connected", ignoreCase = true) -> 107
+            msg.contains("EACCES", ignoreCase = true) || msg.contains("Permission denied", ignoreCase = true) -> 13
+            msg.contains("EPERM", ignoreCase = true) -> 1
+            else -> defaultErrno
+        }
+    }
+
     private fun listArchiveFilesInDirs(
         dirs: List<File>,
         probedRootPaths: MutableSet<String>,
@@ -229,59 +245,91 @@ class LocalLibraryScanner(
         deniedRootPrefixesOut: MutableList<String>
     ): Pair<List<RootSubdirFingerprint>, Boolean> {
         if (dirs.isEmpty()) return emptyList<RootSubdirFingerprint>() to false
+        val seenDirs = HashSet<String>(dirs.size * 2)
         val seenPaths = LinkedHashSet<String>()
         val out = ArrayList<RootSubdirFingerprint>()
         var sawDenied = false
+
+        fun recordDenied(cleanRoot: String, dedupKey: String, alreadyProbed: Boolean, errno: Int) {
+            sawDenied = true
+            if (cleanRoot !in deniedRootPrefixesOut) {
+                deniedRootPrefixesOut.add(cleanRoot)
+            }
+            if (dedupKey.isNotEmpty() && dedupKey != cleanRoot && dedupKey !in deniedRootPrefixesOut) {
+                deniedRootPrefixesOut.add(dedupKey)
+            }
+            if (!alreadyProbed && probedRootPaths.add(cleanRoot)) {
+                rootProbesOut.add(RootDirProbeResult(cleanRoot, DownloadRootStatus.ACCESS_DENIED, errno, emptyList()))
+            } else if (alreadyProbed) {
+                val idx = rootProbesOut.indexOfFirst { it.rootPath.trimEnd('/', '\\') == cleanRoot }
+                if (idx >= 0 && rootProbesOut[idx].status != DownloadRootStatus.ACCESS_DENIED) {
+                    rootProbesOut[idx] = RootDirProbeResult(cleanRoot, DownloadRootStatus.ACCESS_DENIED, errno, emptyList())
+                }
+            }
+        }
+
         for (dir in dirs) {
             val cleanRoot = dir.absolutePath.trimEnd('/', '\\')
+            val dedupKey = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath).trimEnd('/', '\\')
+            if (!seenDirs.add(dedupKey)) continue
             val alreadyProbed = cleanRoot in probedRootPaths
-            val exists = runCatching { dir.exists() }.getOrDefault(false)
-            if (!exists) {
+            val dirArchives = ArrayList<RootSubdirFingerprint>()
+            val streamSucceeded = try {
+                Files.newDirectoryStream(dir.toPath()).use { stream ->
+                    for (entryPath in stream) {
+                        val child = entryPath.toFile()
+                        if (!child.isFile) continue
+                        val name = child.name
+                        if (name.startsWith(".") || name.endsWith(".part") || name.endsWith(".tmp")) continue
+                        if (!ArchiveDocumentEngine.isSupportedArchiveFileName(name)) continue
+                        val absPath = child.absolutePath
+                        if (seenPaths.add(absPath)) {
+                            val mtimeMs = child.lastModified()
+                            val mtimeSec = if (mtimeMs > 0L) mtimeMs / 1000L else 0L
+                            val fp = RootSubdirFingerprint(
+                                dirPath = absPath,
+                                dirName = name,
+                                mtimeSec = mtimeSec,
+                                fileSizeBytes = child.length().coerceAtLeast(0L)
+                            )
+                            out.add(fp)
+                            dirArchives.add(fp)
+                        }
+                    }
+                }
+                true
+            } catch (_: NoSuchFileException) {
                 if (!alreadyProbed && probedRootPaths.add(cleanRoot)) {
                     rootProbesOut.add(RootDirProbeResult(cleanRoot, DownloadRootStatus.MISSING, 2, emptyList()))
                 }
-                continue
-            }
-            val isDir = runCatching { dir.isDirectory }.getOrDefault(false)
-            if (!isDir) {
+                false
+            } catch (_: NotDirectoryException) {
                 if (!alreadyProbed && probedRootPaths.add(cleanRoot)) {
                     rootProbesOut.add(RootDirProbeResult(cleanRoot, DownloadRootStatus.MISSING, 20, emptyList()))
                 }
-                continue
-            }
-            val children = try {
-                if (!dir.canRead()) null else dir.listFiles()
-            } catch (_: SecurityException) {
-                null
-            }
-            if (children == null) {
-                sawDenied = true
-                deniedRootPrefixesOut.add(cleanRoot)
+                false
+            } catch (_: InvalidPathException) {
                 if (!alreadyProbed && probedRootPaths.add(cleanRoot)) {
-                    rootProbesOut.add(RootDirProbeResult(cleanRoot, DownloadRootStatus.ACCESS_DENIED, 13, emptyList()))
+                    rootProbesOut.add(RootDirProbeResult(cleanRoot, DownloadRootStatus.MISSING, 2, emptyList()))
                 }
-                continue
+                false
+            } catch (ade: AccessDeniedException) {
+                recordDenied(cleanRoot, dedupKey, alreadyProbed, classifyFsErrno(ade, 13))
+                false
+            } catch (se: SecurityException) {
+                recordDenied(cleanRoot, dedupKey, alreadyProbed, classifyFsErrno(se, 13))
+                false
+            } catch (fse: FileSystemException) {
+                recordDenied(cleanRoot, dedupKey, alreadyProbed, classifyFsErrno(fse, 5))
+                false
+            } catch (die: DirectoryIteratorException) {
+                recordDenied(cleanRoot, dedupKey, alreadyProbed, classifyFsErrno(die.cause ?: die, 5))
+                false
+            } catch (ioe: IOException) {
+                recordDenied(cleanRoot, dedupKey, alreadyProbed, classifyFsErrno(ioe, 5))
+                false
             }
-            val dirArchives = ArrayList<RootSubdirFingerprint>()
-            for (child in children) {
-                if (!child.isFile) continue
-                val name = child.name
-                if (name.startsWith(".") || name.endsWith(".part") || name.endsWith(".tmp")) continue
-                if (!ArchiveDocumentEngine.isSupportedArchiveFileName(name)) continue
-                val absPath = child.absolutePath
-                if (seenPaths.add(absPath)) {
-                    val mtimeMs = child.lastModified()
-                    val mtimeSec = if (mtimeMs > 0L) mtimeMs / 1000L else 0L
-                    val fp = RootSubdirFingerprint(
-                        dirPath = absPath,
-                        dirName = name,
-                        mtimeSec = mtimeSec,
-                        fileSizeBytes = child.length().coerceAtLeast(0L)
-                    )
-                    out.add(fp)
-                    dirArchives.add(fp)
-                }
-            }
+            if (!streamSucceeded) continue
             if (!alreadyProbed && probedRootPaths.add(cleanRoot)) {
                 rootProbesOut.add(
                     RootDirProbeResult(
@@ -291,6 +339,13 @@ class LocalLibraryScanner(
                         subdirs = dirArchives
                     )
                 )
+            } else if (alreadyProbed && dirArchives.isNotEmpty()) {
+                val idx = rootProbesOut.indexOfFirst { it.rootPath.trimEnd('/', '\\') == cleanRoot }
+                if (idx >= 0 && rootProbesOut[idx].status == DownloadRootStatus.OK_EMPTY) {
+                    rootProbesOut[idx] = rootProbesOut[idx].copy(
+                        status = DownloadRootStatus.OK_WITH_ENTRIES
+                    )
+                }
             }
         }
         return out to sawDenied
@@ -303,7 +358,7 @@ class LocalLibraryScanner(
         forceFullVerify: Boolean = false,
         skipUnchangedMaterialization: Boolean = false,
         batchSize: Int = PROGRESSIVE_BATCH_SIZE,
-        extraArchiveDirs: List<File> = storageTree?.resolveArchiveScanDirs().orEmpty(),
+        extraArchiveDirs: List<File> = storageTree?.resolveArchiveCandidateDirs().orEmpty(),
         onBatchProgress: ((List<LocalGalleryItem>, List<LocalLibrarySnapshotEntry>) -> Unit)? = null
     ): IncrementalScanResult = withContext(Dispatchers.IO) {
         val liveFingerprints = ArrayList<RootSubdirFingerprint>(maxOf(existingByPath.size, 64))
@@ -316,10 +371,17 @@ class LocalLibraryScanner(
         for (rootDir in downloadDirs) {
             val probe = probeRootSubdirs(rootDir)
             rootProbes.add(probe)
-            probedRootPaths.add(probe.rootPath.trimEnd('/', '\\'))
+            val cleanRoot = probe.rootPath.trimEnd('/', '\\')
+            probedRootPaths.add(cleanRoot)
             if (probe.status == DownloadRootStatus.ACCESS_DENIED) {
                 hadAccessDenied = true
-                deniedRootPrefixes.add(probe.rootPath.trimEnd('/', '\\'))
+                if (cleanRoot !in deniedRootPrefixes) {
+                    deniedRootPrefixes.add(cleanRoot)
+                }
+                val canonRoot = runCatching { rootDir.canonicalPath }.getOrDefault(cleanRoot).trimEnd('/', '\\')
+                if (canonRoot.isNotEmpty() && canonRoot != cleanRoot && canonRoot !in deniedRootPrefixes) {
+                    deniedRootPrefixes.add(canonRoot)
+                }
             }
             for (fp in probe.subdirs) {
                 if (seenDirPaths.add(fp.dirPath)) {
@@ -682,63 +744,69 @@ class LocalLibraryScanner(
         ) ?: return null
         if (raw.size < 4) return null
 
-        val cursor = BinaryReader(raw)
-        val batchCount = cursor.readIntLe()
-        if (batchCount != count) return null
+        return try {
+            val cursor = BinaryReader(raw)
+            val batchCount = cursor.readIntLe()
+            if (batchCount != count) return null
 
-        val out = ArrayList<ScannedLocalFolder>(count)
-        val denied = ArrayList<String>()
-        for (i in 0 until batchCount) {
-            val flags = cursor.readByte()
-            val dirMtimeSec = cursor.readLongLe()
-            val nomediaMtimeSec = cursor.readLongLe()
-            val totalSizeBytes = cursor.readLongLe().coerceAtLeast(0L)
-            val detectedId = cursor.readIntLe()
-            val coverNameLen = cursor.readU16Le()
-            val explicitCoverName = if (coverNameLen > 0) cursor.readUtf8(coverNameLen) else ""
-            val nomediaLen = cursor.readIntLe()
-            val nomediaText = if (nomediaLen > 0) cursor.readUtf8(nomediaLen) else ""
-            val pageCount = cursor.readIntLe()
-            if (pageCount < 0 || pageCount > 32_768) return null
+            val out = ArrayList<ScannedLocalFolder>(count)
+            val denied = ArrayList<String>()
+            for (i in 0 until batchCount) {
+                val flags = cursor.readByte()
+                val dirMtimeSec = cursor.readLongLe()
+                val nomediaMtimeSec = cursor.readLongLe()
+                val totalSizeBytes = cursor.readLongLe().coerceAtLeast(0L)
+                val detectedId = cursor.readIntLe()
+                val coverNameLen = cursor.readU16Le()
+                val explicitCoverName = if (coverNameLen > 0) cursor.readUtf8(coverNameLen) else ""
+                val nomediaLen = cursor.readIntLe()
+                val nomediaText = if (nomediaLen > 0) cursor.readUtf8(nomediaLen) else ""
+                val pageCount = cursor.readIntLe()
+                if (pageCount < 0 || pageCount > 32_768) return null
 
-            val pageNums = IntArray(pageCount)
-            val pageWidths = IntArray(pageCount)
-            val pageHeights = IntArray(pageCount)
-            val pageNames = ArrayList<String>(pageCount)
-            for (p in 0 until pageCount) {
-                pageNums[p] = cursor.readIntLe()
-                pageWidths[p] = cursor.readU16Le()
-                pageHeights[p] = cursor.readU16Le()
-                val nameLen = cursor.readU16Le()
-                pageNames.add(cursor.readUtf8(nameLen))
+                val pageNums = IntArray(pageCount)
+                val pageWidths = IntArray(pageCount)
+                val pageHeights = IntArray(pageCount)
+                val pageNames = ArrayList<String>(pageCount)
+                for (p in 0 until pageCount) {
+                    pageNums[p] = cursor.readIntLe()
+                    pageWidths[p] = cursor.readU16Le()
+                    pageHeights[p] = cursor.readU16Le()
+                    val nameLen = cursor.readU16Le()
+                    pageNames.add(cursor.readUtf8(nameLen))
+                }
+
+                val dirPath = dirPaths[i]
+                if ((flags and FLAG_ACCESS_ERROR) != 0 && pageNames.isEmpty()) {
+                    denied.add(dirPath)
+                    continue
+                }
+                val validDir = (flags and FLAG_VALID_DIR) != 0
+                if (!validDir || pageNames.isEmpty()) continue
+
+                val built = buildScannedFromRaw(
+                    dirPath = dirPath,
+                    dirMtimeSec = dirMtimeSec,
+                    nomediaMtimeSec = nomediaMtimeSec,
+                    totalSizeBytes = totalSizeBytes,
+                    detectedId = detectedId,
+                    explicitCoverName = explicitCoverName,
+                    nomediaText = nomediaText,
+                    nomediaByteLength = nomediaLen.coerceAtLeast(0).toLong(),
+                    pageNums = pageNums,
+                    pageWidths = pageWidths,
+                    pageHeights = pageHeights,
+                    pageRelativeNames = pageNames,
+                    preferredTitle = preferredTitle
+                )
+                out.add(built)
             }
-
-            val dirPath = dirPaths[i]
-            if ((flags and FLAG_ACCESS_ERROR) != 0 && pageNames.isEmpty()) {
-                denied.add(dirPath)
-                continue
-            }
-            val validDir = (flags and FLAG_VALID_DIR) != 0
-            if (!validDir || pageNames.isEmpty()) continue
-
-            val built = buildScannedFromRaw(
-                dirPath = dirPath,
-                dirMtimeSec = dirMtimeSec,
-                nomediaMtimeSec = nomediaMtimeSec,
-                totalSizeBytes = totalSizeBytes,
-                detectedId = detectedId,
-                explicitCoverName = explicitCoverName,
-                nomediaText = nomediaText,
-                nomediaByteLength = nomediaLen.coerceAtLeast(0).toLong(),
-                pageNums = pageNums,
-                pageWidths = pageWidths,
-                pageHeights = pageHeights,
-                pageRelativeNames = pageNames,
-                preferredTitle = preferredTitle
-            )
-            out.add(built)
+            BatchScanOutcome(out, denied)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
         }
-        return BatchScanOutcome(out, denied)
     }
 
     private fun buildScannedFromRaw(
@@ -1173,6 +1241,8 @@ class LocalLibraryScanner(
                 errno = errno,
                 subdirs = out
             )
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
             null
         }

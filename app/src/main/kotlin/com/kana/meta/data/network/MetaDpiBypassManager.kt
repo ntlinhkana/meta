@@ -30,10 +30,13 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -74,6 +77,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadLocalRandom
@@ -919,6 +923,7 @@ class MetaDpiBypassManager(
             coroutineScope {
                 val jobs = CHINA_SAFE_PROBE_SPECS.map { spec ->
                     launch(Dispatchers.IO) {
+                        if (winner.isCompleted || !isActive) return@launch
                         val passed = try {
                             val req = Request.Builder()
                                 .url(spec.url)
@@ -926,6 +931,10 @@ class MetaDpiBypassManager(
                                 .build()
                             val call = client.newCall(req)
                             activeCalls.add(call)
+                            if (winner.isCompleted || !isActive) {
+                                runCatching { call.cancel() }
+                                return@launch
+                            }
                             call.execute().use { resp ->
                                 if (spec.requiredBodyToken == null) {
                                     resp.code == spec.expectedCode
@@ -1162,7 +1171,9 @@ class MetaDpiBypassManager(
         ssc: ServerSocketChannel,
         fixedMode: AtomicReference<IspBypassMode>?,
         customRelay: NioTunnelRelay = nioRelay,
-        fixedCustomProxy: CustomUpstreamProxyConfig? = null
+        fixedCustomProxy: CustomUpstreamProxyConfig? = null,
+        dns: MetaDohDns = dohDns,
+        failedIpMap: ConcurrentHashMap<String, Long> = failedIpCooldownUntilMs
     ) {
         while (ssc.isOpen && !Thread.currentThread().isInterrupted) {
             val clientChannel = try {
@@ -1179,7 +1190,9 @@ class MetaDpiBypassManager(
                         clientChannel = clientChannel,
                         fixedMode = fixedMode?.get(),
                         relay = customRelay,
-                        fixedCustomProxy = fixedCustomProxy
+                        fixedCustomProxy = fixedCustomProxy,
+                        dns = dns,
+                        failedIpMap = failedIpMap
                     )
                 }
             } catch (_: Exception) {
@@ -1192,7 +1205,9 @@ class MetaDpiBypassManager(
         clientChannel: SocketChannel,
         fixedMode: IspBypassMode?,
         relay: NioTunnelRelay,
-        fixedCustomProxy: CustomUpstreamProxyConfig? = null
+        fixedCustomProxy: CustomUpstreamProxyConfig? = null,
+        dns: MetaDohDns = dohDns,
+        failedIpMap: ConcurrentHashMap<String, Long> = failedIpCooldownUntilMs
     ) {
         var upstreamChannel: SocketChannel? = null
         var handedOff = false
@@ -1264,7 +1279,7 @@ class MetaDpiBypassManager(
                 if (drainingDirect) {
                     Dns.SYSTEM.lookup(targetHost)
                 } else {
-                    dohDns.lookupOrderedForConnect(targetHost, forceDoh = true)
+                    dns.lookupOrderedForConnect(targetHost, forceDoh = true)
                 }
             } catch (_: Exception) {
                 emptyList()
@@ -1274,7 +1289,7 @@ class MetaDpiBypassManager(
                 return
             }
 
-            val connectedUpstream = connectFirstReachableChannel(resolvedIps, targetPort)
+            val connectedUpstream = connectFirstReachableChannel(resolvedIps, targetPort, failedIpMap)
             if (connectedUpstream == null) {
                 writeStatusAndClose(clientOut, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
                 return
@@ -1300,7 +1315,7 @@ class MetaDpiBypassManager(
                     mode = activeMode,
                     onUpstreamWriteFailed = {
                         if (connectedIp.isNotEmpty()) {
-                            failedIpCooldownUntilMs[connectedIp] = (System.nanoTime() / 1_000_000L) + IP_COOLDOWN_MS
+                            failedIpMap[connectedIp] = (System.nanoTime() / 1_000_000L) + IP_COOLDOWN_MS
                         }
                     }
                 )
@@ -1312,7 +1327,7 @@ class MetaDpiBypassManager(
                     upOut.flush()
                 } catch (ioe: IOException) {
                     if (connectedIp.isNotEmpty()) {
-                        failedIpCooldownUntilMs[connectedIp] = (System.nanoTime() / 1_000_000L) + IP_COOLDOWN_MS
+                        failedIpMap[connectedIp] = (System.nanoTime() / 1_000_000L) + IP_COOLDOWN_MS
                     }
                     throw ioe
                 }
@@ -1396,14 +1411,18 @@ class MetaDpiBypassManager(
         return null
     }
 
-    private fun connectFirstReachableChannel(addresses: List<InetAddress>, port: Int): Pair<SocketChannel, String>? {
+    private fun connectFirstReachableChannel(
+        addresses: List<InetAddress>,
+        port: Int,
+        failedIpMap: ConcurrentHashMap<String, Long> = failedIpCooldownUntilMs
+    ): Pair<SocketChannel, String>? {
         val nowMs = System.nanoTime() / 1_000_000L
         val healthy = ArrayList<InetAddress>(addresses.size)
         val cooled = ArrayList<InetAddress>(addresses.size)
         for (addr in addresses) {
             val hostStr = addr.hostAddress ?: continue
             if (IspBypassPolicy.isLoopbackOrForbiddenTarget(hostStr)) continue
-            val until = failedIpCooldownUntilMs[hostStr] ?: 0L
+            val until = failedIpMap[hostStr] ?: 0L
             if (until > nowMs) cooled.add(addr) else healthy.add(addr)
         }
         val ordered = healthy + cooled
@@ -1429,10 +1448,10 @@ class MetaDpiBypassManager(
                 runCatching { sock.sendBufferSize = SOCKET_BUFFER_BYTES }
                 runCatching { sock.receiveBufferSize = SOCKET_BUFFER_BYTES }
                 sock.connect(InetSocketAddress(addr, port), connectTimeoutMs)
-                failedIpCooldownUntilMs.remove(hostStr)
+                failedIpMap.remove(hostStr)
                 return ch to hostStr
             } catch (_: IOException) {
-                failedIpCooldownUntilMs[hostStr] = (System.nanoTime() / 1_000_000L) + IP_COOLDOWN_MS
+                failedIpMap[hostStr] = (System.nanoTime() / 1_000_000L) + IP_COOLDOWN_MS
                 runCatching { ch.close() }
             } catch (t: Throwable) {
                 runCatching { ch.close() }
@@ -1865,8 +1884,10 @@ class MetaDpiBypassManager(
         val probeDns = MetaDohDns(
             isEnabledProvider = { true },
             dohProviderSupplier = { settingsStore.current.dohProvider },
-            isOnlineSupplier = isOnlineSupplier
+            isOnlineSupplier = isOnlineSupplier,
+            hasGlobalIpv6Supplier = hasGlobalIpv6Supplier
         )
+        val probeFailedIpCooldownUntilMs = ConcurrentHashMap<String, Long>()
 
         var bestFullPass: IspBypassProbeStep? = null
         var bestApiOnlyPass: IspBypassProbeStep? = null
@@ -1879,7 +1900,18 @@ class MetaDpiBypassManager(
             ssc.socket().reuseAddress = true
             ssc.socket().bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 32)
             probePort = ssc.socket().localPort
-            probeAcceptThread = Thread({ runAcceptLoop(ssc, probeModeRef, probeRelay) }, "meta-dpi-probe-acc").apply {
+            probeAcceptThread = Thread(
+                {
+                    runAcceptLoop(
+                        ssc = ssc,
+                        fixedMode = probeModeRef,
+                        customRelay = probeRelay,
+                        dns = probeDns,
+                        failedIpMap = probeFailedIpCooldownUntilMs
+                    )
+                },
+                "meta-dpi-probe-acc"
+            ).apply {
                 isDaemon = true
                 start()
             }
@@ -1889,6 +1921,7 @@ class MetaDpiBypassManager(
             val imageUrl = "https://${UrlUtils.imageHost()}/"
 
             for (candidateMode in IspBypassPolicy.AUTO_STRATEGY_ORDER) {
+                currentCoroutineContext().ensureActive()
                 probeModeRef.set(candidateMode)
                 val step = runThreeStageProbe(
                     mode = candidateMode,
@@ -1951,11 +1984,12 @@ class MetaDpiBypassManager(
             }
         } finally {
             withContext(NonCancellable) {
+                runCatching { probeDispatcher.cancelAll() }
                 runCatching { probeServer?.close() }
                 probeAcceptThread?.interrupt()
                 probeRelay.shutdown()
                 runCatching { probeDns.shutdown() }
-                runCatching { probeDispatcher.executorService.shutdown() }
+                runCatching { probeDispatcher.executorService.shutdownNow() }
                 _runtimeStatus.update { it.copy(isTesting = false, probeStageLabel = null) }
             }
         }
@@ -2000,10 +2034,19 @@ class MetaDpiBypassManager(
         }
         val client = builder.build()
         val startNs = System.nanoTime()
+        val aborted = AtomicBoolean(false)
+        val activeCalls = CopyOnWriteArrayList<Call>()
+        val futures = ArrayList<Future<*>>(5)
+        val trackCall: (Call) -> Unit = { call ->
+            activeCalls.add(call)
+            if (aborted.get()) {
+                runCatching { call.cancel() }
+            }
+        }
 
         return try {
             _runtimeStatus.update { it.copy(probeStageLabel = "Testing ${mode.shortLabel}: DoH -> API...") }
-            val apiProbe = executeVerifiedApiProbe(client, apiUrl, userAgent)
+            val apiProbe = executeVerifiedApiProbe(client, apiUrl, userAgent, trackCall)
             val apiElapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
             if (!apiProbe.validNhentaiApi) {
                 return IspBypassProbeStep(
@@ -2017,13 +2060,13 @@ class MetaDpiBypassManager(
 
             _runtimeStatus.update { it.copy(probeStageLabel = "Testing ${mode.shortLabel}: CDN...") }
             val cdnFut1 = probeDispatcher.executorService.submit(Callable {
-                executeCdnHeadProbe(client, thumbUrl, userAgent)
-            })
+                executeCdnHeadProbe(client, thumbUrl, userAgent, trackCall)
+            }).also { futures.add(it) }
             val cdnFut2 = probeDispatcher.executorService.submit(Callable {
-                executeCdnHeadProbe(client, imageUrl, userAgent)
-            })
-            val thumbOk = runCatching { cdnFut1.get(5, TimeUnit.SECONDS) }.getOrDefault(false)
-            val imageOk = runCatching { cdnFut2.get(5, TimeUnit.SECONDS) }.getOrDefault(false)
+                executeCdnHeadProbe(client, imageUrl, userAgent, trackCall)
+            }).also { futures.add(it) }
+            val thumbOk = awaitProbeFuture(cdnFut1, 5L)
+            val imageOk = awaitProbeFuture(cdnFut2, 5L)
             val cdnPassed = thumbOk && imageOk
 
             if (!cdnPassed) {
@@ -2041,17 +2084,17 @@ class MetaDpiBypassManager(
             _runtimeStatus.update { it.copy(probeStageLabel = "Testing ${mode.shortLabel}: Warm burst...") }
             val burstStartNs = System.nanoTime()
             val b1 = probeDispatcher.executorService.submit(Callable {
-                executeVerifiedApiProbe(client, apiUrl, userAgent).validNhentaiApi
-            })
+                executeVerifiedApiProbe(client, apiUrl, userAgent, trackCall).validNhentaiApi
+            }).also { futures.add(it) }
             val b2 = probeDispatcher.executorService.submit(Callable {
-                executeCdnHeadProbe(client, thumbUrl, userAgent)
-            })
+                executeCdnHeadProbe(client, thumbUrl, userAgent, trackCall)
+            }).also { futures.add(it) }
             val b3 = probeDispatcher.executorService.submit(Callable {
-                executeCdnHeadProbe(client, imageUrl, userAgent)
-            })
-            val burstOk = runCatching { b1.get(5, TimeUnit.SECONDS) }.getOrDefault(false) &&
-                runCatching { b2.get(5, TimeUnit.SECONDS) }.getOrDefault(false) &&
-                runCatching { b3.get(5, TimeUnit.SECONDS) }.getOrDefault(false)
+                executeCdnHeadProbe(client, imageUrl, userAgent, trackCall)
+            }).also { futures.add(it) }
+            val burstOk = awaitProbeFuture(b1, 5L) &&
+                awaitProbeFuture(b2, 5L) &&
+                awaitProbeFuture(b3, 5L)
             val warmBurstMs = ((System.nanoTime() - burstStartNs) / 1_000_000L).coerceAtLeast(1L)
 
             IspBypassProbeStep(
@@ -2075,7 +2118,32 @@ class MetaDpiBypassManager(
                 detail = e.javaClass.simpleName
             )
         } finally {
+            aborted.set(true)
+            for (f in futures) {
+                runCatching { f.cancel(true) }
+            }
+            for (c in activeCalls) {
+                runCatching { c.cancel() }
+            }
+            runCatching { client.dispatcher.cancelAll() }
             runCatching { pool.evictAll() }
+        }
+    }
+
+    private fun awaitProbeFuture(future: Future<Boolean>, timeoutSeconds: Long): Boolean {
+        return try {
+            future.get(timeoutSeconds, TimeUnit.SECONDS)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        } catch (_: Exception) {
+            false
+        } finally {
+            if (!future.isDone) {
+                runCatching { future.cancel(true) }
+            }
         }
     }
 
@@ -2087,7 +2155,8 @@ class MetaDpiBypassManager(
     private fun executeVerifiedApiProbe(
         client: OkHttpClient,
         url: String,
-        userAgent: String
+        userAgent: String,
+        onCallCreated: ((Call) -> Unit)? = null
     ): ApiProbeOutcome {
         val req = Request.Builder()
             .url(url)
@@ -2095,7 +2164,9 @@ class MetaDpiBypassManager(
             .header("Accept", "application/json")
             .get()
             .build()
-        return client.newCall(req).execute().use { resp ->
+        val call = client.newCall(req)
+        onCallCreated?.invoke(call)
+        return call.execute().use { resp ->
             val code = resp.code
             val hostOk = HostSecurityPolicy.isSiteHost(resp.request.url.host)
             val bodyText = readLimitedUtf8Body(resp.body.byteStream(), 65_536)
@@ -2117,18 +2188,27 @@ class MetaDpiBypassManager(
         return out.toString(Charsets.UTF_8.name())
     }
 
-    private fun executeCdnHeadProbe(client: OkHttpClient, url: String, userAgent: String): Boolean {
+    private fun executeCdnHeadProbe(
+        client: OkHttpClient,
+        url: String,
+        userAgent: String,
+        onCallCreated: ((Call) -> Unit)? = null
+    ): Boolean {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", userAgent)
             .head()
             .build()
         return try {
-            client.newCall(req).execute().use { resp ->
+            val call = client.newCall(req)
+            onCallCreated?.invoke(call)
+            call.execute().use { resp ->
                 HostSecurityPolicy.isSiteHost(resp.request.url.host) &&
                     resp.code in 200..499 &&
                     resp.code !in 300..399
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             false
         }

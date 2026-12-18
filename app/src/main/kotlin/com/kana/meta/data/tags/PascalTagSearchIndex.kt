@@ -168,15 +168,22 @@ class PascalTagSearchIndex(
                         globalCountTable = null
                         0
                     } else if (isNativeAvailable()) {
-                        fallbackCorpus = null
                         globalCountTable = CompactGlobalCountLookup.build(corpus)
-                        PascalEngine.loadTagIndex(
+                        val nativeLoaded = PascalEngine.loadTagIndex(
                             ids = corpus.ids,
                             types = corpus.types,
                             counts = corpus.counts,
                             nameOffsets = corpus.nameOffsets,
                             nameBytes = corpus.nameBytes
                         )
+                        if (nativeLoaded > 0) {
+                            fallbackCorpus = null
+                            nativeLoaded
+                        } else {
+                            val prepared = TagFuzzyScorer.prepare(corpus)
+                            fallbackCorpus = prepared
+                            prepared.size
+                        }
                     } else {
                         val prepared = TagFuzzyScorer.prepare(corpus)
                         fallbackCorpus = prepared
@@ -212,15 +219,8 @@ class PascalTagSearchIndex(
         val typeFilter = type?.id ?: -1
         val queryUtf8 = trimmed.toByteArray(Charsets.UTF_8)
         return withContext(Dispatchers.Default) {
-            if (isNativeAvailable()) {
-                PascalEngine.searchTags(
-                    queryUtf8 = queryUtf8,
-                    typeFilter = typeFilter,
-                    minCount = minCount,
-                    limit = limit
-                )
-            } else {
-                val prepared = fallbackCorpus ?: return@withContext IntArray(0)
+            val prepared = fallbackCorpus
+            if (prepared != null) {
                 TagFuzzyScorer.search(
                     corpus = prepared,
                     queryUtf8 = queryUtf8,
@@ -228,6 +228,15 @@ class PascalTagSearchIndex(
                     minCount = minCount,
                     limit = limit
                 )
+            } else if (isNativeAvailable()) {
+                PascalEngine.searchTags(
+                    queryUtf8 = queryUtf8,
+                    typeFilter = typeFilter,
+                    minCount = minCount,
+                    limit = limit
+                )
+            } else {
+                IntArray(0)
             }
         }
     }
@@ -249,15 +258,8 @@ class PascalTagSearchIndex(
         val typeFilter = type?.id ?: -1
         val queryUtf8 = trimmed.toByteArray(Charsets.UTF_8)
         return withContext(Dispatchers.Default) {
-            if (isNativeAvailable()) {
-                PascalEngine.searchTagsWithScores(
-                    queryUtf8 = queryUtf8,
-                    typeFilter = typeFilter,
-                    minCount = minCount,
-                    limit = limit
-                )
-            } else {
-                val prepared = fallbackCorpus ?: return@withContext IntArray(0)
+            val prepared = fallbackCorpus
+            if (prepared != null) {
                 TagFuzzyScorer.searchWithScores(
                     corpus = prepared,
                     queryUtf8 = queryUtf8,
@@ -265,6 +267,15 @@ class PascalTagSearchIndex(
                     minCount = minCount,
                     limit = limit
                 )
+            } else if (isNativeAvailable()) {
+                PascalEngine.searchTagsWithScores(
+                    queryUtf8 = queryUtf8,
+                    typeFilter = typeFilter,
+                    minCount = minCount,
+                    limit = limit
+                )
+            } else {
+                IntArray(0)
             }
         }
     }
@@ -326,19 +337,29 @@ internal class CompactGlobalCountLookup private constructor(
     private val ids: IntArray,
     private val types: ByteArray,
     private val counts: IntArray,
-    private val nameOffsets: IntArray,
-    private val nameBytes: ByteArray,
+    private val foldedOffsets: IntArray,
+    private val foldedBytes: ByteArray,
     private val slots: IntArray,
     private val mask: Int
 ) {
     fun lookup(typeId: Int, rawName: String): Int {
         val trimmed = rawName.trim()
         if (trimmed.isEmpty()) return 0
-        val queryBytes = trimmed.toByteArray(Charsets.UTF_8)
-        val exactIdx = lookupExactIndex(typeId, queryBytes)
+        val rawBytes = trimmed.toByteArray(Charsets.UTF_8)
+        val foldedQuery = ByteArray(rawBytes.size)
+        val foldedLen = HybridFuzzyCore.foldUtf8Lower(
+            src = rawBytes,
+            srcOff = 0,
+            srcLen = rawBytes.size,
+            dst = foldedQuery,
+            dstOff = 0,
+            dstCap = foldedQuery.size
+        )
+        if (foldedLen <= 0) return 0
+        val exactIdx = lookupExactIndex(typeId, foldedQuery, foldedLen)
         if (exactIdx >= 0) return counts[exactIdx]
         if (typeId != TagType.TAG.id) {
-            val tagIdx = lookupExactIndex(TagType.TAG.id, queryBytes)
+            val tagIdx = lookupExactIndex(TagType.TAG.id, foldedQuery, foldedLen)
             if (tagIdx >= 0) return counts[tagIdx]
         }
         return 0
@@ -347,26 +368,39 @@ internal class CompactGlobalCountLookup private constructor(
     fun lookupExactId(typeId: Int, rawName: String): Int {
         val trimmed = rawName.trim()
         if (trimmed.isEmpty()) return 0
-        val queryBytes = trimmed.toByteArray(Charsets.UTF_8)
-        val idx = lookupExactIndex(typeId, queryBytes)
+        val rawBytes = trimmed.toByteArray(Charsets.UTF_8)
+        val foldedQuery = ByteArray(rawBytes.size)
+        val foldedLen = HybridFuzzyCore.foldUtf8Lower(
+            src = rawBytes,
+            srcOff = 0,
+            srcLen = rawBytes.size,
+            dst = foldedQuery,
+            dstOff = 0,
+            dstCap = foldedQuery.size
+        )
+        if (foldedLen <= 0) return 0
+        val idx = lookupExactIndex(typeId, foldedQuery, foldedLen)
         return if (idx >= 0) ids[idx] else 0
     }
 
-    private fun lookupExactIndex(typeId: Int, queryBytes: ByteArray): Int {
-        val h = hashKey(typeId, queryBytes, 0, queryBytes.size)
+    private fun lookupExactIndex(typeId: Int, foldedQuery: ByteArray, queryLen: Int): Int {
+        val h = hashKey(typeId, foldedQuery, 0, queryLen)
         var slot = h and mask
-        while (true) {
+        var probes = 0
+        while (probes <= mask) {
             val idx = slots[slot]
             if (idx < 0) return -1
             if ((types[idx].toInt() and 0xFF) == typeId) {
-                val start = nameOffsets[idx]
-                val end = nameOffsets[idx + 1]
-                if (equalsIgnoreAsciiCase(nameBytes, start, end - start, queryBytes)) {
+                val start = foldedOffsets[idx]
+                val end = foldedOffsets[idx + 1]
+                if (equalsSlice(foldedBytes, start, end - start, foldedQuery, 0, queryLen)) {
                     return idx
                 }
             }
             slot = (slot + 1) and mask
+            probes++
         }
+        return -1
     }
 
     companion object {
@@ -381,13 +415,33 @@ internal class CompactGlobalCountLookup private constructor(
             val counts = corpus.counts
             val offsets = corpus.nameOffsets
             val bytes = corpus.nameBytes
+            val foldedOffsets = IntArray(n + 1)
+            val foldedBuf = ByteArray(bytes.size)
+            var writeOff = 0
 
             for (i in 0 until n) {
+                foldedOffsets[i] = writeOff
                 val start = offsets[i]
                 val end = offsets[i + 1]
-                if (start < 0 || end <= start || end > bytes.size) continue
+                if (start < 0 || end <= start || end > bytes.size) {
+                    foldedOffsets[i + 1] = writeOff
+                    continue
+                }
+                val foldedLen = HybridFuzzyCore.foldUtf8Lower(
+                    src = bytes,
+                    srcOff = start,
+                    srcLen = end - start,
+                    dst = foldedBuf,
+                    dstOff = writeOff,
+                    dstCap = foldedBuf.size - writeOff
+                )
+                val entryStart = writeOff
+                writeOff += foldedLen
+                foldedOffsets[i + 1] = writeOff
+                if (foldedLen <= 0) continue
+
                 val typeId = types[i].toInt() and 0xFF
-                var slot = hashKey(typeId, bytes, start, end - start) and mask
+                var slot = hashKey(typeId, foldedBuf, entryStart, foldedLen) and mask
                 while (true) {
                     val existing = slots[slot]
                     if (existing < 0) {
@@ -395,9 +449,9 @@ internal class CompactGlobalCountLookup private constructor(
                         break
                     }
                     if ((types[existing].toInt() and 0xFF) == typeId) {
-                        val eStart = offsets[existing]
-                        val eEnd = offsets[existing + 1]
-                        if (equalsIgnoreAsciiCaseSlice(bytes, eStart, eEnd - eStart, bytes, start, end - start)) {
+                        val eStart = foldedOffsets[existing]
+                        val eEnd = foldedOffsets[existing + 1]
+                        if (equalsSlice(foldedBuf, eStart, eEnd - eStart, foldedBuf, entryStart, foldedLen)) {
                             if (counts[i] > counts[existing]) {
                                 slots[slot] = i
                             }
@@ -407,38 +461,21 @@ internal class CompactGlobalCountLookup private constructor(
                     slot = (slot + 1) and mask
                 }
             }
-            return CompactGlobalCountLookup(ids, types, counts, offsets, bytes, slots, mask)
+            val finalFolded = if (writeOff == foldedBuf.size) foldedBuf else foldedBuf.copyOf(writeOff)
+            return CompactGlobalCountLookup(ids, types, counts, foldedOffsets, finalFolded, slots, mask)
         }
 
         private fun hashKey(typeId: Int, buf: ByteArray, offset: Int, len: Int): Int {
             var h = 0x811C9DC5.toInt()
             h = (h xor (typeId and 0xFF)) * 0x01000193
             for (i in 0 until len) {
-                var b = buf[offset + i].toInt() and 0xFF
-                if (b in 65..90) b += 32
+                val b = buf[offset + i].toInt() and 0xFF
                 h = (h xor b) * 0x01000193
             }
             return h
         }
 
-        private fun equalsIgnoreAsciiCase(
-            a: ByteArray,
-            aOff: Int,
-            aLen: Int,
-            b: ByteArray
-        ): Boolean {
-            if (aLen != b.size) return false
-            for (i in 0 until aLen) {
-                var ca = a[aOff + i].toInt() and 0xFF
-                var cb = b[i].toInt() and 0xFF
-                if (ca in 65..90) ca += 32
-                if (cb in 65..90) cb += 32
-                if (ca != cb) return false
-            }
-            return true
-        }
-
-        private fun equalsIgnoreAsciiCaseSlice(
+        private fun equalsSlice(
             a: ByteArray,
             aOff: Int,
             aLen: Int,
@@ -448,11 +485,7 @@ internal class CompactGlobalCountLookup private constructor(
         ): Boolean {
             if (aLen != bLen) return false
             for (i in 0 until aLen) {
-                var ca = a[aOff + i].toInt() and 0xFF
-                var cb = b[bOff + i].toInt() and 0xFF
-                if (ca in 65..90) ca += 32
-                if (cb in 65..90) cb += 32
-                if (ca != cb) return false
+                if (a[aOff + i] != b[bOff + i]) return false
             }
             return true
         }

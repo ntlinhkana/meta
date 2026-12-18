@@ -209,7 +209,7 @@ class LoginManager(
     }
 
     fun onSessionExpiredFromInterceptor() {
-        if (!hasLoginSession()) return
+        if (!hasLoginSession() && !_accountState.value.isSignedIn && _accountState.value.identity == null) return
         httpProvider.cookieJar.removeCookies(AUTH_COOKIES)
         httpProvider.cookieJar.clearSession()
         authStore.clearUserToken()

@@ -3,6 +3,7 @@ package com.kana.meta.data.storage
 import android.content.Context
 import android.os.Build
 import android.os.Environment
+import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.prefs.SettingsStore
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +19,7 @@ class StorageTree(
 ) {
     private class DirIndex(
         val lastModified: Long,
+        val cachedAtNanos: Long,
         val generation: Long,
         val keyGeneration: Long,
         val byId: HashMap<Int, File>,
@@ -26,6 +28,7 @@ class StorageTree(
 
     private class ArchiveDirIndex(
         val lastModified: Long,
+        val cachedAtNanos: Long,
         val generation: Long,
         val keyGeneration: Long,
         val archiveFiles: List<File>,
@@ -37,16 +40,28 @@ class StorageTree(
     private val dirIndexGeneration = AtomicLong(0L)
     private val dirKeyGenerations = ConcurrentHashMap<String, AtomicLong>()
 
+    private fun dirCacheKey(dir: File): String {
+        return runCatching { dir.canonicalPath }
+            .getOrDefault(dir.absolutePath)
+            .trimEnd('/', '\\')
+    }
+
     fun invalidateDirectoryCache(dir: File? = null) {
         if (dir == null) {
             dirIndexGeneration.incrementAndGet()
             dirIndexCache.clear()
             archiveDirCache.clear()
         } else {
-            val key = dir.absolutePath.trimEnd('/', '\\')
-            dirKeyGenerations.computeIfAbsent(key) { AtomicLong(0L) }.incrementAndGet()
-            dirIndexCache.remove(key)
-            archiveDirCache.remove(key)
+            val canonKey = dirCacheKey(dir)
+            val absKey = dir.absolutePath.trimEnd('/', '\\')
+            dirKeyGenerations.computeIfAbsent(canonKey) { AtomicLong(0L) }.incrementAndGet()
+            dirIndexCache.remove(canonKey)
+            archiveDirCache.remove(canonKey)
+            if (absKey != canonKey) {
+                dirKeyGenerations.computeIfAbsent(absKey) { AtomicLong(0L) }.incrementAndGet()
+                dirIndexCache.remove(absKey)
+                archiveDirCache.remove(absKey)
+            }
         }
     }
     val rootParent: File
@@ -149,46 +164,50 @@ class StorageTree(
         }
     }
 
-    fun resolveArchiveScanDirs(selectedRootPath: String? = null): List<File> {
+    fun resolveArchiveCandidateDirs(selectedRootPath: String? = null): List<File> {
         val seen = LinkedHashSet<String>()
         val out = ArrayList<File>()
-        fun addUniqueIfReadable(dir: File?) {
+        fun addUnique(dir: File?) {
             if (dir == null) return
-            val readable = runCatching { dir.isDirectory && dir.canRead() }.getOrDefault(false)
-            if (!readable) return
-            val key = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }.trimEnd('/', '\\')
+            val key = dirCacheKey(dir)
             if (key.isNotEmpty() && seen.add(key)) {
                 out.add(dir)
             }
         }
         for (dlDir in resolveDownloadDirs(selectedRootPath)) {
-            addUniqueIfReadable(dlDir)
+            addUnique(dlDir)
         }
         if (!selectedRootPath.isNullOrBlank()) {
             val selectedRoot = File(selectedRootPath)
             val main = mainFolderForRoot(selectedRoot)
-            addUniqueIfReadable(File(main, "ZIP"))
-            addUniqueIfReadable(File(main, "PDF"))
+            addUnique(File(main, "ZIP"))
+            addUnique(File(main, "PDF"))
             return out
         }
-        addUniqueIfReadable(zipFolder)
-        addUniqueIfReadable(pdfFolder)
+        addUnique(zipFolder)
+        addUnique(pdfFolder)
         for (root in getDiagnosticCandidateRoots()) {
             val main = mainFolderForRoot(root)
-            addUniqueIfReadable(File(main, "ZIP"))
-            addUniqueIfReadable(File(main, "PDF"))
+            addUnique(File(main, "ZIP"))
+            addUnique(File(main, "PDF"))
         }
         val extPath = settingsStore.current.externalArchivesPath.trim()
         if (extPath.isNotEmpty()) {
             val extDir = File(extPath)
-            addUniqueIfReadable(extDir)
+            addUnique(extDir)
             runCatching { extDir.listFiles() }.getOrNull()?.forEach { child ->
                 if (child.isDirectory && !child.name.startsWith(".")) {
-                    addUniqueIfReadable(child)
+                    addUnique(child)
                 }
             }
         }
         return out
+    }
+
+    fun resolveArchiveScanDirs(selectedRootPath: String? = null): List<File> {
+        return resolveArchiveCandidateDirs(selectedRootPath).filter { dir ->
+            runCatching { dir.isDirectory && dir.canRead() }.getOrDefault(false)
+        }
     }
 
     fun findGalleryContainer(galleryId: Int, fallbackTitle: String? = null): File? {
@@ -196,6 +215,7 @@ class StorageTree(
         if (galleryId <= 0) return null
         val bracketToken = "[$galleryId]"
         val parenToken = "($galleryId)"
+        val allowParenMatch = galleryId >= 10_000
         for (dir in resolveArchiveScanDirs()) {
             repeat(2) {
                 val archIdx = getOrBuildArchiveDirIndex(dir) ?: return@repeat
@@ -208,7 +228,7 @@ class StorageTree(
                 var sawStale = false
                 for (file in archIdx.archiveFiles) {
                     val stem = file.nameWithoutExtension
-                    if (stem.contains(bracketToken) || stem.contains(parenToken)) {
+                    if (stem.contains(bracketToken) || (allowParenMatch && stem.contains(parenToken))) {
                         if (file.isFile) return file
                         sawStale = true
                         break
@@ -244,16 +264,18 @@ class StorageTree(
 
     private fun getOrBuildArchiveDirIndex(dir: File): ArchiveDirIndex? {
         if (!dir.isDirectory) return null
-        val key = dir.absolutePath.trimEnd('/', '\\')
+        val key = dirCacheKey(dir)
         val globalGenBefore = dirIndexGeneration.get()
         val keyGenBefore = dirKeyGenerations[key]?.get() ?: 0L
         val mtime = dir.lastModified()
+        val nowNanos = System.nanoTime()
         val cached = archiveDirCache[key]
         if (cached != null &&
             mtime > 0L &&
             cached.lastModified == mtime &&
             cached.generation == globalGenBefore &&
-            cached.keyGeneration == keyGenBefore
+            cached.keyGeneration == keyGenBefore &&
+            (nowNanos - cached.cachedAtNanos) in 0L..DIR_CACHE_TTL_NANOS
         ) {
             return cached
         }
@@ -265,13 +287,20 @@ class StorageTree(
             archiveFiles.add(file)
             val stem = file.nameWithoutExtension
             for (match in ARCHIVE_STEM_ID_REGEX.findAll(stem)) {
-                val id = match.groupValues[1].toIntOrNull()
-                if (id != null && id > 0) {
+                var id = -1
+                for (g in 1 until match.groupValues.size) {
+                    val token = match.groupValues[g]
+                    if (token.isNotEmpty()) {
+                        id = token.toIntOrNull() ?: -1
+                        break
+                    }
+                }
+                if (id > 0) {
                     byId.putIfAbsent(id, file)
                 }
             }
         }
-        val built = ArchiveDirIndex(mtime, globalGenBefore, keyGenBefore, archiveFiles, byId)
+        val built = ArchiveDirIndex(mtime, System.nanoTime(), globalGenBefore, keyGenBefore, archiveFiles, byId)
         if (dirIndexGeneration.get() == globalGenBefore &&
             (dirKeyGenerations[key]?.get() ?: 0L) == keyGenBefore
         ) {
@@ -287,8 +316,9 @@ class StorageTree(
     fun findGalleryFolder(galleryId: Int, fallbackTitle: String? = null): File? {
         val activeDir = downloadFolder
         findInDownloadDir(activeDir, galleryId, fallbackTitle)?.let { return it }
+        val activeKey = dirCacheKey(activeDir)
         for (candidate in resolveDownloadDirs()) {
-            if (candidate.absolutePath == activeDir.absolutePath) continue
+            if (dirCacheKey(candidate) == activeKey) continue
             findInDownloadDir(candidate, galleryId, fallbackTitle)?.let { return it }
         }
         return null
@@ -296,8 +326,12 @@ class StorageTree(
 
     private fun findInDownloadDir(dir: File, galleryId: Int, fallbackTitle: String?): File? {
         if (!dir.isDirectory) return null
+        val sanitizedFallbackTitle = fallbackTitle
+            ?.takeIf { it.isNotBlank() }
+            ?.let { UrlUtils.sanitizeFolderName(it, galleryId) }
+            ?.takeIf { it.isNotBlank() && it != "." && it != ".." }
         repeat(2) {
-            val index = getOrBuildDirIndex(dir) ?: return null
+            val index = getOrBuildDirIndex(dir) ?: return probeDirectFallbackDir(dir, galleryId, fallbackTitle, sanitizedFallbackTitle)
             var sawStale = false
             if (galleryId > 0) {
                 val hit = index.byId[galleryId]
@@ -310,6 +344,7 @@ class StorageTree(
             }
             if (!fallbackTitle.isNullOrBlank()) {
                 val hit = index.byLowerName[fallbackTitle.lowercase(Locale.ROOT)]
+                    ?: sanitizedFallbackTitle?.let { index.byLowerName[it.lowercase(Locale.ROOT)] }
                 if (hit != null && hit.isDirectory) {
                     return hit
                 }
@@ -317,23 +352,72 @@ class StorageTree(
                     sawStale = true
                 }
             }
-            if (!sawStale) return null
+            if (!sawStale) {
+                return probeDirectFallbackDir(dir, galleryId, fallbackTitle, sanitizedFallbackTitle)
+            }
             invalidateDirectoryCache(dir)
+        }
+        return probeDirectFallbackDir(dir, galleryId, fallbackTitle, sanitizedFallbackTitle)
+    }
+
+    private fun probeDirectFallbackDir(
+        dir: File,
+        galleryId: Int,
+        rawFallbackTitle: String?,
+        sanitizedFallbackTitle: String?
+    ): File? {
+        if (sanitizedFallbackTitle != null) {
+            val directSanitized = File(dir, sanitizedFallbackTitle)
+            if (matchesDirectFolderProbe(directSanitized, galleryId)) {
+                invalidateDirectoryCache(dir)
+                return directSanitized
+            }
+        }
+        val cleanRaw = rawFallbackTitle?.trim()
+        if (!cleanRaw.isNullOrEmpty() &&
+            cleanRaw != sanitizedFallbackTitle &&
+            cleanRaw != "." &&
+            cleanRaw != ".." &&
+            !cleanRaw.contains('/') &&
+            !cleanRaw.contains('\\')
+        ) {
+            val directRaw = File(dir, cleanRaw)
+            if (matchesDirectFolderProbe(directRaw, galleryId)) {
+                invalidateDirectoryCache(dir)
+                return directRaw
+            }
         }
         return null
     }
 
+    private fun matchesDirectFolderProbe(candidate: File, galleryId: Int): Boolean {
+        if (!candidate.isDirectory) return false
+        if (galleryId <= 0) return true
+        val entryNames = candidate.list() ?: return true
+        var sawAnyMarker = false
+        for (name in entryNames) {
+            val parsed = parseMarkerId(name)
+            if (parsed > 0) {
+                if (parsed == galleryId) return true
+                sawAnyMarker = true
+            }
+        }
+        return !sawAnyMarker
+    }
+
     private fun getOrBuildDirIndex(dir: File): DirIndex? {
-        val key = dir.absolutePath.trimEnd('/', '\\')
+        val key = dirCacheKey(dir)
         val genBefore = dirIndexGeneration.get()
         val keyGenBefore = dirKeyGenerations[key]?.get() ?: 0L
         val mtime = dir.lastModified()
+        val nowNanos = System.nanoTime()
         val cached = dirIndexCache[key]
         if (cached != null &&
             mtime > 0L &&
             cached.lastModified == mtime &&
             cached.generation == genBefore &&
-            cached.keyGeneration == keyGenBefore
+            cached.keyGeneration == keyGenBefore &&
+            (nowNanos - cached.cachedAtNanos) in 0L..DIR_CACHE_TTL_NANOS
         ) {
             return cached
         }
@@ -352,7 +436,7 @@ class StorageTree(
                 }
             }
         }
-        val built = DirIndex(mtime, genBefore, keyGenBefore, byId, byLowerName)
+        val built = DirIndex(mtime, System.nanoTime(), genBefore, keyGenBefore, byId, byLowerName)
         if (dirIndexGeneration.get() == genBefore &&
             (dirKeyGenerations[key]?.get() ?: 0L) == keyGenBefore
         ) {
@@ -502,6 +586,10 @@ class StorageTree(
             return out
         }
 
-        private val ARCHIVE_STEM_ID_REGEX = Regex("""(?:\[#?|\()(\d{1,8})(?:\]|\))""")
+        private const val DIR_CACHE_TTL_MS: Long = 8_000L
+        private const val DIR_CACHE_TTL_NANOS: Long = DIR_CACHE_TTL_MS * 1_000_000L
+        private val ARCHIVE_STEM_ID_REGEX = Regex(
+            """\[#?(\d{5,7})\]|\[#(\d{1,7})\]|\((\d{5,7})\)\s*$|(?:^|[\s_-])(\d{5,7})\s*$"""
+        )
     }
 }

@@ -42,19 +42,26 @@ class CloudflareChallengeBridge(
 
     fun setAppForegrounded(foregrounded: Boolean) {
         appInForeground = foregrounded
+        if (!foregrounded) {
+            cancelPendingChallenge()
+        }
     }
 
     fun setOfflineReaderSessionActive(active: Boolean) {
         offlineReaderSessionActive = active
         if (active) {
-            val pending: CompletableDeferred<Boolean>?
-            synchronized(lock) {
-                pending = activeDeferred
-                activeDeferred = null
-                _activeChallenge.value = null
-            }
-            pending?.complete(false)
+            cancelPendingChallenge()
         }
+    }
+
+    private fun cancelPendingChallenge() {
+        val pending: CompletableDeferred<Boolean>?
+        synchronized(lock) {
+            pending = activeDeferred
+            activeDeferred = null
+            _activeChallenge.value = null
+        }
+        pending?.complete(false)
     }
 
     fun canPresentInteractiveChallenge(): Boolean {

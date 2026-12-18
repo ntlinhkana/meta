@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 sealed interface PowSolveResult {
@@ -89,6 +90,7 @@ class DefaultPoWSolver : PoWSolver {
         val nextStart = AtomicLong(0L)
         val solvedFlag = AtomicBoolean(false)
         val winner = CompletableDeferred<PowSolveResult>()
+        val remaining = AtomicInteger(workerCount)
         val fullBytes = difficulty ushr 3
         val remBits = difficulty and 7
         val remMask = if (remBits == 0) 0 else (0xFF shl (8 - remBits)) and 0xFF
@@ -97,39 +99,45 @@ class DefaultPoWSolver : PoWSolver {
         repeat(workerCount) {
             jobs.add(
                 launch(Dispatchers.Default) {
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    val hashBuffer = ByteArray(SHA256_BYTE_LENGTH)
-                    val challengeLen = challengeBytes.size
-                    val combined = ByteArray(challengeLen + MAX_LONG_ASCII_LENGTH)
-                    System.arraycopy(challengeBytes, 0, combined, 0, challengeLen)
+                    try {
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        val hashBuffer = ByteArray(SHA256_BYTE_LENGTH)
+                        val challengeLen = challengeBytes.size
+                        val combined = ByteArray(challengeLen + MAX_LONG_ASCII_LENGTH)
+                        System.arraycopy(challengeBytes, 0, combined, 0, challengeLen)
 
-                    while (!solvedFlag.get()) {
-                        val start = nextStart.getAndAdd(PARALLEL_CHUNK_SIZE)
-                        if (start < 0L) break
-                        val endExclusive = if (start > Long.MAX_VALUE - PARALLEL_CHUNK_SIZE) {
-                            Long.MAX_VALUE
-                        } else {
-                            start + PARALLEL_CHUNK_SIZE
-                        }
-                        var nonce = start
-                        var nonceLen = writeAsciiLongAt(nonce, combined, challengeLen)
-                        while (nonce < endExclusive) {
-                            if ((nonce and CANCEL_CHECK_MASK) == 0L) {
-                                if (solvedFlag.get()) return@launch
-                                currentCoroutineContext().ensureActive()
+                        while (!solvedFlag.get()) {
+                            val start = nextStart.getAndAdd(PARALLEL_CHUNK_SIZE)
+                            if (start < 0L) break
+                            val endExclusive = if (start > Long.MAX_VALUE - PARALLEL_CHUNK_SIZE) {
+                                Long.MAX_VALUE
+                            } else {
+                                start + PARALLEL_CHUNK_SIZE
                             }
-                            digest.update(combined, 0, challengeLen + nonceLen)
-                            digest.digest(hashBuffer, 0, SHA256_BYTE_LENGTH)
-                            if (matchesLeadingZeroBitsFast(hashBuffer, fullBytes, remMask)) {
-                                if (solvedFlag.compareAndSet(false, true)) {
-                                    winner.complete(PowSolveResult.Solved(challenge, nonce.toString()))
+                            var nonce = start
+                            var nonceLen = writeAsciiLongAt(nonce, combined, challengeLen)
+                            while (nonce < endExclusive) {
+                                if ((nonce and CANCEL_CHECK_MASK) == 0L) {
+                                    if (solvedFlag.get()) return@launch
+                                    currentCoroutineContext().ensureActive()
                                 }
-                                return@launch
+                                digest.update(combined, 0, challengeLen + nonceLen)
+                                digest.digest(hashBuffer, 0, SHA256_BYTE_LENGTH)
+                                if (matchesLeadingZeroBitsFast(hashBuffer, fullBytes, remMask)) {
+                                    if (solvedFlag.compareAndSet(false, true)) {
+                                        winner.complete(PowSolveResult.Solved(challenge, nonce.toString()))
+                                    }
+                                    return@launch
+                                }
+                                nonce++
+                                if (nonce < endExclusive) {
+                                    nonceLen = incrementAsciiInPlace(combined, challengeLen, nonceLen)
+                                }
                             }
-                            nonce++
-                            if (nonce < endExclusive) {
-                                nonceLen = incrementAsciiInPlace(combined, challengeLen, nonceLen)
-                            }
+                        }
+                    } finally {
+                        if (remaining.decrementAndGet() == 0) {
+                            winner.complete(PowSolveResult.RequiresImplementation(difficulty, "PoW search exhausted."))
                         }
                     }
                 }

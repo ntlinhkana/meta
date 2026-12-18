@@ -280,6 +280,9 @@ object IspBypassPolicy {
         if (host.contains(':')) {
             val zoneIdx = host.indexOf('%')
             val cleanV6 = if (zoneIdx >= 0) host.substring(0, zoneIdx) else host
+            if (!isStrictIpv6Literal(cleanV6)) {
+                return true
+            }
             if (cleanV6 == "::1" || cleanV6 == "::" || cleanV6 == "0:0:0:0:0:0:0:1" || cleanV6 == "0:0:0:0:0:0:0:0") {
                 return true
             }
@@ -302,8 +305,50 @@ object IspBypassPolicy {
                 if (addrBytes.size == 4) return isForbiddenIpv4Bytes(addrBytes)
                 if (addrBytes.size == 16) return isForbiddenIpv6Bytes(addrBytes)
             }
+            return true
         }
         return false
+    }
+
+    private fun isStrictIpv6Literal(text: String): Boolean {
+        if (text.length < 2 || text.length > 45) return false
+        if (text.contains(":::")) return false
+        if (text[0] == ':' && !text.startsWith("::")) return false
+        if (text[text.lastIndex] == ':' && !text.endsWith("::")) return false
+        val doubleColonIdx = text.indexOf("::")
+        if (doubleColonIdx >= 0) {
+            if (text.indexOf("::", doubleColonIdx + 2) >= 0) return false
+            val left = text.substring(0, doubleColonIdx)
+            val right = text.substring(doubleColonIdx + 2)
+            val leftGroups = if (left.isEmpty()) 0 else countIpv6SideGroups(left, allowTrailingIpv4 = false)
+            if (leftGroups < 0) return false
+            val rightGroups = if (right.isEmpty()) 0 else countIpv6SideGroups(right, allowTrailingIpv4 = true)
+            if (rightGroups < 0) return false
+            return leftGroups + rightGroups <= 7
+        }
+        return countIpv6SideGroups(text, allowTrailingIpv4 = true) == 8
+    }
+
+    private fun countIpv6SideGroups(side: String, allowTrailingIpv4: Boolean): Int {
+        val parts = side.split(':')
+        var groups = 0
+        for (i in parts.indices) {
+            val part = parts[i]
+            if (part.isEmpty()) return -1
+            if (part.contains('.')) {
+                if (!allowTrailingIpv4 || i != parts.lastIndex) return -1
+                if (parseStrictIpv4Bytes(part) == null) return -1
+                groups += 2
+            } else {
+                if (part.length > 4) return -1
+                for (ch in part) {
+                    val isHex = ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
+                    if (!isHex) return -1
+                }
+                groups += 1
+            }
+        }
+        return groups
     }
 
     private fun parseStrictIpv4Bytes(text: String): ByteArray? {

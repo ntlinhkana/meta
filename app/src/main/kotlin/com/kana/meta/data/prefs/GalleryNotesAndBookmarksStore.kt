@@ -2,6 +2,7 @@ package com.kana.meta.data.prefs
 
 import android.content.Context
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -9,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -43,7 +45,7 @@ class GalleryNotesAndBookmarksStore(
     constructor(appContext: Context, scope: CoroutineScope) :
         this(File(appContext.filesDir, FILE_NAME), scope)
 
-    private val lock = Any()
+    private val stateLock = Any()
     private val writeMutex = Mutex()
     private val saveGeneration = AtomicLong(0L)
     private val _annotationsByKey = MutableStateFlow<Map<String, GalleryAnnotation>>(loadSync())
@@ -55,10 +57,23 @@ class GalleryNotesAndBookmarksStore(
     }
 
     fun reloadFromDisk() {
-        val loaded = loadSync()
-        synchronized(lock) {
+        saveGeneration.incrementAndGet()
+        runBlocking {
+            writeMutex.withLock {
+                val loaded = loadSync()
+                synchronized(stateLock) {
+                    saveGeneration.incrementAndGet()
+                    _annotationsByKey.value = loaded
+                }
+            }
+        }
+    }
+
+    fun <T> withWriteLock(block: () -> T): T = runBlocking {
+        saveGeneration.incrementAndGet()
+        writeMutex.withLock {
             saveGeneration.incrementAndGet()
-            _annotationsByKey.value = loaded
+            block()
         }
     }
 
@@ -66,7 +81,7 @@ class GalleryNotesAndBookmarksStore(
         val key = canonicalKey(galleryId, localPath) ?: return
         val cleaned = noteText.trim()
         val now = System.currentTimeMillis()
-        synchronized(lock) {
+        val gen = synchronized(stateLock) {
             val cur = LinkedHashMap(_annotationsByKey.value)
             val existing = cur[key]
             val updated = GalleryAnnotation(
@@ -82,8 +97,9 @@ class GalleryNotesAndBookmarksStore(
                 cur[key] = updated
             }
             _annotationsByKey.value = cur
+            saveGeneration.incrementAndGet()
         }
-        persistAsync()
+        persistAsync(gen)
     }
 
     fun upsertBookmark(
@@ -96,7 +112,7 @@ class GalleryNotesAndBookmarksStore(
         val key = canonicalKey(galleryId, localPath) ?: return
         val cleanLabel = label.trim()
         val now = System.currentTimeMillis()
-        synchronized(lock) {
+        val gen = synchronized(stateLock) {
             val cur = LinkedHashMap(_annotationsByKey.value)
             val existing = cur[key]
             val nextList = ArrayList<PageBookmarkEntry>((existing?.bookmarks?.size ?: 0) + 1)
@@ -123,14 +139,15 @@ class GalleryNotesAndBookmarksStore(
                 updatedAtMs = now
             )
             _annotationsByKey.value = cur
+            saveGeneration.incrementAndGet()
         }
-        persistAsync()
+        persistAsync(gen)
     }
 
     fun removeBookmark(galleryId: Int, localPath: String? = null, pageOneBased: Int) {
         val key = canonicalKey(galleryId, localPath) ?: return
         val now = System.currentTimeMillis()
-        synchronized(lock) {
+        val gen = synchronized(stateLock) {
             val cur = LinkedHashMap(_annotationsByKey.value)
             val existing = cur[key] ?: return
             val nextList = existing.bookmarks.filterNot { it.pageOneBased == pageOneBased }
@@ -141,8 +158,9 @@ class GalleryNotesAndBookmarksStore(
                 cur[key] = updated
             }
             _annotationsByKey.value = cur
+            saveGeneration.incrementAndGet()
         }
-        persistAsync()
+        persistAsync(gen)
     }
 
     fun exportRawJson(): String {
@@ -151,7 +169,7 @@ class GalleryNotesAndBookmarksStore(
 
     fun importRawJson(rawJson: String, merge: Boolean) {
         val parsed = decodeMapFromJson(rawJson)
-        synchronized(lock) {
+        val gen = synchronized(stateLock) {
             val next = if (merge) {
                 val combined = LinkedHashMap(_annotationsByKey.value)
                 for ((k, incoming) in parsed) {
@@ -186,17 +204,17 @@ class GalleryNotesAndBookmarksStore(
                 LinkedHashMap(parsed)
             }
             _annotationsByKey.value = next
+            saveGeneration.incrementAndGet()
         }
-        persistAsync()
+        persistAsync(gen)
     }
 
-    private fun persistAsync() {
-        val gen = saveGeneration.incrementAndGet()
+    private fun persistAsync(gen: Long) {
         scope.launch {
             writeMutex.withLock {
                 if (gen < saveGeneration.get()) return@withLock
-                val latest = synchronized(lock) {
-                    HashMap(_annotationsByKey.value)
+                val latest = synchronized(stateLock) {
+                    LinkedHashMap(_annotationsByKey.value)
                 }
                 saveSync(latest)
             }
@@ -205,9 +223,12 @@ class GalleryNotesAndBookmarksStore(
 
     private fun loadSync(): Map<String, GalleryAnnotation> {
         if (!file.isFile || file.length() <= 2L) return emptyMap()
-        return runCatching {
+        return try {
             decodeMapFromJson(file.readText(StandardCharsets.UTF_8))
-        }.getOrDefault(emptyMap())
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            emptyMap()
+        }
     }
 
     private fun saveSync(snapshot: Map<String, GalleryAnnotation>) {
@@ -224,8 +245,9 @@ class GalleryNotesAndBookmarksStore(
                     tmp.delete()
                 }
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
             runCatching { tmp.delete() }
+            if (t is CancellationException) throw t
         }
     }
 

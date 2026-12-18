@@ -182,7 +182,7 @@ class NhentaiRateLimitInterceptor(
         val response = try {
             chain.proceed(req)
         } catch (t: Throwable) {
-            if (t is IOException && chain.call().isCanceled()) {
+            if (t is IOException && t !is MetaApiException) {
                 synchronized(state) {
                     refundPermitLocked(state, acquiredTimestamp, minSpacingMs)
                 }
@@ -250,7 +250,7 @@ class NhentaiRateLimitInterceptor(
                 val retryResponse = try {
                     chain.proceed(req)
                 } catch (t: Throwable) {
-                    if (t is IOException && chain.call().isCanceled()) {
+                    if (t is IOException && t !is MetaApiException) {
                         synchronized(state) {
                             refundPermitLocked(state, retryAcquiredAt, minSpacingMs)
                         }
